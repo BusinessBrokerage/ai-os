@@ -1,0 +1,104 @@
+{
+  "schema_version": "2.4.0",
+  "hardware_target": {
+    "gpu": "NVIDIA RTX 3060 Laptop (6,144 MB GDDR6, sm_86)",
+    "cpu": "Intel Core i7-11800H (8C/16T, AVX-512 VNNI)",
+    "ram_mb": 16384,
+    "vram_cap_internal_mb": 5300,
+    "vram_cap_external_mb": 4800,
+    "ram_ceiling_mb": 13500
+  },
+  "scenarios": [
+    {
+      "id": "scenario-1-daily-flow",
+      "name": "Daily Flow & Reflex",
+      "device": "gpu",
+      "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "draft_file": "Qwen3.5-0.8B-Q8_0.gguf",
+      "mmproj_file": null,
+      "min_host_ram_mb": 16384,
+      "max_vram_internal_mb": 5300,
+      "max_vram_external_mb": 4800,
+      "max_rss_mb": 3500,
+      "target_tok_s": 95.0,
+      "sha256": "PENDING_STAGE0_PIN",
+      "notes": "Benchmark bare Qwen3.5-4B vs ngram-simple vs 0.8B draft (check DeltaNet rollback overhead)."
+    },
+    {
+      "id": "scenario-2-deep-architect",
+      "name": "Deep Architect & Coding (Internal Display)",
+      "device": "gpu",
+      "model_file": "Qwen3.5-9B-IQ3_XS.gguf",
+      "draft_file": null,
+      "mmproj_file": null,
+      "min_host_ram_mb": 16384,
+      "max_vram_internal_mb": 5300,
+      "max_vram_external_mb": 4800,
+      "max_rss_mb": 3500,
+      "target_tok_s": 45.0,
+      "sha256": "PENDING_STAGE0_PIN",
+      "notes": "Replaces IQ4_XS (~6.1+ GB real). External display falls back to Qwen3.5-4B-Q8_0."
+    },
+    {
+      "id": "scenario-3-vision-copilot",
+      "name": "Vision Screen Copilot",
+      "device": "gpu",
+      "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "draft_file": null,
+      "mmproj_file": "mmproj-Qwen3.5-4B-F16.gguf",
+      "min_host_ram_mb": 16384,
+      "max_vram_internal_mb": 5300,
+      "max_vram_external_mb": 4800,
+      "max_rss_mb": 4000,
+      "target_tok_s": 60.0,
+      "sha256": "PENDING_STAGE0_PIN",
+      "notes": "Alternative candidate to test in Stage 0: Gemma-4-E2B-it-Q4_K_M or E4B with PLE on CPU."
+    },
+    {
+      "id": "scenario-4-moe-research",
+      "name": "30B MoE Research (Gated >=24 GB RAM)",
+      "device": "hybrid",
+      "model_file": "Qwen3-Coder-30B-A3B-IQ3_XXS.gguf",
+      "draft_file": null,
+      "mmproj_file": null,
+      "min_host_ram_mb": 24576,
+      "max_vram_internal_mb": 5300,
+      "max_vram_external_mb": 4800,
+      "max_rss_mb": 14500,
+      "target_tok_s": 18.0,
+      "sha256": "PENDING_STAGE0_PIN",
+      "notes": "Gated off on 16 GB RAM laptops to prevent zram/NVMe thrashing."
+    },
+    {
+      "id": "scenario-5-battery-cpu",
+      "name": "Gaming / Battery CPU Fallback",
+      "device": "cpu",
+      "model_file": "LFM3-1.7B-Q4_K_M.gguf",
+      "draft_file": null,
+      "mmproj_file": null,
+      "min_host_ram_mb": 8192,
+      "max_vram_internal_mb": 0,
+      "max_vram_external_mb": 0,
+      "max_rss_mb": 2200,
+      "target_tok_s": 25.0,
+      "sha256": "PENDING_STAGE0_PIN",
+      "notes": "Zero GPU VRAM; runs on probed physical P-cores alongside nomic-embed-text-v1.5."
+    }
+  ],
+  "auxiliary_models": [
+    {
+      "id": "cpu-watcher",
+      "model_file": "Qwen3.5-0.8B-Q8_0.gguf",
+      "device": "cpu",
+      "max_rss_mb": 1100,
+      "sha256": "PENDING_STAGE0_PIN"
+    },
+    {
+      "id": "cpu-embed",
+      "model_file": "nomic-embed-text-v1.5.Q8_0.gguf",
+      "device": "cpu",
+      "max_rss_mb": 350,
+      "sha256": "PENDING_STAGE0_PIN"
+    }
+  ]
+}

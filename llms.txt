@@ -1,0 +1,35 @@
+# AI-OS v2.4 — Agent-Readable Index & Hard Invariants
+# Keep this file concise. Coding agents should read this before proposing edits.
+
+PROJECT: AI-OS v2.4 (Production-Hardened AI-Native Operating System Engine)
+PRIMARY_HARDWARE: Intel i7-11800H (8C/16T, AVX-512 VNNI) | NVIDIA RTX 3060 Laptop (6,144 MB GDDR6, sm_86, nvidia-open) | 16 GB DDR4-3200 | NVMe
+SECONDARY_TOPOLOGY: UNIFIED_MEM APUs (GPU cap <= 45% usable RAM after UMA carve-out)
+TIER_0_SAFE_FLOOR: RAM < 8,192 MB OR physical_cores < 4 -> autonomous AI daemons suspended
+
+HARD_INVARIANTS:
+- KERNEL: Stock ublue-os/bazzite-nvidia-open kernel ONLY in v2.4 production (sched_ext scx_lavd, MGLRU, Landlock, SELinux, composefs). DO NOT introduce cache_ext (v6.6.8 fork) or out-of-tree gpu_ext patches into production.
+- VRAM_CAP_INTERNAL_DISPLAY_MB: 5300 (6 GB dGPU)
+- VRAM_CAP_EXTERNAL_DISPLAY_MB: 4800 (6 GB dGPU when HDMI/DP scanout attached to dGPU)
+- RAM_CEILING_16GB_HOST_MB: 13500 (desktop + AI combined peak)
+- GAMING_VRAM_YIELD: POST http://127.0.0.1:8080/models/unload (500ms timeout -> systemctl stop ai-gpu-router.service). Verify 0 MB AI VRAM. NEVER claim 312us VRAM eviction.
+- D3COLD_RULE: d3cold_eligible = (!on_ac_power) && (!external_dgpu_display_connected). External monitors wired to dGPU prevent D3cold.
+- CPU_AFFINITY: Always parse /sys/devices/system/cpu/cpu*/topology/core_cpus_list dynamically. NEVER hardcode 0,2,4,6 or 8,10 (Tiger Lake often splits SMT siblings as 0,8 / 1,9).
+- TAINT_SECURITY: Deterministic privilege drop in ai-osd-core IntentGate. Any TAINTED_EXTERNAL input in context forces RequireHumanApproval on all mutating/privileged intents.
+- INTENT_ABI: Strict allowlisted verbs + alphanumeric/safe target validation only. NO raw shell command passthrough from LLMs.
+- CIRCUIT_BREAKER: 3 consecutive failures lock autonomous execution until human reset.
+- MUTABLE_STATE_ROOT: /var/lib/ai-os/{models,skills,memory} (NEVER /opt/ai-os/ on immutable bootc root).
+- DEV_LOOP: Use systemd-sysext + virtiofs for ~20-30s hot-reloads; full bootc builds are for integration/CI releases.
+
+KEY_PATHS:
+- docs/ROADMAP.md
+- docs/adr/001-kernel-and-os-base.md
+- docs/adr/002-hardware-and-model-matrix.md
+- docs/adr/003-taint-security-and-sandbox.md
+- docs/research/source-packet-template.md
+- crates/ai-osd-core/src/{hardware,intent,memory,protocol}.rs
+- benchmarks/{models.manifest.json,bench_matrix.py,test_bench_matrix.py}
+- os/{Containerfile,systemd/,udev/,scripts/}
+- hud/{hyprland-ai-os.conf,README.md}
+
+LINUX_PRODUCTION_CRATES_TO_ENABLE_IN_STAGE_1_PLUS:
+- tokio (async runtime), zbus (systemd/UPower/NetworkManager D-Bus), rusqlite + sqlite-vec + FTS5 (hybrid memory), landlock (inner sandbox), aya (minimal Stage 4 BPF LSM).

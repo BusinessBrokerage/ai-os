@@ -1,0 +1,9 @@
+[package]
+name = "ai-ctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI control client for AI-OS v2.4 (status, probe, eval)"
+
+[dependencies]
+ai-osd-core = { path = "../ai-osd-core" }

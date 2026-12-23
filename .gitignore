@@ -1,0 +1,33 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Large model weights & runtime databases
+*.gguf
+*.bin
+*.onnx
+*.db
+*.db-wal
+*.db-shm
+
+# OS images & VM disks
+*.iso
+*.qcow2
+*.raw
+*.img
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local benchmark outputs & runtime state
+benchmarks/results/
+tools/ai_forge/state/
+tools/ai_forge/escalations/
+models/
+projects/*/repos/
+projects/*/dist/
+build/
+/run/
+*.log

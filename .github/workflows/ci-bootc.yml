@@ -1,0 +1,117 @@
+name: AI-OS Zero-Token CI & bootc Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-engine:
+    name: Engine & Benchmark Gate Tests (0 AI Tokens)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check workspace
+        run: cargo check --workspace
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace
+
+      - name: Run Intent Gate taint audit demo
+        run: cargo run -q -p ai-osd -- --demo-taint-audit
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run benchmark gate unit tests
+        run: python3 -m unittest discover -s benchmarks -v
+
+      - name: Run ai-forge orchestration unit tests
+        run: python3 -m unittest discover -s tools/ai_forge/tests -v
+
+      - name: Run Stage 0 benchmark dry-run
+        run: python3 benchmarks/bench_matrix.py --dry-run
+
+  build-bootc:
+    name: Build & Sign Immutable bootc OCI Image
+    needs: test-engine
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free GitHub runner disk space for bootc build
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          df -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          REPO_LOWER="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${REPO_LOWER}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME}"
+            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "list=${IMAGE}:stable,${IMAGE}:${VER}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "list=${IMAGE}:canary" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push bootc OCI image with GHA layer cache
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./os/Containerfile
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign pushed image digest (keyless OIDC)
+        run: |
+          cosign sign --yes "${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"

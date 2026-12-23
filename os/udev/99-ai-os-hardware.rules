@@ -1,0 +1,13 @@
+# AI-OS v2.4 Hardware Rules — Stable DRM symlinks + AC/Display hotplug triggers
+
+# Intel UHD iGPU symlink (0x8086)
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x8086", SYMLINK+="dri/ai-os-igpu"
+
+# NVIDIA discrete GPU symlink (0x10de)
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x10de", SYMLINK+="dri/ai-os-dgpu"
+
+# Re-evaluate topology, VRAM cap, and D3cold eligibility on AC unplug/replug
+SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ai-hw-probe.service"
+
+# Re-evaluate VRAM cap (5,300 MB internal <-> 4,800 MB external) on display hotplug
+SUBSYSTEM=="drm", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ai-hw-probe.service"

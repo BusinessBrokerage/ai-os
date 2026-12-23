@@ -1,0 +1,106 @@
+"""Atomic JSON task queue storage for ai-forge tickets."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from .policy import MAX_LOCAL_ATTEMPTS
+
+
+@dataclass
+class TaskTicket:
+    id: str
+    title: str
+    tier: str
+    target_files: list[str]
+    goal: str
+    constraints: list[str] = field(default_factory=list)
+    verify_cmd: str = ""
+    status: str = "pending"  # pending | passed | failed | escalated
+    attempts: int = 0
+    max_attempts: int = MAX_LOCAL_ATTEMPTS
+    last_error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TaskTicket:
+        return cls(
+            id=str(data["id"]),
+            title=str(data["title"]),
+            tier=str(data.get("tier", "tier2_builder")),
+            target_files=[str(p) for p in data.get("target_files", [])],
+            goal=str(data.get("goal", "")),
+            constraints=[str(c) for c in data.get("constraints", [])],
+            verify_cmd=str(data.get("verify_cmd", "")),
+            status=str(data.get("status", "pending")),
+            attempts=int(data.get("attempts", 0)),
+            max_attempts=int(data.get("max_attempts", MAX_LOCAL_ATTEMPTS)),
+            last_error=str(data.get("last_error", "")),
+        )
+
+
+class TaskQueue:
+    def __init__(self, path: pathlib.Path) -> None:
+        self.path = path
+        self.schema_version = "1.0"
+        self.tickets: list[TaskTicket] = []
+        if self.path.exists():
+            self.load()
+
+    def load(self) -> None:
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.schema_version = str(raw.get("schema_version", "1.0"))
+        self.tickets = [TaskTicket.from_dict(item) for item in raw.get("tickets", [])]
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema_version": self.schema_version,
+            "tickets": [t.to_dict() for t in self.tickets],
+        }
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+
+    def list_tickets(self) -> list[TaskTicket]:
+        return list(self.tickets)
+
+    def get(self, ticket_id: str) -> TaskTicket:
+        for t in self.tickets:
+            if t.id == ticket_id:
+                return t
+        raise KeyError(f"ticket not found: {ticket_id}")
+
+    def add(self, ticket: TaskTicket) -> None:
+        if any(t.id == ticket.id for t in self.tickets):
+            raise ValueError(f"duplicate ticket id: {ticket.id}")
+        self.tickets.append(ticket)
+        self.save()
+
+    def update(self, ticket: TaskTicket) -> None:
+        for idx, existing in enumerate(self.tickets):
+            if existing.id == ticket.id:
+                self.tickets[idx] = ticket
+                self.save()
+                return
+        raise KeyError(f"ticket not found: {ticket.id}")
+
+    def reset(self, ticket_id: str) -> TaskTicket:
+        ticket = self.get(ticket_id)
+        ticket.status = "pending"
+        ticket.attempts = 0
+        ticket.last_error = ""
+        self.save()
+        return ticket
+
+    def next_local_pending(self, limit: int) -> list[TaskTicket]:
+        return [
+            t
+            for t in self.tickets
+            if t.status == "pending" and t.tier in ("tier1_scout", "tier2_builder")
+        ][:limit]

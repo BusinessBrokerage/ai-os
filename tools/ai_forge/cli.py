@@ -1,0 +1,229 @@
+"""Command-line interface for ai-forge."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+
+from .backends import DryRunBackend, LocalGatewayBackend
+from .engine import ForgeEngine
+from .policy import (
+    MAX_BATCH_SIZE,
+    estimate_tokens,
+    prompt_limit_for_tier,
+    validate_ticket_for_local,
+)
+from .queue import TaskTicket
+
+
+def _build_backend(args: argparse.Namespace):
+    if args.backend == "dry-run":
+        return DryRunBackend(simulate_mode=args.dry_mode)
+    endpoint = (
+        args.endpoint
+        or os.environ.get("AI_OS_LLM_ENDPOINT")
+        or os.environ.get("AI_FORGE_ENDPOINT")
+        or "http://127.0.0.1:8080/v1/chat/completions"
+    )
+    model = (
+        args.model
+        or os.environ.get("AI_OS_LLM_MODEL")
+        or os.environ.get("AI_FORGE_MODEL")
+        or "daily-flow"
+    )
+    return LocalGatewayBackend(endpoint=endpoint, model=model)
+
+
+def main(argv: list[str] | None = None) -> int:
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(
+        prog="ai-forge",
+        description="Local-first AI task & build orchestration engine for AI-OS",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("list", help="List queued local/cloud tickets")
+
+    p_add = sub.add_parser("add", help="Add a new ticket to tasks/queue.json")
+    p_add.add_argument("--id", required=True)
+    p_add.add_argument("--title", required=True)
+    p_add.add_argument("--file", required=True, action="append", dest="files")
+    p_add.add_argument("--goal", required=True)
+    p_add.add_argument("--verify", required=True)
+    p_add.add_argument("--tier", default="tier2_builder")
+    p_add.add_argument("--constraint", action="append", default=[])
+
+    p_chk = sub.add_parser("check-policy", help="Audit a ticket against local safety/token policy")
+    p_chk.add_argument("ticket_id")
+
+    p_run = sub.add_parser("run", help="Run a single ticket sequentially")
+    p_run.add_argument("ticket_id")
+    p_run.add_argument("--backend", choices=("dry-run", "local"), default="local")
+    p_run.add_argument(
+        "--dry-mode",
+        choices=("pass", "fail_verify", "bad_output", "offline"),
+        default="pass",
+    )
+    p_run.add_argument("--endpoint", default="")
+    p_run.add_argument("--model", default="")
+
+    p_batch = sub.add_parser("batch", help=f"Run up to {MAX_BATCH_SIZE} pending local tickets")
+    p_batch.add_argument("--limit", type=int, default=4)
+    p_batch.add_argument("--backend", choices=("dry-run", "local"), default="local")
+    p_batch.add_argument(
+        "--dry-mode",
+        choices=("pass", "fail_verify", "bad_output", "offline"),
+        default="pass",
+    )
+    p_batch.add_argument("--endpoint", default="")
+    p_batch.add_argument("--model", default="")
+
+    p_rst = sub.add_parser("reset", help="Reset a ticket back to pending")
+    p_rst.add_argument("ticket_id")
+
+    sub.add_parser("report", help="Show SQLite run & cloud token-savings report")
+
+    p_health = sub.add_parser("health", help="Check local gateway health (/health or /v1/models)")
+    p_health.add_argument("--endpoint", default="")
+    p_health.add_argument("--model", default="")
+
+    p_serve = sub.add_parser("serve", help="Start offline loopback web control panel")
+    p_serve.add_argument("--port", type=int, default=8795)
+    p_serve.add_argument("--open", action="store_true", help="Open in default browser")
+    p_serve.add_argument("--endpoint", default="")
+    p_serve.add_argument("--model", default="")
+
+    args = parser.parse_args(argv)
+    engine = ForgeEngine(repo_root)
+
+    if args.cmd == "list":
+        tickets = engine.queue.list_tickets()
+        if not tickets:
+            print("(queue empty)")
+            return 0
+        print(f"{'ID':<8} {'TIER':<14} {'STATUS':<10} {'TRIES':<6} {'TARGET':<44} TITLE")
+        for t in tickets:
+            target = t.target_files[0] if t.target_files else "-"
+            print(
+                f"{t.id:<8} {t.tier:<14} {t.status:<10} "
+                f"{t.attempts}/{t.max_attempts:<4} {target:<44} {t.title}"
+            )
+        return 0
+
+    if args.cmd == "add":
+        ticket = TaskTicket(
+            id=args.id,
+            title=args.title,
+            tier=args.tier,
+            target_files=args.files,
+            goal=args.goal,
+            constraints=args.constraint,
+            verify_cmd=args.verify,
+        )
+        engine.queue.add(ticket)
+        print(f"added ticket {ticket.id}")
+        return 0
+
+    if args.cmd == "check-policy":
+        ticket = engine.queue.get(args.ticket_id)
+        violations = validate_ticket_for_local(ticket.to_dict())
+        prompt_tokens = 0
+        budget_error = ""
+        if not violations:
+            try:
+                prompt = engine.build_prompt(ticket)
+                prompt_tokens = estimate_tokens(prompt)
+            except ValueError as exc:
+                budget_error = str(exc)
+        status = "LOCAL_SAFE" if (not violations and not budget_error) else "ESCALATE_CLOUD"
+        print(
+            json.dumps(
+                {
+                    "ticket_id": ticket.id,
+                    "status": status,
+                    "tier": ticket.tier,
+                    "estimated_prompt_tokens": prompt_tokens,
+                    "tier_token_limit": prompt_limit_for_tier(ticket.tier),
+                    "violations": violations + ([budget_error] if budget_error else []),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.cmd == "reset":
+        t = engine.queue.reset(args.ticket_id)
+        print(f"reset {t.id} -> {t.status} (attempts={t.attempts})")
+        return 0
+
+    if args.cmd == "report":
+        print(json.dumps(engine.ledger.summary(), indent=2))
+        return 0
+
+    if args.cmd == "health":
+        endpoint = (
+            args.endpoint
+            or os.environ.get("AI_OS_LLM_ENDPOINT")
+            or os.environ.get("AI_FORGE_ENDPOINT")
+            or "http://127.0.0.1:8080/v1/chat/completions"
+        )
+        model = (
+            args.model
+            or os.environ.get("AI_OS_LLM_MODEL")
+            or os.environ.get("AI_FORGE_MODEL")
+            or "daily-flow"
+        )
+        try:
+            gw = LocalGatewayBackend(endpoint=endpoint, model=model)
+        except ValueError as exc:
+            print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+            return 2
+        healthy, detail = gw.health_check()
+        print(
+            json.dumps(
+                {
+                    "healthy": healthy,
+                    "endpoint": endpoint,
+                    "model": model,
+                    "detail": detail,
+                },
+                indent=2,
+            )
+        )
+        return 0 if healthy else 1
+
+    if args.cmd == "serve":
+        from .webapp import serve_forever
+
+        return serve_forever(
+            repo_root,
+            port=args.port,
+            open_browser=args.open,
+            endpoint=args.endpoint,
+            model=args.model,
+        )
+
+    try:
+        backend = _build_backend(args)
+    except ValueError as exc:
+        print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+        return 2
+
+    if args.cmd == "run":
+        result = engine.run_ticket(args.ticket_id, backend)
+        print(json.dumps(result, indent=2))
+        return 0 if result["status"] == "passed" else 1
+
+    if args.cmd == "batch":
+        try:
+            results = engine.run_batch(args.limit, backend)
+        except ValueError as exc:
+            print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(results, indent=2))
+        return 0 if all(r.get("status") == "passed" for r in results) else 1
+
+    return 2

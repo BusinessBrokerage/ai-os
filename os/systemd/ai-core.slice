@@ -1,0 +1,11 @@
+[Unit]
+Description=AI-OS v2.4 Inference & Control Plane Slice
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+# Dynamic soft ceiling for 16 GB hosts (fixes v2.3 Figure 1 contradictory 4 GB cap).
+MemoryHigh=11G
+MemoryMax=13G
+TasksMax=4096

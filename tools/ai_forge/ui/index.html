@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI-OS Studio — Guided OS Builder</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Top Header -->
+    <header class="header">
+      <div class="brand">
+        <div class="orb"></div>
+        <div>
+          <div class="brand-name">AI-OS Studio</div>
+          <div class="brand-tag">Build your own offline AI operating system — step by step</div>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <span id="ai-pill" class="pill">Checking Local AI…</span>
+        <label class="pro-switch" title="Show advanced developer controls, Containerfile preview, and ticket queue">
+          <input id="pro-toggle" type="checkbox" />
+          <span class="switch-track"></span>
+          <span class="switch-text">Pro Mode</span>
+        </label>
+      </div>
+    </header>
+
+    <!-- 5-Step Progress Stepper -->
+    <nav class="stepper" id="stepper" aria-label="Setup steps">
+      <button data-step="1" class="step-pill active"><span class="step-num">1</span><span class="step-lbl">Choose Blueprint</span></button>
+      <button data-step="2" class="step-pill"><span class="step-num">2</span><span class="step-lbl">Pick Layers</span></button>
+      <button data-step="3" class="step-pill"><span class="step-num">3</span><span class="step-lbl">AI Models</span></button>
+      <button data-step="4" class="step-pill"><span class="step-num">4</span><span class="step-lbl">Updates</span></button>
+      <button data-step="5" class="step-pill"><span class="step-num">5</span><span class="step-lbl">Build &amp; Export</span></button>
+    </nav>
+
+    <!-- Main Wizard Canvas -->
+    <main class="canvas">
+
+      <!-- STEP 1: CHOOSE BLUEPRINT -->
+      <section id="step-1" class="wizard-step active">
+        <div class="hero">
+          <h1>Let's build your custom AI-OS</h1>
+          <p class="lead">Pick a starting blueprint below. You can turn individual features on or off in the next step — no terminal experience required.</p>
+        </div>
+
+        <div class="pc-banner" id="pc-summary">
+          <div>
+            <div class="pc-title">Reading your PC specs…</div>
+            <div class="pc-sub">AI-OS Studio uses ~30 MB RAM and 0 MB GPU while you design.</div>
+          </div>
+          <div class="pc-chips" id="pc-chips"></div>
+        </div>
+
+        <div class="preset-grid" id="preset-grid">
+          <button type="button" class="preset-card active" data-preset="gaming">
+            <div class="preset-badge">Recommended</div>
+            <div class="preset-icon">⚡</div>
+            <h3>Gaming &amp; Daily AI Laptop</h3>
+            <p>Best for a 6 GB GPU + 16 GB RAM laptop. Full gaming FPS, offline voice, Wayland desktop, and safe local AI.</p>
+            <div class="preset-meta">RTX 3060 / 6 GB+ GPU • 16 GB RAM</div>
+          </button>
+
+          <button type="button" class="preset-card" data-preset="battery">
+            <div class="preset-badge subtle">Light &amp; Cool</div>
+            <div class="preset-icon">🔋</div>
+            <h3>Lightweight Battery OS</h3>
+            <p>Runs cleanly on basic laptops using CPU only. Drops GPU power draw and disables heavy desktop visuals.</p>
+            <div class="preset-meta">Any CPU • 8–16 GB RAM • No GPU needed</div>
+          </button>
+
+          <button type="button" class="preset-card" data-preset="workstation">
+            <div class="preset-badge subtle">Power User</div>
+            <div class="preset-icon">🧠</div>
+            <h3>Heavy Research Workstation</h3>
+            <p>Full stack plus diagnostics and larger AI headroom. Designed for 24–32 GB RAM machines and deep coding audits.</p>
+            <div class="preset-meta">8 GB+ GPU • 24–32 GB RAM</div>
+          </button>
+        </div>
+
+        <div class="card compact-row">
+          <div class="profile-picker">
+            <label for="profile-select">Your OS Project Name</label>
+            <div class="inline-group">
+              <select id="profile-select"></select>
+              <button type="button" id="btn-new-profile" class="btn-soft">+ Create New OS</button>
+            </div>
+          </div>
+          <div class="pro-only">
+            <div class="sub-label">Ready Tools on This PC</div>
+            <div id="toolchain-chips" class="pc-chips"></div>
+          </div>
+        </div>
+
+        <div class="card pro-only hidden" id="pro-endpoint-card">
+          <h3>Local AI Connection (Optional — Only Used When You Click an AI Button)</h3>
+          <form id="settings-form" class="inline-form">
+            <input id="set-endpoint" name="endpoint" placeholder="127.0.0.1:8080/v1/chat/completions" required />
+            <input id="set-model" name="model" placeholder="daily-flow" required />
+            <div class="inline-group">
+              <button type="submit" class="btn-soft">Save Connection</button>
+              <button type="button" id="btn-autodetect-ai" class="btn-primary">Auto-Detect</button>
+            </div>
+          </form>
+          <p class="hint" id="settings-status">Defaults to clean Linux <code>llama-server</code> (<code>:8080</code>). Override anytime for LM Studio or another local loopback endpoint.</p>
+        </div>
+
+        <div class="wizard-nav end">
+          <button type="button" class="btn-primary btn-lg" data-goto="2">Continue to Layers →</button>
+        </div>
+      </section>
+
+      <!-- STEP 2: PICK LAYERS -->
+      <section id="step-2" class="wizard-step">
+        <div class="step-head">
+          <div>
+            <h2>Pick your OS building blocks (layers)</h2>
+            <p class="lead">Toggle the features you want baked into your AI-OS. Safe production layers are enabled by default.</p>
+          </div>
+          <button type="button" id="btn-toggle-custom-layer" class="btn-soft">+ Add Custom Repo</button>
+        </div>
+
+        <div id="layer-warnings" class="alerts"></div>
+
+        <div class="card">
+          <h3>Smart Online Library &amp; Repo Finder (0 Cloud Tokens)</h3>
+          <p class="hint">Search GitHub or Rust Crates.io, optionally ask your local AI to pick the best option, then add it to your OS in 1 click.</p>
+          <form id="discover-form" class="inline-form mt">
+            <input id="discover-query" name="query" placeholder="e.g. wayland launcher, rust ebpf, local tts" required />
+            <select name="source">
+              <option value="github">GitHub Repos</option>
+              <option value="crates">Rust Crates</option>
+            </select>
+            <button type="submit" class="btn-primary">Find Repos</button>
+          </form>
+          <label class="inline-check mt">
+            <input id="discover-ai" type="checkbox" />
+            <span>Ask Local AI to recommend the best 1–2 options</span>
+          </label>
+          <div id="discover-rec" class="alert hidden mt"></div>
+          <div id="discover-results" class="layers-grid mt"></div>
+        </div>
+
+        <div id="custom-layer-drawer" class="card hidden">
+          <h3>Add Your Own Git Repository Layer</h3>
+          <form id="add-layer-form" class="form-grid">
+            <input name="id" placeholder="Short ID (e.g. my-theme)" required />
+            <input name="name" placeholder="Friendly Name" required />
+            <select name="category">
+              <option value="custom_repo">Custom Feature</option>
+              <option value="hud">Desktop Look</option>
+              <option value="voice">Voice</option>
+              <option value="security">Safety &amp; Security</option>
+              <option value="inference">AI Engine</option>
+              <option value="kernel">Kernel (Advanced)</option>
+            </select>
+            <input name="repo_url" placeholder="Git repository URL (optional)" />
+            <input name="ref" placeholder="Branch or tag (default: main)" value="main" />
+            <button type="submit" class="btn-primary">Add Layer</button>
+          </form>
+        </div>
+
+        <div id="layers-grid" class="layers-grid"></div>
+
+        <div class="card pro-only hidden" id="pro-cf-card">
+          <div class="row-between">
+            <div>
+              <h3>Generated Containerfile (Advanced Preview)</h3>
+              <p class="hint">Built deterministically from your layer switches — 0 AI tokens used.</p>
+            </div>
+            <button type="button" id="btn-gen-cf" class="btn-soft">Refresh Preview</button>
+          </div>
+          <pre id="containerfile-preview" class="code-box">Click "Refresh Preview" to view the generated Containerfile.</pre>
+        </div>
+
+        <div class="wizard-nav">
+          <button type="button" class="btn-soft btn-lg" data-goto="1">← Back</button>
+          <button type="button" class="btn-primary btn-lg" data-goto="3">Continue to AI Models →</button>
+        </div>
+      </section>
+
+      <!-- STEP 3: AI MODELS -->
+      <section id="step-3" class="wizard-step">
+        <div class="step-head">
+          <div>
+            <h2>Choose the local AI models for your PC</h2>
+            <p class="lead">Every model runs 100% offline. Green badges fit safely inside your memory limits with zero slowdowns.</p>
+          </div>
+          <label class="inline-check">
+            <input id="model-ext-toggle" type="checkbox" />
+            <span>I use an external monitor (stricter GPU cap)</span>
+          </label>
+        </div>
+
+        <div id="models-grid" class="models-grid"></div>
+
+        <details class="card drawer">
+          <summary>Download a model file directly to your PC (Resumable + SHA256 check)</summary>
+          <form id="download-model-form" class="form-grid mt">
+            <input name="filename" placeholder="Filename (e.g. model.gguf)" required />
+            <input name="url" placeholder="Direct download link" required />
+            <input name="sha256" placeholder="SHA256 checksum (optional)" />
+            <button type="submit" class="btn-primary">Download Locally</button>
+          </form>
+          <pre id="model-console" class="code-box mt">Ready.</pre>
+        </details>
+
+        <div class="wizard-nav">
+          <button type="button" class="btn-soft btn-lg" data-goto="2">← Back</button>
+          <button type="button" class="btn-primary btn-lg" data-goto="4">Continue to Updates →</button>
+        </div>
+      </section>
+
+      <!-- STEP 4: UPDATES & RESEARCH -->
+      <section id="step-4" class="wizard-step">
+        <div class="step-head">
+          <div>
+            <h2>Keep your OS research &amp; layers up to date</h2>
+            <p class="lead">Checking for new versions is free (0 AI tokens). Only click "Summarize" if you want your local AI to explain what changed.</p>
+          </div>
+          <div class="inline-group">
+            <button type="button" id="btn-scan-radar" class="btn-soft">Check for Updates (Free)</button>
+            <button type="button" id="btn-smart-refresh" class="btn-primary">Smart Auto-Research</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <div id="radar-meta" class="hint">Never checked yet — click "Check for Updates (Free)".</div>
+            <button type="button" id="btn-show-sched" class="btn-soft pro-only hidden">Show Auto-Schedule Script</button>
+          </div>
+          <div id="radar-list" class="radar-list mt"></div>
+        </div>
+
+        <div class="card" id="packets-card">
+          <h3>Saved Update Summaries</h3>
+          <div id="packets-list" class="stack-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h3>Studio Self-Upgrade (Safe Auto-Rollback)</h3>
+              <p class="hint" id="self-upgrade-status">Check your AI-OS Studio version and safely pull verified updates with automatic rollback if any test fails.</p>
+            </div>
+            <div class="inline-group">
+              <button type="button" id="btn-check-upgrade" class="btn-soft">Check Status</button>
+              <button type="button" id="btn-apply-upgrade" class="btn-primary">Safe Self-Upgrade</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card pro-only hidden" id="sched-card">
+          <h3>Optional Background Schedule Script</h3>
+          <pre id="scheduler-box" class="code-box">Click "Show Auto-Schedule Script" above.</pre>
+        </div>
+
+        <div class="wizard-nav">
+          <button type="button" class="btn-soft btn-lg" data-goto="3">← Back</button>
+          <button type="button" class="btn-primary btn-lg" data-goto="5">Continue to Build &amp; Export →</button>
+        </div>
+      </section>
+
+      <!-- STEP 5: BUILD & EXPORT -->
+      <section id="step-5" class="wizard-step">
+        <div class="step-head">
+          <div>
+            <h2>Build &amp; export your custom AI-OS</h2>
+            <p class="lead">Follow the 3 simple buttons below to verify, compile, and package your ready-to-boot AI-OS bundle.</p>
+          </div>
+          <span id="job-pill" class="pill">Ready</span>
+        </div>
+
+        <div class="action-grid">
+          <div class="action-card">
+            <div class="action-step">Step A</div>
+            <h3>Check Everything</h3>
+            <p>Runs all safety, memory, and engine tests locally with zero AI tokens.</p>
+            <button type="button" class="btn-soft job-btn" data-recipe="local-ci">Run Safety Check</button>
+          </div>
+          <div class="action-card">
+            <div class="action-step">Step B</div>
+            <h3>Compile OS Engine</h3>
+            <p>Builds the fast native Rust AI-OS engine right on your computer.</p>
+            <button type="button" class="btn-soft job-btn" data-recipe="compile-rust">Compile Engine</button>
+          </div>
+          <div class="action-card featured">
+            <div class="action-step">Step C</div>
+            <h3>Export My AI-OS</h3>
+            <p>Creates a complete package with your layers, Containerfile, services, and Linux setup script.</p>
+            <button type="button" class="btn-primary job-btn" data-recipe="export-bundle">Export OS Package</button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="row-between">
+              <h3>Live Build Log</h3>
+              <div class="inline-group">
+                <button type="button" id="btn-cancel-job" class="btn-danger" disabled>Stop</button>
+                <button type="button" id="btn-diagnose-job" class="btn-soft" disabled>Ask Local AI</button>
+              </div>
+            </div>
+            <pre id="build-console" class="terminal">Click Step A, B, or C above to watch live progress here.</pre>
+            <div class="pro-only hidden inline-group mt">
+              <button type="button" class="btn-soft job-btn" data-recipe="repo-sync">Sync Layered Repos</button>
+              <button type="button" class="btn-soft job-btn" data-recipe="recompile-rust">Clean Recompile</button>
+              <button type="button" class="btn-soft job-btn" data-recipe="bootc-build">Build bootc OCI</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Boot Your AI-OS on Dual-Boot Linux (3 Steps)</h3>
+            <ol class="guide-list">
+              <li>Install <strong>Bazzite (nvidia-open)</strong> on a separate 80–120 GB partition so Windows stays safe.</li>
+              <li>Copy your exported OS folder and run:<br /><code>bash os/scripts/bootstrap-bazzite-dualboot.sh</code></li>
+              <li>Download your verified models and run your first live benchmark:<br /><code>bash os/scripts/fetch_models.sh</code></li>
+            </ol>
+            <div class="hint mt">Tip: Your exported bundle is saved inside <code>projects/&lt;your-os-name&gt;/dist/</code>.</div>
+          </div>
+        </div>
+
+        <!-- Pro Mode: Developer Task Queue -->
+        <div class="card pro-only hidden" id="pro-tasks-card">
+          <div class="row-between">
+            <div>
+              <h3>Developer Task Queue (<code>ai-forge</code>)</h3>
+              <p class="hint">Advanced single-file tickets with rollback protection and SQLite token tracking.</p>
+            </div>
+            <button type="button" id="btn-refresh-tasks" class="btn-soft">Refresh Queue</button>
+          </div>
+          <div class="kpi-strip mt" id="task-kpis"></div>
+          <div class="table-wrap mt">
+            <table>
+              <thead>
+                <tr><th>ID</th><th>Status</th><th>Tries</th><th>File</th><th>Task</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="ticket-rows"></tbody>
+            </table>
+          </div>
+          <pre id="task-console" class="code-box mt">Ready.</pre>
+        </div>
+
+        <div class="wizard-nav">
+          <button type="button" class="btn-soft btn-lg" data-goto="4">← Back</button>
+          <span class="hint">Everything stays local on your PC until you decide to share or push it.</span>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

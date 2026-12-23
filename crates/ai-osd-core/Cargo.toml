@@ -1,0 +1,15 @@
+[package]
+name = "ai-osd-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core pure-Rust domain logic for AI-OS v2.4 (hardware topology, taint-safe Intent Gate, hybrid memory RRF, Varlink RPC types)"
+
+# Intentionally std-only in Stage 0 so `cargo check` works offline on Windows/macOS/Linux
+# without C toolchains. Linux Stage 1+ runtime crates (enabled behind feature flags later):
+# - tokio (async runtime)
+# - zbus (systemd / UPower / NetworkManager D-Bus)
+# - rusqlite + sqlite-vec + FTS5 (hybrid semantic memory)
+# - landlock (inner skill sandbox)
+# - aya (minimal Stage 4 BPF LSM)
+[dependencies]

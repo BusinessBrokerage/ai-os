@@ -1,0 +1,9 @@
+[package]
+name = "ai-osd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AI-OS v2.4 headless core engine daemon (Stage 0 scaffold)"
+
+[dependencies]
+ai-osd-core = { path = "../ai-osd-core" }

@@ -1,0 +1,114 @@
+{
+  "schema_version": "1.0",
+  "tickets": [
+    {
+      "id": "L-01",
+      "title": "Add llama-bench & nvidia-smi parsers to Stage 0 harness",
+      "tier": "tier2_builder",
+      "target_files": [
+        "benchmarks/bench_matrix.py"
+      ],
+      "goal": "Add parse_llama_bench_json(raw_json) and parse_nvidia_smi_vram_mb(raw_text) helper functions with docstrings for live Stage 0 benchmarking.",
+      "constraints": [
+        "Pure Python 3.12 stdlib only.",
+        "Keep existing CLI behavior and evaluate_gate signature unchanged.",
+        "Do not exceed 5,300/4,800 MB cap logic."
+      ],
+      "verify_cmd": "python -m unittest discover -s benchmarks -v",
+      "status": "passed",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-02",
+      "title": "Add Linux VRAM detection helper to ai-hw-probe",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-hw-probe/src/main.rs"
+      ],
+      "goal": "Add parse_nvidia_smi_total_mb(&str) -> Option<u64> and detect_linux_vram_mb() with AMD sysfs mem_info_vram_total fallback, plus unit tests.",
+      "constraints": [
+        "Pure Rust std-only (no external crates).",
+        "Keep --simulate-rtx3060 working identically on Windows."
+      ],
+      "verify_cmd": "cargo test -p ai-hw-probe",
+      "status": "passed",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-03",
+      "title": "Add render_voice_affinity_dropin to hardware module",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-osd-core/src/hardware.rs"
+      ],
+      "goal": "Add render_voice_affinity_dropin(&[u32]) -> String and unit tests proving voice_cores never overlap cpu_router_cores or SMT siblings.",
+      "constraints": [
+        "Pure Rust std-only.",
+        "Preserve all VRAM caps (5300/4800), D3cold rules, and existing tests."
+      ],
+      "verify_cmd": "cargo test -p ai-osd-core",
+      "status": "passed",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-04",
+      "title": "Add consolidate_entries to hybrid memory module",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-osd-core/src/memory.rs"
+      ],
+      "goal": "Add consolidate_entries() to deduplicate identical facts, prune hypotheses with retention < 0.15, and never overwrite TrustedUser/TrustedSystem with TaintedExternal.",
+      "constraints": [
+        "Pure Rust std-only.",
+        "Include unit tests proving tainted entries cannot overwrite trusted entries."
+      ],
+      "verify_cmd": "cargo test -p ai-osd-core",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-05",
+      "title": "Add preset subcommand to ai-ctl",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-ctl/src/main.rs"
+      ],
+      "goal": "Add `ai-ctl preset [--external-monitor] [--battery]` printing rendered gpu_preset.ini and cpu_preset.ini.",
+      "constraints": [
+        "Pure Rust std-only.",
+        "Keep existing status, probe, and eval subcommands unchanged."
+      ],
+      "verify_cmd": "cargo run -q -p ai-ctl -- preset",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-06",
+      "title": "Add hardened systemd unit for ai-voice daemon",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-voice.service"
+      ],
+      "goal": "Create a hardened systemd service unit for ai-voice (:8082) running inside ai-core.slice with MemoryMax=1G and ProtectSystem=strict.",
+      "constraints": [
+        "Never hardcode CPUAffinity IDs (use dynamic drop-in from ai-hw-probe).",
+        "Set FailureAction=none so voice failure never crashes desktop."
+      ],
+      "verify_cmd": "python -c \"import pathlib; t=pathlib.Path('os/systemd/ai-voice.service').read_text(); assert 'ai-core.slice' in t and 'MemoryMax=1G' in t and 'FailureAction=none' in t and 'CPUAffinity=' not in t\"",
+      "status": "passed",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    }
+  ]
+}

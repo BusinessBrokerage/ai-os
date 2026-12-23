@@ -1,0 +1,66 @@
+# AI-OS v2.4 — Immutable bootc Containerfile
+# Derived from Universal Blue bazzite-nvidia-open (mainline kernel + nvidia-open + Steam/Proton + Flatpak + scx_lavd).
+# ZERO out-of-tree kernel forks (cache_ext / gpu_ext excluded from v2.4 production).
+
+# --- Stage 1: Build pure-Rust AI-OS engine binaries ---
+FROM docker.io/library/rust:1.85-bookworm AS rust-builder
+WORKDIR /src
+COPY Cargo.toml ./
+COPY crates ./crates
+RUN cargo build --release --workspace
+
+# --- Stage 2: Build pinned llama.cpp (CUDA sm_86 + AVX-512 VNNI + Flash Attention) ---
+# Pin LLAMA_CPP_REF to a verified commit SHA before production CI builds.
+FROM docker.io/nvidia/cuda:12.8.0-devel-ubuntu24.04 AS llama-builder
+ARG LLAMA_CPP_REF=master
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/ggml-org/llama.cpp.git /llama.cpp && \
+    git -C /llama.cpp checkout "${LLAMA_CPP_REF}" && \
+    cmake -S /llama.cpp -B /llama.cpp/build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES=86 \
+      -DGGML_AVX512=ON \
+      -DGGML_AVX512_VNNI=ON \
+      -DGGML_FLASH_ATTN=ON \
+      -DBUILD_SHARED_LIBS=OFF && \
+    cmake --build /llama.cpp/build --target llama-server llama-bench -j"$(nproc)"
+
+# --- Stage 3: Final immutable bootc OS image ---
+FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
+
+# Install Wayland HUD, scheduler, and utility packages
+RUN dnf5 install -y \
+      hyprland \
+      grim \
+      slurp \
+      wl-clipboard \
+      scx-scheds \
+      gamemode \
+      python3 \
+      jq \
+      curl && \
+    dnf5 clean all
+
+# Install compiled AI-OS Rust binaries and llama.cpp
+COPY --from=rust-builder /src/target/release/ai-osd /usr/bin/ai-osd
+COPY --from=rust-builder /src/target/release/ai-hw-probe /usr/bin/ai-hw-probe
+COPY --from=rust-builder /src/target/release/ai-ctl /usr/bin/ai-ctl
+COPY --from=llama-builder /llama.cpp/build/bin/llama-server /usr/bin/llama-server
+COPY --from=llama-builder /llama.cpp/build/bin/llama-bench /usr/bin/llama-bench
+
+# Install systemd units, udev rules, scripts, and HUD defaults
+COPY os/systemd/*.slice os/systemd/*.service /usr/lib/systemd/system/
+COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rules
+COPY os/scripts/gaming-vram-yield.sh /usr/bin/ai-os-gaming-yield
+COPY os/scripts/fetch_models.sh /usr/bin/ai-os-fetch-models
+COPY benchmarks/models.manifest.json /usr/share/ai-os/models.manifest.json
+COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf
+RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models
+
+# Mutable state directories on bootc (NEVER /opt/ai-os/)
+RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root root -\nd /var/lib/ai-os/skills 0755 root root -\nd /var/lib/ai-os/memory 0700 root root -\n" \
+    > /usr/lib/tmpfiles.d/ai-os.conf
+
+# Enable core AI-OS services (routers start asynchronously after graphical.target)
+RUN systemctl enable ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service

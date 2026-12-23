@@ -1,0 +1,52 @@
+# AGENTS.md — AI-OS v2.4 Local-First Offloading & Token-Efficiency Contract
+
+This repository is engineered to be built with **maximum local execution and minimum cloud token spend**. Every human and AI agent working in this repo must follow the 4-tier ladder below before calling a cloud model.
+
+---
+
+## Hardware Ceiling (Strict Local Guardrail)
+- **Target Workstation:** RTX 3060 Laptop (6 GB GDDR6 VRAM) / i7-11800H / 16 GB DDR4-3200.
+- **Resident Model Rule:** Run **strictly 1 GPU model at a time** (never run concurrent LM Studio / Ollama / ComfyUI / Forge GPU jobs).
+- **Context Cap:** Keep local prompts `<= 4K–8K` tokens so KV cache never spills over PCIe.
+
+---
+
+## The 4-Tier Local-First Ladder (Always Climb in Order)
+
+| Tier | Tool / Model | Cloud Tokens | Max Attempts | Role |
+| :--- | :--- | :---: | :---: | :--- |
+| **Tier 0 — Deterministic** | `scripts/local-ci.ps1` / `scripts/local-ci.sh`, `cargo check/test`, `python -m unittest`, `shellcheck`, `systemd-sysext refresh` | **0** | Unlimited | All syntax, typing, unit tests, taint audit smoke checks, VRAM budget gates, and formatting. Never pay an LLM to do what a compiler or test suite does. |
+| **Tier 1 — Local Scout** | `LFM3-1.7B` Q4_K_M or `Qwen3.5-0.8B` Q8_0 (local) | **0** | 1 | Log filtering, compiler error extraction (`path:line: symbol`), PR/commit summaries, short digests (`<300` words). |
+| **Tier 2 — Local Builder** | `Qwen3.5-4B` Q4_K_M or `Qwen3.5-9B` IQ3_XS (local, ≤4K–8K ctx) | **0** | **2 retries** | Scoped single-file Rust helpers, unit tests, Python benchmark tweaks, QML HUD widgets, `systemd`/`udev` units. **Must pass Tier 0 immediately after editing.** |
+| **Tier 3 — Cloud Escalation** | Frontier cloud model (e.g., Antigravity) | **Minimal** | As needed | Only after **2 failed local attempts**, or for architecture/ADRs, multi-file refactors, security/taint/eBPF reviews, and ambiguous design choices. |
+
+### Cloud Escalation Pack Rule (Save 80%+ Input Tokens)
+When escalating to Tier 3, **never paste whole files or raw build logs**. Send a **`<= 1,500`-token pack** containing:
+1. Relevant invariants from `llms.txt` (only the lines that matter).
+2. Exact failing compiler/test output (filtered via Tier 1).
+3. Minimal `git diff` or target function signature.
+4. One concrete question (`review_diff_not_regenerate`).
+
+---
+
+## Local-Safe vs Cloud-Escalation Task Matrix
+
+| Path / Area | Default Tier | Notes |
+| :--- | :---: | :--- |
+| `crates/ai-osd-core/src/hardware.rs` | Tier 2 (new tests / tweaks) | Any change to VRAM caps (`5300`/`4800`), `D3cold`, or Tier 0 floor requires Tier 3 diff review + ADR-002 check. |
+| `crates/ai-osd-core/src/intent.rs` | **Tier 3 (Security Gate)** | Changes to `IntentVerb`, `is_safe_target`, taint privilege drop, or 3-strike lock must be reviewed at Tier 3. |
+| `crates/ai-osd-core/src/memory.rs` | Tier 2 | RRF ranking, FSRS decay, and unit tests are ideal local builder tasks. |
+| `crates/ai-hw-probe/`, `crates/ai-ctl/` | Tier 2 | CLI flags, output formatting, and sysfs readers fit single-file local edits. |
+| `benchmarks/*.py`, `models.manifest.json` | Tier 2 | New gate checks, unit tests, and plotting helpers run cleanly locally. |
+| `os/systemd/*.service`, `os/udev/*.rules` | Tier 2 | Validate with `systemd-analyze verify` (Tier 0) on Linux. |
+| `os/Containerfile`, `.github/workflows/*.yml` | Tier 2 (edits) / Tier 3 (design) | Always keep slowest layers first and `type=gha` caching intact. |
+| `hud/` (QML / Hyprland bindings) | Tier 2 | Styling, layout, and hotkey tweaks are ideal local tasks; verify no business logic leaks into HUD. |
+| `docs/adr/*.md`, `docs/research/*.md` | Tier 3 (decisions) / Tier 1 (digests) | Never accept unverified repo/kernel claims; use `docs/research/source-packet-template.md`. |
+
+---
+
+## Mandatory Local Verification Before Any Commit or Escalation
+
+- **Windows:** `powershell -ExecutionPolicy Bypass -File .\scripts\local-ci.ps1`
+- **Linux / dev VM:** `./scripts/local-ci.sh`
+- **Fast OS iteration (Linux VM):** `just sysext-stage` then `just vm-sync` (~20–30 s hot-reload, zero reboots).

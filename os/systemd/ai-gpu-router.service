@@ -1,0 +1,26 @@
+[Unit]
+Description=AI-OS v2.4 GPU Model Router (llama-server :8080)
+After=graphical.target ai-hw-probe.service
+Wants=ai-hw-probe.service
+# Never block desktop boot or crash the compositor if inference fails.
+FailureAction=none
+
+[Service]
+Type=simple
+Slice=ai-core.slice
+ExecStart=/usr/bin/llama-server --host 127.0.0.1 --port 8080 --models-max 1 --models-preset /run/ai-os/gpu_preset.ini --cache-reuse 256
+Restart=on-failure
+RestartSec=3
+StartLimitBurst=3
+StartLimitIntervalSec=60
+OOMPolicy=continue
+MemoryHigh=3G
+MemoryMax=5G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadOnlyPaths=/var/lib/ai-os/models /run/ai-os
+
+[Install]
+WantedBy=graphical.target

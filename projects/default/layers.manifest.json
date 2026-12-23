@@ -1,0 +1,126 @@
+{
+  "schema_version": "1.0",
+  "profile": "default",
+  "layers": [
+    {
+      "id": "base-bazzite",
+      "name": "Universal Blue Bazzite (nvidia-open)",
+      "category": "base_os",
+      "repo_url": "https://github.com/ublue-os/bazzite.git",
+      "ref": "stable",
+      "enabled": true,
+      "build_cmd": "FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable",
+      "compatibility_notes": "Immutable Fedora bootc base with nvidia-open, Steam/Proton, Flatpak, Btrfs, and composefs.",
+      "risk_level": "production",
+      "upstream_repo": "ublue-os/bazzite"
+    },
+    {
+      "id": "kernel-sched-ext",
+      "name": "Mainline sched_ext (scx_lavd)",
+      "category": "kernel",
+      "repo_url": "https://github.com/sched-ext/scx.git",
+      "ref": "main",
+      "enabled": true,
+      "build_cmd": "dnf5 install -y scx-scheds",
+      "compatibility_notes": "Upstream mainline scheduler keeping Wayland UI and PipeWire audio responsive under CPU load.",
+      "risk_level": "production",
+      "upstream_repo": "sched-ext/scx"
+    },
+    {
+      "id": "inference-llamacpp",
+      "name": "llama.cpp Router Mode (CUDA sm_86 + AVX-512)",
+      "category": "inference",
+      "repo_url": "https://github.com/ggml-org/llama.cpp.git",
+      "ref": "master",
+      "enabled": true,
+      "build_cmd": "cmake -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DGGML_AVX512=ON -DGGML_AVX512_VNNI=ON -DGGML_FLASH_ATTN=ON",
+      "compatibility_notes": "Bare-metal inference engine powering :8080 GPU router and :8081 CPU router.",
+      "risk_level": "production",
+      "upstream_repo": "ggml-org/llama.cpp"
+    },
+    {
+      "id": "engine-ai-osd",
+      "name": "AI-OS Core Engine (ai-osd Rust Workspace)",
+      "category": "engine",
+      "repo_url": "",
+      "ref": "local",
+      "enabled": true,
+      "build_cmd": "cargo build --release --workspace",
+      "compatibility_notes": "Single compiled Rust control plane (~20 MB RSS) with IntentGate, hardware probe, and Varlink RPC.",
+      "risk_level": "production",
+      "upstream_repo": ""
+    },
+    {
+      "id": "hud-hyprland",
+      "name": "Hyprland Wayland Compositor (iGPU Isolated)",
+      "category": "hud",
+      "repo_url": "https://github.com/hyprwm/Hyprland.git",
+      "ref": "main",
+      "enabled": true,
+      "build_cmd": "dnf5 install -y hyprland grim slurp wl-clipboard",
+      "compatibility_notes": "Pinned to Intel UHD iGPU via AQ_DRM_DEVICES so desktop rendering leaves dGPU VRAM clean.",
+      "risk_level": "production",
+      "upstream_repo": "hyprwm/Hyprland"
+    },
+    {
+      "id": "hud-quickshell",
+      "name": "GhostInTheQuickshell Desktop HUD",
+      "category": "hud",
+      "repo_url": "https://github.com/bjschnell/GhostInTheQuickshell.git",
+      "ref": "main",
+      "enabled": true,
+      "build_cmd": "Install trimmed QML shell talking to /run/ai-os/ai-osd.sock",
+      "compatibility_notes": "Super+Space Command Bar, System Orb, and HITL approval modal. Zero business logic inside UI.",
+      "risk_level": "production",
+      "upstream_repo": "bjschnell/GhostInTheQuickshell"
+    },
+    {
+      "id": "voice-sherpa-kokoro",
+      "name": "Offline Streaming Voice (sherpa-onnx + Kokoro/Piper)",
+      "category": "voice",
+      "repo_url": "https://github.com/k2-fsa/sherpa-onnx.git",
+      "ref": "master",
+      "enabled": true,
+      "build_cmd": "Package CPU-only streaming STT + Kokoro-82M / Piper TTS on 2 probed P-cores",
+      "compatibility_notes": "Zero GPU VRAM usage; pushes audio strictly on push-to-talk hotkey.",
+      "risk_level": "production",
+      "upstream_repo": "k2-fsa/sherpa-onnx"
+    },
+    {
+      "id": "security-openshell",
+      "name": "OpenShell Skill Sandbox (Landlock + seccomp)",
+      "category": "security",
+      "repo_url": "https://github.com/ai-openshell/openshell.git",
+      "ref": "main",
+      "enabled": true,
+      "build_cmd": "Configure single inner sandbox for /var/lib/ai-os/skills/",
+      "compatibility_notes": "Consolidates untrusted skill execution into one maintained kernel-enforced sandbox.",
+      "risk_level": "production",
+      "upstream_repo": "ai-openshell/openshell"
+    },
+    {
+      "id": "diag-linux-mcp",
+      "name": "Red Hat linux-mcp-server (Read-Only Diagnostics)",
+      "category": "security",
+      "repo_url": "https://github.com/rhel-lightspeed/linux-mcp-server.git",
+      "ref": "main",
+      "enabled": false,
+      "build_cmd": "Install optional read-only diagnostic MCP helper",
+      "compatibility_notes": "Safe read-only telemetry source for journalctl self-healing triage.",
+      "risk_level": "production",
+      "upstream_repo": "rhel-lightspeed/linux-mcp-server"
+    },
+    {
+      "id": "lab-gpu-ext",
+      "name": "eunomia-bpf/gpu_ext (R&D Kernel Patch Branch)",
+      "category": "kernel",
+      "repo_url": "https://github.com/eunomia-bpf/gpu_ext.git",
+      "ref": "main",
+      "enabled": false,
+      "build_cmd": "LAB ONLY \u2014 requires custom patched nvidia-open + Linux 6.15+ verifier hooks",
+      "compatibility_notes": "Disabled on v2.4 production track; breaks stock bootc atomic updates. Use isolated :lab branch.",
+      "risk_level": "lab_warning",
+      "upstream_repo": "eunomia-bpf/gpu_ext"
+    }
+  ]
+}
