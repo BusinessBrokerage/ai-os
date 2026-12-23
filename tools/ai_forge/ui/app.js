@@ -565,6 +565,23 @@
     waiting: '○',
   };
 
+  const CI_STEP_INFO = {
+    'Build and push bootc OCI image with GHA layer cache':
+      'Running 3 stages: (1) Rust engine (ai-osd / ai-hw-probe / ai-ctl) → (2) llama.cpp CUDA sm_86 + AVX-512 VNNI → (3) bazzite-nvidia-open + bootc container lint → push to ghcr.io.',
+    'Free GitHub runner disk space for bootc build':
+      'Removing unused toolchains so CUDA + Bazzite base layers fit comfortably on the free runner.',
+    'Sign pushed image digest (keyless OIDC)':
+      'Signing the published container digest with Sigstore Cosign.',
+  };
+
+  function fmtDur(sec) {
+    if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return '';
+    const s = Math.max(0, Math.floor(Number(sec)));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
   let ciPollEnabled = true;
   let ciPollTimer = null;
 
@@ -613,17 +630,28 @@
       list.innerHTML = jobs.map((j) => {
         const icon = j.status === 'completed' ? (CI_ICON[j.conclusion] || '•') : (CI_ICON[j.status] || '○');
         const [, jcls] = ciPillInfo(j.status, j.conclusion);
+        const jdur = fmtDur(j.duration_s);
+        const activeBanner = j.active_step
+          ? `<div class="hint mt" style="padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3)"><strong>Currently Working On:</strong> ${esc(j.active_step)}${CI_STEP_INFO[j.active_step] ? '<br />' + esc(CI_STEP_INFO[j.active_step]) : ''}</div>`
+          : '';
         const stepsHtml = (j.steps || []).map((s) => {
           const sicon = s.status === 'completed' ? (CI_ICON[s.conclusion] || '•') : (CI_ICON[s.status] || '○');
-          return `<div class="hint" style="padding:2px 0 2px 14px">${esc(sicon)} ${esc(s.name)}</div>`;
+          const sdur = fmtDur(s.duration_s);
+          const durHtml = sdur ? `<span style="opacity:0.75;font-variant-numeric:tabular-nums">${esc(sdur)}</span>` : '';
+          return `<div class="hint row-between" style="padding:2px 0 2px 14px"><span>${esc(sicon)} ${esc(s.name)}</span>${durHtml}</div>`;
         }).join('');
         return `
           <div style="border:1px solid rgba(148,163,184,0.22);border-radius:10px;padding:10px 12px;margin-bottom:8px">
             <div class="row-between">
-              <strong>${esc(icon)} ${esc(j.name)}</strong>
-              <span class="pill ${esc(jcls)}">${esc(j.conclusion || j.status)}</span>
+              <strong>${esc(icon)} ${esc(j.name)}${jdur ? ' <span class="hint" style="font-weight:400">(' + esc(jdur) + ')</span>' : ''}</strong>
+              <div class="inline-group">
+                <button type="button" class="btn-soft" data-ci-logs="${esc(j.id)}">View Logs</button>
+                <span class="pill ${esc(jcls)}">${esc(j.conclusion || j.status)}</span>
+              </div>
             </div>
-            ${stepsHtml}
+            ${activeBanner}
+            <div class="mt">${stepsHtml}</div>
+            <pre class="code-box mt hidden" id="ci-log-${esc(j.id)}"></pre>
           </div>`;
       }).join('');
     } catch (err) {
@@ -632,6 +660,18 @@
       meta.textContent = String(err);
     }
   }
+
+  document.getElementById('ci-jobs-list').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-ci-logs]');
+    if (!btn) return;
+    const jobId = btn.dataset.ciLogs;
+    const box = document.getElementById(`ci-log-${jobId}`);
+    if (!box) return;
+    box.classList.remove('hidden');
+    box.textContent = 'Loading job logs…';
+    const res = await api(`/api/ci-logs?job_id=${encodeURIComponent(jobId)}`);
+    box.textContent = res.ok ? (res.lines || []).join('\n') : (res.error || 'Logs unavailable.');
+  });
 
   function startCiPolling() {
     clearInterval(ciPollTimer);

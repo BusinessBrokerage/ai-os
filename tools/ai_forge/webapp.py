@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -142,6 +143,54 @@ def _gh_get_json(url: str, timeout: float = 5.0) -> dict[str, Any]:
         raise
 
 
+def _iso_duration_s(started_at: str | None, completed_at: str | None) -> int | None:
+    if not started_at:
+        return None
+    try:
+        t0 = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+        t1 = (
+            datetime.fromisoformat(str(completed_at).replace("Z", "+00:00"))
+            if completed_at
+            else datetime.now(t0.tzinfo)
+        )
+        return max(0, int((t1 - t0).total_seconds()))
+    except ValueError:
+        return None
+
+
+def _fetch_ci_logs(root: pathlib.Path, job_id: str, tail: int = 60) -> dict[str, Any]:
+    if not job_id or not job_id.isdigit():
+        return {"ok": False, "error": "invalid job_id", "lines": []}
+    repo = _detect_github_repo(root)
+    if not repo:
+        return {"ok": False, "error": "no GitHub origin remote configured", "lines": []}
+    plugin_gh = pathlib.Path.home() / ".gemini" / "config" / "plugins" / "github" / "skills" / "github" / "scripts" / "gh.cmd"
+    gh_bin = str(plugin_gh) if plugin_gh.exists() else (shutil.which("gh") or "")
+    if not gh_bin:
+        return {"ok": False, "error": "gh CLI not available for job logs", "lines": []}
+    try:
+        res = subprocess.run(
+            [gh_bin, "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": str(exc), "lines": []}
+    if res.returncode != 0 or not res.stdout.strip():
+        return {
+            "ok": False,
+            "pending": True,
+            "error": "Job is still running — GitHub releases job logs once the job finishes.",
+            "lines": [],
+        }
+    lines = res.stdout.splitlines()[-max(1, min(tail, 200)):]
+    return {"ok": True, "job_id": job_id, "lines": lines}
+
+
 def _fetch_ci_status(root: pathlib.Path) -> dict[str, Any]:
     """Fetches latest GitHub Actions runs + live job/step progress with ETag + TTL caching."""
     repo = _detect_github_repo(root)
@@ -175,6 +224,18 @@ def _fetch_ci_status(root: pathlib.Path) -> dict[str, Any]:
                 f"https://api.github.com/repos/{repo}/actions/runs/{runs[0]['id']}/jobs?per_page=20"
             )
             for j in jobs_data.get("jobs") or []:
+                steps = [
+                    {
+                        "name": s.get("name"),
+                        "status": s.get("status"),
+                        "conclusion": s.get("conclusion"),
+                        "started_at": s.get("started_at"),
+                        "completed_at": s.get("completed_at"),
+                        "duration_s": _iso_duration_s(s.get("started_at"), s.get("completed_at")),
+                    }
+                    for s in (j.get("steps") or [])
+                ]
+                active_step = next((s["name"] for s in steps if s.get("status") == "in_progress"), None)
                 jobs.append(
                     {
                         "id": j.get("id"),
@@ -183,14 +244,9 @@ def _fetch_ci_status(root: pathlib.Path) -> dict[str, Any]:
                         "conclusion": j.get("conclusion"),
                         "started_at": j.get("started_at"),
                         "completed_at": j.get("completed_at"),
-                        "steps": [
-                            {
-                                "name": s.get("name"),
-                                "status": s.get("status"),
-                                "conclusion": s.get("conclusion"),
-                            }
-                            for s in (j.get("steps") or [])
-                        ],
+                        "duration_s": _iso_duration_s(j.get("started_at"), j.get("completed_at")),
+                        "active_step": active_step,
+                        "steps": steps,
                     }
                 )
         payload: dict[str, Any] = {"ok": True, "repo": repo, "runs": runs, "jobs": jobs}
@@ -424,6 +480,11 @@ def create_server(
 
             if path == "/api/ci-status":
                 self._send_json(200, _fetch_ci_status(root))
+                return
+
+            if path == "/api/ci-logs":
+                job_id = str((qs.get("job_id") or [""])[0]).strip()
+                self._send_json(200, _fetch_ci_logs(root, job_id))
                 return
 
             if path == "/api/jobs":
