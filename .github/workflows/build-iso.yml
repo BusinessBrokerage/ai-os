@@ -1,0 +1,107 @@
+name: AI-OS Bootable ISO Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "GHCR image tag to convert into a bootable ISO"
+        required: false
+        default: "canary"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.image_tag || 'canary' }}
+  cancel-in-progress: true
+
+jobs:
+  build-iso:
+    name: Build Bootable AI-OS Installer ISO
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free GitHub runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+
+      - name: Ensure Podman is installed
+        run: |
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y podman
+          fi
+          podman --version
+
+      - name: Compute image reference
+        id: vars
+        run: |
+          REPO_LOWER="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          TAG="${{ inputs.image_tag || 'canary' }}"
+          IMAGE="ghcr.io/${REPO_LOWER}:${TAG}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR and pull AI-OS image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sudo podman pull "${{ steps.vars.outputs.image }}"
+
+      - name: Build bootable installer ISO with bootc-image-builder
+        run: |
+          mkdir -p output
+          sudo podman run \
+            --rm \
+            --privileged \
+            --pull=newer \
+            --security-opt label=type:unconfined_t \
+            -v "${PWD}/output:/output" \
+            -v /var/lib/containers/storage:/var/lib/containers/storage \
+            quay.io/centos-bootc/bootc-image-builder:latest \
+            --type anaconda-iso \
+            --rootfs btrfs \
+            "${{ steps.vars.outputs.image }}"
+          ls -lh output/bootiso/
+
+      - name: Package ISO and SHA256 checksum
+        id: pkg
+        run: |
+          ISO_NAME="ai-os-${{ steps.vars.outputs.tag }}.iso"
+          mv output/bootiso/install.iso "output/bootiso/${ISO_NAME}"
+          (cd output/bootiso && sha256sum "${ISO_NAME}" > "${ISO_NAME}.sha256")
+          SIZE_BYTES="$(stat -c%s "output/bootiso/${ISO_NAME}")"
+          echo "iso_name=${ISO_NAME}" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+          ls -lh "output/bootiso/${ISO_NAME}" "output/bootiso/${ISO_NAME}.sha256"
+
+      - name: Upload ISO as GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-os-${{ steps.vars.outputs.tag }}-iso
+          path: |
+            output/bootiso/${{ steps.pkg.outputs.iso_name }}
+            output/bootiso/${{ steps.pkg.outputs.iso_name }}.sha256
+          retention-days: 7
+
+      - name: Publish to GitHub Release (when <= 2 GiB)
+        if: ${{ fromJSON(steps.pkg.outputs.size_bytes) <= 2000000000 }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_REL="${{ steps.vars.outputs.tag }}-iso"
+          gh release create "${TAG_REL}" \
+            "output/bootiso/${{ steps.pkg.outputs.iso_name }}" \
+            "output/bootiso/${{ steps.pkg.outputs.iso_name }}.sha256" \
+            --title "AI-OS (${{ steps.vars.outputs.tag }}) Bootable Installer ISO" \
+            --notes "Flash with Rufus (DD mode) or Fedora Media Writer." \
+            --prerelease || \
+          gh release upload "${TAG_REL}" \
+            "output/bootiso/${{ steps.pkg.outputs.iso_name }}" \
+            "output/bootiso/${{ steps.pkg.outputs.iso_name }}.sha256" \
+            --clobber
