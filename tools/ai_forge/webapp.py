@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -88,6 +89,33 @@ _CI_ETAG_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
 _CI_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
+def _gh_cli_get_json(api_path: str, timeout: float = 10.0) -> dict[str, Any] | None:
+    """Fallback to local authenticated `gh api` (never reads or logs tokens) on HTTP 403."""
+    plugin_gh = pathlib.Path.home() / ".gemini" / "config" / "plugins" / "github" / "skills" / "github" / "scripts" / "gh.cmd"
+    gh_bin = str(plugin_gh) if plugin_gh.exists() else (shutil.which("gh") or "")
+    if not gh_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [gh_bin, "api", api_path],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    try:
+        data = json.loads(res.stdout)
+        return data if isinstance(data, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
 def _gh_get_json(url: str, timeout: float = 5.0) -> dict[str, Any]:
     headers = {
         "Accept": "application/vnd.github+json",
@@ -106,6 +134,11 @@ def _gh_get_json(url: str, timeout: float = 5.0) -> dict[str, Any]:
     except urllib.error.HTTPError as exc:
         if exc.code == 304 and cached:
             return cached[1]
+        if exc.code == 403 and url.startswith("https://api.github.com/"):
+            fallback = _gh_cli_get_json(url.removeprefix("https://api.github.com/"))
+            if fallback is not None:
+                _CI_ETAG_CACHE[url] = ("", fallback)
+                return fallback
         raise
 
 
