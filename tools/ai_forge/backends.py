@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlparse
 
-from .policy import estimate_tokens, validate_endpoint
+from .policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT, estimate_tokens, validate_endpoint
 
 _FENCE_RE = re.compile(r"```[a-zA-Z0-9_+-]*\r?\n(.*?)\r?\n```", re.DOTALL)
+_GPU_LEASE_LOCK = threading.Lock()
+_GPU_PORTS = (12349, 8080)
+
+
+def is_gpu_lease_active() -> bool:
+    """Returns True while a GPU generation request holds the process-wide single-resident lock."""
+    return _GPU_LEASE_LOCK.locked()
 
 
 @dataclass
@@ -84,8 +93,17 @@ class LocalGatewayBackend:
         model: str = "qwen3.5-4b-mtp@q4_k_m",
         timeout_s: int = 120,
         allow_remote: bool = False,
+        role: str = "gpu",
     ) -> None:
+        if role not in ("gpu", "cpu"):
+            raise ValueError(f"unsupported gateway role: {role!r}")
         validate_endpoint(endpoint, allow_remote=allow_remote)
+        port = urlparse(endpoint).port
+        if role == "cpu" and port in _GPU_PORTS:
+            raise ValueError(
+                f"role='cpu' cannot target GPU gateway port :{port}; use CPU router port (e.g. :8081)"
+            )
+        self.role = role
         self.endpoint = endpoint
         self.model = model
         self.timeout_s = timeout_s
@@ -101,16 +119,17 @@ class LocalGatewayBackend:
     def _models_url(self) -> str:
         return f"{self._base_url()}/v1/models"
 
-    def health_check(self) -> tuple[bool, str]:
+    def health_check(self, timeout_s: float = 0.75) -> tuple[bool, str]:
         """Checks `/health` first (GameDevAI :12349), then falls back to `/v1/models` (llama-server).
 
+        Lock-free so telemetry polling never stalls behind an active generation lease.
         Short-circuits immediately if the socket itself is unreachable (connection refused / timeout).
         """
         last_err = ""
         for url in (self._health_url(), self._models_url()):
             req = urllib.request.Request(url, method="GET")
             try:
-                with self._opener.open(req, timeout=0.75) as resp:
+                with self._opener.open(req, timeout=timeout_s) as resp:
                     if 200 <= resp.status < 300:
                         return True, f"gateway reachable ({url})"
                     last_err = f"{url} returned HTTP {resp.status}"
@@ -121,8 +140,7 @@ class LocalGatewayBackend:
                 return False, f"local gateway unreachable ({url}): {exc}"
         return False, last_err
 
-    def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
-        del current_file_content  # prompt already carries bounded file context
+    def _do_generate(self, prompt: str) -> WorkerResult:
         payload = {
             "model": self.model,
             "temperature": 0.1,
@@ -175,3 +193,54 @@ class LocalGatewayBackend:
         p_tok = int(usage.get("prompt_tokens") or estimate_tokens(prompt))
         o_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
         return WorkerResult(True, content, self.model, p_tok, o_tok)
+
+    def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
+        del current_file_content  # prompt already carries bounded file context
+        port = urlparse(self.endpoint).port
+        if self.role != "cpu" or port in _GPU_PORTS:
+            with _GPU_LEASE_LOCK:
+                return self._do_generate(prompt)
+        return self._do_generate(prompt)
+
+
+def probe_gateway_pair(
+    gpu_endpoint: str = GPU_DEFAULT_ENDPOINT,
+    gpu_model: str = "qwen3.5-4b-mtp@q4_k_m",
+    cpu_endpoint: str = CPU_DEFAULT_ENDPOINT,
+    cpu_model: str = "LFM3-1.7B-Q4_K_M",
+    timeout_s: float = 0.3,
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Probes GPU (:12349/:8080) and CPU (:8081) endpoints cleanly without ever touching :1234."""
+    eff_timeout = timeout if timeout is not None else timeout_s
+
+    try:
+        gpu_gw = LocalGatewayBackend(endpoint=gpu_endpoint, model=gpu_model, role="gpu")
+        gpu_ok, gpu_detail = gpu_gw.health_check(timeout_s=eff_timeout)
+    except ValueError as exc:
+        gpu_ok, gpu_detail = False, str(exc)
+
+    try:
+        cpu_gw = LocalGatewayBackend(endpoint=cpu_endpoint, model=cpu_model, role="cpu")
+        cpu_ok, cpu_detail = cpu_gw.health_check(timeout_s=eff_timeout)
+    except ValueError as exc:
+        cpu_ok, cpu_detail = False, str(exc)
+
+    return {
+        "gpu": {
+            "healthy": gpu_ok,
+            "detail": gpu_detail,
+            "endpoint": gpu_endpoint,
+            "model": gpu_model,
+            "resident_max": 1,
+            "busy": is_gpu_lease_active(),
+        },
+        "cpu": {
+            "healthy": cpu_ok,
+            "detail": cpu_detail,
+            "endpoint": cpu_endpoint,
+            "model": cpu_model,
+            "vram_mb": 0,
+        },
+    }

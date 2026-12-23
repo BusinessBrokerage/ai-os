@@ -8,33 +8,54 @@ import os
 import pathlib
 import sys
 
-from .backends import DryRunBackend, LocalGatewayBackend
+from .backends import DryRunBackend, LocalGatewayBackend, probe_gateway_pair
 from .engine import ForgeEngine
 from .policy import (
+    CPU_DEFAULT_ENDPOINT,
     MAX_BATCH_SIZE,
     estimate_tokens,
     prompt_limit_for_tier,
+    recommend_route_for_ticket,
+    validate_endpoint,
     validate_ticket_for_local,
 )
 from .queue import TaskTicket
 
 
-def _build_backend(args: argparse.Namespace):
-    if args.backend == "dry-run":
-        return DryRunBackend(simulate_mode=args.dry_mode)
-    endpoint = (
+def _resolve_gateway_config(args: argparse.Namespace) -> tuple[str, str, str, str]:
+    gpu_endpoint = (
         args.endpoint
         or os.environ.get("AI_OS_LLM_ENDPOINT")
         or os.environ.get("AI_FORGE_ENDPOINT")
         or "http://127.0.0.1:8080/v1/chat/completions"
     )
-    model = (
+    gpu_model = (
         args.model
         or os.environ.get("AI_OS_LLM_MODEL")
         or os.environ.get("AI_FORGE_MODEL")
         or "daily-flow"
     )
-    return LocalGatewayBackend(endpoint=endpoint, model=model)
+    cpu_endpoint = (
+        getattr(args, "cpu_endpoint", "")
+        or os.environ.get("AI_OS_CPU_ENDPOINT")
+        or CPU_DEFAULT_ENDPOINT
+    )
+    cpu_model = (
+        getattr(args, "cpu_model", "")
+        or os.environ.get("AI_OS_CPU_MODEL")
+        or "LFM3-1.7B-Q4_K_M"
+    )
+    return gpu_endpoint, gpu_model, cpu_endpoint, cpu_model
+
+
+def _build_backend(args: argparse.Namespace, route_override: str | None = None):
+    if args.backend == "dry-run":
+        return DryRunBackend(simulate_mode=args.dry_mode)
+    gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
+    route = route_override or getattr(args, "route", "gpu")
+    if route == "cpu":
+        return LocalGatewayBackend(endpoint=cpu_ep, model=cpu_model, role="cpu")
+    return LocalGatewayBackend(endpoint=gpu_ep, model=gpu_model, role="gpu")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="Run a single ticket sequentially")
     p_run.add_argument("ticket_id")
     p_run.add_argument("--backend", choices=("dry-run", "local"), default="local")
+    p_run.add_argument("--route", choices=("auto", "gpu", "cpu"), default="gpu")
     p_run.add_argument(
         "--dry-mode",
         choices=("pass", "fail_verify", "bad_output", "offline"),
@@ -69,10 +91,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_run.add_argument("--endpoint", default="")
     p_run.add_argument("--model", default="")
+    p_run.add_argument("--cpu-endpoint", default="")
+    p_run.add_argument("--cpu-model", default="")
 
     p_batch = sub.add_parser("batch", help=f"Run up to {MAX_BATCH_SIZE} pending local tickets")
     p_batch.add_argument("--limit", type=int, default=4)
     p_batch.add_argument("--backend", choices=("dry-run", "local"), default="local")
+    p_batch.add_argument("--route", choices=("auto", "gpu", "cpu"), default="gpu")
     p_batch.add_argument(
         "--dry-mode",
         choices=("pass", "fail_verify", "bad_output", "offline"),
@@ -80,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_batch.add_argument("--endpoint", default="")
     p_batch.add_argument("--model", default="")
+    p_batch.add_argument("--cpu-endpoint", default="")
+    p_batch.add_argument("--cpu-model", default="")
 
     p_rst = sub.add_parser("reset", help="Reset a ticket back to pending")
     p_rst.add_argument("ticket_id")
@@ -206,20 +233,59 @@ def main(argv: list[str] | None = None) -> int:
             model=args.model,
         )
 
-    try:
-        backend = _build_backend(args)
-    except ValueError as exc:
-        print(f"[POLICY ERROR] {exc}", file=sys.stderr)
-        return 2
-
     if args.cmd == "run":
+        try:
+            if args.backend == "local" and args.route == "auto":
+                gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
+                validate_endpoint(gpu_ep)
+                validate_endpoint(cpu_ep)
+                pair = probe_gateway_pair(gpu_ep, gpu_model, cpu_ep, cpu_model)
+                ticket = engine.queue.get(args.ticket_id)
+                rec = recommend_route_for_ticket(
+                    ticket.to_dict(),
+                    gpu_healthy=bool(pair["gpu"]["healthy"]),
+                    cpu_healthy=bool(pair["cpu"]["healthy"]),
+                    route_stats=engine.ledger.learning_summary().get("route_stats"),
+                )
+                chosen = "cpu" if rec["route"] == "cpu_router" else "gpu"
+                backend = _build_backend(args, route_override=chosen)
+            else:
+                backend = _build_backend(args)
+        except ValueError as exc:
+            print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+            return 2
         result = engine.run_ticket(args.ticket_id, backend)
         print(json.dumps(result, indent=2))
         return 0 if result["status"] == "passed" else 1
 
     if args.cmd == "batch":
         try:
-            results = engine.run_batch(args.limit, backend)
+            if args.backend == "local" and args.route == "auto":
+                if args.limit < 1 or args.limit > MAX_BATCH_SIZE:
+                    raise ValueError(
+                        f"batch limit must be between 1 and {MAX_BATCH_SIZE}, got {args.limit}"
+                    )
+                gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
+                gpu_gw = LocalGatewayBackend(endpoint=gpu_ep, model=gpu_model, role="gpu")
+                cpu_gw = LocalGatewayBackend(endpoint=cpu_ep, model=cpu_model, role="cpu")
+                pair = probe_gateway_pair(gpu_ep, gpu_model, cpu_ep, cpu_model)
+                route_stats = engine.ledger.learning_summary().get("route_stats")
+                results = []
+                for t in engine.queue.next_local_pending(args.limit):
+                    rec = recommend_route_for_ticket(
+                        t.to_dict(),
+                        gpu_healthy=bool(pair["gpu"]["healthy"]),
+                        cpu_healthy=bool(pair["cpu"]["healthy"]),
+                        route_stats=route_stats,
+                    )
+                    selected = cpu_gw if rec["route"] == "cpu_router" else gpu_gw
+                    outcome = engine.run_ticket(t.id, selected)
+                    results.append(outcome)
+                    if outcome.get("status") == "backend_offline":
+                        break
+            else:
+                backend = _build_backend(args)
+                results = engine.run_batch(args.limit, backend)
         except ValueError as exc:
             print(f"[POLICY ERROR] {exc}", file=sys.stderr)
             return 2

@@ -204,6 +204,53 @@ class ResearchRadar:
                 )
         return results
 
+    def prioritize_updates(self, layers: list[LayerSpec]) -> list[dict[str, Any]]:
+        """Ranks UPDATE_AVAILABLE layers by production vs lab_warning risk for planning visibility."""
+        state_by_id = {row["layer_id"]: row for row in self.list_state()}
+        candidates: list[tuple[tuple[int, int, str], dict[str, Any]]] = []
+        for layer in layers:
+            st = state_by_id.get(layer.id)
+            if not st or st.get("status") != "UPDATE_AVAILABLE":
+                continue
+            haystack = f"{layer.id} {layer.name} {layer.repo_url}".lower()
+            is_lab = layer.risk_level == "lab_warning" or any(
+                tok in haystack for tok in ("cache_ext", "gpu_ext")
+            )
+            if is_lab:
+                risk_group = 2
+                priority_tier = "lab_hold"
+                recommended_action = "HOLD_LAB_ONLY"
+            elif layer.enabled:
+                risk_group = 0
+                priority_tier = "high"
+                recommended_action = "DISTILL_AND_REVIEW"
+            else:
+                risk_group = 1
+                priority_tier = "medium"
+                recommended_action = "DISTILL_OPTIONAL"
+
+            sort_key = (risk_group, 0 if layer.enabled else 1, layer.id)
+            entry = {
+                "layer_id": layer.id,
+                "name": layer.name,
+                "category": layer.category,
+                "risk_level": "lab_warning" if is_lab else layer.risk_level,
+                "enabled": layer.enabled,
+                "pinned_ref": layer.ref,
+                "latest_ref": st.get("latest_ref", ""),
+                "priority_tier": priority_tier,
+                "recommended_action": recommended_action,
+                "checked_at": st.get("checked_at", 0.0),
+            }
+            candidates.append((sort_key, entry))
+
+        candidates.sort(key=lambda pair: pair[0])
+        ranked: list[dict[str, Any]] = []
+        for rank, (_, entry) in enumerate(candidates, start=1):
+            entry["priority_rank"] = rank
+            ranked.append(entry)
+        return ranked
+
     def list_packets(self) -> list[dict[str, Any]]:
         if not self.research_dir.exists():
             return []

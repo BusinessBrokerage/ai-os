@@ -8,6 +8,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -17,13 +18,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .backends import DryRunBackend, LocalGatewayBackend
+from .backends import DryRunBackend, LocalGatewayBackend, is_gpu_lease_active, probe_gateway_pair
 from .build_runner import JobManager, detect_host_capabilities
 from .discovery import RepoDiscovery
 from .engine import ForgeEngine
 from .layers import LayerSpec, ProfileManager, render_containerfile, validate_layers
 from .model_manager import ModelManager
-from .policy import estimate_tokens, prompt_limit_for_tier, validate_endpoint, validate_ticket_for_local
+from .policy import (
+    CPU_DEFAULT_ENDPOINT,
+    estimate_tokens,
+    prompt_limit_for_tier,
+    recommend_route_for_ticket,
+    validate_endpoint,
+    validate_ticket_for_local,
+)
 from .queue import TaskTicket
 from .research_radar import ResearchRadar
 from .self_upgrade import SelfUpgrader
@@ -63,6 +71,34 @@ def _autodetect_local_llm() -> tuple[str, str]:
         except (urllib.error.URLError, TimeoutError, OSError):
             continue
     return "http://127.0.0.1:8080/v1/chat/completions", "daily-flow"
+
+
+def _autodetect_cpu_llm(timeout_s: float = 0.25) -> tuple[str, str]:
+    """Probes local CPU router (:8081) `/health` then `/v1/models` with short timeout."""
+    base = "http://127.0.0.1:8081"
+    default_model = "LFM3-1.7B-Q4_K_M"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for path in ("/health", "/v1/models"):
+        url = f"{base}{path}"
+        try:
+            with opener.open(url, timeout=timeout_s) as resp:
+                if 200 <= resp.status < 300:
+                    if path == "/v1/models":
+                        try:
+                            payload = json.loads(resp.read().decode("utf-8"))
+                            data = payload.get("data") or []
+                            if isinstance(data, list) and data and isinstance(data[0], dict):
+                                mid = str(data[0].get("id") or "").strip()
+                                if mid:
+                                    return CPU_DEFAULT_ENDPOINT, mid
+                        except (OSError, ValueError, json.JSONDecodeError):
+                            pass
+                    return CPU_DEFAULT_ENDPOINT, default_model
+        except urllib.error.HTTPError:
+            continue
+        except (urllib.error.URLError, TimeoutError, OSError):
+            break
+    return CPU_DEFAULT_ENDPOINT, default_model
 
 
 def _detect_github_repo(root: pathlib.Path) -> str | None:
@@ -396,11 +432,327 @@ def _load_saved_settings(settings_path: pathlib.Path) -> dict[str, str]:
         return {}
 
 
-def _save_settings(settings_path: pathlib.Path, endpoint: str, model: str) -> None:
+def _save_settings(
+    settings_path: pathlib.Path,
+    endpoint: str,
+    model: str,
+    cpu_endpoint: str = CPU_DEFAULT_ENDPOINT,
+    cpu_model: str = "LFM3-1.7B-Q4_K_M",
+) -> None:
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = settings_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"endpoint": endpoint, "model": model}, indent=2) + "\n", encoding="utf-8")
+    payload = {
+        "endpoint": endpoint,
+        "model": model,
+        "cpu_endpoint": cpu_endpoint,
+        "cpu_model": cpu_model,
+    }
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     tmp.replace(settings_path)
+
+
+_GATEWAY_CACHE_TTL_S = 4.0
+_ACTIVE_PULSE_WINDOW_S = 10.0
+
+
+def _build_telemetry(
+    *,
+    root: pathlib.Path,
+    host_info: dict[str, Any],
+    ledger_summary: dict[str, Any],
+    learning: dict[str, Any],
+    tickets: list[dict[str, Any]],
+    radar_meta: dict[str, Any],
+    radar_state: list[dict[str, Any]],
+    models_runtime: dict[str, Any],
+    all_jobs: list[dict[str, Any]],
+    recommendations: list[dict[str, Any]],
+    tracker_snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    """Builds the deterministic 14-node, 4-layer neural telemetry topology."""
+    now_mono = time.monotonic()
+    now_wall = time.time()
+    active_exec = int(tracker_snapshot.get("active_executions", 0))
+    last_event_ts = float(tracker_snapshot.get("last_event_ts", 0.0))
+    last_route = str(tracker_snapshot.get("last_route", ""))
+    last_status = str(tracker_snapshot.get("last_status", ""))
+    last_ticket_id = str(tracker_snapshot.get("last_ticket_id", ""))
+
+    running_jobs = [j for j in all_jobs if j.get("status") == "running"]
+    running_jobs_count = len(running_jobs)
+    recent_pulse = last_event_ts > 0.0 and (now_mono - last_event_ts) < _ACTIVE_PULSE_WINDOW_S
+    is_active = active_exec > 0 or running_jobs_count > 0 or recent_pulse
+    mode = "active" if is_active else "ambient"
+
+    if active_exec > 0 or running_jobs_count > 0:
+        activity_level = round(min(1.0, 0.7 + 0.15 * (active_exec + running_jobs_count)), 3)
+    elif recent_pulse:
+        elapsed = max(0.0, now_mono - last_event_ts)
+        activity_level = round(max(0.25, 0.85 - 0.06 * elapsed), 3)
+    else:
+        activity_level = 0.15
+
+    pending_cnt = sum(1 for t in tickets if t.get("status") == "pending")
+    passed_cnt = sum(1 for t in tickets if t.get("status") == "passed")
+    failed_cnt = sum(1 for t in tickets if t.get("status") == "failed")
+    escalated_cnt = sum(1 for t in tickets if t.get("status") == "escalated")
+
+    updates_cnt = sum(1 for r in radar_state if r.get("status") == "UPDATE_AVAILABLE")
+    scan_due = bool(radar_meta.get("scan_due", True))
+
+    repo_name = _detect_github_repo(root)
+    cached_ci = _CI_STATUS_CACHE.get(repo_name) if repo_name else None
+    ci_runs = (cached_ci[1].get("runs") or []) if cached_ci else []
+    ci_status_str = (
+        str(ci_runs[0].get("conclusion") or ci_runs[0].get("status") or "unknown")
+        if ci_runs
+        else "unknown"
+    )
+
+    total_signals = int(learning.get("total_signals", 0) or 0)
+    failure_tax = learning.get("failure_taxonomy") or {}
+    recent_episodes = learning.get("recent_episodes") or []
+    latest_ep = recent_episodes[0] if recent_episodes else None
+    policy_blocks = int(failure_tax.get("policy_blocked", 0) or 0)
+    budget_exceeded_cnt = int(failure_tax.get("budget_exceeded", 0) or 0)
+
+    gpu_rt = models_runtime.get("gpu") or {}
+    cpu_rt = models_runtime.get("cpu") or {}
+    gpu_healthy = bool(gpu_rt.get("healthy", False))
+    gpu_busy = bool(gpu_rt.get("busy", False))
+    cpu_healthy = bool(cpu_rt.get("healthy", False))
+    gpu_port = urlparse(str(gpu_rt.get("endpoint", ""))).port or 12349
+    cpu_port = urlparse(str(cpu_rt.get("endpoint", ""))).port or 8081
+
+    rec_fitting = sum(1 for r in recommendations if str(r.get("fit", "")).startswith("FITS_"))
+    rec_gated = sum(1 for r in recommendations if r.get("fit") == "GATED_RAM")
+    rec_over = sum(1 for r in recommendations if r.get("fit") == "OVER_VRAM_CAP")
+
+    gpu_route_active = is_active and last_route in ("gpu_gateway", "gpu", "local")
+    cpu_route_active = is_active and last_route in ("cpu_router", "cpu")
+    cloud_route_active = is_active and last_route == "tier3_cloud"
+    plan_route_active = is_active and (last_route == "plan" or bool(active_exec and last_route == "plan"))
+    dry_route_active = is_active and last_route == "dry_run"
+
+    nodes = [
+        # Layer 0 — Telemetry Sensors
+        {
+            "id": "sensor-hw",
+            "label": "Host Hardware",
+            "layer": 0,
+            "status": "ok",
+            "activation": round(0.55 + (0.2 if is_active else 0.0), 3),
+            "metrics": {
+                "ram_mb": host_info.get("ram_mb", 16384),
+                "vram_mb": host_info.get("vram_mb", 6144),
+                "cpu_threads": host_info.get("cpu_threads", 1),
+                "gpu_name": host_info.get("gpu_name", "unknown"),
+            },
+        },
+        {
+            "id": "sensor-queue",
+            "label": "Task Queue",
+            "layer": 0,
+            "status": "active" if (is_active and pending_cnt > 0) else ("escalated" if escalated_cnt > 0 else "ok"),
+            "activation": round(min(1.0, 0.35 + 0.1 * min(pending_cnt, 5) + (0.25 if is_active else 0.0)), 3),
+            "metrics": {
+                "total": len(tickets),
+                "pending": pending_cnt,
+                "passed": passed_cnt,
+                "failed": failed_cnt,
+                "escalated": escalated_cnt,
+            },
+        },
+        {
+            "id": "sensor-radar",
+            "label": "Research Radar",
+            "layer": 0,
+            "status": "warn" if (updates_cnt > 0 or scan_due) else "ok",
+            "activation": round(0.65 if updates_cnt > 0 else (0.35 if scan_due else 0.5), 3),
+            "metrics": {
+                "scan_due": scan_due,
+                "updates_available": updates_cnt,
+                "last_scan_ts": radar_meta.get("last_scan_ts", 0.0),
+            },
+        },
+        {
+            "id": "sensor-jobs",
+            "label": "Build & CI State",
+            "layer": 0,
+            "status": "active" if running_jobs_count > 0 else ("warn" if ci_status_str == "failure" else "ok"),
+            "activation": round(0.9 if running_jobs_count > 0 else (0.5 if all_jobs else 0.25), 3),
+            "metrics": {
+                "active_jobs": running_jobs_count,
+                "total_jobs": len(all_jobs),
+                "ci_status": ci_status_str,
+            },
+        },
+        # Layer 1 — Learning & Planning Engine (R3)
+        {
+            "id": "plan-graph",
+            "label": "Planning Graph",
+            "layer": 1,
+            "status": "active" if plan_route_active else ("ok" if latest_ep else "standby"),
+            "activation": round(0.9 if plan_route_active else (0.65 if latest_ep else 0.3), 3),
+            "metrics": {
+                "episodes": len(recent_episodes),
+                "latest_ticket": latest_ep.get("ticket_id") if latest_ep else None,
+                "latest_steps": len(latest_ep.get("steps") or []) if latest_ep else 0,
+                "confidence": latest_ep.get("confidence", 0.0) if latest_ep else 0.0,
+            },
+        },
+        {
+            "id": "policy-gate",
+            "label": "Policy & Taint Gate",
+            "layer": 1,
+            "status": "warn" if (policy_blocks > 0 or escalated_cnt > 0) else "ok",
+            "activation": round(0.75 if is_active else 0.5, 3),
+            "metrics": {
+                "policy_mode": "LOCAL_SAFE" if escalated_cnt == 0 else "ESCALATE_CLOUD",
+                "escalated_tickets": escalated_cnt,
+                "policy_blocks": policy_blocks,
+                "budget_exceeded": budget_exceeded_cnt,
+            },
+        },
+        {
+            "id": "learn-adapter",
+            "label": "Adaptive Learner",
+            "layer": 1,
+            "status": "active" if is_active else ("ok" if total_signals > 0 else "standby"),
+            "activation": round(0.85 if is_active else (0.6 if total_signals > 0 else 0.3), 3),
+            "metrics": {
+                "total_signals": total_signals,
+                "first_pass_rate": learning.get("first_pass_rate", 0.0),
+                "ema_reward": learning.get("ema_reward", 0.0),
+                "preferred_route": learning.get("preferred_route", "gpu_gateway"),
+            },
+        },
+        {
+            "id": "ledger-mem",
+            "label": "SQLite Ledger",
+            "layer": 1,
+            "status": "ok" if int(ledger_summary.get("total_runs", 0) or 0) > 0 else "standby",
+            "activation": round(0.75 if is_active else (0.55 if int(ledger_summary.get("total_runs", 0) or 0) > 0 else 0.25), 3),
+            "metrics": {
+                "total_runs": int(ledger_summary.get("total_runs", 0) or 0),
+                "passed": int(ledger_summary.get("passed", 0) or 0),
+                "total_local_tokens": int(ledger_summary.get("total_local_tokens", 0) or 0),
+                "total_cloud_tokens_saved": int(ledger_summary.get("total_cloud_tokens_saved", 0) or 0),
+            },
+        },
+        # Layer 2 — Model & Compute Routing (R4)
+        {
+            "id": "gw-gpu",
+            "label": f"GPU Gateway :{gpu_port}",
+            "layer": 2,
+            "status": "active" if (gpu_busy or gpu_route_active) else ("ok" if gpu_healthy else "standby"),
+            "activation": round(0.95 if (gpu_busy or gpu_route_active) else (0.75 if gpu_healthy else 0.2), 3),
+            "metrics": {
+                "healthy": gpu_healthy,
+                "busy": gpu_busy,
+                "endpoint": gpu_rt.get("endpoint", ""),
+                "model": gpu_rt.get("model", ""),
+                "resident_max": 1,
+            },
+        },
+        {
+            "id": "gw-cpu",
+            "label": f"CPU Router :{cpu_port}",
+            "layer": 2,
+            "status": "active" if cpu_route_active else ("ok" if cpu_healthy else "standby"),
+            "activation": round(0.9 if cpu_route_active else (0.65 if cpu_healthy else 0.2), 3),
+            "metrics": {
+                "healthy": cpu_healthy,
+                "endpoint": cpu_rt.get("endpoint", ""),
+                "model": cpu_rt.get("model", ""),
+                "vram_mb": 0,
+            },
+        },
+        {
+            "id": "tier3-esc",
+            "label": "Cloud Escalation",
+            "layer": 2,
+            "status": "escalated" if (cloud_route_active or escalated_cnt > 0) else "standby",
+            "activation": round(0.85 if cloud_route_active else (0.45 if escalated_cnt > 0 else 0.15), 3),
+            "metrics": {
+                "escalated": escalated_cnt,
+                "max_pack_tokens": 1500,
+                "last_route": last_route or "none",
+            },
+        },
+        # Layer 3 — Execution & Verification
+        {
+            "id": "exec-forge",
+            "label": "Forge Execution",
+            "layer": 3,
+            "status": "active" if (active_exec > 0 or dry_route_active or gpu_route_active or cpu_route_active) else ("ok" if int(ledger_summary.get("total_runs", 0) or 0) > 0 else "standby"),
+            "activation": round(0.92 if active_exec > 0 else (0.78 if is_active else 0.35), 3),
+            "metrics": {
+                "active_executions": active_exec,
+                "last_ticket_id": last_ticket_id or None,
+                "last_status": last_status or "idle",
+                "last_route": last_route or "none",
+            },
+        },
+        {
+            "id": "verify-t0",
+            "label": "Tier 0 Verifier",
+            "layer": 3,
+            "status": "active" if (running_jobs_count > 0 or is_active) else ("ok" if int(ledger_summary.get("passed", 0) or 0) > 0 else "standby"),
+            "activation": round(0.9 if running_jobs_count > 0 else (0.72 if is_active else 0.4), 3),
+            "metrics": {
+                "passed": int(ledger_summary.get("passed", 0) or 0),
+                "failed": int(ledger_summary.get("failed", 0) or 0),
+                "running_jobs": running_jobs_count,
+            },
+        },
+        {
+            "id": "model-rec",
+            "label": "Hardware-Fit Recommender",
+            "layer": 3,
+            "status": "ok",
+            "activation": round(0.6 if rec_fitting > 0 else 0.35, 3),
+            "metrics": {
+                "total_recommendations": len(recommendations),
+                "fitting": rec_fitting,
+                "gated": rec_gated,
+                "over_vram": rec_over,
+                "auto_download": False,
+            },
+        },
+    ]
+
+    idle_flow = 0.2
+    edges = [
+        {"source": "sensor-hw", "target": "policy-gate", "weight": 0.7, "active": is_active, "flow": 0.75 if is_active else idle_flow},
+        {"source": "sensor-hw", "target": "model-rec", "weight": 0.75, "active": False, "flow": 0.35 if is_active else idle_flow},
+        {"source": "sensor-queue", "target": "plan-graph", "weight": 0.85, "active": is_active, "flow": 0.85 if is_active else idle_flow},
+        {"source": "sensor-queue", "target": "policy-gate", "weight": 0.8, "active": is_active, "flow": 0.8 if is_active else idle_flow},
+        {"source": "sensor-radar", "target": "plan-graph", "weight": 0.55, "active": updates_cnt > 0 and is_active, "flow": 0.55 if updates_cnt > 0 else 0.15},
+        {"source": "sensor-jobs", "target": "verify-t0", "weight": 0.8, "active": running_jobs_count > 0, "flow": 0.9 if running_jobs_count > 0 else idle_flow},
+        {"source": "sensor-jobs", "target": "ledger-mem", "weight": 0.6, "active": running_jobs_count > 0, "flow": 0.65 if running_jobs_count > 0 else 0.15},
+        {"source": "plan-graph", "target": "policy-gate", "weight": 0.85, "active": is_active, "flow": 0.85 if is_active else idle_flow},
+        {"source": "policy-gate", "target": "learn-adapter", "weight": 0.85, "active": is_active, "flow": 0.85 if is_active else idle_flow},
+        {"source": "ledger-mem", "target": "learn-adapter", "weight": 0.8, "active": is_active, "flow": 0.75 if is_active else idle_flow},
+        {"source": "learn-adapter", "target": "gw-gpu", "weight": 0.85, "active": gpu_route_active or gpu_busy, "flow": 0.9 if (gpu_route_active or gpu_busy) else (0.35 if gpu_healthy else 0.12)},
+        {"source": "learn-adapter", "target": "gw-cpu", "weight": 0.8, "active": cpu_route_active, "flow": 0.9 if cpu_route_active else (0.35 if cpu_healthy else 0.12)},
+        {"source": "policy-gate", "target": "tier3-esc", "weight": 0.65, "active": cloud_route_active, "flow": 0.85 if cloud_route_active else (0.3 if escalated_cnt > 0 else 0.1)},
+        {"source": "gw-gpu", "target": "exec-forge", "weight": 0.9, "active": gpu_route_active or gpu_busy, "flow": 0.92 if (gpu_route_active or gpu_busy) else idle_flow},
+        {"source": "gw-cpu", "target": "exec-forge", "weight": 0.85, "active": cpu_route_active, "flow": 0.9 if cpu_route_active else idle_flow},
+        {"source": "tier3-esc", "target": "exec-forge", "weight": 0.6, "active": cloud_route_active, "flow": 0.8 if cloud_route_active else 0.1},
+        {"source": "gw-gpu", "target": "model-rec", "weight": 0.65, "active": False, "flow": 0.3 if gpu_healthy else 0.15},
+        {"source": "gw-cpu", "target": "model-rec", "weight": 0.6, "active": False, "flow": 0.3 if cpu_healthy else 0.15},
+        {"source": "exec-forge", "target": "verify-t0", "weight": 0.9, "active": is_active, "flow": 0.88 if is_active else idle_flow},
+        {"source": "verify-t0", "target": "ledger-mem", "weight": 0.85, "active": is_active, "flow": 0.82 if is_active else idle_flow},
+    ]
+
+    return {
+        "mode": mode,
+        "activity_level": activity_level,
+        "timestamp": round(now_wall, 3),
+        "nodes": nodes,
+        "edges": edges,
+    }
 
 
 def create_server(
@@ -409,12 +761,16 @@ def create_server(
     port: int = 8795,
     endpoint: str = "",
     model: str = "",
+    cpu_endpoint: str = "",
+    cpu_model: str = "",
 ) -> ThreadingHTTPServer:
     root = repo_root.resolve()
     settings_path = root / "tools" / "ai_forge" / "state" / "settings.json"
     saved = _load_saved_settings(settings_path)
     env_ep = os.environ.get("AI_OS_LLM_ENDPOINT") or os.environ.get("AI_FORGE_ENDPOINT")
     env_model = os.environ.get("AI_OS_LLM_MODEL") or os.environ.get("AI_FORGE_MODEL")
+    env_cpu_ep = os.environ.get("AI_OS_CPU_ENDPOINT")
+    env_cpu_model = os.environ.get("AI_OS_CPU_MODEL")
 
     if endpoint or env_ep or saved.get("endpoint"):
         init_ep = endpoint or env_ep or str(saved["endpoint"])
@@ -424,7 +780,109 @@ def create_server(
         if model or env_model:
             init_model = model or str(env_model)
 
-    state = {"endpoint": init_ep, "model": init_model}
+    if cpu_endpoint or env_cpu_ep or saved.get("cpu_endpoint"):
+        init_cpu_ep = cpu_endpoint or env_cpu_ep or str(saved["cpu_endpoint"])
+        init_cpu_model = cpu_model or env_cpu_model or str(saved.get("cpu_model") or "LFM3-1.7B-Q4_K_M")
+    else:
+        init_cpu_ep, det_cpu_model = _autodetect_cpu_llm()
+        init_cpu_model = cpu_model or env_cpu_model or str(saved.get("cpu_model") or det_cpu_model)
+
+    settings_lock = threading.Lock()
+    state = {
+        "endpoint": init_ep,
+        "model": init_model,
+        "cpu_endpoint": init_cpu_ep,
+        "cpu_model": init_cpu_model,
+    }
+
+    health_lock = threading.Lock()
+    health_cache: dict[str, Any] = {
+        "checked_at": 0.0,
+        "generation": 0,
+        "pair": None,
+    }
+
+    telemetry_lock = threading.Lock()
+    telemetry_tracker: dict[str, Any] = {
+        "active_executions": 0,
+        "last_event_ts": 0.0,
+        "last_route": "",
+        "last_status": "",
+        "last_ticket_id": "",
+    }
+
+    def _invalidate_health_cache() -> None:
+        with health_lock:
+            health_cache["checked_at"] = 0.0
+            health_cache["pair"] = None
+            health_cache["generation"] += 1
+
+    def _get_gateway_pair(force: bool = False, timeout_s: float = 0.3) -> dict[str, Any]:
+        now = time.monotonic()
+        with settings_lock:
+            cur_ep = state["endpoint"]
+            cur_model = state["model"]
+            cur_cpu_ep = state["cpu_endpoint"]
+            cur_cpu_model = state["cpu_model"]
+
+        with health_lock:
+            cached_pair = health_cache.get("pair")
+            checked_at = float(health_cache.get("checked_at", 0.0))
+            gen = int(health_cache.get("generation", 0))
+            if not force and cached_pair is not None and (now - checked_at) < _GATEWAY_CACHE_TTL_S:
+                snap = {
+                    "gpu": {**cached_pair["gpu"], "busy": is_gpu_lease_active()},
+                    "cpu": dict(cached_pair["cpu"]),
+                }
+                return snap
+
+        fresh = probe_gateway_pair(
+            gpu_endpoint=cur_ep,
+            gpu_model=cur_model,
+            cpu_endpoint=cur_cpu_ep,
+            cpu_model=cur_cpu_model,
+            timeout_s=timeout_s,
+        )
+        with health_lock:
+            if health_cache["generation"] == gen:
+                health_cache["checked_at"] = time.monotonic()
+                health_cache["pair"] = fresh
+        return {
+            "gpu": {**fresh["gpu"], "busy": is_gpu_lease_active()},
+            "cpu": dict(fresh["cpu"]),
+        }
+
+    def _begin_execution(route: str = "") -> None:
+        with telemetry_lock:
+            telemetry_tracker["active_executions"] += 1
+            if route:
+                telemetry_tracker["last_route"] = route
+
+    def _end_execution(route: str = "", status: str = "", ticket_id: str = "") -> None:
+        with telemetry_lock:
+            telemetry_tracker["active_executions"] = max(0, int(telemetry_tracker["active_executions"]) - 1)
+            telemetry_tracker["last_event_ts"] = time.monotonic()
+            if route:
+                telemetry_tracker["last_route"] = route
+            if status:
+                telemetry_tracker["last_status"] = status
+            if ticket_id:
+                telemetry_tracker["last_ticket_id"] = ticket_id
+
+    def _pulse_event(route: str = "", status: str = "", ticket_id: str = "") -> None:
+        with telemetry_lock:
+            telemetry_tracker["last_event_ts"] = time.monotonic()
+            if route:
+                telemetry_tracker["last_route"] = route
+            if status:
+                telemetry_tracker["last_status"] = status
+            if ticket_id:
+                telemetry_tracker["last_ticket_id"] = ticket_id
+
+    def _telemetry_snapshot() -> dict[str, Any]:
+        with telemetry_lock:
+            return dict(telemetry_tracker)
+
     profiles = ProfileManager(root)
     jobs = JobManager(root)
     models = ModelManager(root)
@@ -455,11 +913,13 @@ def create_server(
             return True
 
         def _gateway(self) -> tuple[bool, str]:
-            try:
-                gw = LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
-                return gw.health_check()
-            except ValueError as exc:
-                return False, str(exc)
+            pair = _get_gateway_pair(timeout_s=0.3)
+            gpu = pair["gpu"]
+            return bool(gpu["healthy"]), str(gpu["detail"])
+
+        def _current_settings(self) -> dict[str, str]:
+            with settings_lock:
+                return dict(state)
 
         def do_GET(self) -> None:  # noqa: N802
             if not self._guard_origin():
@@ -497,15 +957,48 @@ def create_server(
 
             if path == "/api/state":
                 engine = ForgeEngine(root)
-                healthy, detail = self._gateway()
+                radar = ResearchRadar(root)
+                host_info = detect_host_capabilities()
+                cfg = self._current_settings()
+                pair = _get_gateway_pair(timeout_s=0.3)
+                gpu_info = pair["gpu"]
+                ledger_summary = engine.ledger.summary()
+                learning = engine.get_learning_state()
+                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                all_jobs = jobs.list_jobs()
+                active_jobs = [j for j in all_jobs if j.get("status") == "running"]
+                recs = models.recommend_upgrades(
+                    vram_mb=host_info["vram_mb"],
+                    ram_mb=host_info["ram_mb"],
+                    cpu_threads=host_info["cpu_threads"],
+                )
+                telemetry = _build_telemetry(
+                    root=root,
+                    host_info=host_info,
+                    ledger_summary=ledger_summary,
+                    learning=learning,
+                    tickets=tickets,
+                    radar_meta=radar.get_meta(),
+                    radar_state=radar.list_state(),
+                    models_runtime=pair,
+                    all_jobs=all_jobs,
+                    recommendations=recs,
+                    tracker_snapshot=_telemetry_snapshot(),
+                )
                 self._send_json(
                     200,
                     {
-                        "health": {"healthy": healthy, "detail": detail},
-                        "endpoint": state["endpoint"],
-                        "model": state["model"],
-                        "ledger": engine.ledger.summary(),
-                        "tickets": [t.to_dict() for t in engine.queue.list_tickets()],
+                        "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+                        "endpoint": cfg["endpoint"],
+                        "model": cfg["model"],
+                        "cpu_endpoint": cfg["cpu_endpoint"],
+                        "cpu_model": cfg["cpu_model"],
+                        "ledger": ledger_summary,
+                        "tickets": tickets,
+                        "telemetry": telemetry,
+                        "learning": learning,
+                        "models_runtime": pair,
+                        "active_jobs": active_jobs,
                     },
                 )
                 return
@@ -513,19 +1006,53 @@ def create_server(
             if path == "/api/overview":
                 engine = ForgeEngine(root)
                 radar = ResearchRadar(root)
-                healthy, detail = self._gateway()
+                host_info = detect_host_capabilities()
+                cfg = self._current_settings()
+                pair = _get_gateway_pair(timeout_s=0.3)
+                gpu_info = pair["gpu"]
+                try:
+                    layers = profiles.load_layers(profile)
+                except (KeyError, ValueError):
+                    layers = []
+                ext = str((qs.get("external") or ["0"])[0]) == "1"
+                update_priorities = radar.prioritize_updates(layers)
+                recs = models.recommend_upgrades(
+                    vram_mb=host_info["vram_mb"],
+                    ram_mb=host_info["ram_mb"],
+                    cpu_threads=host_info["cpu_threads"],
+                    external_monitor=ext,
+                )
+                recommendations_summary = {
+                    "total": len(recs),
+                    "fitting": sum(1 for r in recs if str(r.get("fit", "")).startswith("FITS_")),
+                    "gated": sum(1 for r in recs if r.get("fit") == "GATED_RAM"),
+                    "over_vram": sum(1 for r in recs if r.get("fit") == "OVER_VRAM_CAP"),
+                    "installed": sum(1 for r in recs if r.get("installed")),
+                    "auto_download": False,
+                }
                 self._send_json(
                     200,
                     {
                         "profiles": profiles.list_profiles(),
-                        "host": detect_host_capabilities(),
-                        "health": {"healthy": healthy, "detail": detail},
-                        "endpoint": state["endpoint"],
-                        "model": state["model"],
+                        "host": host_info,
+                        "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+                        "endpoint": cfg["endpoint"],
+                        "model": cfg["model"],
+                        "cpu_endpoint": cfg["cpu_endpoint"],
+                        "cpu_model": cfg["cpu_model"],
                         "ledger": engine.ledger.summary(),
                         "radar": radar.get_meta(),
+                        "learning": engine.get_learning_state(),
+                        "models_runtime": pair,
+                        "update_priorities": update_priorities,
+                        "recommendations_summary": recommendations_summary,
                     },
                 )
+                return
+
+            if path == "/api/learning":
+                engine = ForgeEngine(root)
+                self._send_json(200, engine.get_learning_state())
                 return
 
             if path == "/api/layers":
@@ -592,7 +1119,31 @@ def create_server(
                             vram_mb=host_info["vram_mb"],
                             ram_mb=host_info["ram_mb"],
                             external_monitor=ext,
-                        )
+                        ),
+                        "recommendations": models.recommend_upgrades(
+                            vram_mb=host_info["vram_mb"],
+                            ram_mb=host_info["ram_mb"],
+                            cpu_threads=host_info["cpu_threads"],
+                            external_monitor=ext,
+                        ),
+                        "auto_download": False,
+                    },
+                )
+                return
+
+            if path == "/api/models/recommendations":
+                ext = str((qs.get("external") or ["0"])[0]) == "1"
+                host_info = detect_host_capabilities()
+                self._send_json(
+                    200,
+                    {
+                        "recommendations": models.recommend_upgrades(
+                            vram_mb=host_info["vram_mb"],
+                            ram_mb=host_info["ram_mb"],
+                            cpu_threads=host_info["cpu_threads"],
+                            external_monitor=ext,
+                        ),
+                        "auto_download": False,
                     },
                 )
                 return
@@ -666,7 +1217,8 @@ def create_server(
                     if not logs.get("ok"):
                         self._send_json(200, {"ok": False, "error": logs.get("error", "logs unavailable")})
                         return
-                    gw = LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
+                    cfg = self._current_settings()
+                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
                     healthy, detail = gw.health_check()
                     if not healthy:
                         self._send_json(
@@ -705,7 +1257,8 @@ def create_server(
                     )
                     rec = None
                     if use_ai and items:
-                        gw = LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
+                        cfg = self._current_settings()
+                        gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
                         rec = disc.recommend_with_local_ai(query, items, gw)
                     self._send_json(200, {"ok": True, "source": source, "items": items, "recommendation": rec})
                     return
@@ -725,7 +1278,8 @@ def create_server(
                     radar = ResearchRadar(root)
                     scanned = radar.scan_layers(layers)
                     distilled: list[dict[str, Any]] = []
-                    gw = LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
+                    cfg = self._current_settings()
+                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
                     healthy, _ = gw.health_check()
                     if healthy:
                         by_id = {l.id: l for l in layers}
@@ -754,34 +1308,82 @@ def create_server(
                 if path == "/api/settings":
                     new_ep = str(body.get("endpoint", "")).strip()
                     new_model = str(body.get("model", "")).strip()
+                    new_cpu_ep = str(body.get("cpu_endpoint", "")).strip()
+                    new_cpu_model = str(body.get("cpu_model", "")).strip()
+
+                    if new_ep and "://" not in new_ep:
+                        new_ep = "http://" + new_ep
                     if new_ep:
-                        if "://" not in new_ep:
-                            new_ep = "http://" + new_ep
                         validate_endpoint(new_ep)
-                        state["endpoint"] = new_ep
-                    if new_model:
-                        state["model"] = new_model
-                    _save_settings(settings_path, state["endpoint"], state["model"])
+
+                    if new_cpu_ep and "://" not in new_cpu_ep:
+                        new_cpu_ep = "http://" + new_cpu_ep
+                    if new_cpu_ep:
+                        validate_endpoint(new_cpu_ep)
+
+                    with settings_lock:
+                        if new_ep:
+                            state["endpoint"] = new_ep
+                        if new_model:
+                            state["model"] = new_model
+                        if new_cpu_ep:
+                            state["cpu_endpoint"] = new_cpu_ep
+                        if new_cpu_model:
+                            state["cpu_model"] = new_cpu_model
+                        cfg = dict(state)
+
+                    _save_settings(
+                        settings_path,
+                        cfg["endpoint"],
+                        cfg["model"],
+                        cpu_endpoint=cfg["cpu_endpoint"],
+                        cpu_model=cfg["cpu_model"],
+                    )
+                    _invalidate_health_cache()
                     self._send_json(
                         200,
-                        {"ok": True, "endpoint": state["endpoint"], "model": state["model"]},
+                        {
+                            "ok": True,
+                            "endpoint": cfg["endpoint"],
+                            "model": cfg["model"],
+                            "cpu_endpoint": cfg["cpu_endpoint"],
+                            "cpu_model": cfg["cpu_model"],
+                        },
                     )
                     return
 
                 if path == "/api/settings/autodetect":
                     det_ep, det_model = _autodetect_local_llm()
-                    state["endpoint"] = det_ep
-                    state["model"] = det_model
-                    _save_settings(settings_path, det_ep, det_model)
-                    healthy, detail = self._gateway()
+                    det_cpu_ep, det_cpu_model = _autodetect_cpu_llm()
+                    with settings_lock:
+                        state["endpoint"] = det_ep
+                        state["model"] = det_model
+                        state["cpu_endpoint"] = det_cpu_ep
+                        state["cpu_model"] = det_cpu_model
+                    _save_settings(
+                        settings_path,
+                        det_ep,
+                        det_model,
+                        cpu_endpoint=det_cpu_ep,
+                        cpu_model=det_cpu_model,
+                    )
+                    _invalidate_health_cache()
+                    pair = _get_gateway_pair(force=True, timeout_s=0.75)
+                    gpu_info = pair["gpu"]
+                    cpu_info = pair["cpu"]
                     self._send_json(
                         200,
                         {
                             "ok": True,
-                            "healthy": healthy,
-                            "detail": detail,
+                            "healthy": bool(gpu_info["healthy"]),
+                            "detail": str(gpu_info["detail"]),
                             "endpoint": det_ep,
                             "model": det_model,
+                            "cpu_endpoint": det_cpu_ep,
+                            "cpu_model": det_cpu_model,
+                            "cpu_healthy": bool(cpu_info["healthy"]),
+                            "cpu_detail": str(cpu_info["detail"]),
+                            "models_runtime": pair,
                         },
                     )
                     return
@@ -833,7 +1435,8 @@ def create_server(
                         return
                     radar = ResearchRadar(root)
                     st = next((s for s in radar.list_state() if s["layer_id"] == lid), {})
-                    gw = LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
+                    cfg = self._current_settings()
+                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
                     res = radar.distill_update(
                         match,
                         latest_ref=st.get("latest_ref") or match.ref,
@@ -863,6 +1466,7 @@ def create_server(
                     recipe = str(body.get("recipe", ""))
                     profile = str(body.get("profile", "default"))
                     job = jobs.start_job(recipe=recipe, profile=profile)
+                    _pulse_event(route="build_job", status="running")
                     self._send_json(200, {"ok": True, "job": job.to_summary()})
                     return
 
@@ -873,7 +1477,8 @@ def create_server(
 
                 if path.startswith("/api/jobs/") and path.endswith("/diagnose"):
                     job_id = path.split("/")[3]
-                    gw = LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
+                    cfg = self._current_settings()
+                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
                     self._send_json(200, jobs.diagnose_failure(job_id, gw))
                     return
 
@@ -899,15 +1504,112 @@ def create_server(
                     )
                     return
 
+                if path == "/api/learning/plan":
+                    ticket_id = str(body.get("ticket_id", "")).strip()
+                    if not ticket_id:
+                        self._send_json(400, {"ok": False, "error": "missing ticket_id"})
+                        return
+                    _begin_execution("plan")
+                    plan_status = "error"
+                    final_route = "plan"
+                    try:
+                        pair = _get_gateway_pair(timeout_s=0.3)
+                        plan = engine.plan_ticket(
+                            ticket_id,
+                            gpu_healthy=bool(pair["gpu"]["healthy"]),
+                            cpu_healthy=bool(pair["cpu"]["healthy"]),
+                        )
+                        plan_status = str(plan.get("status", "planned"))
+                        final_route = str(plan.get("route_chosen", "plan"))
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "plan": plan,
+                                "learning": engine.get_learning_state(),
+                            },
+                        )
+                    except KeyError as exc:
+                        self._send_json(404, {"ok": False, "error": str(exc)})
+                    finally:
+                        _end_execution(route=final_route, status=plan_status, ticket_id=ticket_id)
+                    return
+
                 if path == "/api/run":
-                    ticket_id = str(body.get("ticket_id", ""))
-                    mode = str(body.get("backend", "local"))
-                    backend: Any = (
-                        DryRunBackend(simulate_mode="pass")
-                        if mode == "dry-run"
-                        else LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
-                    )
-                    self._send_json(200, engine.run_ticket(ticket_id, backend))
+                    ticket_id = str(body.get("ticket_id", "")).strip()
+                    if not ticket_id:
+                        self._send_json(400, {"ok": False, "error": "missing ticket_id"})
+                        return
+                    mode = str(body.get("backend", "local")).strip().lower()
+                    if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
+                        raise ValueError(f"unsupported backend: {mode!r}")
+
+                    cfg = self._current_settings()
+                    route_rec: dict[str, Any] | None = None
+                    active_route = mode
+                    if mode == "dry-run":
+                        dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
+                        backend: Any = DryRunBackend(simulate_mode=dry_mode)
+                        active_route = "dry_run"
+                    elif mode in ("local", "gpu"):
+                        backend = LocalGatewayBackend(
+                            endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                        )
+                        active_route = "gpu_gateway"
+                    elif mode == "cpu":
+                        backend = LocalGatewayBackend(
+                            endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                        )
+                        active_route = "cpu_router"
+                    else:
+                        ticket = engine.queue.get(ticket_id)
+                        pair = _get_gateway_pair(timeout_s=0.3)
+                        route_stats = engine.ledger.learning_summary().get("route_stats")
+                        route_rec = recommend_route_for_ticket(
+                            ticket.to_dict(),
+                            gpu_healthy=bool(pair["gpu"]["healthy"]),
+                            cpu_healthy=bool(pair["cpu"]["healthy"]),
+                            route_stats=route_stats,
+                        )
+                        active_route = str(route_rec["route"])
+                        if active_route != "tier3_cloud" and not route_rec["available"]:
+                            _pulse_event(
+                                route=active_route,
+                                status="backend_offline",
+                                ticket_id=ticket.id,
+                            )
+                            self._send_json(
+                                200,
+                                {
+                                    "ticket_id": ticket.id,
+                                    "status": "backend_offline",
+                                    "reason": route_rec["reason"],
+                                    "route": active_route,
+                                    "route_recommendation": route_rec,
+                                },
+                            )
+                            return
+                        if active_route == "cpu_router":
+                            backend = LocalGatewayBackend(
+                                endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                            )
+                        else:
+                            backend = LocalGatewayBackend(
+                                endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                            )
+
+                    _begin_execution(active_route)
+                    run_status = "error"
+                    final_route = active_route
+                    try:
+                        res = engine.run_ticket(ticket_id, backend)
+                        run_status = str(res.get("status", ""))
+                        final_route = str(res.get("route", active_route))
+                        if route_rec is not None:
+                            res["route_recommendation"] = route_rec
+                        self._send_json(200, res)
+                    finally:
+                        _end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
                     return
 
                 if path == "/api/reset":

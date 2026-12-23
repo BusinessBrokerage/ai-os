@@ -197,3 +197,222 @@ class ModelManager:
             "size_bytes": target.stat().st_size,
             "sha256": actual,
         }
+
+    def recommend_upgrades(
+        self,
+        vram_mb: int = 6144,
+        ram_mb: int = 16384,
+        cpu_threads: int = 16,
+        external_monitor: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Returns hardware-fit GPU & CPU upgrade recommendations without auto-downloading weights."""
+        manifest = self._load_manifest()
+        sha_map: dict[str, str] = {}
+        for item in manifest.get("scenarios", []) + manifest.get("auxiliary_models", []):
+            mf = str(item.get("model_file", "")).strip()
+            if mf:
+                sha_map[mf] = str(item.get("sha256", "PENDING_STAGE0_PIN"))
+
+        vram_cap = (
+            4800
+            if (external_monitor and vram_mb <= 6144)
+            else (5300 if vram_mb <= 6144 else max(0, vram_mb - 800))
+        )
+        p_cores = max(1, min(4, cpu_threads // 2))
+        specs: list[dict[str, Any]] = [
+            {
+                "id": "upgrade-gpu-daily-flow",
+                "name": "Qwen3.5-4B (Q4_K_M)",
+                "role": "daily_flow",
+                "target_device": "gpu",
+                "quantization": "Q4_K_M",
+                "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+                "companion_file": None,
+                "est_vram_mb": 4400,
+                "est_ram_mb": 2800,
+                "min_host_ram_mb": 16384,
+                "expected_tok_s": "~95-108 tok/s",
+                "hf_repo": "unsloth/Qwen3.5-4B-GGUF",
+            },
+            {
+                "id": "upgrade-gpu-external-architect",
+                "name": "Qwen3.5-4B (Q8_0)",
+                "role": "external_architect",
+                "target_device": "gpu",
+                "quantization": "Q8_0",
+                "model_file": "Qwen3.5-4B-Q8_0.gguf",
+                "companion_file": None,
+                "est_vram_mb": 4750,
+                "est_ram_mb": 4300,
+                "min_host_ram_mb": 16384,
+                "expected_tok_s": "~75 tok/s",
+                "hf_repo": "unsloth/Qwen3.5-4B-GGUF",
+            },
+            {
+                "id": "upgrade-gpu-deep-architect",
+                "name": "Qwen3.5-9B (IQ3_XS)",
+                "role": "deep_architect",
+                "target_device": "gpu",
+                "quantization": "IQ3_XS",
+                "model_file": "Qwen3.5-9B-IQ3_XS.gguf",
+                "companion_file": None,
+                "est_vram_mb": 4950,
+                "est_ram_mb": 4200,
+                "min_host_ram_mb": 16384,
+                "expected_tok_s": "~45-49 tok/s",
+                "hf_repo": "unsloth/Qwen3.5-9B-GGUF",
+            },
+            {
+                "id": "upgrade-gpu-vision-copilot",
+                "name": "Qwen3.5-4B Vision (Q4_K_M + mmproj F16)",
+                "role": "vision_copilot",
+                "target_device": "gpu",
+                "quantization": "Q4_K_M+F16",
+                "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+                "companion_file": "mmproj-Qwen3.5-4B-F16.gguf",
+                "est_vram_mb": 4550,
+                "est_ram_mb": 4000,
+                "min_host_ram_mb": 16384,
+                "expected_tok_s": "~60-74 tok/s",
+                "hf_repo": "unsloth/Qwen3.5-4B-GGUF",
+            },
+            {
+                "id": "upgrade-hybrid-moe-research",
+                "name": "Qwen3-Coder-30B-A3B (IQ3_XXS)",
+                "role": "moe_research_gated",
+                "target_device": "hybrid",
+                "quantization": "IQ3_XXS",
+                "model_file": "Qwen3-Coder-30B-A3B-IQ3_XXS.gguf",
+                "companion_file": None,
+                "est_vram_mb": 4800,
+                "est_ram_mb": 14500,
+                "min_host_ram_mb": 24576,
+                "expected_tok_s": "~19 tok/s",
+                "hf_repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+            },
+            {
+                "id": "upgrade-cpu-battery-fallback",
+                "name": "LFM3-1.7B (Q4_K_M)",
+                "role": "cpu_battery_fallback",
+                "target_device": "cpu",
+                "quantization": "Q4_K_M",
+                "model_file": "LFM3-1.7B-Q4_K_M.gguf",
+                "companion_file": None,
+                "est_vram_mb": 0,
+                "est_ram_mb": 1480,
+                "min_host_ram_mb": 8192,
+                "expected_tok_s": "~25-30 tok/s",
+                "hf_repo": "LiquidAI/LFM3-1.7B-GGUF",
+            },
+            {
+                "id": "upgrade-cpu-watcher-scout",
+                "name": "Qwen3.5-0.8B (Q8_0)",
+                "role": "cpu_watcher_scout",
+                "target_device": "cpu",
+                "quantization": "Q8_0",
+                "model_file": "Qwen3.5-0.8B-Q8_0.gguf",
+                "companion_file": None,
+                "est_vram_mb": 0,
+                "est_ram_mb": 1100,
+                "min_host_ram_mb": 4096,
+                "expected_tok_s": "~42 tok/s",
+                "hf_repo": "unsloth/Qwen3.5-0.8B-GGUF",
+            },
+            {
+                "id": "upgrade-cpu-embed",
+                "name": "nomic-embed-text-v1.5 (Q8_0)",
+                "role": "cpu_embed",
+                "target_device": "cpu",
+                "quantization": "Q8_0",
+                "model_file": "nomic-embed-text-v1.5.Q8_0.gguf",
+                "companion_file": None,
+                "est_vram_mb": 0,
+                "est_ram_mb": 350,
+                "min_host_ram_mb": 4096,
+                "expected_tok_s": "embeddings",
+                "hf_repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+            },
+        ]
+
+        recommendations: list[dict[str, Any]] = []
+        for s in specs:
+            model_file = str(s["model_file"])
+            companion_file = s["companion_file"]
+            est_vram = int(s["est_vram_mb"])
+            est_ram = int(s["est_ram_mb"])
+            min_ram = int(s["min_host_ram_mb"])
+            device = str(s["target_device"])
+
+            scenario_like = {
+                "device": device,
+                "min_host_ram_mb": min_ram,
+                "max_vram_internal_mb": est_vram,
+                "max_vram_external_mb": est_vram,
+            }
+            if device != "cpu" and (vram_mb <= 0 or vram_mb < est_vram):
+                fit = "GATED_RAM" if ram_mb < min_ram else "OVER_VRAM_CAP"
+            else:
+                fit = classify_fit(
+                    scenario_like,
+                    vram_mb=vram_mb,
+                    ram_mb=ram_mb,
+                    external_monitor=external_monitor,
+                )
+
+            if fit == "GATED_RAM":
+                fit_reason = (
+                    f"Requires >={min_ram} MB host RAM (detected {ram_mb} MB); "
+                    "upgrade host RAM to >=24 GB before downloading to avoid swap/zram thrashing."
+                )
+            elif fit == "OVER_VRAM_CAP":
+                fit_reason = (
+                    f"Estimated {est_vram} MB VRAM exceeds active cap "
+                    f"({'4,800 MB external dGPU display' if external_monitor else f'{vram_cap} MB'})."
+                )
+            elif fit == "FITS_CPU_ONLY":
+                fit_reason = (
+                    f"0 MB GPU VRAM; uses ~{est_ram} MB RAM across {p_cores} physical P-cores "
+                    f"(of {cpu_threads} threads, AVX-512 VNNI)."
+                )
+            else:
+                fit_reason = (
+                    f"Fits single-resident {device.upper()} envelope (~{est_vram} MB / {vram_cap} MB cap, "
+                    f"~{est_ram} MB RAM)."
+                )
+
+            hf_repo = str(s["hf_repo"])
+            download_url = f"https://huggingface.co/{hf_repo}/resolve/main/{model_file}"
+            download_command = (
+                f"hf download {hf_repo} {model_file}"
+                + (f" {companion_file}" if companion_file else "")
+                + f" --local-dir {self.models_dir}"
+            )
+
+            model_exists = (self.models_dir / model_file).exists()
+            companion_exists = (
+                (self.models_dir / str(companion_file)).exists() if companion_file else True
+            )
+
+            recommendations.append(
+                {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "role": s["role"],
+                    "target_device": device,
+                    "quantization": s["quantization"],
+                    "model_file": model_file,
+                    "companion_file": companion_file,
+                    "est_vram_mb": est_vram,
+                    "est_ram_mb": est_ram,
+                    "expected_tok_s": s["expected_tok_s"],
+                    "fit": fit,
+                    "fit_reason": fit_reason,
+                    "hf_repo": hf_repo,
+                    "download_url": download_url,
+                    "download_command": download_command,
+                    "sha256_status": sha_map.get(model_file, "PENDING_STAGE0_PIN"),
+                    "installed": bool(model_exists and companion_exists),
+                    "auto_download": False,
+                }
+            )
+        return recommendations

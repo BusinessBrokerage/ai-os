@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import urlparse
 
 MAX_LOCAL_ATTEMPTS = 2
@@ -23,6 +24,10 @@ PROTECTED_PREFIXES = (
 
 ALLOWED_TIERS = ("tier1_scout", "tier2_builder", "tier3_cloud")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+CPU_DEFAULT_ENDPOINT = "http://127.0.0.1:8081/v1/chat/completions"
+GPU_DEFAULT_ENDPOINT = "http://127.0.0.1:12349/v1/chat/completions"
+ALLOWED_ROUTES = ("auto", "gpu_gateway", "cpu_router", "dry_run", "tier3_cloud")
 
 
 def estimate_tokens(text: str) -> int:
@@ -99,3 +104,100 @@ def validate_ticket_for_local(ticket: dict) -> list[str]:
         reasons.append("missing deterministic Tier 0 verify_cmd")
 
     return reasons
+
+
+def _route_confidence(route: str, stats: dict[str, Any] | None, base: float) -> float:
+    if not stats or route not in stats:
+        return base
+    entry = stats[route]
+    runs = int(entry.get("runs", 0) or 0)
+    if runs <= 0:
+        return base
+    pass_rate = float(entry.get("pass_rate", 0.0) or 0.0)
+    return round(max(0.25, min(0.98, 0.5 * base + 0.5 * pass_rate)), 4)
+
+
+def _is_degraded(route: str, stats: dict[str, Any] | None) -> bool:
+    if not stats or route not in stats:
+        return False
+    entry = stats[route]
+    runs = int(entry.get("runs", 0) or 0)
+    pass_rate = float(entry.get("pass_rate", 1.0) or 0.0)
+    avg_reward = float(entry.get("avg_reward", 0.0) or 0.0)
+    return runs >= 3 and (pass_rate < 0.25 or avg_reward < -0.3)
+
+
+def recommend_route_for_ticket(
+    ticket: dict,
+    gpu_healthy: bool,
+    cpu_healthy: bool,
+    route_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministically selects optimal local GPU/CPU route or Tier 3 cloud escalation."""
+    violations = validate_ticket_for_local(ticket)
+    if violations:
+        return {
+            "route": "tier3_cloud",
+            "available": True,
+            "reason": "; ".join(violations),
+            "confidence": 0.95,
+        }
+
+    tier = str(ticket.get("tier", "tier2_builder"))
+    preferred_offline = "cpu_router" if tier == "tier1_scout" else "gpu_gateway"
+
+    if not gpu_healthy and not cpu_healthy:
+        return {
+            "route": preferred_offline,
+            "available": False,
+            "reason": (
+                f"{tier} prefers {preferred_offline}, but both GPU (:12349/:8080) "
+                "and CPU (:8081) local endpoints are offline"
+            ),
+            "confidence": 0.2,
+        }
+
+    if tier == "tier1_scout":
+        if cpu_healthy:
+            if _is_degraded("cpu_router", route_stats) and gpu_healthy and not _is_degraded("gpu_gateway", route_stats):
+                return {
+                    "route": "gpu_gateway",
+                    "available": True,
+                    "reason": "cpu_router pass rate degraded; shifting tier1_scout to gpu_gateway",
+                    "confidence": _route_confidence("gpu_gateway", route_stats, 0.78),
+                }
+            return {
+                "route": "cpu_router",
+                "available": True,
+                "reason": "tier1_scout routed to CPU router (:8081, 0 MB GPU VRAM)",
+                "confidence": _route_confidence("cpu_router", route_stats, 0.88),
+            }
+        return {
+            "route": "gpu_gateway",
+            "available": True,
+            "reason": "cpu_router offline; falling back to leased gpu_gateway",
+            "confidence": _route_confidence("gpu_gateway", route_stats, 0.72),
+        }
+
+    # tier2_builder
+    if gpu_healthy:
+        if _is_degraded("gpu_gateway", route_stats) and cpu_healthy and not _is_degraded("cpu_router", route_stats):
+            return {
+                "route": "cpu_router",
+                "available": True,
+                "reason": "gpu_gateway pass rate degraded; adaptive fallback to cpu_router",
+                "confidence": _route_confidence("cpu_router", route_stats, 0.7),
+            }
+        return {
+            "route": "gpu_gateway",
+            "available": True,
+            "reason": "tier2_builder routed to single-resident GPU gateway (:12349/:8080)",
+            "confidence": _route_confidence("gpu_gateway", route_stats, 0.9),
+        }
+
+    return {
+        "route": "cpu_router",
+        "available": True,
+        "reason": "gpu_gateway offline; falling back to CPU router (:8081, 0 MB GPU VRAM)",
+        "confidence": _route_confidence("cpu_router", route_stats, 0.68),
+    }

@@ -1,17 +1,28 @@
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from ai_forge.backends import DryRunBackend, LocalGatewayBackend, extract_file_content  # noqa: E402
+from ai_forge.backends import (  # noqa: E402
+    DryRunBackend,
+    LocalGatewayBackend,
+    WorkerResult,
+    extract_file_content,
+    is_gpu_lease_active,
+    probe_gateway_pair,
+)
 from ai_forge.engine import ForgeEngine  # noqa: E402
+from ai_forge.ledger import Ledger  # noqa: E402
 from ai_forge.policy import (  # noqa: E402
     ESCALATION_MAX_CHARS,
+    recommend_route_for_ticket,
     validate_endpoint,
     validate_ticket_for_local,
 )
@@ -282,6 +293,576 @@ class TestAiForge(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_optimization_catalog_structure_and_dimensions(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        catalog = repo_root / "docs" / "OPTIMIZATION_CATALOG.md"
+        self.assertTrue(catalog.exists(), "docs/OPTIMIZATION_CATALOG.md must exist")
+        text = catalog.read_text(encoding="utf-8")
+
+        required_headers = (
+            "ID",
+            "Category",
+            "Target Component",
+            "Optimization",
+            "Expected Impact",
+            "Dimension",
+            "Priority / Risk",
+        )
+        header_lines = [ln for ln in text.splitlines() if ln.strip().startswith("| ID |")]
+        self.assertTrue(header_lines, "Optimization tables must include required header")
+        for col in required_headers:
+            self.assertIn(col, header_lines[0])
+
+        opt_ids: list[str] = []
+        dims: set[str] = set()
+        for ln in text.splitlines():
+            m = re.match(r"^\|\s*`(OPT-\d{3})`\s*\|", ln.strip())
+            if not m:
+                continue
+            opt_ids.append(m.group(1))
+            cells = [
+                c.strip().strip("`")
+                for c in re.split(r"(?<!\\)\|", ln.strip().strip("|"))
+            ]
+            self.assertEqual(len(cells), 7, f"Malformed catalog row: {ln}")
+            dims.add(cells[5])
+
+        self.assertGreaterEqual(len(opt_ids), 100)
+        self.assertEqual(len(opt_ids), len(set(opt_ids)), "OPT-### IDs must be unique")
+        self.assertEqual(dims, {"production", "capability-showcase", "exploratory"})
+
+    def test_offline_ui_elements_and_neural_telemetry_transitions(self) -> None:
+        import urllib.error
+        import urllib.request
+
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        ui_dir = repo_root / "tools" / "ai_forge" / "ui"
+        for fname in ("index.html", "styles.css", "app.js"):
+            content = (ui_dir / fname).read_text(encoding="utf-8")
+            self.assertNotIn("http://", content, f"{fname} must not contain http://")
+            self.assertNotIn("https://", content, f"{fname} must not contain https://")
+
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        for marker in (
+            'id="neural-dashboard-card"',
+            'id="learning-engine-card"',
+            'id="models-runtime-card"',
+            'id="upgrade-recs-card"',
+            'id="run-backend-select"',
+        ):
+            self.assertIn(marker, index_html)
+        self.assertLess(
+            index_html.index('id="neural-dashboard-card"'),
+            index_html.index('<nav class="stepper"'),
+            "#neural-dashboard-card must sit above <nav class=\"stepper\">",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "hello.txt").write_text("hi\n", encoding="utf-8")
+            (root / "tasks").mkdir(parents=True, exist_ok=True)
+            (root / "tasks" / "queue.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "tickets": [
+                            {
+                                "id": "T-UI",
+                                "title": "UI pulse test",
+                                "tier": "tier2_builder",
+                                "target_files": ["hello.txt"],
+                                "goal": "Keep hello.txt valid",
+                                "verify_cmd": "python -c \"import sys; sys.exit(0)\"",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            srv = create_server(
+                root,
+                "127.0.0.1",
+                0,
+                endpoint="http://127.0.0.1:12349/v1/chat/completions",
+                model="qwen3.5-4b-mtp@q4_k_m",
+                cpu_endpoint="http://127.0.0.1:8081/v1/chat/completions",
+                cpu_model="LFM3-1.7B-Q4_K_M",
+            )
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                port = srv.server_address[1]
+                for asset in ("/", "/styles.css", "/app.js"):
+                    with opener.open(f"http://127.0.0.1:{port}{asset}", timeout=3) as resp:
+                        text = resp.read().decode("utf-8")
+                        self.assertEqual(resp.status, 200)
+                        self.assertNotIn("http://", text)
+                        self.assertNotIn("https://", text)
+
+                with opener.open(f"http://127.0.0.1:{port}/api/state", timeout=3) as resp:
+                    idle_state = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("cpu_endpoint", idle_state)
+                self.assertIn("cpu_model", idle_state)
+                self.assertIn("active_jobs", idle_state)
+                self.assertIn("learning", idle_state)
+                tel = idle_state["telemetry"]
+                self.assertEqual(tel["mode"], "ambient")
+                self.assertIsInstance(tel["activity_level"], (int, float))
+                self.assertEqual({n["layer"] for n in tel["nodes"]}, {0, 1, 2, 3})
+                self.assertGreater(len(tel["edges"]), 0)
+                rt = idle_state["models_runtime"]
+                self.assertEqual(rt["gpu"]["resident_max"], 1)
+                self.assertIn("busy", rt["gpu"])
+                self.assertEqual(rt["cpu"]["vram_mb"], 0)
+
+                # Plan error cases (400 empty, 404 unknown)
+                for bad_payload, expected_code in (({}, 400), ({"ticket_id": "NOPE"}, 404)):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/learning/plan",
+                        data=json.dumps(bad_payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        opener.open(req, timeout=3)
+                    self.assertEqual(ctx.exception.code, expected_code)
+
+                # Valid plan transitions telemetry.mode to "active"
+                plan_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/learning/plan",
+                    data=json.dumps({"ticket_id": "T-UI"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with opener.open(plan_req, timeout=3) as resp:
+                    plan_res = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(resp.status, 200)
+                    self.assertTrue(plan_res["ok"])
+                    self.assertEqual(len(plan_res["plan"]["steps"]), 5)
+
+                with opener.open(f"http://127.0.0.1:{port}/api/state", timeout=3) as resp:
+                    active_state = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(active_state["telemetry"]["mode"], "active")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_learning_planning_signals_and_api(self) -> None:
+        import urllib.request
+
+        class RetryPassBackend:
+            name = "gpu-retry-mock"
+            role = "gpu"
+            model = "qwen3.5-4b-mtp@q4_k_m"
+            endpoint = "http://127.0.0.1:12349/v1/chat/completions"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def health_check(self) -> tuple[bool, str]:
+                return True, "ok"
+
+            def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
+                self.calls += 1
+                if self.calls == 1:
+                    return WorkerResult(True, "no fenced block here", self.model, 20, 5)
+                return WorkerResult(True, "```text\nretry_ok\n```", self.model, 25, 10)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "llms.txt").write_text("# test invariants\nVRAM_CAP=5300\n", encoding="utf-8")
+            engine = ForgeEngine(repo_root=root)
+
+            # WAL mode & zero-signal summary
+            with engine.ledger._connect() as conn:
+                mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+                self.assertEqual(str(mode).lower(), "wal")
+            empty_sum = engine.ledger.learning_summary()
+            self.assertEqual(empty_sum["total_signals"], 0)
+            self.assertEqual(empty_sum["first_pass_rate"], 0.0)
+            self.assertEqual(empty_sum["ema_reward"], 0.0)
+
+            # plan_ticket guards empty target_files without IndexError
+            engine.queue.add(
+                TaskTicket(
+                    id="T-EMPTY",
+                    title="Empty targets",
+                    tier="tier2_builder",
+                    target_files=[],
+                    goal="Should block safely",
+                    verify_cmd="python -c \"exit(0)\"",
+                )
+            )
+            empty_plan = engine.plan_ticket("T-EMPTY")
+            self.assertEqual(empty_plan["policy_status"], "ESCALATE_CLOUD")
+            self.assertEqual(len(empty_plan["steps"]), 5)
+
+            # Multiple 'planned' episodes: only latest gets updated on run_ticket
+            (root / "a.txt").write_text("init\n", encoding="utf-8")
+            (root / "b.txt").write_text("init\n", encoding="utf-8")
+            (root / "c.txt").write_text("init\n", encoding="utf-8")
+            (root / "big.txt").write_text("x" * 30_000, encoding="utf-8")
+            engine.queue.add(
+                TaskTicket(
+                    id="T-P1",
+                    title="Pass attempt 1",
+                    tier="tier2_builder",
+                    target_files=["a.txt"],
+                    goal="Update a",
+                    verify_cmd="python -c \"exit(0)\"",
+                )
+            )
+            engine.queue.add(
+                TaskTicket(
+                    id="T-P2",
+                    title="Pass attempt 2",
+                    tier="tier2_builder",
+                    target_files=["b.txt"],
+                    goal="Update b",
+                    verify_cmd="python -c \"assert 'retry_ok' in open('b.txt').read()\"",
+                )
+            )
+            engine.queue.add(
+                TaskTicket(
+                    id="T-VF",
+                    title="Verify fail",
+                    tier="tier2_builder",
+                    target_files=["c.txt"],
+                    goal="Fail verify",
+                    verify_cmd="python -c \"import sys; sys.exit(1)\"",
+                )
+            )
+            engine.queue.add(
+                TaskTicket(
+                    id="T-BG",
+                    title="Budget fail",
+                    tier="tier2_builder",
+                    target_files=["big.txt"],
+                    goal="Overflow",
+                    verify_cmd="python -c \"exit(0)\"",
+                )
+            )
+            engine.queue.add(
+                TaskTicket(
+                    id="T-POL",
+                    title="Protected path",
+                    tier="tier2_builder",
+                    target_files=["crates/ai-osd-core/src/intent.rs"],
+                    goal="Blocked",
+                    verify_cmd="python -c \"exit(0)\"",
+                )
+            )
+
+            engine.plan_ticket("T-P1", gpu_healthy=True, cpu_healthy=True)
+            engine.plan_ticket("T-P1", gpu_healthy=True, cpu_healthy=True)
+
+            r1 = engine.run_ticket("T-P1", DryRunBackend("pass", "ok\n"))
+            r2 = engine.run_ticket("T-P2", RetryPassBackend())
+            r3 = engine.run_ticket("T-VF", DryRunBackend("fail_verify"))
+            r4 = engine.run_ticket("T-BG", DryRunBackend("pass"))
+            r5 = engine.run_ticket("T-POL", DryRunBackend("pass"))
+
+            self.assertEqual(r1["reward"], 1.0)
+            self.assertEqual(r2["reward"], 0.6)
+            self.assertEqual(r3["reward"], -0.4)
+            self.assertEqual(r3["error_kind"], "verify_failed")
+            self.assertEqual(r4["error_kind"], "budget_exceeded")
+            self.assertEqual(r5["error_kind"], "policy_blocked")
+
+            # Verify exactly 1 learning_signals row per run_ticket outcome (5 runs -> 5 rows)
+            with engine.ledger._connect() as conn:
+                sig_cnt = conn.execute("SELECT COUNT(*) FROM learning_signals").fetchone()[0]
+                p1_statuses = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT status FROM plan_episodes WHERE ticket_id = 'T-P1' ORDER BY id ASC"
+                    ).fetchall()
+                ]
+            self.assertEqual(sig_cnt, 5)
+            self.assertEqual(p1_statuses, ["planned", "passed"])
+
+            ls = engine.get_learning_state()
+            self.assertEqual(ls["total_signals"], 5)
+            self.assertAlmostEqual(ls["first_pass_rate"], 0.2, places=4)
+            self.assertEqual(ls["failure_taxonomy"].get("verify_failed"), 1)
+            self.assertEqual(ls["failure_taxonomy"].get("budget_exceeded"), 1)
+            self.assertEqual(ls["failure_taxonomy"].get("policy_blocked"), 1)
+            self.assertIn("gpu_gateway", ls["route_stats"])
+            self.assertIn("dry_run", ls["route_stats"])
+            # EMA over [1.0, 0.6, -0.4, -0.8, -0.8] with alpha=0.3
+            expected_ema = 1.0
+            for val in (0.6, -0.4, -0.8, -0.8):
+                expected_ema = 0.3 * val + 0.7 * expected_ema
+            self.assertAlmostEqual(ls["ema_reward"], round(expected_ema, 4), places=4)
+
+            srv = create_server(root, "127.0.0.1", 0)
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                port = srv.server_address[1]
+                with opener.open(f"http://127.0.0.1:{port}/api/learning", timeout=3) as resp:
+                    api_ls = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(api_ls["total_signals"], 5)
+                    self.assertEqual(api_ls["failure_taxonomy"]["budget_exceeded"], 1)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_gpu_cpu_routing_lease_and_settings(self) -> None:
+        import urllib.error
+        import urllib.request
+
+        # role="cpu" must reject GPU ports :12349 and :8080
+        with self.assertRaises(ValueError):
+            LocalGatewayBackend(endpoint="http://127.0.0.1:12349/v1/chat/completions", role="cpu")
+        with self.assertRaises(ValueError):
+            LocalGatewayBackend(endpoint="http://127.0.0.1:8080/v1/chat/completions", role="cpu")
+
+        # Offline route recommendations must stay local with available=False (never tier3_cloud)
+        t1 = {"tier": "tier1_scout", "target_files": ["a.txt"], "verify_cmd": "echo ok"}
+        t2 = {"tier": "tier2_builder", "target_files": ["a.txt"], "verify_cmd": "echo ok"}
+        off1 = recommend_route_for_ticket(t1, gpu_healthy=False, cpu_healthy=False)
+        off2 = recommend_route_for_ticket(t2, gpu_healthy=False, cpu_healthy=False)
+        self.assertEqual((off1["route"], off1["available"]), ("cpu_router", False))
+        self.assertEqual((off2["route"], off2["available"]), ("gpu_gateway", False))
+        self.assertEqual(recommend_route_for_ticket(t1, True, True)["route"], "cpu_router")
+        self.assertEqual(recommend_route_for_ticket(t2, True, True)["route"], "gpu_gateway")
+
+        gpu_entered = threading.Event()
+        gpu_release = threading.Event()
+
+        def make_mock(tag: str, hold_gpu: bool = False):
+            class MockLLM(BaseHTTPRequestHandler):
+                def log_message(self, *args):  # noqa: A002
+                    pass
+
+                def do_GET(self):  # noqa: N802
+                    if self.path == "/health":
+                        body = json.dumps({"status": "ok", "tag": tag}).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_error(404)
+
+                def do_POST(self):  # noqa: N802
+                    n = int(self.headers.get("Content-Length", 0))
+                    self.rfile.read(n)
+                    if hold_gpu:
+                        gpu_entered.set()
+                        gpu_release.wait(timeout=3.0)
+                    body = json.dumps(
+                        {
+                            "choices": [{"message": {"content": f"```text\nfrom_{tag}\n```"}}],
+                            "usage": {"prompt_tokens": 12, "completion_tokens": 6},
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), MockLLM)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            return srv
+
+        gpu_srv = make_mock("gpu", hold_gpu=True)
+        cpu_srv = make_mock("cpu", hold_gpu=False)
+        try:
+            gpu_ep = f"http://127.0.0.1:{gpu_srv.server_address[1]}/v1/chat/completions"
+            cpu_ep = f"http://127.0.0.1:{cpu_srv.server_address[1]}/v1/chat/completions"
+
+            pair = probe_gateway_pair(gpu_endpoint=gpu_ep, cpu_endpoint=cpu_ep, timeout_s=1.0)
+            self.assertTrue(pair["gpu"]["healthy"])
+            self.assertEqual(pair["gpu"]["resident_max"], 1)
+            self.assertTrue(pair["cpu"]["healthy"])
+            self.assertEqual(pair["cpu"]["vram_mb"], 0)
+
+            # Verify GPU lease locks during GPU generate while health_check & CPU generate do not block
+            gpu_gw = LocalGatewayBackend(endpoint=gpu_ep, model="gpu-mock", role="gpu")
+            cpu_gw = LocalGatewayBackend(endpoint=cpu_ep, model="cpu-mock", role="cpu")
+            gpu_out: dict[str, object] = {}
+
+            def run_gpu():
+                gpu_out["res"] = gpu_gw.generate("test")
+
+            t_gpu = threading.Thread(target=run_gpu, daemon=True)
+            t_gpu.start()
+            self.assertTrue(gpu_entered.wait(timeout=2.0))
+            self.assertTrue(is_gpu_lease_active())
+            ok_h, _ = gpu_gw.health_check(timeout_s=1.0)
+            self.assertTrue(ok_h)
+            cpu_res = cpu_gw.generate("cpu test")
+            self.assertTrue(cpu_res.ok)
+            self.assertIn("from_cpu", cpu_res.content)
+            gpu_release.set()
+            t_gpu.join(timeout=2.0)
+            self.assertFalse(is_gpu_lease_active())
+            self.assertTrue(gpu_out["res"].ok)
+
+            # Verify webapp /api/settings (:1234 block + cpu preservation) & /api/run auto/cpu/gpu/dry-run
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                for fn in ("t_auto.txt", "t_cpu.txt", "t_gpu.txt", "t_dry.txt"):
+                    (root / fn).write_text("init\n", encoding="utf-8")
+                (root / "tasks").mkdir(parents=True, exist_ok=True)
+                (root / "tasks" / "queue.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "tickets": [
+                                {
+                                    "id": "T-AUTO",
+                                    "title": "Auto tier1 -> cpu",
+                                    "tier": "tier1_scout",
+                                    "target_files": ["t_auto.txt"],
+                                    "goal": "Update",
+                                    "verify_cmd": "python -c \"assert 'from_cpu' in open('t_auto.txt').read()\"",
+                                },
+                                {
+                                    "id": "T-CPU",
+                                    "title": "Explicit cpu",
+                                    "tier": "tier2_builder",
+                                    "target_files": ["t_cpu.txt"],
+                                    "goal": "Update",
+                                    "verify_cmd": "python -c \"assert 'from_cpu' in open('t_cpu.txt').read()\"",
+                                },
+                                {
+                                    "id": "T-GPU",
+                                    "title": "Explicit gpu",
+                                    "tier": "tier2_builder",
+                                    "target_files": ["t_gpu.txt"],
+                                    "goal": "Update",
+                                    "verify_cmd": "python -c \"assert 'from_gpu' in open('t_gpu.txt').read()\"",
+                                },
+                                {
+                                    "id": "T-DRY",
+                                    "title": "Dry run",
+                                    "tier": "tier2_builder",
+                                    "target_files": ["t_dry.txt"],
+                                    "goal": "Keep",
+                                    "verify_cmd": "python -c \"exit(0)\"",
+                                },
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                srv = create_server(
+                    root,
+                    "127.0.0.1",
+                    0,
+                    endpoint=gpu_ep,
+                    model="gpu-mock",
+                    cpu_endpoint=cpu_ep,
+                    cpu_model="cpu-mock",
+                )
+                st = threading.Thread(target=srv.serve_forever, daemon=True)
+                st.start()
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                try:
+                    port = srv.server_address[1]
+                    # Reject :1234 on both endpoint and cpu_endpoint
+                    for bad_body in (
+                        {"endpoint": "127.0.0.1:1234/v1/chat/completions"},
+                        {"cpu_endpoint": "127.0.0.1:1234/v1/chat/completions"},
+                    ):
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/settings",
+                            data=json.dumps(bad_body).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as ctx:
+                            opener.open(req, timeout=3)
+                        self.assertEqual(ctx.exception.code, 400)
+
+                    # Partial legacy settings payload must preserve cpu_endpoint and cpu_model
+                    part_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/settings",
+                        data=json.dumps({"endpoint": gpu_ep, "model": "gpu-updated"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with opener.open(part_req, timeout=3) as resp:
+                        part_res = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(part_res["model"], "gpu-updated")
+                    self.assertEqual(part_res["cpu_endpoint"], cpu_ep)
+                    self.assertEqual(part_res["cpu_model"], "cpu-mock")
+
+                    for tid, backend_mode, expected_route in (
+                        ("T-AUTO", "auto", "cpu_router"),
+                        ("T-CPU", "cpu", "cpu_router"),
+                        ("T-GPU", "gpu", "gpu_gateway"),
+                        ("T-DRY", "dry-run", "dry_run"),
+                    ):
+                        run_req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/run",
+                            data=json.dumps({"ticket_id": tid, "backend": backend_mode}).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with opener.open(run_req, timeout=5) as resp:
+                            run_res = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(run_res["status"], "passed", f"{tid} failed: {run_res}")
+                        self.assertEqual(run_res["route"], expected_route)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+        finally:
+            gpu_release.set()
+            gpu_srv.shutdown()
+            gpu_srv.server_close()
+            cpu_srv.shutdown()
+            cpu_srv.server_close()
+
+    def test_repo_structural_constraints(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        ai_forge_dir = repo_root / "tools" / "ai_forge"
+        actual_py = sorted(
+            p.relative_to(ai_forge_dir).as_posix() for p in ai_forge_dir.rglob("*.py")
+        )
+        expected_py = sorted(
+            [
+                "__init__.py",
+                "backends.py",
+                "build_runner.py",
+                "cli.py",
+                "discovery.py",
+                "engine.py",
+                "escalation.py",
+                "layers.py",
+                "ledger.py",
+                "model_manager.py",
+                "policy.py",
+                "queue.py",
+                "research_radar.py",
+                "self_upgrade.py",
+                "webapp.py",
+                "tests/test_ai_forge.py",
+                "tests/test_build_runner.py",
+                "tests/test_discovery_and_upgrade.py",
+                "tests/test_layers.py",
+                "tests/test_model_manager.py",
+                "tests/test_research_radar.py",
+            ]
+        )
+        self.assertEqual(actual_py, expected_py)
+
+        cargo_toml = (repo_root / "crates" / "ai-osd-core" / "Cargo.toml").read_text(encoding="utf-8")
+        deps_section = cargo_toml.split("[dependencies]", 1)[1].strip()
+        non_comment = [
+            ln.strip() for ln in deps_section.splitlines() if ln.strip() and not ln.strip().startswith("#")
+        ]
+        self.assertEqual(non_comment, [], "crates/ai-osd-core must remain dependency-free")
 
 
 if __name__ == "__main__":

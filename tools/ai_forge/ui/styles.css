@@ -1114,9 +1114,299 @@ details.drawer summary {
   color: var(--text-muted);
 }
 
+/* --- Neural Telemetry Mesh Dashboard --- */
+.mt-xs { margin-top: 4px; }
+
+.neural-card {
+  margin-bottom: 16px;
+}
+
+.neural-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.neural-head h2 {
+  font-size: 18px;
+  margin: 0;
+}
+
+.neural-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.neural-runtime-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.neural-body {
+  display: grid;
+  grid-template-columns: 1.75fr 1fr;
+  gap: 14px;
+  margin-top: 12px;
+  align-items: stretch;
+}
+
+.neural-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.neural-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 310px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  background:
+    radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.08), transparent 55%),
+    radial-gradient(circle at 80% 80%, rgba(52, 211, 153, 0.07), transparent 55%),
+    #040812;
+  overflow: hidden;
+}
+
+#neural-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.neural-node-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.neural-node-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(9, 14, 26, 0.72);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.neural-node-pill:hover,
+.neural-node-pill:focus-visible {
+  border-color: var(--cyan);
+  color: var(--text);
+  outline: none;
+}
+
+.neural-node-pill.selected {
+  background: var(--cyan-soft);
+  border-color: var(--border-strong);
+  color: var(--cyan);
+}
+
+.neural-node-pill.dim {
+  opacity: 0.45;
+}
+
+.neural-inspector {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(6, 11, 22, 0.84);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspector-title {
+  font-weight: 700;
+  font-size: 14.5px;
+}
+
+.inspector-layer {
+  font-size: 11.5px;
+  color: var(--cyan);
+}
+
+.inspector-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 10px;
+  font-size: 12px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.inspector-k {
+  color: var(--text-dim);
+  font-family: var(--mono);
+}
+
+.inspector-v {
+  color: var(--text);
+  font-family: var(--mono);
+  word-break: break-word;
+  text-align: right;
+}
+
+/* --- GPU + CPU Settings Grid & Runtime Cards --- */
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+
+.field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.field-label input {
+  width: 100%;
+}
+
+.settings-actions {
+  grid-column: 1 / -1;
+}
+
+.two-col-equal {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.subpanel {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px 13px;
+  background: rgba(9, 14, 26, 0.56);
+}
+
+.runtime-card {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px 13px;
+  background: rgba(9, 14, 26, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtime-card.online {
+  border-color: rgba(52, 211, 153, 0.34);
+}
+
+.runtime-card.busy {
+  border-color: rgba(251, 191, 36, 0.48);
+}
+
+.rec-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.rec-cmd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #93c5fd;
+  background: rgba(5, 8, 15, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 7px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+/* --- Learning & Planning Engine Panel --- */
+.hints-list {
+  margin: 0;
+  padding-left: 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.episode-row {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: rgba(5, 8, 15, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  color: var(--text);
+}
+
+.episode-row:hover {
+  border-color: var(--border-strong);
+}
+
+.plan-view {
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 12px;
+  padding: 13px 15px;
+  background: rgba(7, 14, 28, 0.86);
+}
+
+.plan-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.plan-step {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 10px;
+  background: rgba(9, 14, 26, 0.76);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-step-num {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cyan);
+}
+
 /* --- Responsive --- */
 @media (max-width: 900px) {
-  .preset-grid, .action-grid, .two-col {
+  .preset-grid, .action-grid, .two-col, .two-col-equal, .neural-body, .settings-grid {
     grid-template-columns: 1fr;
   }
   .stepper {
@@ -1124,5 +1414,14 @@ details.drawer summary {
   }
   .inline-form {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wizard-step {
+    animation: none;
+  }
+  .step-pill, .preset-card, .layer-card, .vram-bar-fill {
+    transition: none;
   }
 }

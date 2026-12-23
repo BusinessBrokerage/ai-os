@@ -79,6 +79,80 @@ class TestResearchRadar(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_prioritize_updates_ranks_production_over_lab(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            radar = ResearchRadar(root, db_path=root / "state" / "research.db")
+            layers = [
+                LayerSpec(
+                    id="lab-gpu-ext",
+                    name="Lab gpu_ext",
+                    category="kernel",
+                    repo_url="https://github.com/eunomia-bpf/gpu_ext.git",
+                    upstream_repo="eunomia-bpf/gpu_ext",
+                    ref="v0.1.0",
+                    enabled=False,
+                    risk_level="lab_warning",
+                ),
+                LayerSpec(
+                    id="opt-disabled",
+                    name="Optional Disabled",
+                    category="inference",
+                    repo_url="https://github.com/org/opt.git",
+                    upstream_repo="org/opt",
+                    ref="v1.0.0",
+                    enabled=False,
+                    risk_level="safe",
+                ),
+                LayerSpec(
+                    id="prod-enabled",
+                    name="Prod Enabled",
+                    category="inference",
+                    repo_url="https://github.com/org/prod.git",
+                    upstream_repo="org/prod",
+                    ref="v1.0.0",
+                    enabled=True,
+                    risk_level="safe",
+                ),
+                LayerSpec(
+                    id="up-to-date",
+                    name="Up To Date",
+                    category="hud",
+                    repo_url="https://github.com/org/utd.git",
+                    upstream_repo="org/utd",
+                    ref="v2.0.0",
+                    enabled=True,
+                    risk_level="safe",
+                ),
+            ]
+            with radar._connect() as conn:
+                with conn:
+                    for lid, status, latest in (
+                        ("lab-gpu-ext", "UPDATE_AVAILABLE", "v0.2.0"),
+                        ("opt-disabled", "UPDATE_AVAILABLE", "v1.1.0"),
+                        ("prod-enabled", "UPDATE_AVAILABLE", "v1.2.0"),
+                        ("up-to-date", "UP_TO_DATE", "v2.0.0"),
+                    ):
+                        conn.execute(
+                            """
+                            INSERT INTO radar_state (
+                                layer_id, upstream_repo, pinned_ref, latest_ref, latest_notes,
+                                etag, status, checked_at
+                            ) VALUES (?, ?, ?, ?, '', '', ?, 100.0)
+                            """,
+                            (lid, f"org/{lid}", "v1.0.0", latest, status),
+                        )
+
+            ranked = radar.prioritize_updates(layers)
+            self.assertEqual([r["layer_id"] for r in ranked], ["prod-enabled", "opt-disabled", "lab-gpu-ext"])
+            self.assertEqual([r["priority_rank"] for r in ranked], [1, 2, 3])
+            self.assertEqual(ranked[0]["priority_tier"], "high")
+            self.assertEqual(ranked[0]["recommended_action"], "DISTILL_AND_REVIEW")
+            self.assertEqual(ranked[1]["priority_tier"], "medium")
+            self.assertEqual(ranked[1]["recommended_action"], "DISTILL_OPTIONAL")
+            self.assertEqual(ranked[2]["priority_tier"], "lab_hold")
+            self.assertEqual(ranked[2]["recommended_action"], "HOLD_LAB_ONLY")
+
 
 if __name__ == "__main__":
     unittest.main()

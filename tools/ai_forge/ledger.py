@@ -1,8 +1,9 @@
-"""SQLite execution and token-savings ledger for ai-forge."""
+"""SQLite execution, learning-signal, and token-savings ledger for ai-forge."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 import pathlib
 import sqlite3
 import time
@@ -16,7 +17,11 @@ class Ledger:
         self._init_schema()
 
     def _connect(self):
-        return contextlib.closing(sqlite3.connect(self.db_path))
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        return contextlib.closing(conn)
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -36,6 +41,39 @@ class Ledger:
                         output_tokens INTEGER NOT NULL,
                         cloud_tokens_saved INTEGER NOT NULL,
                         duration_ms INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS learning_signals (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ts REAL NOT NULL,
+                        ticket_id TEXT NOT NULL,
+                        route TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        tier TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        reward REAL NOT NULL,
+                        prompt_tokens INTEGER NOT NULL,
+                        output_tokens INTEGER NOT NULL,
+                        duration_ms INTEGER NOT NULL,
+                        error_kind TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS plan_episodes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ts REAL NOT NULL,
+                        ticket_id TEXT NOT NULL,
+                        goal TEXT NOT NULL,
+                        route_chosen TEXT NOT NULL,
+                        steps_json TEXT NOT NULL,
+                        confidence REAL NOT NULL,
+                        status TEXT NOT NULL,
+                        notes TEXT NOT NULL
                     )
                     """
                 )
@@ -99,4 +137,212 @@ class Ledger:
             "escalated": int(row[3] or 0),
             "total_local_tokens": int(row[4] or 0),
             "total_cloud_tokens_saved": int(row[5] or 0),
+        }
+
+    def record_learning_signal(
+        self,
+        ticket_id: str,
+        route: str,
+        model: str,
+        tier: str,
+        outcome: str,
+        reward: float,
+        prompt_tokens: int = 0,
+        output_tokens: int = 0,
+        duration_ms: int = 0,
+        error_kind: str = "",
+    ) -> int:
+        with self._connect() as conn:
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO learning_signals (
+                        ts, ticket_id, route, model, tier, outcome, reward,
+                        prompt_tokens, output_tokens, duration_ms, error_kind
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        time.time(),
+                        ticket_id,
+                        route,
+                        model,
+                        tier,
+                        outcome,
+                        float(reward),
+                        int(prompt_tokens),
+                        int(output_tokens),
+                        int(duration_ms),
+                        error_kind,
+                    ),
+                )
+                return int(cur.lastrowid or 0)
+
+    def record_plan_episode(
+        self,
+        ticket_id: str,
+        goal: str,
+        route_chosen: str,
+        steps: list[Any] | str,
+        confidence: float,
+        status: str = "planned",
+        notes: str = "",
+    ) -> int:
+        steps_payload = steps if isinstance(steps, str) else json.dumps(steps)
+        with self._connect() as conn:
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO plan_episodes (
+                        ts, ticket_id, goal, route_chosen, steps_json, confidence, status, notes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        time.time(),
+                        ticket_id,
+                        goal,
+                        route_chosen,
+                        steps_payload,
+                        float(confidence),
+                        status,
+                        notes,
+                    ),
+                )
+                return int(cur.lastrowid or 0)
+
+    def update_latest_plan_status(
+        self, ticket_id: str, status: str, notes: str = ""
+    ) -> int:
+        with self._connect() as conn:
+            with conn:
+                cur = conn.execute(
+                    """
+                    UPDATE plan_episodes
+                    SET status = ?,
+                        notes = CASE WHEN ? != '' THEN ? ELSE notes END
+                    WHERE id = (
+                        SELECT id FROM plan_episodes
+                        WHERE ticket_id = ? AND status = 'planned'
+                        ORDER BY id DESC
+                        LIMIT 1
+                    )
+                    """,
+                    (status, notes, notes, ticket_id),
+                )
+                return int(cur.rowcount or 0)
+
+    def learning_summary(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            sig_rows = conn.execute(
+                """
+                SELECT route, outcome, reward, duration_ms, error_kind
+                FROM learning_signals
+                ORDER BY id ASC
+                """
+            ).fetchall()
+            ep_rows = conn.execute(
+                """
+                SELECT id, ts, ticket_id, goal, route_chosen, steps_json, confidence, status, notes
+                FROM plan_episodes
+                ORDER BY id DESC
+                LIMIT 10
+                """
+            ).fetchall()
+
+        recent_episodes: list[dict[str, Any]] = []
+        for r in ep_rows:
+            try:
+                steps = json.loads(r[5]) if r[5] else []
+            except json.JSONDecodeError:
+                steps = []
+            recent_episodes.append(
+                {
+                    "id": int(r[0]),
+                    "ts": float(r[1]),
+                    "ticket_id": r[2],
+                    "goal": r[3],
+                    "route_chosen": r[4],
+                    "steps": steps,
+                    "confidence": float(r[6]),
+                    "status": r[7],
+                    "notes": r[8],
+                }
+            )
+
+        total_signals = len(sig_rows)
+        if total_signals == 0:
+            return {
+                "total_signals": 0,
+                "first_pass_rate": 0.0,
+                "avg_reward": 0.0,
+                "ema_reward": 0.0,
+                "preferred_route": "gpu_gateway",
+                "route_stats": {},
+                "failure_taxonomy": {},
+                "adapted_hints": [],
+                "recent_episodes": recent_episodes,
+            }
+
+        first_passes = 0
+        total_reward = 0.0
+        alpha = 0.3
+        ema_reward = float(sig_rows[0][2])
+        route_acc: dict[str, dict[str, Any]] = {}
+        failure_taxonomy: dict[str, int] = {}
+
+        for idx, (route, outcome, reward_val, duration_ms, error_kind) in enumerate(sig_rows):
+            reward = float(reward_val)
+            dur = int(duration_ms or 0)
+            total_reward += reward
+            if idx > 0:
+                ema_reward = alpha * reward + (1.0 - alpha) * ema_reward
+            if outcome == "passed" and reward >= 0.999:
+                first_passes += 1
+
+            bucket = route_acc.setdefault(
+                route,
+                {"runs": 0, "passes": 0, "total_duration_ms": 0, "total_reward": 0.0},
+            )
+            bucket["runs"] += 1
+            if outcome == "passed":
+                bucket["passes"] += 1
+            bucket["total_duration_ms"] += dur
+            bucket["total_reward"] += reward
+
+            if error_kind:
+                failure_taxonomy[error_kind] = failure_taxonomy.get(error_kind, 0) + 1
+
+        route_stats: dict[str, dict[str, Any]] = {}
+        for r_name, b in route_acc.items():
+            runs = b["runs"]
+            route_stats[r_name] = {
+                "runs": runs,
+                "passes": b["passes"],
+                "pass_rate": round(b["passes"] / runs, 4),
+                "avg_duration_ms": round(b["total_duration_ms"] / runs, 1),
+                "avg_reward": round(b["total_reward"] / runs, 4),
+            }
+
+        local_candidates = [r for r in ("gpu_gateway", "cpu_router") if r in route_stats]
+        if local_candidates:
+            preferred_route = max(
+                local_candidates,
+                key=lambda r: (
+                    route_stats[r]["avg_reward"],
+                    route_stats[r]["pass_rate"],
+                    1 if r == "gpu_gateway" else 0,
+                ),
+            )
+        else:
+            preferred_route = "gpu_gateway"
+
+        return {
+            "total_signals": total_signals,
+            "first_pass_rate": round(first_passes / total_signals, 4),
+            "avg_reward": round(total_reward / total_signals, 4),
+            "ema_reward": round(ema_reward, 4),
+            "preferred_route": preferred_route,
+            "route_stats": route_stats,
+            "failure_taxonomy": failure_taxonomy,
+            "adapted_hints": [],
+            "recent_episodes": recent_episodes,
         }

@@ -35,6 +35,49 @@
   </header>
 
   <div class="shell">
+    <!-- Real-Time Neural Telemetry Mesh Dashboard -->
+    <section id="neural-dashboard-card" class="card card-focal neural-card" aria-label="Real-Time Neural Telemetry Mesh">
+      <div class="neural-head">
+        <div>
+          <div class="inline-group">
+            <h2>Neural Telemetry Mesh</h2>
+            <span id="neural-mode-pill" class="pill info">Mode: Ambient Idle</span>
+            <span id="neural-activity-pill" class="pill">Activity: 15%</span>
+          </div>
+          <p class="hint mt-xs">4-layer live Studio signal flow: Telemetry Sensors → Learning &amp; Planning → GPU/CPU Model Routing → Execution &amp; Verification.</p>
+        </div>
+        <div class="neural-controls">
+          <div class="filter-pills" id="neural-filter-pills" role="group" aria-label="Layer focus filter">
+            <button type="button" class="filter-pill active" data-neural-filter="all">All</button>
+            <button type="button" class="filter-pill" data-neural-filter="engine">Engine</button>
+            <button type="button" class="filter-pill" data-neural-filter="models">Models</button>
+            <button type="button" class="filter-pill" data-neural-filter="builds">Builds</button>
+          </div>
+          <button type="button" id="btn-neural-pause" class="btn-soft" aria-pressed="false">Pause</button>
+        </div>
+      </div>
+
+      <div class="neural-runtime-strip" id="neural-runtime-strip">
+        <span id="rt-gpu-pill" class="pill">GPU :12349: Checking…</span>
+        <span id="rt-cpu-pill" class="pill">CPU :8081: Checking…</span>
+        <span id="rt-learn-pill" class="pill">First-Pass: 0% • EMA: 0.00</span>
+        <span id="rt-jobs-pill" class="pill">Queue: 0 pending • Jobs: 0</span>
+      </div>
+
+      <div class="neural-body">
+        <div class="neural-stage">
+          <div class="neural-canvas-wrap" id="neural-canvas-wrap">
+            <canvas id="neural-canvas" aria-label="Interactive 4-layer Studio neural telemetry canvas"></canvas>
+          </div>
+          <div id="neural-node-pills" class="neural-node-pills" aria-label="Keyboard neuron selector"></div>
+        </div>
+        <aside id="neural-inspector" class="neural-inspector" aria-live="polite">
+          <div class="sub-label">Node Inspector</div>
+          <div class="hint">Click or hover any neuron to inspect live telemetry.</div>
+        </aside>
+      </div>
+    </section>
+
     <!-- 4-Step Segmented Flow -->
     <nav class="stepper" id="stepper" aria-label="Studio workflow">
       <button type="button" data-step="1" class="step-pill active"><span class="step-num">1</span><span>Blueprint &amp; Layers</span></button>
@@ -117,12 +160,26 @@
             <h3>Local AI Endpoint &amp; Host Tools</h3>
             <div id="toolchain-chips" class="pc-chips"></div>
           </div>
-          <form id="settings-form" class="inline-form">
-            <input id="set-endpoint" name="endpoint" placeholder="127.0.0.1:12349/v1/chat/completions" required />
-            <input id="set-model" name="model" placeholder="qwen3.5-4b-mtp@q4_k_m" required />
-            <div class="inline-group">
+          <form id="settings-form" class="settings-grid">
+            <label class="field-label">
+              <span>GPU Gateway Endpoint (<code>:12349</code> / <code>:8080</code>)</span>
+              <input id="set-endpoint" name="endpoint" placeholder="127.0.0.1:12349/v1/chat/completions" required />
+            </label>
+            <label class="field-label">
+              <span>GPU Model ID</span>
+              <input id="set-model" name="model" placeholder="qwen3.5-4b-mtp@q4_k_m" required />
+            </label>
+            <label class="field-label">
+              <span>CPU Router Endpoint (<code>:8081</code>, 0 MB VRAM)</span>
+              <input id="set-cpu-endpoint" name="cpu_endpoint" placeholder="127.0.0.1:8081/v1/chat/completions" />
+            </label>
+            <label class="field-label">
+              <span>CPU Model ID</span>
+              <input id="set-cpu-model" name="cpu_model" placeholder="LFM3-1.7B-Q4_K_M" />
+            </label>
+            <div class="inline-group settings-actions">
               <button type="submit" class="btn-soft">Save</button>
-              <button type="button" id="btn-autodetect-ai" class="btn-primary">Auto-Detect</button>
+              <button type="button" id="btn-autodetect-ai" class="btn-primary">Auto-Detect GPU + CPU</button>
             </div>
           </form>
           <p class="hint mt" id="settings-status">Loopback only. Used for local diagnosis, research distillation, and smart recommendations.</p>
@@ -174,9 +231,31 @@
           </div>
         </div>
 
+        <div class="card" id="models-runtime-card">
+          <div class="row-between">
+            <div>
+              <h3>Live Local Model Gateways (GPU + CPU)</h3>
+              <p class="hint">Strictly 1 resident GPU model behind leased gateway <code>:12349</code>; CPU router on <code>:8081</code> uses 0 MB VRAM.</p>
+            </div>
+            <button type="button" id="btn-models-autodetect" class="btn-soft">Probe Gateways</button>
+          </div>
+          <div class="two-col-equal mt" id="models-runtime-grid"></div>
+        </div>
+
         <div id="models-grid" class="models-grid"></div>
 
-        <details class="card drawer">
+        <div class="card" id="upgrade-recs-card">
+          <div class="row-between mb">
+            <div>
+              <h3>Hardware-Fit Upgrade Recommendations</h3>
+              <p class="hint">Scored against your VRAM/RAM budget (Internal 5,300 MB / External 4,800 MB). No weights are downloaded automatically.</p>
+            </div>
+            <span class="pill info">Auto-Download: OFF</span>
+          </div>
+          <div id="upgrade-recs-grid" class="models-grid"></div>
+        </div>
+
+        <details class="card drawer" id="download-model-drawer">
           <summary>Download a GGUF model directly to your PC (Resumable + SHA256 check)</summary>
           <form id="download-model-form" class="form-grid mt">
             <input name="filename" placeholder="Filename (e.g. model.gguf)" required />
@@ -359,14 +438,52 @@
           </div>
         </div>
 
+        <!-- Learning & Planning Engine Panel (R3) -->
+        <div class="card" id="learning-engine-card">
+          <div class="row-between">
+            <div>
+              <h3>Learning &amp; Planning Engine (<code>R3</code>)</h3>
+              <p class="hint">Adaptive SQLite reward/EMA tracker, failure taxonomy, and 5-step execution planner across GPU (<code>:12349</code>) &amp; CPU (<code>:8081</code>).</p>
+            </div>
+            <div class="inline-group">
+              <span id="learn-pref-pill" class="pill info">Preferred Route: gpu_gateway</span>
+              <button type="button" id="btn-refresh-learning" class="btn-soft">Refresh Learning</button>
+            </div>
+          </div>
+          <div class="kpi-strip mt" id="learning-kpis"></div>
+          <div class="two-col-equal mt">
+            <div class="subpanel">
+              <div class="sub-label">Failure Taxonomy &amp; Adapted Hints</div>
+              <div id="learning-taxonomy" class="inline-group mb"></div>
+              <ul id="learning-hints" class="hints-list"></ul>
+            </div>
+            <div class="subpanel">
+              <div class="sub-label">Recent Plan Episodes</div>
+              <div id="learning-episodes" class="stack-list"></div>
+            </div>
+          </div>
+          <div id="learning-plan-view" class="plan-view hidden mt"></div>
+        </div>
+
         <!-- Pro Mode: Developer Task Queue -->
         <div class="card pro-only hidden" id="pro-tasks-card">
           <div class="row-between">
             <div>
               <h3>Developer Task Queue (<code>ai-forge</code>)</h3>
-              <p class="hint">Single-file local GPU tickets with rollback protection and SQLite token ledger.</p>
+              <p class="hint">Single-file local GPU/CPU tickets with rollback protection, 5-step planning, and SQLite token ledger.</p>
             </div>
-            <button type="button" id="btn-refresh-tasks" class="btn-soft">Refresh Queue</button>
+            <div class="inline-group">
+              <label class="inline-group" for="run-backend-select">
+                <span class="hint">Route:</span>
+                <select id="run-backend-select" aria-label="Execution route or backend">
+                  <option value="auto" selected>Auto (Planner)</option>
+                  <option value="gpu">GPU (:12349/:8080)</option>
+                  <option value="cpu">CPU (:8081)</option>
+                  <option value="dry-run">Dry-Run (Sim)</option>
+                </select>
+              </label>
+              <button type="button" id="btn-refresh-tasks" class="btn-soft">Refresh Queue</button>
+            </div>
           </div>
           <div class="kpi-strip mt" id="task-kpis"></div>
           <div class="table-wrap mt">

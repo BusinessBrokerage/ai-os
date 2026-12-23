@@ -55,6 +55,19 @@
       'Signing the published OCI digest with Sigstore Cosign.',
   };
 
+  const LAYER_TITLES = [
+    'Layer 0: Telemetry Sensors',
+    'Layer 1: Learning & Planning Engine',
+    'Layer 2: Model & Compute Routing',
+    'Layer 3: Execution & Verification',
+  ];
+
+  const NEURAL_FOCUS_GROUPS = {
+    engine: new Set(['sensor-queue', 'plan-graph', 'policy-gate', 'learn-adapter', 'ledger-mem', 'exec-forge']),
+    models: new Set(['sensor-hw', 'gw-gpu', 'gw-cpu', 'tier3-esc', 'model-rec']),
+    builds: new Set(['sensor-jobs', 'sensor-radar', 'exec-forge', 'verify-t0', 'ledger-mem']),
+  };
+
   let currentStep = 1;
   let activeProfile = 'default';
   let proMode = false;
@@ -66,7 +79,29 @@
   let ciPollTimer = null;
   let autoScannedThisSession = false;
 
+  let latestState = null;
+  let latestRecommendations = [];
+  let statePollTimer = null;
+  let neuralFilter = 'all';
+  let neuralPaused = false;
+  let selectedNodeId = null;
+  let hoveredNodeId = null;
+  let nodeHitBoxes = [];
+  let rafId = null;
+  let lastAnimTs = 0;
+  let animPhase = 0;
+  const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const stripScheme = (url) => {
+    const s = String(url || '');
+    const idx = s.indexOf('://');
+    return idx >= 0 ? s.slice(idx + 3) : s;
+  };
+  const portFromUrl = (url, fallback) => {
+    const m = String(url || '').match(/:(\d+)(?:\/|$)/);
+    return m ? m[1] : String(fallback);
+  };
   async function api(url, body) {
     const opts = body !== undefined
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
@@ -179,8 +214,15 @@
 
     const epEl = document.getElementById('set-endpoint');
     const modEl = document.getElementById('set-model');
-    if (epEl && !epEl.matches(':focus')) epEl.value = (data.endpoint || '').replace(/^https?:\/\//, '');
+    const cpuEpEl = document.getElementById('set-cpu-endpoint');
+    const cpuModEl = document.getElementById('set-cpu-model');
+    if (epEl && !epEl.matches(':focus')) epEl.value = stripScheme(data.endpoint || '');
     if (modEl && !modEl.matches(':focus')) modEl.value = data.model || '';
+    if (cpuEpEl && !cpuEpEl.matches(':focus')) cpuEpEl.value = stripScheme(data.cpu_endpoint || '');
+    if (cpuModEl && !cpuModEl.matches(':focus')) cpuModEl.value = data.cpu_model || '';
+
+    if (data.models_runtime) renderModelsRuntime(data.models_runtime);
+    if (data.learning) renderLearningPanel(data.learning);
   }
 
   document.getElementById('profile-select').addEventListener('change', (ev) => {
@@ -224,32 +266,46 @@
     }
     await Promise.all(ops);
     await loadLayers();
+    await pollState();
     toast(`Applied "${preset.label}" blueprint`);
   });
 
   document.getElementById('settings-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = new FormData(ev.target);
-    const res = await api('/api/settings', { endpoint: f.get('endpoint'), model: f.get('model') });
+    const payload = {
+      endpoint: f.get('endpoint'),
+      model: f.get('model'),
+      cpu_endpoint: f.get('cpu_endpoint'),
+      cpu_model: f.get('cpu_model'),
+    };
+    const res = await api('/api/settings', payload);
     document.getElementById('settings-status').textContent = res.ok
-      ? `Saved local AI endpoint (${res.model})`
+      ? `Saved GPU (${res.model}) & CPU (${res.cpu_model || 'LFM3-1.7B-Q4_K_M'}) endpoints`
       : `Error: ${res.error}`;
     await loadOverview();
+    await pollState();
   });
 
-  document.getElementById('btn-autodetect-ai').addEventListener('click', async (ev) => {
-    ev.target.disabled = true;
+  async function runAutodetectGateways(btn) {
+    if (btn) btn.disabled = true;
     try {
       const res = await api('/api/settings/autodetect', {});
-      document.getElementById('settings-status').textContent = res.healthy
-        ? `Connected to active local AI: ${res.model}`
-        : `No local AI running yet (defaulted to ${res.model})`;
-      toast(res.healthy ? `Connected to ${res.model}` : 'No local AI server detected');
+      const gpuTxt = res.healthy ? `GPU ${res.model} online` : `GPU standby (${res.model})`;
+      const cpuTxt = res.cpu_healthy ? `CPU ${res.cpu_model} online` : `CPU standby (${res.cpu_model})`;
+      const statusEl = document.getElementById('settings-status');
+      if (statusEl) statusEl.textContent = `${gpuTxt} • ${cpuTxt}`;
+      toast(res.healthy || res.cpu_healthy ? `Detected: ${gpuTxt}, ${cpuTxt}` : 'No local GPU/CPU server detected yet');
       await loadOverview();
+      await pollState();
     } finally {
-      ev.target.disabled = false;
+      if (btn) btn.disabled = false;
     }
-  });
+  }
+
+  document.getElementById('btn-autodetect-ai').addEventListener('click', (ev) => runAutodetectGateways(ev.currentTarget));
+  const modelsProbeBtn = document.getElementById('btn-models-autodetect');
+  if (modelsProbeBtn) modelsProbeBtn.addEventListener('click', (ev) => runAutodetectGateways(ev.currentTarget));
 
   /* --- Step 1: Layers --- */
   document.getElementById('btn-toggle-custom-layer').addEventListener('click', () => {
@@ -293,9 +349,11 @@
     if (ev.target.dataset.toggleId) {
       await api('/api/layers/toggle', { profile: activeProfile, layer_id: ev.target.dataset.toggleId, enabled: ev.target.checked });
       await loadLayers();
+      await pollState();
     } else if (ev.target.dataset.refId) {
       await api('/api/layers/toggle', { profile: activeProfile, layer_id: ev.target.dataset.refId, ref: ev.target.value });
       await loadLayers();
+      await pollState();
     }
   });
 
@@ -321,7 +379,105 @@
     document.getElementById('containerfile-preview').textContent = res.containerfile || res.error || '';
   });
 
-  /* --- Step 2: AI Models + Visual VRAM Budget Bar --- */
+  /* --- Step 2: AI Models + Visual VRAM Budget Bar + Upgrade Recommendations --- */
+  function renderModelsRuntime(runtime) {
+    const grid = document.getElementById('models-runtime-grid');
+    if (!grid || !runtime) return;
+    const gpu = runtime.gpu || {};
+    const cpu = runtime.cpu || {};
+    const gpuPort = portFromUrl(gpu.endpoint, 12349);
+    const cpuPort = portFromUrl(cpu.endpoint, 8081);
+    const gpuBadge = gpu.busy
+      ? ['Busy (Lease Active)', 'warn']
+      : (gpu.healthy ? ['Online', 'ok'] : ['Standby', '']);
+    const cpuBadge = cpu.healthy ? ['Online', 'ok'] : ['Standby', ''];
+
+    grid.innerHTML = `
+      <div class="runtime-card ${gpu.healthy ? 'online' : ''} ${gpu.busy ? 'busy' : ''}">
+        <div class="row-between">
+          <strong>GPU Gateway (:${esc(gpuPort)})</strong>
+          <span class="pill ${gpuBadge[1]}">${esc(gpuBadge[0])}</span>
+        </div>
+        <div class="model-file">${esc(gpu.model || 'qwen3.5-4b-mtp@q4_k_m')}</div>
+        <div class="hint">Endpoint: <code>${esc(stripScheme(gpu.endpoint || '127.0.0.1:12349/v1/chat/completions'))}</code></div>
+        <div class="rec-meta-row">
+          <span>resident_max: <strong>${esc(gpu.resident_max ?? 1)}</strong></span>
+          <span>•</span>
+          <span>Lease: <strong>${gpu.busy ? 'Locked (In Flight)' : 'Free'}</strong></span>
+        </div>
+      </div>
+      <div class="runtime-card ${cpu.healthy ? 'online' : ''}">
+        <div class="row-between">
+          <strong>CPU Router (:${esc(cpuPort)})</strong>
+          <span class="pill ${cpuBadge[1]}">${esc(cpuBadge[0])}</span>
+        </div>
+        <div class="model-file">${esc(cpu.model || 'LFM3-1.7B-Q4_K_M')}</div>
+        <div class="hint">Endpoint: <code>${esc(stripScheme(cpu.endpoint || '127.0.0.1:8081/v1/chat/completions'))}</code></div>
+        <div class="rec-meta-row">
+          <span>VRAM: <strong>${esc(cpu.vram_mb ?? 0)} MB</strong></span>
+          <span>•</span>
+          <span>AVX-512 VNNI P-Core Tier</span>
+        </div>
+      </div>`;
+  }
+
+  function renderUpgradeRecommendations(recs) {
+    latestRecommendations = recs || [];
+    const grid = document.getElementById('upgrade-recs-grid');
+    if (!grid) return;
+    if (!latestRecommendations.length) {
+      grid.innerHTML = '<div class="hint">No upgrade recommendations returned.</div>';
+      return;
+    }
+    grid.innerHTML = latestRecommendations.map((r) => {
+      let fitText = 'FITS';
+      let fitCls = 'ok';
+      if (r.fit === 'OVER_VRAM_CAP') {
+        fitText = 'OVER_VRAM_CAP';
+        fitCls = 'bad';
+      } else if (r.fit === 'GATED_RAM') {
+        fitText = 'GATED_RAM';
+        fitCls = 'warn';
+      } else if (r.fit === 'FITS_EXTERNAL') {
+        fitText = 'FITS • Ext. 4.8 GB';
+      } else if (r.fit === 'FITS_CPU_ONLY') {
+        fitText = 'FITS • CPU Only';
+      } else {
+        fitText = 'FITS • Internal';
+      }
+      const companionHtml = r.companion_file
+        ? `<div class="hint">Companion: <code>${esc(r.companion_file)}</code></div>`
+        : '';
+      return `
+        <div class="model-card">
+          <div class="row-between">
+            <div class="model-role">${esc(r.name)}</div>
+            <span class="pill ${fitCls}">${esc(fitText)}</span>
+          </div>
+          <div class="rec-meta-row">
+            <span class="chip">${esc(String(r.target_device || 'gpu').toUpperCase())}</span>
+            <span class="chip">${esc(r.quantization || '')}</span>
+            <span class="chip">${esc(r.expected_tok_s || '')}</span>
+          </div>
+          <div class="model-file">${esc(r.model_file)}</div>
+          ${companionHtml}
+          <div class="rec-meta-row">
+            <span>VRAM: <strong>${Number(r.est_vram_mb || 0).toLocaleString()} MB</strong></span>
+            <span>•</span>
+            <span>RAM: <strong>${Number(r.est_ram_mb || 0).toLocaleString()} MB</strong></span>
+            <span>•</span>
+            <span>SHA256: <code>${esc(r.sha256_status || 'PENDING_STAGE0_PIN')}</code></span>
+          </div>
+          <p class="layer-desc">${esc(r.fit_reason || '')}</p>
+          <div class="rec-cmd" title="Manual CLI command">${esc(r.download_command || '')}</div>
+          <div class="model-foot">
+            <span class="hint">${r.installed ? 'Installed locally ✓' : esc(r.hf_repo || '')}</span>
+            <button type="button" class="btn-primary" data-stage-rec="${esc(r.id)}">Stage in Download Form</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
   async function loadModels() {
     const ext = document.getElementById('model-ext-toggle').checked;
     const capMb = ext ? 4800 : 5300;
@@ -361,6 +517,16 @@
           </div>
         </div>`;
     }).join('');
+
+    let recs = data.recommendations;
+    if (!recs) {
+      const recRes = await api(`/api/models/recommendations?external=${ext ? '1' : '0'}`);
+      recs = recRes.recommendations || [];
+    }
+    renderUpgradeRecommendations(recs);
+    if (latestState && latestState.models_runtime) {
+      renderModelsRuntime(latestState.models_runtime);
+    }
   }
 
   document.getElementById('model-ext-toggle').addEventListener('change', loadModels);
@@ -372,6 +538,41 @@
     toast(res.ok ? `Verified: ${res.status}` : `Verification failed: ${res.status}`);
   });
 
+  const recsGridEl = document.getElementById('upgrade-recs-grid');
+  if (recsGridEl) {
+    recsGridEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-stage-rec]');
+      if (!btn) return;
+      const rec = latestRecommendations.find((r) => r.id === btn.dataset.stageRec);
+      if (!rec) return;
+      const form = document.getElementById('download-model-form');
+      if (!form) return;
+      form.elements.filename.value = rec.model_file || '';
+      form.elements.url.value = rec.download_url || '';
+      form.elements.sha256.value = (rec.sha256_status && rec.sha256_status !== 'PENDING_STAGE0_PIN') ? rec.sha256_status : '';
+      const drawer = document.getElementById('download-model-drawer');
+      if (drawer) drawer.open = true;
+      const consoleEl = document.getElementById('model-console');
+      if (consoleEl) {
+        const lines = [
+          `Staged recommendation: ${rec.name} (${rec.fit})`,
+          `File: ${rec.model_file}`,
+          `SHA256 Status: ${rec.sha256_status || 'PENDING_STAGE0_PIN'}`,
+        ];
+        if (rec.companion_file) {
+          lines.push(`Companion File Required for Vision: ${rec.companion_file}`);
+        }
+        if (rec.download_command) {
+          lines.push(`CLI Command: ${rec.download_command}`);
+        }
+        lines.push('Auto-download is disabled. Review fields and click "Download Locally" when ready.');
+        consoleEl.textContent = lines.join('\n');
+      }
+      form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast(`Staged ${rec.model_file} in download form (no auto-download)`);
+    });
+  }
+
   document.getElementById('download-model-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = new FormData(ev.target);
@@ -379,6 +580,7 @@
     const res = await api('/api/models/download', { filename: f.get('filename'), url: f.get('url'), sha256: f.get('sha256') });
     document.getElementById('model-console').textContent = JSON.stringify(res, null, 2);
     await loadModels();
+    await pollState();
   });
 
   /* --- Step 3: Knowledge Hub, Research & Discovery --- */
@@ -879,6 +1081,7 @@
         pill.textContent = `Running: ${recipe}`;
         pill.className = 'pill warn';
         btnCancel.disabled = false;
+        pollState();
         if (activeSSE) activeSSE.close();
         activeSSE = new EventSource(`/api/jobs/${encodeURIComponent(activeJobId)}/stream`);
         activeSSE.onmessage = (e) => {
@@ -894,6 +1097,7 @@
           pill.className = 'pill ' + (ok ? 'ok' : (summary.status === 'needs_linux_toolchain' ? 'warn' : 'bad'));
           btnCancel.disabled = true;
           btnDiag.disabled = ok;
+          pollState();
           resolve(ok);
         });
       }).catch(() => resolve(false));
@@ -935,7 +1139,10 @@
 
   document.querySelectorAll('.job-btn').forEach((b) => b.addEventListener('click', () => startJob(b.dataset.recipe)));
   document.getElementById('btn-cancel-job').addEventListener('click', async () => {
-    if (activeJobId) await api(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, {});
+    if (activeJobId) {
+      await api(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, {});
+      await pollState();
+    }
   });
   document.getElementById('btn-diagnose-job').addEventListener('click', async () => {
     if (!activeJobId) return;
@@ -946,9 +1153,134 @@
     term.scrollTop = term.scrollHeight;
   });
 
-  /* --- Pro Mode: Developer Task Queue --- */
-  async function loadTasks() {
-    const s = await api('/api/state');
+  /* --- Step 4: Learning & Planning Engine + Pro Developer Task Queue --- */
+  function renderPlanView(plan) {
+    const box = document.getElementById('learning-plan-view');
+    if (!box || !plan) return;
+    box.classList.remove('hidden');
+    const confPct = Math.round(Number(plan.confidence || 0) * 100);
+    const policyCls = plan.policy_status === 'LOCAL_SAFE' ? 'ok' : 'warn';
+    const stepsHtml = (plan.steps || []).map((st) => {
+      const sCls = st.status === 'blocked' || st.status === 'offline'
+        ? 'bad'
+        : (st.status === 'escalate' || st.status === 'skip_to_cloud' ? 'warn' : (st.status === 'ready' ? 'ok' : 'info'));
+      return `
+        <div class="plan-step">
+          <div class="row-between">
+            <span class="plan-step-num">Step ${esc(st.step)}</span>
+            <span class="pill ${sCls}">${esc(st.status)}</span>
+          </div>
+          <strong>${esc(st.name)}</strong>
+          <div class="hint">${esc(st.detail)}</div>
+        </div>`;
+    }).join('');
+    const hintsHtml = (plan.hints || []).length
+      ? `<div class="mt"><div class="sub-label">Planner Hints</div><ul class="hints-list">${plan.hints.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></div>`
+      : '';
+    box.innerHTML = `
+      <div class="row-between">
+        <div>
+          <strong>Execution Plan: <code>${esc(plan.ticket_id)}</code></strong>
+          <div class="hint">${esc(plan.goal || '')}</div>
+        </div>
+        <div class="inline-group">
+          <span class="pill ${policyCls}">${esc(plan.policy_status || 'LOCAL_SAFE')}</span>
+          <span class="pill info">Route: ${esc(plan.route_chosen || 'gpu_gateway')}</span>
+          <span class="pill">Confidence: ${confPct}%</span>
+          <span class="pill">${esc(plan.estimated_prompt_tokens ?? 0)}/${esc(plan.tier_token_limit ?? 0)} tok</span>
+        </div>
+      </div>
+      <div class="hint mt-xs">${esc(plan.route_reason || '')}</div>
+      <div class="plan-steps">${stepsHtml}</div>
+      ${hintsHtml}`;
+  }
+
+  let recentEpisodesCache = [];
+
+  function renderLearningPanel(learning) {
+    if (!learning) return;
+    const prefEl = document.getElementById('learn-pref-pill');
+    if (prefEl) prefEl.textContent = `Preferred Route: ${learning.preferred_route || 'gpu_gateway'}`;
+
+    const kpisEl = document.getElementById('learning-kpis');
+    if (kpisEl) {
+      const fprPct = `${Math.round(Number(learning.first_pass_rate || 0) * 100)}%`;
+      kpisEl.innerHTML = [
+        ['Total Signals', learning.total_signals ?? 0],
+        ['First-Pass Rate', fprPct],
+        ['EMA Reward', Number(learning.ema_reward || 0).toFixed(2)],
+        ['Avg Reward', Number(learning.avg_reward || 0).toFixed(2)],
+      ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
+    }
+
+    const taxEl = document.getElementById('learning-taxonomy');
+    if (taxEl) {
+      const entries = Object.entries(learning.failure_taxonomy || {});
+      taxEl.innerHTML = entries.length
+        ? entries.map(([k, v]) => `<span class="pill warn">${esc(k)}: ${esc(v)}</span>`).join('')
+        : '<span class="pill ok">No failures recorded</span>';
+    }
+
+    const hintsEl = document.getElementById('learning-hints');
+    if (hintsEl) {
+      const hints = learning.adapted_hints || [];
+      hintsEl.innerHTML = hints.length
+        ? hints.map((h) => `<li>${esc(h)}</li>`).join('')
+        : '<li>No adaptation warnings — pipeline nominal.</li>';
+    }
+
+    recentEpisodesCache = learning.recent_episodes || [];
+    const epsEl = document.getElementById('learning-episodes');
+    if (epsEl) {
+      epsEl.innerHTML = recentEpisodesCache.length
+        ? recentEpisodesCache.slice(0, 5).map((ep, idx) => {
+          const stCls = ep.status === 'passed' ? 'ok' : (ep.status === 'planned' ? 'info' : 'warn');
+          return `
+            <button type="button" class="episode-row" data-ep-idx="${idx}">
+              <div>
+                <div><code>${esc(ep.ticket_id)}</code> • <strong>${esc(ep.route_chosen)}</strong></div>
+                <div class="hint">${esc(String(ep.goal || '').slice(0, 72))}</div>
+              </div>
+              <span class="pill ${stCls}">${esc(ep.status)} (${Math.round(Number(ep.confidence || 0) * 100)}%)</span>
+            </button>`;
+        }).join('')
+        : '<div class="hint">No plan episodes yet. Click "Plan" on any ticket in Pro Mode.</div>';
+    }
+  }
+
+  const episodesListEl = document.getElementById('learning-episodes');
+  if (episodesListEl) {
+    episodesListEl.addEventListener('click', (ev) => {
+      const row = ev.target.closest('button[data-ep-idx]');
+      if (!row) return;
+      const ep = recentEpisodesCache[Number(row.dataset.epIdx)];
+      if (!ep) return;
+      renderPlanView({
+        ticket_id: ep.ticket_id,
+        goal: ep.goal,
+        policy_status: ep.route_chosen === 'tier3_cloud' ? 'ESCALATE_CLOUD' : 'LOCAL_SAFE',
+        route_chosen: ep.route_chosen,
+        confidence: ep.confidence,
+        estimated_prompt_tokens: '-',
+        tier_token_limit: '-',
+        route_reason: ep.notes || 'Historical plan episode',
+        steps: ep.steps || [],
+        hints: ep.notes ? [ep.notes] : [],
+      });
+    });
+  }
+
+  const btnRefreshLearning = document.getElementById('btn-refresh-learning');
+  if (btnRefreshLearning) {
+    btnRefreshLearning.addEventListener('click', async () => {
+      const data = await api('/api/learning');
+      renderLearningPanel(data);
+      toast('Refreshed learning & planning metrics');
+    });
+  }
+
+  function renderTasksFromState(s) {
+    if (!s) return;
     document.getElementById('task-kpis').innerHTML = [
       ['Total Runs', s.ledger.total_runs],
       ['Passed', s.ledger.passed],
@@ -964,11 +1296,17 @@
         <td><code>${esc((t.target_files || [])[0] || '-')}</code></td>
         <td>${esc(t.title)}</td>
         <td class="inline-group">
+          <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}">Plan</button>
           <button type="button" class="btn-soft" data-tact="policy" data-tid="${esc(t.id)}">Policy</button>
           <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}">Run</button>
           <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}">Reset</button>
         </td>
       </tr>`).join('');
+  }
+
+  async function loadTasks() {
+    const s = await api('/api/state');
+    applyStateSnapshot(s);
   }
 
   document.getElementById('btn-refresh-tasks').addEventListener('click', loadTasks);
@@ -979,11 +1317,21 @@
     const id = btn.dataset.tid;
     try {
       let res;
-      if (btn.dataset.tact === 'policy') res = await api('/api/check-policy', { ticket_id: id });
-      else if (btn.dataset.tact === 'run-local') res = await api('/api/run', { ticket_id: id, backend: 'local' });
-      else res = await api('/api/reset', { ticket_id: id });
+      if (btn.dataset.tact === 'plan') {
+        res = await api('/api/learning/plan', { ticket_id: id });
+        if (res.plan) renderPlanView(res.plan);
+        if (res.learning) renderLearningPanel(res.learning);
+      } else if (btn.dataset.tact === 'policy') {
+        res = await api('/api/check-policy', { ticket_id: id });
+      } else if (btn.dataset.tact === 'run-local') {
+        const sel = document.getElementById('run-backend-select');
+        const backend = sel ? sel.value : 'auto';
+        res = await api('/api/run', { ticket_id: id, backend });
+      } else {
+        res = await api('/api/reset', { ticket_id: id });
+      }
       document.getElementById('task-console').textContent = JSON.stringify(res, null, 2);
-      await loadTasks();
+      await pollState();
     } finally {
       btn.disabled = false;
     }
@@ -1065,9 +1413,558 @@
     if (['1', '2', '3', '4'].includes(ev.key)) gotoStep(Number(ev.key));
   });
 
+  /* --- Real-Time Canvas 2D Neural Telemetry Mesh & 3000ms State Sync --- */
+  function isNodeFocused(nodeId) {
+    if (neuralFilter === 'all') return true;
+    const set = NEURAL_FOCUS_GROUPS[neuralFilter];
+    return set ? set.has(nodeId) : true;
+  }
+
+  function nodeColorForStatus(status) {
+    if (status === 'active') return '#38bdf8';
+    if (status === 'ok') return '#34d399';
+    if (status === 'warn') return '#fbbf24';
+    if (status === 'escalated' || status === 'bad' || status === 'error') return '#fb7185';
+    return '#64748b';
+  }
+
+  function bezierPoint(p0, p1, p2, p3, t) {
+    const u = 1 - t;
+    const tt = t * t;
+    const uu = u * u;
+    const uuu = uu * u;
+    const ttt = tt * t;
+    return {
+      x: uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
+      y: uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y,
+    };
+  }
+
+  function resizeNeuralCanvas() {
+    const wrap = document.getElementById('neural-canvas-wrap');
+    const canvas = document.getElementById('neural-canvas');
+    if (!wrap || !canvas) return null;
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.round(rect.width * dpr);
+    const targetH = Math.round(rect.height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    return { canvas, width: rect.width, height: rect.height, dpr };
+  }
+
+  function getTelemetryOrDefault() {
+    if (latestState && latestState.telemetry) return latestState.telemetry;
+    return {
+      mode: 'ambient',
+      activity_level: 0.15,
+      nodes: [
+        { id: 'sensor-hw', label: 'Host Hardware', layer: 0, status: 'ok', activation: 0.55, metrics: {} },
+        { id: 'sensor-queue', label: 'Task Queue', layer: 0, status: 'ok', activation: 0.35, metrics: {} },
+        { id: 'sensor-radar', label: 'Research Radar', layer: 0, status: 'ok', activation: 0.4, metrics: {} },
+        { id: 'sensor-jobs', label: 'Build & CI State', layer: 0, status: 'ok', activation: 0.3, metrics: {} },
+        { id: 'plan-graph', label: 'Planning Graph', layer: 1, status: 'standby', activation: 0.3, metrics: {} },
+        { id: 'policy-gate', label: 'Policy & Taint Gate', layer: 1, status: 'ok', activation: 0.5, metrics: {} },
+        { id: 'learn-adapter', label: 'Adaptive Learner', layer: 1, status: 'standby', activation: 0.3, metrics: {} },
+        { id: 'ledger-mem', label: 'SQLite Ledger', layer: 1, status: 'standby', activation: 0.25, metrics: {} },
+        { id: 'gw-gpu', label: 'GPU Gateway :12349', layer: 2, status: 'standby', activation: 0.25, metrics: {} },
+        { id: 'gw-cpu', label: 'CPU Router :8081', layer: 2, status: 'standby', activation: 0.25, metrics: {} },
+        { id: 'tier3-esc', label: 'Cloud Escalation', layer: 2, status: 'standby', activation: 0.15, metrics: {} },
+        { id: 'exec-forge', label: 'Forge Execution', layer: 3, status: 'standby', activation: 0.35, metrics: {} },
+        { id: 'verify-t0', label: 'Tier 0 Verifier', layer: 3, status: 'standby', activation: 0.4, metrics: {} },
+        { id: 'model-rec', label: 'Hardware-Fit Recommender', layer: 3, status: 'ok', activation: 0.6, metrics: {} },
+      ],
+      edges: [
+        { source: 'sensor-hw', target: 'policy-gate', weight: 0.7, active: false, flow: 0.2 },
+        { source: 'sensor-queue', target: 'plan-graph', weight: 0.85, active: false, flow: 0.2 },
+        { source: 'plan-graph', target: 'policy-gate', weight: 0.85, active: false, flow: 0.2 },
+        { source: 'policy-gate', target: 'learn-adapter', weight: 0.85, active: false, flow: 0.2 },
+        { source: 'learn-adapter', target: 'gw-gpu', weight: 0.85, active: false, flow: 0.2 },
+        { source: 'learn-adapter', target: 'gw-cpu', weight: 0.8, active: false, flow: 0.2 },
+        { source: 'gw-gpu', target: 'exec-forge', weight: 0.9, active: false, flow: 0.2 },
+        { source: 'gw-cpu', target: 'exec-forge', weight: 0.85, active: false, flow: 0.2 },
+        { source: 'exec-forge', target: 'verify-t0', weight: 0.9, active: false, flow: 0.2 },
+        { source: 'verify-t0', target: 'ledger-mem', weight: 0.85, active: false, flow: 0.2 },
+      ],
+    };
+  }
+
+  function drawNeuralMesh() {
+    const geom = resizeNeuralCanvas();
+    if (!geom) return;
+    const { canvas, width: w, height: h, dpr } = geom;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const tel = getTelemetryOrDefault();
+    const isLive = tel.mode === 'active';
+    const actLevel = Number(tel.activity_level || 0.15);
+    const nodes = tel.nodes || [];
+    const edges = tel.edges || [];
+
+    // Subtle column guides & headers
+    const padX = Math.max(72, w * 0.11);
+    const usableW = Math.max(120, w - padX * 2);
+    const colTitles = ['L0 Sensors', 'L1 Learn & Plan', 'L2 GPU / CPU', 'L3 Exec & Verify'];
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    for (let c = 0; c < 4; c += 1) {
+      const cx = padX + (c / 3) * usableW;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, 28);
+      ctx.lineTo(cx, h - 14);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+      ctx.fillText(colTitles[c], cx, 16);
+    }
+
+    // Group nodes by layer 0..3
+    const byLayer = [[], [], [], []];
+    nodes.forEach((n) => {
+      const l = Math.max(0, Math.min(3, Number(n.layer || 0)));
+      byLayer[l].push(n);
+    });
+
+    const nodeMap = {};
+    const boxes = [];
+    const yTop = 44;
+    const yBot = h - 26;
+    const spanY = Math.max(40, yBot - yTop);
+
+    for (let l = 0; l < 4; l += 1) {
+      const group = byLayer[l];
+      const cx = padX + (l / 3) * usableW;
+      const count = group.length;
+      group.forEach((n, idx) => {
+        const ny = count === 1 ? yTop + spanY / 2 : yTop + ((idx + 0.5) / count) * spanY;
+        const act = Math.max(0, Math.min(1, Number(n.activation || 0.2)));
+        const r = 10.5 + act * 4.2;
+        const pos = { id: n.id, x: cx, y: ny, r, node: n };
+        nodeMap[n.id] = pos;
+        boxes.push(pos);
+      });
+    }
+    nodeHitBoxes = boxes;
+
+    const reduceMotion = !!(reducedMotionQuery && reducedMotionQuery.matches);
+
+    // Draw edges + pulses
+    edges.forEach((e, idx) => {
+      const s = nodeMap[e.source];
+      const d = nodeMap[e.target];
+      if (!s || !d) return;
+      const focused = isNodeFocused(s.id) && isNodeFocused(d.id);
+      const alphaScale = focused ? 1.0 : 0.16;
+      const dx = d.x - s.x;
+      const p0 = { x: s.x, y: s.y };
+      const p1 = { x: s.x + dx * 0.45, y: s.y };
+      const p2 = { x: d.x - dx * 0.45, y: d.y };
+      const p3 = { x: d.x, y: d.y };
+
+      const weight = Number(e.weight || 0.5);
+      const flow = Number(e.flow || 0.2);
+      const activeEdge = isLive && !!e.active;
+      const wave = 0.5 + 0.5 * Math.sin(animPhase * 1.4 + idx * 0.65);
+
+      let strokeColor;
+      let lineWidth = 1.0 + weight * 0.8;
+      if (activeEdge) {
+        const isEsc = d.id === 'tier3-esc';
+        strokeColor = isEsc
+          ? `rgba(251, 113, 133, ${(0.55 + 0.3 * wave) * alphaScale})`
+          : `rgba(56, 189, 248, ${(0.5 + 0.35 * wave) * alphaScale})`;
+        lineWidth = 1.8 + weight * 1.4;
+      } else if (isLive) {
+        strokeColor = `rgba(52, 211, 153, ${(0.18 + 0.16 * flow) * alphaScale})`;
+      } else {
+        strokeColor = idx % 2 === 0
+          ? `rgba(56, 189, 248, ${(0.14 + 0.12 * wave) * alphaScale})`
+          : `rgba(52, 211, 153, ${(0.14 + 0.12 * wave) * alphaScale})`;
+      }
+
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+      ctx.stroke();
+
+      // Pulse particles
+      if (!reduceMotion && focused) {
+        const particleCount = activeEdge ? 2 : 1;
+        const speed = activeEdge ? (0.35 + actLevel * 0.75) : (0.14 + flow * 0.15);
+        for (let k = 0; k < particleCount; k += 1) {
+          const t = (animPhase * speed + idx * 0.17 + k * 0.5) % 1;
+          const pt = bezierPoint(p0, p1, p2, p3, t);
+          ctx.fillStyle = activeEdge
+            ? (d.id === 'tier3-esc' ? 'rgba(251, 113, 133, 0.95)' : 'rgba(125, 211, 252, 0.95)')
+            : 'rgba(52, 211, 153, 0.65)';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, activeEdge ? 3.1 : 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    });
+
+    // Draw nodes
+    const activeInspectId = selectedNodeId || hoveredNodeId;
+    boxes.forEach((b, idx) => {
+      const n = b.node;
+      const focused = isNodeFocused(n.id);
+      const alpha = focused ? 1.0 : 0.22;
+      const baseHex = nodeColorForStatus(n.status);
+      const act = Math.max(0, Math.min(1, Number(n.activation || 0.2)));
+      const breath = reduceMotion ? 0.5 : (0.5 + 0.5 * Math.sin(animPhase * (isLive ? 3.0 : 1.5) + idx * 0.8));
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Ambient/active outer halo
+      const haloR = b.r + (n.status === 'active' || isLive ? 6 + breath * 4 : 3 + breath * 2.5);
+      ctx.fillStyle = n.status === 'warn'
+        ? 'rgba(251, 191, 36, 0.15)'
+        : (n.status === 'escalated' ? 'rgba(251, 113, 133, 0.18)' : (n.status === 'ok' ? 'rgba(52, 211, 153, 0.14)' : 'rgba(56, 189, 248, 0.16)'));
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, haloR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Core node circle
+      ctx.fillStyle = '#070d1b';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Activation progress arc
+      ctx.strokeStyle = baseHex;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.08, act));
+      ctx.stroke();
+
+      // Inner center dot
+      ctx.fillStyle = baseHex;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, Math.max(3.2, b.r * 0.34), 0, Math.PI * 2);
+      ctx.fill();
+
+      // Selection / hover highlight ring
+      if (activeInspectId === n.id) {
+        ctx.strokeStyle = '#eef2ff';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Label pill below neuron
+      const label = n.label || n.id;
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      const tw = ctx.measureText(label).width;
+      const ly = b.y + b.r + 12;
+      ctx.fillStyle = 'rgba(4, 8, 18, 0.78)';
+      ctx.fillRect(b.x - tw / 2 - 4, ly - 9, tw + 8, 13);
+      ctx.fillStyle = activeInspectId === n.id ? '#ffffff' : '#dbeafe';
+      ctx.fillText(label, b.x, ly);
+
+      ctx.restore();
+    });
+  }
+
+  function neuralStep(ts) {
+    if (document.hidden || neuralPaused || (reducedMotionQuery && reducedMotionQuery.matches)) {
+      rafId = null;
+      return;
+    }
+    if (!lastAnimTs) lastAnimTs = ts;
+    const dt = Math.min(0.1, Math.max(0, (ts - lastAnimTs) / 1000));
+    lastAnimTs = ts;
+    animPhase += dt;
+    drawNeuralMesh();
+    rafId = requestAnimationFrame(neuralStep);
+  }
+
+  function syncNeuralAnimation() {
+    const blocked = document.hidden || neuralPaused || (reducedMotionQuery && reducedMotionQuery.matches);
+    if (blocked) {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastAnimTs = 0;
+      drawNeuralMesh();
+      return;
+    }
+    if (rafId === null) {
+      lastAnimTs = 0;
+      rafId = requestAnimationFrame(neuralStep);
+    }
+  }
+
+  function renderNodeInspector() {
+    const el = document.getElementById('neural-inspector');
+    if (!el) return;
+    const tel = getTelemetryOrDefault();
+    const nodes = tel.nodes || [];
+    if (!nodes.length) return;
+    const targetId = selectedNodeId || hoveredNodeId;
+    let node = nodes.find((n) => n.id === targetId);
+    if (!node) {
+      node = [...nodes].sort((a, b) => Number(b.activation || 0) - Number(a.activation || 0))[0];
+    }
+    if (!node) return;
+
+    const actPct = Math.round(Number(node.activation || 0) * 100);
+    const stCls = node.status === 'ok' || node.status === 'active'
+      ? 'ok'
+      : (node.status === 'warn' ? 'warn' : (node.status === 'escalated' ? 'bad' : ''));
+    const layerName = LAYER_TITLES[Number(node.layer || 0)] || `Layer ${node.layer}`;
+    const kvRows = Object.entries(node.metrics || {}).map(([k, v]) => {
+      const valStr = v === null || v === undefined ? 'none' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+      return `<div class="inspector-k">${esc(k)}</div><div class="inspector-v">${esc(valStr)}</div>`;
+    }).join('') || '<div class="inspector-k">metrics</div><div class="inspector-v">nominal</div>';
+
+    el.innerHTML = `
+      <div class="sub-label">${selectedNodeId ? 'Pinned Neuron' : (hoveredNodeId ? 'Hovered Neuron' : 'Highest Activation')}</div>
+      <div class="inspector-head">
+        <div>
+          <div class="inspector-title">${esc(node.label)}</div>
+          <div class="inspector-layer">${esc(layerName)} • <code>${esc(node.id)}</code></div>
+        </div>
+        <span class="pill ${stCls}">${esc(node.status || 'ok')}</span>
+      </div>
+      <div>
+        <div class="row-between">
+          <span class="hint">Activation</span>
+          <span class="mono">${Number(node.activation || 0).toFixed(2)} (${actPct}%)</span>
+        </div>
+        <div class="mini-meter"><div class="vram-bar-fill ${node.status === 'warn' ? 'warn' : (node.status === 'escalated' ? 'bad' : '')}" style="width:${actPct}%"></div></div>
+      </div>
+      <div class="inspector-kv">${kvRows}</div>`;
+  }
+
+  function renderNodePills() {
+    const wrap = document.getElementById('neural-node-pills');
+    if (!wrap) return;
+    const tel = getTelemetryOrDefault();
+    const activeId = selectedNodeId || hoveredNodeId;
+    wrap.innerHTML = (tel.nodes || []).map((n) => {
+      const sel = activeId === n.id;
+      const dim = !isNodeFocused(n.id);
+      return `<button type="button" class="neural-node-pill ${sel ? 'selected' : ''} ${dim ? 'dim' : ''}" data-nid="${esc(n.id)}" aria-pressed="${sel ? 'true' : 'false'}">${esc(n.label)}</button>`;
+    }).join('');
+  }
+
+  function renderTelemetryUI(s) {
+    if (!s) return;
+    const tel = s.telemetry || {};
+    const modePill = document.getElementById('neural-mode-pill');
+    const actPill = document.getElementById('neural-activity-pill');
+    const isLive = tel.mode === 'active';
+    if (modePill) {
+      modePill.textContent = isLive ? 'Mode: Live Signal' : 'Mode: Ambient Idle';
+      modePill.className = 'pill ' + (isLive ? 'ok' : 'info');
+    }
+    if (actPill) {
+      const pct = Math.round(Number(tel.activity_level || 0.15) * 100);
+      actPill.textContent = `Activity: ${pct}%`;
+      actPill.className = 'pill ' + (isLive ? 'info' : '');
+    }
+
+    const rt = s.models_runtime || {};
+    const gpu = rt.gpu || {};
+    const cpu = rt.cpu || {};
+    const gpuPill = document.getElementById('rt-gpu-pill');
+    const cpuPill = document.getElementById('rt-cpu-pill');
+    const learnPill = document.getElementById('rt-learn-pill');
+    const jobsPill = document.getElementById('rt-jobs-pill');
+
+    if (gpuPill) {
+      const gp = portFromUrl(gpu.endpoint, 12349);
+      const busyTxt = gpu.busy ? ' • BUSY' : '';
+      gpuPill.textContent = `GPU :${gp}: ${gpu.healthy ? 'Online' : 'Standby'} (max ${gpu.resident_max ?? 1}${busyTxt})`;
+      gpuPill.className = 'pill ' + (gpu.busy ? 'warn' : (gpu.healthy ? 'ok' : ''));
+    }
+    if (cpuPill) {
+      const cp = portFromUrl(cpu.endpoint, 8081);
+      cpuPill.textContent = `CPU :${cp}: ${cpu.healthy ? 'Online' : 'Standby'} (${cpu.vram_mb ?? 0} MB VRAM)`;
+      cpuPill.className = 'pill ' + (cpu.healthy ? 'ok' : '');
+    }
+    if (learnPill && s.learning) {
+      const fpr = Math.round(Number(s.learning.first_pass_rate || 0) * 100);
+      const ema = Number(s.learning.ema_reward || 0).toFixed(2);
+      learnPill.textContent = `First-Pass: ${fpr}% • EMA: ${ema}`;
+      learnPill.className = 'pill info';
+    }
+    if (jobsPill) {
+      const pending = (s.tickets || []).filter((t) => t.status === 'pending').length;
+      const activeJ = (s.active_jobs || []).length;
+      jobsPill.textContent = `Queue: ${pending} pending • Jobs: ${activeJ}`;
+      jobsPill.className = 'pill ' + (activeJ > 0 ? 'warn' : '');
+    }
+
+    renderNodePills();
+    renderNodeInspector();
+    drawNeuralMesh();
+  }
+
+  function applyStateSnapshot(s) {
+    if (!s) return;
+    latestState = s;
+    const aiPill = document.getElementById('ai-pill');
+    if (aiPill && s.health) {
+      aiPill.textContent = s.health.healthy ? `Local AI: ${s.model}` : 'Local AI: Standby';
+      aiPill.className = 'pill ' + (s.health.healthy ? 'ok' : '');
+      const footAi = document.getElementById('foot-ai');
+      if (footAi) footAi.textContent = aiPill.textContent;
+    }
+    renderTelemetryUI(s);
+    if (s.models_runtime) renderModelsRuntime(s.models_runtime);
+    if (s.learning) renderLearningPanel(s.learning);
+    if (proMode) renderTasksFromState(s);
+  }
+
+  async function pollState() {
+    try {
+      const s = await api('/api/state');
+      applyStateSnapshot(s);
+    } catch (_) {
+      // ignore transient poll errors when shutting down
+    }
+  }
+
+  function startStatePolling() {
+    clearInterval(statePollTimer);
+    if (!document.hidden) {
+      statePollTimer = setInterval(() => {
+        if (!document.hidden) pollState();
+      }, 3000);
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearInterval(statePollTimer);
+      syncNeuralAnimation();
+    } else {
+      pollState();
+      startStatePolling();
+      syncNeuralAnimation();
+    }
+  });
+
+  // Neural controls: filter, pause, canvas hit-testing, and keyboard node pills
+  const neuralFilterEl = document.getElementById('neural-filter-pills');
+  if (neuralFilterEl) {
+    neuralFilterEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-neural-filter]');
+      if (!btn) return;
+      neuralFilter = btn.dataset.neuralFilter;
+      neuralFilterEl.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === btn));
+      renderNodePills();
+      drawNeuralMesh();
+    });
+  }
+
+  const neuralPauseBtn = document.getElementById('btn-neural-pause');
+  if (neuralPauseBtn) {
+    neuralPauseBtn.addEventListener('click', () => {
+      neuralPaused = !neuralPaused;
+      neuralPauseBtn.textContent = neuralPaused ? 'Resume' : 'Pause';
+      neuralPauseBtn.setAttribute('aria-pressed', String(neuralPaused));
+      syncNeuralAnimation();
+    });
+  }
+
+  const neuralPillsEl = document.getElementById('neural-node-pills');
+  if (neuralPillsEl) {
+    neuralPillsEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-nid]');
+      if (!btn) return;
+      const nid = btn.dataset.nid;
+      selectedNodeId = selectedNodeId === nid ? null : nid;
+      renderNodePills();
+      renderNodeInspector();
+      drawNeuralMesh();
+    });
+  }
+
+  function findHitNode(canvas, clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let best = null;
+    let bestDist = 26;
+    for (const b of nodeHitBoxes) {
+      const dist = Math.hypot(x - b.x, y - b.y);
+      if (dist <= bestDist) {
+        best = b;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  const neuralCanvasEl = document.getElementById('neural-canvas');
+  if (neuralCanvasEl) {
+    neuralCanvasEl.addEventListener('mousemove', (ev) => {
+      const hit = findHitNode(neuralCanvasEl, ev.clientX, ev.clientY);
+      const nextId = hit ? hit.id : null;
+      neuralCanvasEl.style.cursor = hit ? 'pointer' : 'default';
+      if (nextId !== hoveredNodeId) {
+        hoveredNodeId = nextId;
+        renderNodeInspector();
+        renderNodePills();
+        drawNeuralMesh();
+      }
+    });
+    neuralCanvasEl.addEventListener('mouseleave', () => {
+      if (hoveredNodeId !== null) {
+        hoveredNodeId = null;
+        neuralCanvasEl.style.cursor = 'default';
+        renderNodeInspector();
+        renderNodePills();
+        drawNeuralMesh();
+      }
+    });
+    neuralCanvasEl.addEventListener('click', (ev) => {
+      const hit = findHitNode(neuralCanvasEl, ev.clientX, ev.clientY);
+      selectedNodeId = hit ? (selectedNodeId === hit.id ? null : hit.id) : null;
+      renderNodeInspector();
+      renderNodePills();
+      drawNeuralMesh();
+    });
+  }
+
+  const neuralWrapEl = document.getElementById('neural-canvas-wrap');
+  if (neuralWrapEl && window.ResizeObserver) {
+    new ResizeObserver(() => drawNeuralMesh()).observe(neuralWrapEl);
+  } else {
+    window.addEventListener('resize', drawNeuralMesh);
+  }
+  if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
+    reducedMotionQuery.addEventListener('change', syncNeuralAnimation);
+  }
+
   loadOverview();
   loadLayers();
   applyProVisibility();
   loadCiStatus();
   startCiPolling();
+  pollState();
+  startStatePolling();
+  syncNeuralAnimation();
 })();

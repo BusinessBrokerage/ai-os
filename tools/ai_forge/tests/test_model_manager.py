@@ -79,6 +79,83 @@ class TestModelManager(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_recommend_upgrades_vram_ram_and_no_autodownload(self) -> None:
+        import json
+        import urllib.request
+        from ai_forge.webapp import create_server
+
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as td:
+            models_dir = pathlib.Path(td) / "models"
+            mm = ModelManager(repo_root, models_dir=models_dir)
+
+            internal_recs = mm.recommend_upgrades(
+                vram_mb=6144, ram_mb=16384, cpu_threads=16, external_monitor=False
+            )
+            by_id = {r["id"]: r for r in internal_recs}
+            self.assertIn("upgrade-gpu-daily-flow", by_id)
+            self.assertIn("upgrade-gpu-deep-architect", by_id)
+            self.assertIn("upgrade-gpu-vision-copilot", by_id)
+            self.assertIn("upgrade-hybrid-moe-research", by_id)
+            self.assertIn("upgrade-cpu-battery-fallback", by_id)
+
+            self.assertEqual(by_id["upgrade-gpu-daily-flow"]["fit"], "FITS_INTERNAL")
+            self.assertEqual(by_id["upgrade-gpu-deep-architect"]["fit"], "FITS_INTERNAL")
+            self.assertEqual(
+                by_id["upgrade-gpu-vision-copilot"]["companion_file"],
+                "mmproj-Qwen3.5-4B-F16.gguf",
+            )
+            self.assertEqual(by_id["upgrade-hybrid-moe-research"]["fit"], "GATED_RAM")
+            self.assertEqual(by_id["upgrade-cpu-battery-fallback"]["fit"], "FITS_CPU_ONLY")
+            self.assertEqual(by_id["upgrade-cpu-battery-fallback"]["est_vram_mb"], 0)
+
+            for rec in internal_recs:
+                self.assertIs(rec["auto_download"], False)
+                self.assertTrue(rec["download_url"].startswith("https://"))
+                self.assertTrue(rec["hf_repo"])
+                self.assertTrue(rec["sha256_status"])
+
+            # External dGPU monitor (4,800 MB cap) pushes 9B-IQ3_XS over cap while 4B Q8_0 still fits
+            external_recs = mm.recommend_upgrades(
+                vram_mb=6144, ram_mb=16384, cpu_threads=16, external_monitor=True
+            )
+            ext_by_id = {r["id"]: r for r in external_recs}
+            self.assertEqual(ext_by_id["upgrade-gpu-deep-architect"]["fit"], "OVER_VRAM_CAP")
+            self.assertEqual(ext_by_id["upgrade-gpu-external-architect"]["fit"], "FITS_EXTERNAL")
+
+            # Verify zero files were written to models_dir
+            self.assertFalse(models_dir.exists())
+
+            # Verify HTTP exposure on /api/models and /api/models/recommendations
+            srv_root = pathlib.Path(td) / "srv_root"
+            (srv_root / "tasks").mkdir(parents=True, exist_ok=True)
+            (srv_root / "tasks" / "queue.json").write_text(
+                json.dumps({"schema_version": "1.0", "tickets": []}), encoding="utf-8"
+            )
+            srv = create_server(srv_root, "127.0.0.1", 0)
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                port = srv.server_address[1]
+                with opener.open(f"http://127.0.0.1:{port}/api/models", timeout=3) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(resp.status, 200)
+                    self.assertIsInstance(data["models"], list)
+                    self.assertIsInstance(data["recommendations"], list)
+                    self.assertGreaterEqual(len(data["recommendations"]), 8)
+                    self.assertIs(data["auto_download"], False)
+                with opener.open(
+                    f"http://127.0.0.1:{port}/api/models/recommendations?external=1", timeout=3
+                ) as resp:
+                    rec_data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(resp.status, 200)
+                    self.assertIs(rec_data["auto_download"], False)
+                    self.assertGreaterEqual(len(rec_data["recommendations"]), 8)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
