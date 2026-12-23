@@ -891,6 +891,40 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-57",
+      "title": "Add real-time GhostPill HUD listener hud/ai-os-ghostpill.py",
+      "tier": "tier2_builder",
+      "target_files": [
+        "hud/ai-os-ghostpill.py"
+      ],
+      "goal": "Create a pure Python 3.12 stdlib script starting with #!/usr/bin/env python3 that connects to /run/ai-os/ai-osd.sock (when present) or supports --demo to render RequireHumanApproval, GhostPillVerified, and GamingVramYielded JSON events into a Waybar/Quickshell/KDE JSON pill line with keys text, tooltip, class, and event. In --demo mode print one valid JSON object line to stdout and exit 0. Zero network URLs, zero external dependencies, strict Unix LF line endings.",
+      "constraints": [
+        "Return the complete Python file inside one fenced code block. Pure stdlib only."
+      ],
+      "verify_cmd": "python -c \"import pathlib, subprocess, json; p=pathlib.Path('hud/ai-os-ghostpill.py'); assert b'\\r' not in p.read_bytes(); out=subprocess.check_output(['python', str(p), '--demo'], text=True); d=json.loads(out); assert 'text' in d and 'tooltip' in d and 'class' in d\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-58",
+      "title": "Add hardened systemd unit os/systemd/ai-os-ghostpill.service",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-os-ghostpill.service"
+      ],
+      "goal": "Create a hardened systemd service unit for the AI-OS GhostPill HUD listener running ExecStart=/usr/bin/ai-os-ghostpill inside Slice=ai-core.slice with MemoryMax=128M, ProtectSystem=strict, NoNewPrivileges=true, Restart=on-failure, RestartSec=3, and FailureAction=none. After=ai-osd.service. WantedBy=default.target. Strict Unix LF.",
+      "constraints": [
+        "Return the complete systemd unit file inside one fenced code block."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/systemd/ai-os-ghostpill.service').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'ai-core.slice' in s and 'FailureAction=none' in s and 'ai-os-ghostpill' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }

@@ -1,0 +1,17 @@
+[Unit]
+Description=AI-OS v2.5 GhostPill HUD Listener
+After=ai-osd.service
+
+[Service]
+Type=simple
+Slice=ai-core.slice
+ExecStart=/usr/bin/ai-os-ghostpill
+MemoryMax=128M
+ProtectSystem=strict
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=3
+FailureAction=none
+
+[Install]
+WantedBy=default.target

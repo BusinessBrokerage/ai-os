@@ -207,6 +207,8 @@ jobs:
               done
               /usr/bin/ai-os-lora-swap --dry-run swap 0 1.0 | jq . >/dev/null
               /usr/bin/ai-os-kv-slot --dry-run clone base.bin session.bin | jq . >/dev/null
+              test -x /usr/bin/ai-os-ghostpill
+              /usr/bin/ai-os-ghostpill --demo | jq . >/dev/null
               for s in ai-os-boot-verify ai-os-ebpf-check ai-os-status ai-os-taint-badge ai-os-thermal-guard; do
                 out="$("/usr/bin/${s}")"
                 echo "${s}: ${out}"
@@ -214,7 +216,7 @@ jobs:
               done
 
               echo "=== 4. Systemd Units, nftables, PipeWire & tmpfiles ==="
-              for u in ai-core.slice ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-voice.service ai-os-airgap.service ai-os-thermal-guard.service ai-os-thermal-guard.timer; do
+              for u in ai-core.slice ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-voice.service ai-os-airgap.service ai-os-thermal-guard.service ai-os-thermal-guard.timer ai-os-ghostpill.service; do
                 test -f "/usr/lib/systemd/system/${u}"
               done
               test -f /etc/nftables/ai-os-airgap.nft
