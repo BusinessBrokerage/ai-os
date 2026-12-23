@@ -71,6 +71,8 @@ jobs:
     needs: test-engine
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -125,3 +127,91 @@ jobs:
       - name: Sign pushed image digest (keyless OIDC)
         run: |
           cosign sign --yes "${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+
+  smoke-test-linux:
+    name: Live Pre-Boot Linux Container Smoke Test
+    needs: build-bootc
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free GitHub runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run live AF_UNIX daemon, libaios SDK, script, and asset checks inside AI-OS image
+        run: |
+          docker run --rm \
+            --entrypoint /bin/bash \
+            -v "${{ github.workspace }}/sdk/python/libaios.py:/tmp/libaios.py:ro" \
+            "${{ needs.build-bootc.outputs.image_ref }}" \
+            -ceu '
+              set -euo pipefail
+              echo "=== 1. Release Binaries ==="
+              /usr/bin/ai-osd --demo-taint-audit
+              /usr/bin/ai-ctl status | jq . >/dev/null
+              /usr/bin/ai-ctl psi | jq . >/dev/null
+              /usr/bin/ai-ctl thermal --cpu 85 --gpu 60 | grep -q "THROTTLE_BACKGROUND"
+              /usr/bin/ai-ctl thermal --battery | grep -q "SUSPEND_GPU_TO_D3COLD"
+              /usr/bin/ai-hw-probe --simulate-rtx3060 >/dev/null
+              test -x /usr/bin/llama-server
+              test -x /usr/bin/llama-bench
+
+              echo "=== 2. Live AF_UNIX Daemon + libaios Python SDK ==="
+              /usr/bin/ai-osd --serve --socket /tmp/ai-osd.sock &
+              AIOSD_PID=$!
+              trap "kill ${AIOSD_PID} 2>/dev/null || true" EXIT
+              for i in $(seq 1 30); do
+                if [[ -S /tmp/ai-osd.sock ]]; then break; fi
+                sleep 0.1
+              done
+              test -S /tmp/ai-osd.sock
+              python3 - <<PY
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("libaios", "/tmp/libaios.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          cli = mod.AiosClient("/tmp/ai-osd.sock")
+          st = cli.get_status()
+          assert st["ok"] and st["result"]["status"] == "serving", st
+          hw = cli.probe_hardware()
+          assert hw["ok"] and hw["result"]["vram_cap_mb"] == 5300, hw
+          exfil = cli.evaluate_intent("network_connect", "evil.example:443", tainted=True, secret_read=True)
+          assert exfil["ok"] and exfil["result"]["decision"] == "DENY_SECRET_EXFILTRATION", exfil
+          yld = cli.yield_vram_for_game()
+          assert yld["ok"] and yld["result"]["yielded"] is True, yld
+          print("PASS: live AF_UNIX libaios SDK roundtrip")
+          PY
+
+              echo "=== 3. Shell Scripts Syntax & JSON Output ==="
+              for s in ai-os-boot-verify ai-os-ebpf-check ai-os-thermal-guard ai-os-checkpoint ai-os-status ai-os-taint-badge ai-os-gaming-yield ai-os-fetch-models; do
+                test -x "/usr/bin/${s}"
+                bash -n "/usr/bin/${s}"
+              done
+              for s in ai-os-boot-verify ai-os-ebpf-check ai-os-status ai-os-taint-badge ai-os-thermal-guard; do
+                out="$("/usr/bin/${s}")"
+                echo "${s}: ${out}"
+                printf "%s" "${out}" | jq . >/dev/null
+              done
+
+              echo "=== 4. Systemd Units, nftables, PipeWire & tmpfiles ==="
+              for u in ai-core.slice ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-voice.service ai-os-airgap.service ai-os-thermal-guard.service ai-os-thermal-guard.timer; do
+                test -f "/usr/lib/systemd/system/${u}"
+              done
+              test -f /etc/nftables/ai-os-airgap.nft
+              test -f /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
+              grep -q "kv-cache" /usr/lib/tmpfiles.d/ai-os.conf
+              echo "ALL PRE-BOOT LINUX SMOKE CHECKS PASSED"
+            '
