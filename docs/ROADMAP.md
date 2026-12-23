@@ -14,7 +14,8 @@
 ## Phase 2: IntentGate (Weeks 4–6) — Zero-Trust Kernel Sandbox
 - [x] Pure-`std` `IntentGate` with allowlisted verbs, `TaintedExternal` HITL privilege drop, and 3-strike circuit breaker
 - [x] `TAINT_SECRET_READ` (`is_sensitive_path`) blocking `network_connect` (`DenySecretExfiltration`) + automated red-team test & `--demo-taint-audit`
-- [x] `nftables` per-cgroup egress air-gap ruleset (`os/nftables/ai-os-airgap.nft`, `< 1 ms`, zero `veth` overhead)
+- [x] `nftables` per-cgroup egress air-gap ruleset (`os/nftables/ai-os-airgap.nft`, `< 1 ms`, zero `veth` overhead) + loader unit (`ai-os-airgap.service` enabled in `bootc` image)
+- [x] Boot & eBPF/LSM readiness check helpers (`os/scripts/ai-os-boot-verify.sh`, `os/scripts/ai-os-ebpf-check.sh`)
 - [x] Atomic Btrfs CoW checkpoint helper (`os/scripts/ai-os-checkpoint.sh`)
 - [x] Split `BPF_LSM` (`bpf_d_path()`) + `seccomp_unotify`/`ADDFD` enforcement spec ([ADR-003](adr/003-taint-security-and-sandbox.md))
 - [ ] **Linux Runtime Gate:** Load `BPF_PROG_TYPE_LSM` bytecode (`lsm=...,bpf`), `seccomp_unotify` + `ADDFD` network broker, and pass kernel-level red-team suite (`~/.ssh` read → `connect()` blocked)
@@ -31,6 +32,7 @@
 - [x] Persistent `ai-osd` UNIX-socket (`--serve`) & cross-platform `--serve-stdio` JSON-RPC daemon
 - [x] Zero-dependency Python `libaios` client SDK ([sdk/python/libaios.py](../sdk/python/libaios.py))
 - [x] Typed `libaios` RPC request framing (`RpcRequest`, `format_request_json`, `parse_response_ok`)
-- [x] Wayland HUD offline status JSON helper (`hud/ai-os-status.sh` → `/usr/bin/ai-os-status`)
-- [ ] Rust/C ABI bindings for `libaios` & full QML Wayland overlay widget
+- [x] Wayland HUD offline status & taint badge JSON helpers (`hud/ai-os-status.sh`, `hud/ai-os-taint-badge.sh`)
+- [x] C ABI header for `libaios` ([sdk/c/libaios.h](../sdk/c/libaios.h))
+- [ ] Rust/C ABI compiled library bindings for `libaios` & full QML Wayland overlay widget
 - [ ] Reproducible direct-boot USB image / ISO installer (`build-iso.yml`)

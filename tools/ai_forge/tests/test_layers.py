@@ -85,6 +85,7 @@ class TestLayers(unittest.TestCase):
             "hud/*.sh",
             "os/systemd/*.service",
             "os/systemd/*.timer",
+            "sdk/c/*.h",
         ):
             files = sorted(repo_root.glob(pattern))
             self.assertTrue(files, f"expected files matching {pattern}")
@@ -98,7 +99,11 @@ class TestLayers(unittest.TestCase):
         for needle in (
             "ai-os-thermal-guard",
             "ai-os-thermal-guard.timer",
+            "ai-os-airgap.service",
+            "ai-os-boot-verify",
+            "ai-os-ebpf-check",
             "ai-os-status",
+            "ai-os-taint-badge",
             "ai-os-checkpoint",
             "ai-os-airgap.nft",
             "90-ai-os-voice-duck.conf",

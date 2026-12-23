@@ -1,0 +1,13 @@
+[Unit]
+Description=AI-OS Air-Gap Network Firewall Loader
+Before=ai-osd.service
+ConditionPathExists=/etc/nftables/ai-os-airgap.nft
+FailureAction=none
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables/ai-os-airgap.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
