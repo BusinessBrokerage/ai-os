@@ -336,6 +336,36 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-20",
+      "title": "Audit bootc Containerfile COPY sources and Unix LF",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/tests/test_layers.py"
+      ],
+      "goal": "Read-only Tier 0 check: verify every COPY source in os/Containerfile exists and all os/scripts/*.sh and os/nftables/*.nft use strict Unix LF.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-21",
+      "title": "Audit layers.py parity with os/Containerfile",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/layers.py"
+      ],
+      "goal": "Read-only Tier 0 check: verify render_containerfile keeps thermal guard, checkpoint, air-gap nftables, PipeWire AEC, and kv-cache in sync.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }

@@ -131,7 +131,7 @@
     document.querySelectorAll('.pro-only').forEach((el) => {
       el.classList.toggle('hidden', !proMode);
     });
-    if (proMode) loadTasks();
+    loadTasks();
   }
 
   document.getElementById('pro-toggle').addEventListener('change', (ev) => {
@@ -159,7 +159,8 @@
     }
     if (currentStep === 4) {
       loadCiStatus();
-      if (proMode) loadTasks();
+      loadTasks();
+      pollSprintLive();
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -1297,39 +1298,176 @@
 
   let currentTaskFilter = 'all';
   let lastTasksSnapshot = null;
+  let sprintLiveTimer = null;
+  let activeTicketId = '';
+
+  function friendlyStatus(status, tid) {
+    if (tid && tid === activeTicketId) return { label: 'Running…', cls: 'info' };
+    if (status === 'passed') return { label: 'Done ✓', cls: 'ok' };
+    if (status === 'pending') return { label: 'Waiting', cls: 'info' };
+    if (status === 'escalated' || status === 'failed') return { label: 'Needs Review', cls: 'warn' };
+    return { label: status || 'unknown', cls: '' };
+  }
+
+  function taskSortRank(t) {
+    if (t.id === activeTicketId) return 0;
+    if (t.status === 'pending') return 1;
+    if (t.status === 'escalated' || t.status === 'failed') return 2;
+    return 3;
+  }
+
+  function ticketNumericId(id) {
+    const m = String(id || '').match(/(\d+)$/);
+    return m ? Number(m[1]) : 0;
+  }
 
   function renderTasksFromState(s) {
     if (!s) return;
     lastTasksSnapshot = s;
-    document.getElementById('task-kpis').innerHTML = [
-      ['Total Runs', s.ledger.total_runs],
-      ['Passed', s.ledger.passed],
-      ['Escalated', s.ledger.escalated],
-      ['Tokens Saved', s.ledger.total_cloud_tokens_saved.toLocaleString()],
-    ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
+    const tickets = s.tickets || [];
+    const pendingCount = tickets.filter((t) => t.status === 'pending').length;
+    const reviewCount = tickets.filter((t) => t.status === 'escalated' || t.status === 'failed').length;
+    const doneCount = tickets.filter((t) => t.status === 'passed').length;
 
-    const filtered = (s.tickets || []).filter((t) => {
-      if (currentTaskFilter === 'all') return true;
-      if (currentTaskFilter === 'escalated') return t.status === 'escalated' || t.status === 'failed';
-      return t.status === currentTaskFilter;
+    const kpisEl = document.getElementById('task-kpis');
+    if (kpisEl) {
+      kpisEl.innerHTML = [
+        ['Waiting', pendingCount],
+        ['Done ✓', doneCount],
+        ['Needs Review', reviewCount],
+        ['Cloud Tokens Saved', Number(s.ledger?.total_cloud_tokens_saved || 0).toLocaleString()],
+      ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
+    }
+
+    const runBtn = document.getElementById('btn-run-sprint');
+    if (runBtn && !sprintLiveTimer) {
+      runBtn.textContent = pendingCount > 0 ? `▶ Run Waiting Tasks (${pendingCount})` : 'All Caught Up ✓';
+      runBtn.classList.toggle('btn-primary', pendingCount > 0);
+      runBtn.classList.toggle('btn-soft', pendingCount === 0);
+    }
+    const retryBtn = document.getElementById('btn-retry-failed');
+    if (retryBtn) {
+      retryBtn.textContent = `↻ Retry Needs Review (${reviewCount})`;
+      retryBtn.disabled = reviewCount === 0;
+    }
+
+    const filtered = tickets
+      .filter((t) => {
+        if (currentTaskFilter === 'all') return true;
+        if (currentTaskFilter === 'escalated') return t.status === 'escalated' || t.status === 'failed';
+        return t.status === currentTaskFilter;
+      })
+      .slice()
+      .sort((a, b) => {
+        const ra = taskSortRank(a);
+        const rb = taskSortRank(b);
+        if (ra !== rb) return ra - rb;
+        return ticketNumericId(b.id) - ticketNumericId(a.id);
+      });
+
+    const rowsEl = document.getElementById('ticket-rows');
+    if (rowsEl) {
+      rowsEl.innerHTML = filtered.length
+        ? filtered.map((t) => {
+          const st = friendlyStatus(t.status, t.id);
+          const isRunning = t.id === activeTicketId;
+          const fileShort = (t.target_files || [])[0] || '-';
+          return `
+        <tr class="${isRunning ? 'row-running' : ''}">
+          <td><code>${esc(t.id)}</code></td>
+          <td><span class="pill ${st.cls}">${esc(st.label)}</span></td>
+          <td class="tnum">${t.attempts}/${t.max_attempts}</td>
+          <td><code>${esc(fileShort)}</code></td>
+          <td>${esc(t.title)}</td>
+          <td class="inline-group">
+            <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}">Run</button>
+            <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}">Plan</button>
+            <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}">Reset</button>
+          </td>
+        </tr>`;
+        }).join('')
+        : '<tr><td colspan="6" class="hint">No tasks match the selected filter.</td></tr>';
+    }
+  }
+
+  function renderSprintLive(live) {
+    if (!live) return;
+    activeTicketId = live.running ? (live.current_ticket_id || '') : '';
+    const dot = document.getElementById('sprint-live-dot');
+    const summaryEl = document.getElementById('sprint-live-summary');
+    const counterEl = document.getElementById('sprint-live-counter');
+    const timerEl = document.getElementById('sprint-live-timer');
+    const fillEl = document.getElementById('sprint-progress-fill');
+    const feedEl = document.getElementById('sprint-event-feed');
+
+    if (dot) {
+      dot.className = 'live-dot ' + (live.running ? 'running' : (live.stage === 'escalation' ? 'warn' : (live.stage === 'done' ? 'ok' : 'idle')));
+    }
+    if (summaryEl) summaryEl.textContent = live.summary || 'Ready.';
+    const total = Number(live.total_count || 0);
+    const done = Number(live.completed_count || 0);
+    if (counterEl) counterEl.textContent = `${done} / ${total}`;
+    if (timerEl) timerEl.textContent = `${Number(live.elapsed_s || 0).toFixed(1)}s`;
+    if (fillEl) {
+      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (live.running ? 12 : 0);
+      fillEl.style.width = `${live.running && pct === 0 ? 12 : pct}%`;
+      fillEl.classList.toggle('is-running', Boolean(live.running));
+    }
+
+    const order = ['scout', 'builder', 'supervisor', 'escalation'];
+    const curIdx = order.indexOf(live.stage);
+    document.querySelectorAll('#agent-pipeline-strip .pipeline-node').forEach((node) => {
+      const st = node.dataset.stage;
+      const idx = order.indexOf(st);
+      node.classList.toggle('stage-active', Boolean(live.running && st === live.stage));
+      node.classList.toggle(
+        'stage-done',
+        (live.stage === 'done') || (live.running && curIdx > idx)
+      );
+      node.classList.toggle('stage-warn', !live.running && live.stage === 'escalation' && st === 'escalation');
     });
 
-    document.getElementById('ticket-rows').innerHTML = filtered.length
-      ? filtered.map((t) => `
-      <tr>
-        <td><code>${esc(t.id)}</code></td>
-        <td><span class="pill ${t.status === 'passed' ? 'ok' : (t.status === 'pending' ? 'info' : 'warn')}">${esc(t.status)}</span></td>
-        <td class="tnum">${t.attempts}/${t.max_attempts}</td>
-        <td><code>${esc((t.target_files || [])[0] || '-')}</code></td>
-        <td>${esc(t.title)}</td>
-        <td class="inline-group">
-          <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}">Plan</button>
-          <button type="button" class="btn-soft" data-tact="policy" data-tid="${esc(t.id)}">Policy</button>
-          <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}">Run</button>
-          <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}">Reset</button>
-        </td>
-      </tr>`).join('')
-      : '<tr><td colspan="6" class="hint">No tasks match the selected filter.</td></tr>';
+    if (feedEl) {
+      const events = live.events || [];
+      feedEl.innerHTML = events.length
+        ? events.slice(0, 6).map((ev) => `<div class="event-item ${esc(ev.kind || 'info')}"><span class="event-time">${esc(ev.time || '')}</span><span>${esc(ev.text || '')}</span></div>`).join('')
+        : '<div class="hint">No recent activity yet.</div>';
+    }
+
+    if (lastTasksSnapshot) renderTasksFromState(lastTasksSnapshot);
+  }
+
+  function stopSprintLivePolling() {
+    if (sprintLiveTimer) {
+      clearInterval(sprintLiveTimer);
+      sprintLiveTimer = null;
+    }
+    const runBtn = document.getElementById('btn-run-sprint');
+    if (runBtn) runBtn.disabled = false;
+  }
+
+  async function pollSprintLive() {
+    try {
+      const live = await api('/api/sprint/live');
+      renderSprintLive(live);
+      if (!live.running && sprintLiveTimer) {
+        stopSprintLivePolling();
+        await loadTasks();
+      }
+      return live;
+    } catch {
+      return null;
+    }
+  }
+
+  function startSprintLivePolling() {
+    stopSprintLivePolling();
+    const runBtn = document.getElementById('btn-run-sprint');
+    if (runBtn) {
+      runBtn.disabled = true;
+      runBtn.textContent = 'Running…';
+    }
+    sprintLiveTimer = setInterval(pollSprintLive, 750);
   }
 
   async function loadGitStatus() {
@@ -1337,9 +1475,12 @@
     if (!pill) return;
     try {
       const gs = await api('/api/git/status');
-      const dirtyTxt = gs.dirty_count ? `${gs.dirty_count} modified` : 'clean';
-      pill.textContent = `Git: ${gs.branch || 'unknown'} • ${gs.ahead || 0} ahead • ${dirtyTxt}`;
-      pill.className = `pill ${gs.dirty_count ? 'warn' : 'ok'}`;
+      const ahead = Number(gs.ahead || 0);
+      const dirty = Number(gs.dirty_count || 0);
+      const aheadTxt = ahead ? `${ahead} update${ahead === 1 ? '' : 's'} ready` : 'up to date';
+      const dirtyTxt = dirty ? ` • ${dirty} unsaved` : '';
+      pill.textContent = `Git: ${gs.branch || 'unknown'} • ${aheadTxt}${dirtyTxt}`;
+      pill.className = `pill ${dirty ? 'warn' : 'ok'}`;
     } catch {
       pill.textContent = 'Git: Unavailable';
       pill.className = 'pill warn';
@@ -1353,7 +1494,10 @@
   }
 
   const taskConsole = document.getElementById('task-console');
-  document.getElementById('btn-refresh-tasks').addEventListener('click', loadTasks);
+  document.getElementById('btn-refresh-tasks').addEventListener('click', () => {
+    loadTasks();
+    pollSprintLive();
+  });
 
   const filterPillsEl = document.getElementById('sprint-filter-pills');
   if (filterPillsEl) {
@@ -1366,27 +1510,40 @@
     });
   }
 
+  async function launchAsyncSprint(limit = 3) {
+    const sel = document.getElementById('run-backend-select');
+    const backend = sel ? sel.value : 'auto';
+    const runRes = await api('/api/sprint/run', { backend, limit, async: true });
+    taskConsole.textContent = JSON.stringify(runRes, null, 2);
+    if (runRes.live) renderSprintLive(runRes.live);
+    if (runRes.started || runRes.already_running) {
+      startSprintLivePolling();
+    } else if (runRes.learning) {
+      renderLearningPanel(runRes.learning);
+      toast(runRes.detail || 'All tasks are up to date');
+    }
+    return runRes;
+  }
+
   async function createSprintPreset(preset) {
     try {
       const autoRun = Boolean(document.getElementById('chk-sprint-autorun')?.checked);
       const res = await api('/api/sprint/create', { preset });
       taskConsole.textContent = JSON.stringify(res, null, 2);
       const createdCount = (res.created || []).length;
-      if (autoRun && createdCount > 0) {
-        const sel = document.getElementById('run-backend-select');
-        const backend = sel ? sel.value : 'auto';
-        toast(`Created ${createdCount} task(s); auto-running (${backend})…`);
-        const runRes = await api('/api/sprint/run', { backend, limit: Math.min(5, createdCount) });
-        taskConsole.textContent = JSON.stringify(runRes, null, 2);
-        if (runRes.learning) renderLearningPanel(runRes.learning);
-        const doneCount = (runRes.results || []).length;
-        toast(`1-click ${preset} complete (${doneCount} task${doneCount === 1 ? '' : 's'})`);
-      } else {
-        toast(`Created ${preset} sprint (${createdCount} tasks)`);
-      }
+      const reusedCount = (res.reused || []).length;
+      const totalReady = createdCount + reusedCount;
       await loadTasks();
+      if (autoRun && totalReady > 0) {
+        toast(`Running ${totalReady} task${totalReady === 1 ? '' : 's'} live…`);
+        await launchAsyncSprint(Math.min(5, totalReady));
+      } else if (createdCount > 0) {
+        toast(`Added ${createdCount} task${createdCount === 1 ? '' : 's'} to queue`);
+      } else if (reusedCount > 0) {
+        toast(`${reusedCount} matching task(s) already waiting`);
+      }
     } catch (err) {
-      toast(`Sprint error: ${err.message || err}`);
+      toast(`Could not start task: ${err.message || err}`);
     }
   }
 
@@ -1418,8 +1575,12 @@
         taskConsole.textContent = JSON.stringify(res, null, 2);
         quickTaskForm.reset();
         quickTaskForm.classList.add('hidden');
-        toast(`Added task ${((res.created || [])[0] || {}).id || ''}`);
+        const created = (res.created || [])[0] || (res.reused || [])[0];
+        toast(`Added task ${created?.id || ''}`);
         await loadTasks();
+        if (Boolean(document.getElementById('chk-sprint-autorun')?.checked)) {
+          await launchAsyncSprint(1);
+        }
       } catch (err) {
         toast(`Add task failed: ${err.message || err}`);
       }
@@ -1429,21 +1590,10 @@
   const btnRunSprint = document.getElementById('btn-run-sprint');
   if (btnRunSprint) {
     btnRunSprint.addEventListener('click', async () => {
-      btnRunSprint.disabled = true;
-      const sel = document.getElementById('run-backend-select');
-      const backend = sel ? sel.value : 'auto';
-      toast(`Running supervised sprint (${backend})…`);
       try {
-        const res = await api('/api/sprint/run', { backend, limit: 3 });
-        taskConsole.textContent = JSON.stringify(res, null, 2);
-        if (res.learning) renderLearningPanel(res.learning);
-        const count = (res.results || []).length;
-        toast(count ? `Sprint complete (${count} task${count === 1 ? '' : 's'} supervised)` : 'No pending tasks');
-        await loadTasks();
+        await launchAsyncSprint(3);
       } catch (err) {
-        toast(`Sprint run failed: ${err.message || err}`);
-      } finally {
-        btnRunSprint.disabled = false;
+        toast(`Run failed: ${err.message || err}`);
       }
     });
   }
@@ -1455,7 +1605,7 @@
         const res = await api('/api/sprint/retry-failed', {});
         taskConsole.textContent = JSON.stringify(res, null, 2);
         const n = (res.reset_ids || []).length;
-        toast(n ? `Reset ${n} task(s) to pending` : 'No failed/escalated tasks');
+        toast(n ? `Ready to retry ${n} task(s)` : 'Nothing needs review');
         await loadTasks();
       } catch (err) {
         toast(`Retry failed: ${err.message || err}`);
@@ -1469,6 +1619,8 @@
       try {
         const res = await api('/api/git/pr', { draft: true, dry_run: true });
         taskConsole.textContent = JSON.stringify(res, null, 2);
+        const drawer = document.querySelector('.tech-drawer');
+        if (drawer) drawer.open = true;
         toast(`Draft PR preview ready (${res.branch || ''})`);
       } catch (err) {
         toast(`PR preview failed: ${err.message || err}`);
@@ -1483,7 +1635,7 @@
       try {
         const res = await api('/api/git/pr', { draft: true, dry_run: false });
         taskConsole.textContent = JSON.stringify(res, null, 2);
-        toast(res.ok ? `Draft PR created: ${res.url || res.branch}` : `PR failed: ${res.detail || ''}`);
+        toast(res.ok ? `Draft PR opened: ${res.url || res.branch}` : `PR failed: ${res.detail || ''}`);
         await loadGitStatus();
       } catch (err) {
         toast(`PR failed: ${err.message || err}`);
@@ -1497,13 +1649,13 @@
   if (btnSprintCi) {
     btnSprintCi.addEventListener('click', async () => {
       btnSprintCi.disabled = true;
-      toast('Running local zero-token CI…');
+      toast('Running local check (0 tokens)…');
       try {
         const res = await api('/api/local-ci', {});
         taskConsole.textContent = res.output || JSON.stringify(res, null, 2);
-        toast(res.ok ? 'Local CI passed (0 tokens)' : `Local CI failed (exit ${res.exit_code})`);
+        toast(res.ok ? 'All local checks passed (0 tokens)' : `Local check failed (exit ${res.exit_code})`);
       } catch (err) {
-        toast(`Local CI error: ${err.message || err}`);
+        toast(`Local check error: ${err.message || err}`);
       } finally {
         btnSprintCi.disabled = false;
       }
@@ -1511,6 +1663,7 @@
   }
 
   loadGitStatus();
+  pollSprintLive();
   document.getElementById('ticket-rows').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('button[data-tact]');
     if (!btn) return;
@@ -2032,7 +2185,7 @@
     renderTelemetryUI(s);
     if (s.models_runtime) renderModelsRuntime(s.models_runtime);
     if (s.learning) renderLearningPanel(s.learning);
-    if (proMode) renderTasksFromState(s);
+    renderTasksFromState(s);
   }
 
   async function pollState() {

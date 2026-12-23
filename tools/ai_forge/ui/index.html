@@ -470,73 +470,124 @@
         <div class="card" id="pro-tasks-card">
           <div class="row-between">
             <div>
-              <h3>Sprint, Local Agents &amp; Pull Request Manager</h3>
-              <p class="hint">One-click sprints, sequential local GPU/CPU execution with Tier 0 LF/CI supervision, and draft PR helper.</p>
+              <h3>Tasks, Local AI Workers &amp; Publishing</h3>
+              <p class="hint">Click any preset below to check or build parts of AI-OS right here — watch every step live.</p>
             </div>
             <div class="inline-group">
               <label class="inline-group" for="run-backend-select">
-                <span class="hint">Route:</span>
+                <span class="hint">Worker:</span>
                 <select id="run-backend-select" aria-label="Execution route or backend">
-                  <option value="auto" selected>Auto (Planner)</option>
-                  <option value="gpu">GPU (:12349/:8080)</option>
-                  <option value="cpu">CPU (:8081)</option>
-                  <option value="dry-run">Dry-Run (Sim)</option>
+                  <option value="auto" selected>Auto (Smart Pick)</option>
+                  <option value="gpu">Fast AI (Local GPU)</option>
+                  <option value="cpu">Battery AI (Local CPU)</option>
+                  <option value="dry-run">Dry-Run (Test Only)</option>
                 </select>
               </label>
               <button type="button" id="btn-refresh-tasks" class="btn-soft">Refresh</button>
             </div>
           </div>
 
+          <!-- Animated 4-Stage Live Pipeline -->
           <div class="agent-strip mt" id="agent-pipeline-strip" aria-label="Local agent supervision pipeline">
-            <span class="pill info">1. Scout (Tier 1)</span>
+            <span class="pipeline-node" data-stage="scout">1. Check Safety</span>
             <span class="agent-arrow">→</span>
-            <span class="pill ok">2. Builder (GPU :12349)</span>
+            <span class="pipeline-node" data-stage="builder">2. Local AI Build</span>
             <span class="agent-arrow">→</span>
-            <span class="pill ok">3. Supervisor (Tier 0 LF/CI)</span>
+            <span class="pipeline-node" data-stage="supervisor">3. Verify &amp; Test</span>
             <span class="agent-arrow">→</span>
-            <span class="pill warn">4. Escalation (Cloud)</span>
-            <span class="pill">1 GPU Lease</span>
+            <span class="pipeline-node" data-stage="escalation">4. Done / Review</span>
+            <span class="pill ml-auto" id="agent-lease-pill">1 GPU Slot</span>
           </div>
 
+          <!-- 4 Self-Explanatory 1-Click Action Cards -->
+          <div class="sprint-action-grid mt">
+            <button type="button" id="btn-sprint-os" class="sprint-card">
+              <div class="sprint-card-top">
+                <strong>Check OS Files</strong>
+                <span class="pill ok">Free • 0 tokens</span>
+              </div>
+              <span class="hint">Confirms every image file exists and scripts use Linux line endings.</span>
+            </button>
+            <button type="button" id="btn-sprint-safety" class="sprint-card">
+              <div class="sprint-card-top">
+                <strong>Check Safety Rules</strong>
+                <span class="pill ok">Free • 0 tokens</span>
+              </div>
+              <span class="hint">Runs taint firewall, memory pressure, and thermal safety tests.</span>
+            </button>
+            <button type="button" id="btn-sprint-phase3" class="sprint-card">
+              <div class="sprint-card-top">
+                <strong>Build Next OS Tasks</strong>
+                <span class="pill info">Local GPU</span>
+              </div>
+              <span class="hint">Generates &amp; tests small OS service, timer, and HUD helper files.</span>
+            </button>
+            <button type="button" id="btn-toggle-quick-task" class="sprint-card">
+              <div class="sprint-card-top">
+                <strong>+ Custom Task</strong>
+                <span class="pill">Your Idea</span>
+              </div>
+              <span class="hint">Describe one file change and let your local AI build and verify it.</span>
+            </button>
+          </div>
+
+          <!-- Live Run Status, Progress Bar & Human-Readable Activity Feed -->
+          <div id="sprint-live-panel" class="live-panel mt" aria-live="polite">
+            <div class="row-between">
+              <div class="inline-group">
+                <span id="sprint-live-dot" class="live-dot idle"></span>
+                <strong id="sprint-live-summary">Ready — pick a 1-click action above or click Run on any task.</strong>
+              </div>
+              <div class="inline-group">
+                <span id="sprint-live-counter" class="pill">0 / 0</span>
+                <span id="sprint-live-timer" class="pill">0.0s</span>
+              </div>
+            </div>
+            <div class="progress-track mt-xs">
+              <div id="sprint-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="sprint-event-feed" class="event-feed mt-xs">
+              <div class="hint">No recent activity yet.</div>
+            </div>
+          </div>
+
+          <!-- Run / Retry Controls -->
           <div class="sprint-bar mt">
             <div class="inline-group">
-              <button type="button" id="btn-sprint-os" class="btn-soft">+ OS Layering Audit</button>
-              <button type="button" id="btn-sprint-safety" class="btn-soft">+ Safety Audit</button>
-              <button type="button" id="btn-sprint-phase3" class="btn-soft">+ Phase 3/4 Build</button>
-              <button type="button" id="btn-toggle-quick-task" class="btn-soft">+ Quick Task</button>
+              <label class="inline-group" title="Start running immediately when you click a preset card above">
+                <input id="chk-sprint-autorun" type="checkbox" checked />
+                <span class="hint">Start immediately on click</span>
+              </label>
             </div>
             <div class="inline-group">
-              <label class="inline-group" title="Immediately execute created preset tasks in one click">
-                <input id="chk-sprint-autorun" type="checkbox" checked />
-                <span class="hint">1-Click Auto-Run</span>
-              </label>
-              <button type="button" id="btn-run-sprint" class="btn-primary">▶ Run Supervised Sprint</button>
-              <button type="button" id="btn-retry-failed" class="btn-soft">↻ Retry Failed</button>
+              <button type="button" id="btn-run-sprint" class="btn-primary">All Caught Up ✓</button>
+              <button type="button" id="btn-retry-failed" class="btn-soft">↻ Retry Needs Review (0)</button>
             </div>
           </div>
 
           <form id="quick-task-form" class="quick-task-form hidden mt">
             <input name="title" placeholder="Task title (e.g. Add thermal test)" required />
             <input name="file" placeholder="Target file (e.g. crates/ai-ctl/src/main.rs)" required />
-            <input name="goal" placeholder="Short goal description" required />
-            <input name="verify" placeholder="Verify cmd (auto if blank)" />
+            <input name="goal" placeholder="What should change?" required />
+            <input name="verify" placeholder="Test command (auto if blank)" />
             <button type="submit" class="btn-primary">Add Task</button>
           </form>
 
+          <!-- Plain-English Git & Draft PR Bar + Filters -->
           <div class="git-pr-bar mt">
             <div class="inline-group">
               <span id="git-status-pill" class="pill">Git: Checking…</span>
               <div class="filter-pills" id="sprint-filter-pills" role="group" aria-label="Task status filter">
                 <button type="button" class="filter-pill active" data-tfilter="all">All</button>
-                <button type="button" class="filter-pill" data-tfilter="pending">Pending</button>
-                <button type="button" class="filter-pill" data-tfilter="passed">Passed</button>
-                <button type="button" class="filter-pill" data-tfilter="escalated">Escalated</button>
+                <button type="button" class="filter-pill" data-tfilter="pending">Waiting</button>
+                <button type="button" class="filter-pill" data-tfilter="passed">Done</button>
+                <button type="button" class="filter-pill" data-tfilter="escalated">Needs Review</button>
               </div>
             </div>
             <div class="inline-group">
+              <button type="button" id="btn-sprint-local-ci" class="btn-soft">Run Local Check (0 tokens)</button>
               <button type="button" id="btn-preview-pr" class="btn-soft">Preview PR</button>
-              <button type="button" id="btn-create-pr" class="btn-primary">Create Draft PR</button>
-              <button type="button" id="btn-sprint-local-ci" class="btn-soft">Run Local CI</button>
+              <button type="button" id="btn-create-pr" class="btn-primary">Open Draft PR</button>
             </div>
           </div>
 
@@ -549,7 +600,11 @@
               <tbody id="ticket-rows"></tbody>
             </table>
           </div>
-          <pre id="task-console" class="code-box mt">Ready.</pre>
+
+          <details class="tech-drawer mt">
+            <summary>Show Technical Details (JSON)</summary>
+            <pre id="task-console" class="code-box mt-xs">Ready.</pre>
+          </details>
         </div>
 
         <div class="wizard-nav">

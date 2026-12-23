@@ -968,6 +968,285 @@ def create_server(
         "cpu_model": init_cpu_model,
     }
 
+    sprint_live_lock = threading.Lock()
+    sprint_live: dict[str, Any] = {
+        "running": False,
+        "started_at": 0.0,
+        "stage": "idle",
+        "current_ticket_id": "",
+        "current_title": "",
+        "current_file": "",
+        "current_route": "",
+        "completed_count": 0,
+        "total_count": 0,
+        "passed_count": 0,
+        "failed_count": 0,
+        "tokens_saved_run": 0,
+        "summary": "Ready — pick a 1-click action above or click Run on any task.",
+        "events": [],
+    }
+
+    def _sprint_live_snapshot() -> dict[str, Any]:
+        with sprint_live_lock:
+            snap = dict(sprint_live)
+            snap["events"] = list(sprint_live["events"])
+        if snap["running"] and snap["started_at"]:
+            snap["elapsed_s"] = round(max(0.0, time.time() - float(snap["started_at"])), 1)
+        else:
+            snap["elapsed_s"] = float(snap.get("elapsed_s", 0.0))
+        return snap
+
+    def _sprint_push_event(text: str, kind: str = "info") -> None:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        with sprint_live_lock:
+            sprint_live["events"].insert(0, {"time": stamp, "kind": kind, "text": text})
+            if len(sprint_live["events"]) > 25:
+                sprint_live["events"] = sprint_live["events"][:25]
+
+    def _sprint_set(**updates: Any) -> None:
+        with sprint_live_lock:
+            sprint_live.update(updates)
+
+    def _execute_sprint_batch(
+        pending_tickets: list[TaskTicket],
+        mode: str,
+        dry_mode: str,
+        cfg: dict[str, str],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        run_engine = ForgeEngine(root)
+        pair = _get_gateway_pair(timeout_s=0.3)
+        total = len(pending_tickets)
+        t_batch_start = time.time()
+        _sprint_set(
+            running=True,
+            started_at=t_batch_start,
+            elapsed_s=0.0,
+            stage="scout",
+            completed_count=0,
+            total_count=total,
+            passed_count=0,
+            failed_count=0,
+            tokens_saved_run=0,
+            summary=f"Starting {total} task{'s' if total != 1 else ''}…",
+        )
+        _sprint_push_event(f"Started {total} task{'s' if total != 1 else ''} ({mode} mode)", "info")
+        results: list[dict[str, Any]] = []
+        passed_n = 0
+        failed_n = 0
+        saved_total = 0
+
+        try:
+            for idx, ticket in enumerate(pending_tickets, 1):
+                target_file = (ticket.target_files or [""])[0]
+                _sprint_set(
+                    stage="scout",
+                    current_ticket_id=ticket.id,
+                    current_title=ticket.title,
+                    current_file=target_file,
+                    summary=f"Checking safety & plan for {ticket.id} ({idx}/{total}): {ticket.title}",
+                )
+
+                if ticket.tier == "tier0_audit":
+                    _sprint_set(
+                        stage="supervisor",
+                        current_route="tier0_local",
+                        summary=f"Running free check for {ticket.id} ({idx}/{total}): {ticket.title}",
+                    )
+                    t0 = time.monotonic()
+                    proc = subprocess.run(
+                        ticket.verify_cmd,
+                        cwd=root,
+                        shell=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        check=False,
+                    )
+                    dur_ms = int((time.monotonic() - t0) * 1000)
+                    supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                    ok = proc.returncode == 0 and bool(supervisor["ok"])
+                    ticket.attempts += 1
+                    ticket.status = "passed" if ok else "failed"
+                    if ok:
+                        ticket.last_error = ""
+                        passed_n += 1
+                    else:
+                        failed_n += 1
+                        err_txt = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+                        if not supervisor["ok"]:
+                            err_txt = f"CR bytes detected in: {supervisor['crlf_found']}\n{err_txt}".strip()
+                        ticket.last_error = err_txt[-400:]
+                    run_engine.queue.update(ticket)
+                    saved = 1500 if ok else 0
+                    saved_total += saved
+                    run_engine.ledger.record_run(
+                        ticket_id=ticket.id,
+                        tier="tier0_audit",
+                        backend="tier0_local",
+                        model="deterministic",
+                        attempt=ticket.attempts,
+                        status=ticket.status,
+                        prompt_tokens=0,
+                        output_tokens=0,
+                        cloud_tokens_saved=saved,
+                        duration_ms=dur_ms,
+                    )
+                    secs = dur_ms / 1000.0
+                    if ok:
+                        _sprint_push_event(
+                            f"✓ {ticket.id} passed in {secs:.1f}s (0 AI tokens • {saved:,} cloud tokens saved)",
+                            "ok",
+                        )
+                    else:
+                        _sprint_push_event(
+                            f"⚠ {ticket.id} failed check in {secs:.1f}s — open Technical Details to inspect",
+                            "warn",
+                        )
+                    _sprint_set(
+                        completed_count=idx,
+                        passed_count=passed_n,
+                        failed_count=failed_n,
+                        tokens_saved_run=saved_total,
+                    )
+                    results.append(
+                        {
+                            "ticket_id": ticket.id,
+                            "status": ticket.status,
+                            "attempts": ticket.attempts,
+                            "route": "tier0_local",
+                            "exit_code": proc.returncode,
+                            "duration_ms": dur_ms,
+                            "cloud_tokens_saved": saved,
+                            "supervisor": supervisor,
+                            "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
+                        }
+                    )
+                    continue
+
+                active_route = mode
+                if mode == "dry-run":
+                    backend: Any = DryRunBackend(simulate_mode=dry_mode)
+                    active_route = "dry_run"
+                elif mode in ("local", "gpu"):
+                    backend = LocalGatewayBackend(
+                        endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                    )
+                    active_route = "gpu_gateway"
+                elif mode == "cpu":
+                    backend = LocalGatewayBackend(
+                        endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                    )
+                    active_route = "cpu_router"
+                else:
+                    route_stats = run_engine.ledger.learning_summary().get("route_stats")
+                    route_rec = recommend_route_for_ticket(
+                        ticket.to_dict(),
+                        gpu_healthy=bool(pair["gpu"]["healthy"]),
+                        cpu_healthy=bool(pair["cpu"]["healthy"]),
+                        route_stats=route_stats,
+                    )
+                    active_route = str(route_rec["route"])
+                    if active_route != "tier3_cloud" and not route_rec["available"]:
+                        failed_n += 1
+                        _sprint_push_event(
+                            f"⚠ {ticket.id} skipped — {route_rec['reason']}",
+                            "warn",
+                        )
+                        _sprint_set(completed_count=idx, failed_count=failed_n)
+                        results.append(
+                            {
+                                "ticket_id": ticket.id,
+                                "status": "backend_offline",
+                                "route": active_route,
+                                "reason": route_rec["reason"],
+                            }
+                        )
+                        continue
+                    if active_route == "cpu_router":
+                        backend = LocalGatewayBackend(
+                            endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                        )
+                    else:
+                        backend = LocalGatewayBackend(
+                            endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                        )
+
+                route_label = "Local GPU" if active_route == "gpu_gateway" else ("Local CPU" if active_route == "cpu_router" else active_route)
+                _sprint_set(
+                    stage="builder",
+                    current_route=active_route,
+                    summary=f"{route_label} working on {ticket.id} ({idx}/{total}): {ticket.title}",
+                )
+                _begin_execution(active_route)
+                run_status = "error"
+                final_route = active_route
+                t0 = time.monotonic()
+                try:
+                    res = run_engine.run_ticket(ticket.id, backend)
+                    run_status = str(res.get("status", ""))
+                    final_route = str(res.get("route", active_route))
+                    _sprint_set(
+                        stage="supervisor",
+                        summary=f"Verifying line endings & tests for {ticket.id} ({idx}/{total})…",
+                    )
+                    supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                    res["supervisor"] = supervisor
+                    if not supervisor["ok"] and run_status == "passed":
+                        res["supervisor_warning"] = f"CR bytes detected in: {supervisor['crlf_found']}"
+                    secs = time.monotonic() - t0
+                    saved = int(res.get("cloud_tokens_saved", 0) or 0)
+                    saved_total += saved
+                    if run_status == "passed":
+                        passed_n += 1
+                        _sprint_push_event(
+                            f"✓ {ticket.id} passed in {secs:.1f}s via {route_label} ({saved:,} cloud tokens saved)",
+                            "ok",
+                        )
+                    else:
+                        failed_n += 1
+                        _sprint_set(stage="escalation")
+                        reason = str(res.get("reason") or res.get("error_kind") or run_status)
+                        _sprint_push_event(
+                            f"⚠ {ticket.id} needs review ({reason})",
+                            "warn",
+                        )
+                    _sprint_set(
+                        completed_count=idx,
+                        passed_count=passed_n,
+                        failed_count=failed_n,
+                        tokens_saved_run=saved_total,
+                    )
+                    results.append(res)
+                finally:
+                    _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+
+            elapsed = round(max(0.0, time.time() - t_batch_start), 1)
+            done_stage = "done" if failed_n == 0 else "escalation"
+            summary_msg = (
+                f"Done! {passed_n}/{total} tasks passed in {elapsed:.1f}s ({saved_total:,} cloud tokens saved)."
+                if failed_n == 0
+                else f"Finished {total} tasks in {elapsed:.1f}s: {passed_n} passed, {failed_n} need review."
+            )
+            _sprint_set(
+                running=False,
+                elapsed_s=elapsed,
+                stage=done_stage,
+                current_ticket_id="",
+                current_title="",
+                current_file="",
+                summary=summary_msg,
+            )
+        except Exception as exc:  # pragma: no cover - defensive guard
+            elapsed = round(max(0.0, time.time() - t_batch_start), 1)
+            _sprint_push_event(f"⚠ Sprint interrupted: {exc}", "warn")
+            _sprint_set(
+                running=False,
+                elapsed_s=elapsed,
+                stage="escalation",
+                summary=f"Sprint interrupted: {exc}",
+            )
+        return results, _apply_online_ucb1(run_engine.get_learning_state(), pair)
+
     health_lock = threading.Lock()
     health_cache: dict[str, Any] = {
         "checked_at": 0.0,
@@ -1227,6 +1506,10 @@ def create_server(
                 engine = ForgeEngine(root)
                 pair = _get_gateway_pair(timeout_s=0.3)
                 self._send_json(200, _apply_online_ucb1(engine.get_learning_state(), pair))
+                return
+
+            if path == "/api/sprint/live":
+                self._send_json(200, _sprint_live_snapshot())
                 return
 
             if path == "/api/git/status":
@@ -1811,9 +2094,24 @@ def create_server(
                 if path == "/api/sprint/create":
                     preset = str(body.get("preset", "custom")).strip().lower()
                     created: list[dict[str, Any]] = []
+                    reused: list[dict[str, Any]] = []
                     if preset in _SPRINT_PRESETS:
                         for item in _SPRINT_PRESETS[preset]:
-                            tid = _next_ticket_id(engine.queue.list_tickets())
+                            existing_tickets = engine.queue.list_tickets()
+                            dup = next(
+                                (
+                                    t
+                                    for t in existing_tickets
+                                    if t.status == "pending"
+                                    and t.title == item["title"]
+                                    and t.target_files == [item["file"]]
+                                ),
+                                None,
+                            )
+                            if dup is not None:
+                                reused.append(dup.to_dict())
+                                continue
+                            tid = _next_ticket_id(existing_tickets)
                             ticket = TaskTicket(
                                 id=tid,
                                 title=item["title"],
@@ -1843,17 +2141,31 @@ def create_server(
                                 verify = "python -m unittest discover -s tools/ai_forge/tests"
                             else:
                                 verify = "python -c \"import pathlib; assert pathlib.Path('" + rel_file.replace("\\", "/") + "').exists()\""
-                        tid = _next_ticket_id(engine.queue.list_tickets())
-                        ticket = TaskTicket(
-                            id=tid,
-                            title=title,
-                            tier=tier,
-                            target_files=[rel_file],
-                            goal=goal,
-                            verify_cmd=verify,
+                        existing_tickets = engine.queue.list_tickets()
+                        dup = next(
+                            (
+                                t
+                                for t in existing_tickets
+                                if t.status == "pending"
+                                and t.title == title
+                                and t.target_files == [rel_file]
+                            ),
+                            None,
                         )
-                        engine.queue.add(ticket)
-                        created.append(ticket.to_dict())
+                        if dup is not None:
+                            reused.append(dup.to_dict())
+                        else:
+                            tid = _next_ticket_id(existing_tickets)
+                            ticket = TaskTicket(
+                                id=tid,
+                                title=title,
+                                tier=tier,
+                                target_files=[rel_file],
+                                goal=goal,
+                                verify_cmd=verify,
+                            )
+                            engine.queue.add(ticket)
+                            created.append(ticket.to_dict())
                     else:
                         self._send_json(400, {"ok": False, "error": f"unknown sprint preset: {preset!r}"})
                         return
@@ -1863,6 +2175,7 @@ def create_server(
                             "ok": True,
                             "preset": preset,
                             "created": created,
+                            "reused": reused,
                             "queue": [t.to_dict() for t in engine.queue.list_tickets()],
                         },
                     )
@@ -1893,6 +2206,20 @@ def create_server(
                     mode = str(body.get("backend", "auto")).strip().lower()
                     if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
                         raise ValueError(f"unsupported backend: {mode!r}")
+                    dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
+                    run_async = bool(body.get("async", False))
+
+                    if run_async and _sprint_live_snapshot().get("running"):
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "already_running": True,
+                                "live": _sprint_live_snapshot(),
+                            },
+                        )
+                        return
+
                     pending = engine.queue.next_local_pending(limit)
                     if not pending:
                         pair = _get_gateway_pair(timeout_s=0.3)
@@ -1903,132 +2230,52 @@ def create_server(
                                 "results": [],
                                 "pipeline": list(_SPRINT_PIPELINE),
                                 "detail": "no pending local tickets",
+                                "live": _sprint_live_snapshot(),
                                 "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
                             },
                         )
                         return
 
                     cfg = self._current_settings()
-                    pair = _get_gateway_pair(timeout_s=0.3)
-                    results: list[dict[str, Any]] = []
-                    for ticket in pending:
-                        if ticket.tier == "tier0_audit":
-                            t0 = time.monotonic()
-                            proc = subprocess.run(
-                                ticket.verify_cmd,
-                                cwd=root,
-                                shell=True,
-                                capture_output=True,
-                                text=True,
-                                timeout=120,
-                                check=False,
-                            )
-                            dur_ms = int((time.monotonic() - t0) * 1000)
-                            supervisor = _supervisor_lf_audit(root, ticket.target_files)
-                            passed = proc.returncode == 0 and bool(supervisor["ok"])
-                            ticket.attempts += 1
-                            ticket.status = "passed" if passed else "failed"
-                            if passed:
-                                ticket.last_error = ""
-                            else:
-                                err_txt = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
-                                if not supervisor["ok"]:
-                                    err_txt = f"CR bytes detected in: {supervisor['crlf_found']}\n{err_txt}".strip()
-                                ticket.last_error = err_txt[-400:]
-                            engine.queue.update(ticket)
-                            saved = 1500 if passed else 0
-                            engine.ledger.record_run(
-                                ticket_id=ticket.id,
-                                tier="tier0_audit",
-                                backend="tier0_local",
-                                model="deterministic",
-                                attempt=ticket.attempts,
-                                status=ticket.status,
-                                prompt_tokens=0,
-                                output_tokens=0,
-                                cloud_tokens_saved=saved,
-                                duration_ms=dur_ms,
-                            )
-                            results.append(
-                                {
-                                    "ticket_id": ticket.id,
-                                    "status": ticket.status,
-                                    "attempts": ticket.attempts,
-                                    "route": "tier0_local",
-                                    "exit_code": proc.returncode,
-                                    "duration_ms": dur_ms,
-                                    "cloud_tokens_saved": saved,
-                                    "supervisor": supervisor,
-                                    "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
-                                }
-                            )
-                            continue
+                    if run_async:
+                        _sprint_set(
+                            running=True,
+                            started_at=time.time(),
+                            elapsed_s=0.0,
+                            stage="scout",
+                            completed_count=0,
+                            total_count=len(pending),
+                            passed_count=0,
+                            failed_count=0,
+                            tokens_saved_run=0,
+                            summary=f"Queued {len(pending)} task{'s' if len(pending) != 1 else ''}…",
+                        )
+                        t = threading.Thread(
+                            target=_execute_sprint_batch,
+                            args=(pending, mode, dry_mode, cfg),
+                            daemon=True,
+                        )
+                        t.start()
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "started": True,
+                                "pipeline": list(_SPRINT_PIPELINE),
+                                "live": _sprint_live_snapshot(),
+                            },
+                        )
+                        return
 
-                        active_route = mode
-                        if mode == "dry-run":
-                            dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
-                            backend: Any = DryRunBackend(simulate_mode=dry_mode)
-                            active_route = "dry_run"
-                        elif mode in ("local", "gpu"):
-                            backend = LocalGatewayBackend(
-                                endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
-                            )
-                            active_route = "gpu_gateway"
-                        elif mode == "cpu":
-                            backend = LocalGatewayBackend(
-                                endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                            )
-                            active_route = "cpu_router"
-                        else:
-                            route_stats = engine.ledger.learning_summary().get("route_stats")
-                            route_rec = recommend_route_for_ticket(
-                                ticket.to_dict(),
-                                gpu_healthy=bool(pair["gpu"]["healthy"]),
-                                cpu_healthy=bool(pair["cpu"]["healthy"]),
-                                route_stats=route_stats,
-                            )
-                            active_route = str(route_rec["route"])
-                            if active_route != "tier3_cloud" and not route_rec["available"]:
-                                results.append(
-                                    {
-                                        "ticket_id": ticket.id,
-                                        "status": "backend_offline",
-                                        "route": active_route,
-                                        "reason": route_rec["reason"],
-                                    }
-                                )
-                                continue
-                            if active_route == "cpu_router":
-                                backend = LocalGatewayBackend(
-                                    endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                                )
-                            else:
-                                backend = LocalGatewayBackend(
-                                    endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
-                                )
-
-                        _begin_execution(active_route)
-                        run_status = "error"
-                        final_route = active_route
-                        try:
-                            res = engine.run_ticket(ticket.id, backend)
-                            run_status = str(res.get("status", ""))
-                            final_route = str(res.get("route", active_route))
-                            supervisor = _supervisor_lf_audit(root, ticket.target_files)
-                            res["supervisor"] = supervisor
-                            if not supervisor["ok"] and res.get("status") == "passed":
-                                res["supervisor_warning"] = f"CR bytes detected in: {supervisor['crlf_found']}"
-                            results.append(res)
-                        finally:
-                            _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
-
+                    results, learning_after = _execute_sprint_batch(pending, mode, dry_mode, cfg)
                     self._send_json(
                         200,
                         {
                             "ok": True,
                             "results": results,
                             "pipeline": list(_SPRINT_PIPELINE),
-                            "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
+                            "live": _sprint_live_snapshot(),
+                            "learning": learning_after,
                         },
                     )
                     return

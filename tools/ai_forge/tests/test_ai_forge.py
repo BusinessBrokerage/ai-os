@@ -943,6 +943,10 @@ class TestAiForge(unittest.TestCase):
                     "btn-preview-pr",
                     "btn-create-pr",
                     "git-status-pill",
+                    "sprint-live-panel",
+                    "sprint-progress-fill",
+                    "sprint-event-feed",
+                    "tech-drawer",
                 ):
                     self.assertIn(needle, html)
                 self.assertNotIn("http://", html)
@@ -957,12 +961,22 @@ class TestAiForge(unittest.TestCase):
                 self.assertIn("formulas", learn)
                 self.assertIn("ucb1", learn["formulas"])
 
-                # /api/sprint/create preset (tier0_audit) + phase3-build + custom
+                # /api/sprint/live starts idle
+                with opener.open(f"http://127.0.0.1:{port}/api/sprint/live", timeout=3) as resp:
+                    live0 = json.loads(resp.read().decode("utf-8"))
+                self.assertFalse(live0["running"])
+                self.assertEqual(live0["stage"], "idle")
+
+                # /api/sprint/create preset (tier0_audit) + duplicate prevention + phase3-build + custom
                 p_res = post_json("/api/sprint/create", {"preset": "os-layering"})
                 self.assertTrue(p_res["ok"])
                 self.assertEqual(len(p_res["created"]), 2)
                 self.assertEqual(p_res["created"][0]["id"], "L-02")
                 self.assertEqual(p_res["created"][0]["tier"], "tier0_audit")
+
+                p_dup = post_json("/api/sprint/create", {"preset": "os-layering"})
+                self.assertEqual(len(p_dup["created"]), 0)
+                self.assertEqual(len(p_dup["reused"]), 2)
 
                 b_res = post_json("/api/sprint/create", {"preset": "phase3-build"})
                 self.assertTrue(b_res["ok"])
@@ -1008,6 +1022,25 @@ class TestAiForge(unittest.TestCase):
                 self.assertEqual(len(run_res["results"]), 2)
                 self.assertTrue(run_res["results"][0]["supervisor"]["ok"])
                 self.assertEqual(run_res["results"][1]["route"], "tier0_local")
+
+                # /api/sprint/run async mode streams live state to completion
+                async_res = post_json(
+                    "/api/sprint/run", {"backend": "dry-run", "limit": 1, "async": True}
+                )
+                self.assertTrue(async_res["ok"])
+                self.assertTrue(async_res["started"])
+                import time
+                deadline = time.monotonic() + 10.0
+                live_end: dict = {}
+                while time.monotonic() < deadline:
+                    with opener.open(f"http://127.0.0.1:{port}/api/sprint/live", timeout=3) as resp:
+                        live_end = json.loads(resp.read().decode("utf-8"))
+                    if not live_end.get("running"):
+                        break
+                    time.sleep(0.1)
+                self.assertFalse(live_end.get("running", True))
+                self.assertEqual(live_end.get("completed_count"), 1)
+                self.assertTrue(len(live_end.get("events") or []) >= 1)
 
                 # /api/git/status & /api/git/pr (dry_run)
                 with opener.open(f"http://127.0.0.1:{port}/api/git/status", timeout=5) as resp:
