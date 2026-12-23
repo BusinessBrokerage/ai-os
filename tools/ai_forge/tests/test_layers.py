@@ -62,6 +62,45 @@ class TestLayers(unittest.TestCase):
             )
             self.assertTrue(any(l.id == "custom-cli" for l in pm.load_layers("gaming-lab")))
 
+    def test_containerfile_copy_sources_exist_and_scripts_are_unix_lf(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        containerfile = repo_root / "os" / "Containerfile"
+        self.assertTrue(containerfile.exists())
+
+        for raw_line in containerfile.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line.startswith("COPY ") or line.startswith("COPY --from="):
+                continue
+            tokens = line.split()[1:]
+            # Ignore destination (last token) and any flag tokens.
+            sources = [tok for tok in tokens[:-1] if not tok.startswith("--")]
+            self.assertTrue(sources, f"no COPY sources parsed from: {line}")
+            for src in sources:
+                matches = list(repo_root.glob(src))
+                self.assertTrue(matches, f"COPY source missing in repo: {src} ({line})")
+
+        for pattern in ("os/scripts/*.sh", "os/nftables/*.nft"):
+            files = sorted(repo_root.glob(pattern))
+            self.assertTrue(files, f"expected files matching {pattern}")
+            for f in files:
+                self.assertNotIn(b"\r", f.read_bytes(), f"CRLF/CR found in {f}")
+
+        pm = ProfileManager(repo_root)
+        cf = render_containerfile("default", pm.load_layers("default"))
+        for needle in (
+            "ai-os-thermal-guard",
+            "ai-os-checkpoint",
+            "ai-os-airgap.nft",
+            "90-ai-os-voice-duck.conf",
+            "kv-cache",
+        ):
+            self.assertIn(needle, cf)
+
+        dnf_start = cf.index("RUN dnf5 install")
+        dnf_end = cf.index("dnf5 clean all", dnf_start)
+        dnf_block = cf[dnf_start:dnf_end]
+        self.assertNotIn("hyprland", dnf_block)
+
 
 if __name__ == "__main__":
     unittest.main()

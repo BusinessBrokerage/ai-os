@@ -232,6 +232,57 @@
       "attempts": 2,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-14",
+      "title": "Wire ai-os-thermal-guard into os/Containerfile",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/Containerfile"
+      ],
+      "goal": "Add 'COPY os/scripts/ai-os-thermal-guard.sh /usr/bin/ai-os-thermal-guard' right after the ai-os-checkpoint.sh COPY line, and append '/usr/bin/ai-os-thermal-guard' to the chmod 0755 line. Keep every other line identical.",
+      "constraints": [
+        "Return the complete updated Containerfile inside a fenced code block. Do not remove or reorder other lines."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('os/Containerfile').read_text(encoding='utf-8'); assert 'ai-os-thermal-guard.sh' in s and 'chmod 0755' in s and '/usr/bin/ai-os-thermal-guard' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-15",
+      "title": "Sync layers.py thermal guard and remove hyprland package",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/layers.py"
+      ],
+      "goal": "In render_containerfile(), remove 'hyprland' from packages.extend(['hyprland', 'grim', 'slurp', 'wl-clipboard']) leaving ['grim', 'slurp', 'wl-clipboard'], add 'COPY os/scripts/ai-os-thermal-guard.sh /usr/bin/ai-os-thermal-guard' after ai-os-checkpoint.sh COPY line, and append '/usr/bin/ai-os-thermal-guard' to the chmod 0755 line. Keep all other functions and lines unchanged.",
+      "constraints": [
+        "Return the complete updated Python file inside a fenced code block. Do not alter any unrelated code."
+      ],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-16",
+      "title": "Add image readiness and Unix LF audit test",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/tests/test_layers.py"
+      ],
+      "goal": "Add test_containerfile_copy_sources_exist_and_scripts_are_unix_lf to TestLayers checking: (a) every non-'--from' COPY source path in os/Containerfile resolves to at least one existing file in the repo (using glob for wildcards), (b) every os/scripts/*.sh and os/nftables/*.nft file has no CR byte (b'\\r' not in p.read_bytes()), and (c) render_containerfile('default', ...) contains ai-os-thermal-guard, ai-os-checkpoint, ai-os-airgap.nft, 90-ai-os-voice-duck.conf, kv-cache, and does not contain 'hyprland' in the dnf5 install block.",
+      "constraints": [
+        "Return the complete updated Python test file inside a fenced code block. Preserve all existing tests."
+      ],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }

@@ -118,7 +118,7 @@ def render_containerfile(
 
     packages = ["python3", "jq", "curl"]
     if any(l.id == "hud-hyprland" for l in enabled):
-        packages.extend(["hyprland", "grim", "slurp", "wl-clipboard"])
+        packages.extend(["grim", "slurp", "wl-clipboard"])
     if any(l.id == "kernel-sched-ext" for l in enabled):
         packages.append("scx-scheds")
     if any(l.id == "base-bazzite" for l in enabled):
@@ -220,10 +220,11 @@ def render_containerfile(
             "COPY os/scripts/gaming-vram-yield.sh /usr/bin/ai-os-gaming-yield",
             "COPY os/scripts/fetch_models.sh /usr/bin/ai-os-fetch-models",
             "COPY os/scripts/ai-os-checkpoint.sh /usr/bin/ai-os-checkpoint",
+            "COPY os/scripts/ai-os-thermal-guard.sh /usr/bin/ai-os-thermal-guard",
             "COPY benchmarks/models.manifest.json /usr/share/ai-os/models.manifest.json",
             "COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf",
             "COPY os/pipewire/ai-os-voice-duck.conf /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf",
-            "RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint",
+            "RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard",
             "",
             "# Mutable state directories on bootc (NEVER /opt/ai-os/)",
             'RUN printf "d /var/lib/ai-os 0755 root root -\\nd /var/lib/ai-os/models 0755 root root -\\nd /var/lib/ai-os/skills 0755 root root -\\nd /var/lib/ai-os/memory 0700 root root -\\nd /var/lib/ai-os/kv-cache 0755 root root -\\n" \\',
