@@ -606,7 +606,8 @@
       badge.textContent = label;
       badge.className = 'pill ' + cls;
       const updated = latest.updated_at ? new Date(latest.updated_at).toLocaleTimeString() : '';
-      meta.textContent = `${data.repo} • Run #${latest.id} (${latest.head_branch}@${latest.head_sha}) • ${latest.display_title || latest.name}${updated ? ' • Updated ' + updated : ''}`;
+      const warnNote = data.warning ? ` • ${data.warning}` : '';
+      meta.textContent = `${data.repo} • Run #${latest.id} (${latest.head_branch}@${latest.head_sha}) • ${latest.display_title || latest.name}${updated ? ' • Updated ' + updated : ''}${warnNote}`;
 
       const jobs = data.jobs || [];
       list.innerHTML = jobs.map((j) => {
@@ -637,14 +638,14 @@
     if (ciPollEnabled) {
       ciPollTimer = setInterval(() => {
         if (currentStep === 5) loadCiStatus();
-      }, 15000);
+      }, 60000);
     }
   }
 
   document.getElementById('btn-refresh-ci').addEventListener('click', loadCiStatus);
   document.getElementById('btn-toggle-ci-poll').addEventListener('click', (ev) => {
     ciPollEnabled = !ciPollEnabled;
-    ev.currentTarget.textContent = ciPollEnabled ? 'Auto: ON (15s)' : 'Auto: OFF';
+    ev.currentTarget.textContent = ciPollEnabled ? 'Auto: ON (60s)' : 'Auto: OFF';
     ev.currentTarget.setAttribute('aria-pressed', String(ciPollEnabled));
     startCiPolling();
   });

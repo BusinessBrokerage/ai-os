@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -82,23 +83,41 @@ def _detect_github_repo(root: pathlib.Path) -> str | None:
     return m.group(1) if m else None
 
 
+_CI_TTL_SECONDS = 45.0
+_CI_ETAG_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
+_CI_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
 def _gh_get_json(url: str, timeout: float = 5.0) -> dict[str, Any]:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "ai-os-studio",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ai-os-studio",
+    }
+    cached = _CI_ETAG_CACHE.get(url)
+    if cached and cached[0]:
+        headers["If-None-Match"] = cached[0]
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            etag = resp.headers.get("ETag") or ""
+            _CI_ETAG_CACHE[url] = (etag, data)
+            return data
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304 and cached:
+            return cached[1]
+        raise
 
 
 def _fetch_ci_status(root: pathlib.Path) -> dict[str, Any]:
-    """Fetches latest GitHub Actions runs + live job/step progress for the origin repo."""
+    """Fetches latest GitHub Actions runs + live job/step progress with ETag + TTL caching."""
     repo = _detect_github_repo(root)
     if not repo:
         return {"ok": False, "repo": None, "error": "no GitHub origin remote configured", "runs": []}
+    now = time.monotonic()
+    cached_status = _CI_STATUS_CACHE.get(repo)
+    if cached_status and (now - cached_status[0]) < _CI_TTL_SECONDS:
+        return cached_status[1]
     try:
         runs_data = _gh_get_json(f"https://api.github.com/repos/{repo}/actions/runs?per_page=3")
         raw_runs = runs_data.get("workflow_runs") or []
@@ -141,8 +160,17 @@ def _fetch_ci_status(root: pathlib.Path) -> dict[str, Any]:
                         ],
                     }
                 )
-        return {"ok": True, "repo": repo, "runs": runs, "jobs": jobs}
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        payload: dict[str, Any] = {"ok": True, "repo": repo, "runs": runs, "jobs": jobs}
+        _CI_STATUS_CACHE[repo] = (now, payload)
+        return payload
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403 and cached_status:
+            stale = dict(cached_status[1])
+            stale["stale"] = True
+            stale["warning"] = "GitHub API rate limit reached; showing last cached status"
+            return stale
+        return {"ok": False, "repo": repo, "error": str(exc), "runs": [], "jobs": []}
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         return {"ok": False, "repo": repo, "error": str(exc), "runs": [], "jobs": []}
 
 
