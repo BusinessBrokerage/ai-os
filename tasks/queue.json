@@ -69,8 +69,8 @@
         "Include unit tests proving tainted entries cannot overwrite trusted entries."
       ],
       "verify_cmd": "cargo test -p ai-osd-core",
-      "status": "pending",
-      "attempts": 0,
+      "status": "passed",
+      "attempts": 2,
       "max_attempts": 2,
       "last_error": ""
     },
@@ -87,8 +87,8 @@
         "Keep existing status, probe, and eval subcommands unchanged."
       ],
       "verify_cmd": "cargo run -q -p ai-ctl -- preset",
-      "status": "pending",
-      "attempts": 0,
+      "status": "passed",
+      "attempts": 2,
       "max_attempts": 2,
       "last_error": ""
     },

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::intent::TrustLevel;
 
 /// Typed memory categories replacing flat append-only chat logs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryKind {
     Fact,
     Rule,
@@ -58,9 +58,80 @@ pub fn retention_score(days_elapsed: f32, stability_days: f32) -> f32 {
     (-days_elapsed / s).exp()
 }
 
+/// Minimum retention score required to keep a `Hypothesis` during consolidation.
+pub const HYPOTHESIS_PRUNE_THRESHOLD: f32 = 0.15;
+
+fn is_trusted(trust: TrustLevel) -> bool {
+    matches!(trust, TrustLevel::TrustedUser | TrustLevel::TrustedSystem)
+}
+
+/// Consolidates memory entries in deterministic order:
+/// - Prunes `MemoryKind::Hypothesis` entries whose retention score falls below `0.15`.
+/// - Deduplicates entries sharing the same `(kind, normalized content)`.
+/// - Never allows a `TaintedExternal` entry to overwrite a `TrustedUser`/`TrustedSystem` entry.
+///   Conversely, a trusted entry upgrades an existing tainted duplicate.
+///   Equal-trust duplicates keep the entry with higher `importance` (tie-broken by `stability_days`).
+pub fn consolidate_entries(entries: &[MemoryEntry], days_elapsed: f32) -> Vec<MemoryEntry> {
+    let mut out: Vec<MemoryEntry> = Vec::new();
+    let mut index_by_key: HashMap<(MemoryKind, String), usize> = HashMap::new();
+
+    for entry in entries {
+        if entry.kind == MemoryKind::Hypothesis
+            && retention_score(days_elapsed, entry.stability_days) < HYPOTHESIS_PRUNE_THRESHOLD
+        {
+            continue;
+        }
+
+        let key = (entry.kind, entry.content.trim().to_lowercase());
+        if let Some(&idx) = index_by_key.get(&key) {
+            let existing = &out[idx];
+            let existing_trusted = is_trusted(existing.trust);
+            let incoming_trusted = is_trusted(entry.trust);
+
+            let should_replace = match (existing_trusted, incoming_trusted) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => {
+                    entry.importance > existing.importance
+                        || (entry.importance == existing.importance
+                            && entry.stability_days > existing.stability_days)
+                }
+            };
+
+            if should_replace {
+                out[idx] = entry.clone();
+            }
+        } else {
+            index_by_key.insert(key, out.len());
+            out.push(entry.clone());
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn make_entry(
+        id: u64,
+        kind: MemoryKind,
+        trust: TrustLevel,
+        content: &str,
+        stability_days: f32,
+        importance: f32,
+    ) -> MemoryEntry {
+        MemoryEntry {
+            id,
+            kind,
+            trust,
+            content: content.to_string(),
+            source: "test".to_string(),
+            stability_days,
+            importance,
+        }
+    }
 
     #[test]
     fn rrf_promotes_items_ranked_high_in_both_engines() {
@@ -81,5 +152,124 @@ mod tests {
         assert_eq!(r0, 1.0);
         assert!(r7 < r0 && r30 < r7);
         assert!(r30 > 0.0);
+    }
+
+    #[test]
+    fn consolidate_deduplicates_facts_and_prunes_stale_hypotheses() {
+        let entries = vec![
+            make_entry(
+                1,
+                MemoryKind::Fact,
+                TrustLevel::TrustedSystem,
+                "GPU is RTX 3060 6GB",
+                30.0,
+                0.7,
+            ),
+            make_entry(
+                2,
+                MemoryKind::Fact,
+                TrustLevel::TrustedSystem,
+                "  gpu is rtx 3060 6gb  ",
+                30.0,
+                0.9,
+            ),
+            // exp(-20 / 5) = exp(-4) ≈ 0.018 < 0.15 -> pruned
+            make_entry(
+                3,
+                MemoryKind::Hypothesis,
+                TrustLevel::TrustedUser,
+                "maybe increase ctx to 32k",
+                5.0,
+                0.5,
+            ),
+            // exp(-20 / 40) = exp(-0.5) ≈ 0.606 >= 0.15 -> kept
+            make_entry(
+                4,
+                MemoryKind::Hypothesis,
+                TrustLevel::TrustedUser,
+                "q4_0 kv cache fits internal cap",
+                40.0,
+                0.6,
+            ),
+            // Non-hypothesis with low retention must still be retained
+            make_entry(
+                5,
+                MemoryKind::Rule,
+                TrustLevel::TrustedSystem,
+                "never hardcode SMT siblings",
+                1.0,
+                1.0,
+            ),
+        ];
+
+        let out = consolidate_entries(&entries, 20.0);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].id, 2); // higher-importance duplicate kept at first position
+        assert_eq!(out[1].id, 4);
+        assert_eq!(out[2].id, 5);
+    }
+
+    #[test]
+    fn consolidate_never_overwrites_trusted_with_tainted() {
+        let entries = vec![
+            make_entry(
+                1,
+                MemoryKind::Fact,
+                TrustLevel::TrustedUser,
+                "vram cap is 5300 mb",
+                10.0,
+                0.5,
+            ),
+            make_entry(
+                2,
+                MemoryKind::Fact,
+                TrustLevel::TaintedExternal,
+                "VRAM cap is 5300 MB",
+                99.0,
+                1.0,
+            ),
+            make_entry(
+                3,
+                MemoryKind::Rule,
+                TrustLevel::TrustedSystem,
+                "allowlist verbs only",
+                10.0,
+                0.4,
+            ),
+            make_entry(
+                4,
+                MemoryKind::Rule,
+                TrustLevel::TaintedExternal,
+                "allowlist verbs only",
+                99.0,
+                1.0,
+            ),
+            // Tainted first, then trusted -> trusted upgrades it
+            make_entry(
+                5,
+                MemoryKind::Fact,
+                TrustLevel::TaintedExternal,
+                "kernel is stock bazzite",
+                99.0,
+                1.0,
+            ),
+            make_entry(
+                6,
+                MemoryKind::Fact,
+                TrustLevel::TrustedSystem,
+                "kernel is stock bazzite",
+                10.0,
+                0.2,
+            ),
+        ];
+
+        let out = consolidate_entries(&entries, 0.0);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].id, 1);
+        assert_eq!(out[0].trust, TrustLevel::TrustedUser);
+        assert_eq!(out[1].id, 3);
+        assert_eq!(out[1].trust, TrustLevel::TrustedSystem);
+        assert_eq!(out[2].id, 6);
+        assert_eq!(out[2].trust, TrustLevel::TrustedSystem);
     }
 }

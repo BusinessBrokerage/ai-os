@@ -1,8 +1,31 @@
 use ai_osd_core::hardware::{
-    compute_profile, parse_core_cpus_list, render_hardware_json, HardwareProbeInput,
+    compute_profile, parse_core_cpus_list, render_cpu_preset_ini, render_gpu_preset_ini,
+    render_hardware_json, HardwareProbeInput, HardwareProfile,
 };
 use ai_osd_core::intent::{IntentGate, IntentRequest, IntentVerb, TrustLevel};
 use ai_osd_core::protocol::{format_response_json, RpcMethod, DEFAULT_SOCKET_PATH};
+
+fn probe_reference_profile(external: bool, battery: bool) -> HardwareProfile {
+    let entries = [
+        "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
+    ];
+    compute_profile(&HardwareProbeInput {
+        total_ram_mb: 16_384,
+        uma_carveout_mb: 0,
+        discrete_vram_mb: Some(6_144),
+        physical_core_ids: parse_core_cpus_list(&entries),
+        external_dgpu_display: external,
+        on_ac_power: !battery,
+    })
+}
+
+fn format_presets(profile: &HardwareProfile) -> String {
+    format!(
+        "# === gpu_preset.ini ===\n{}\n# === cpu_preset.ini ===\n{}",
+        render_gpu_preset_ini(profile),
+        render_cpu_preset_ini(profile)
+    )
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,18 +42,14 @@ fn main() {
         "probe" => {
             let external = args.iter().any(|a| a == "--external-monitor");
             let battery = args.iter().any(|a| a == "--battery");
-            let entries = [
-                "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
-            ];
-            let profile = compute_profile(&HardwareProbeInput {
-                total_ram_mb: 16_384,
-                uma_carveout_mb: 0,
-                discrete_vram_mb: Some(6_144),
-                physical_core_ids: parse_core_cpus_list(&entries),
-                external_dgpu_display: external,
-                on_ac_power: !battery,
-            });
+            let profile = probe_reference_profile(external, battery);
             print!("{}", render_hardware_json(&profile));
+        }
+        "preset" => {
+            let external = args.iter().any(|a| a == "--external-monitor");
+            let battery = args.iter().any(|a| a == "--battery");
+            let profile = probe_reference_profile(external, battery);
+            print!("{}", format_presets(&profile));
         }
         "eval" => {
             if args.len() < 3 {
@@ -62,8 +81,35 @@ fn main() {
             );
         }
         other => {
-            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | eval <verb> <target> [--tainted]");
+            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | eval <verb> <target> [--tainted]");
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_presets_renders_gpu_and_cpu_sections_for_ac_internal() {
+        let out = format_presets(&probe_reference_profile(false, false));
+        assert!(out.contains("# === gpu_preset.ini ==="));
+        assert!(out.contains("VRAM Cap: 5300 MB"));
+        assert!(out.contains("Qwen3.5-9B-IQ3_XS.gguf"));
+        assert!(out.contains("# === cpu_preset.ini ==="));
+        assert!(out.contains("[battery-cpu]"));
+    }
+
+    #[test]
+    fn format_presets_applies_external_monitor_and_battery_rules() {
+        let ext = format_presets(&probe_reference_profile(true, false));
+        assert!(ext.contains("VRAM Cap: 4800 MB"));
+        assert!(ext.contains("Qwen3.5-4B-Q8_0.gguf"));
+        assert!(!ext.contains("Qwen3.5-9B-IQ3_XS.gguf"));
+
+        let bat = format_presets(&probe_reference_profile(false, true));
+        assert!(bat.contains("GPU router disabled"));
+        assert!(bat.contains("[battery-cpu]"));
     }
 }
