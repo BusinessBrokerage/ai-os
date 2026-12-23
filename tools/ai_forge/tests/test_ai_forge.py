@@ -865,5 +865,144 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(non_comment, [], "crates/ai-osd-core must remain dependency-free")
 
 
+    def test_sprint_pr_supervision_and_math_formulas(self) -> None:
+        import math
+        import urllib.request
+        from ai_forge.ledger import compute_efficiency_metrics, compute_ucb1_score
+
+        expected_ucb = 0.8 + 0.6 * math.sqrt(math.log(10.0 + 1.0) / (2.0 + 1.0))
+        self.assertAlmostEqual(compute_ucb1_score(0.8, 2, 10, c=0.6), expected_ucb, places=6)
+        self.assertGreater(
+            compute_ucb1_score(0.5, 0, 10),
+            compute_ucb1_score(0.5, 8, 10),
+        )
+
+        eff = compute_efficiency_metrics(10_000, 5_000, 2)
+        self.assertAlmostEqual(eff["savings_efficiency_pct"], (10_000 / 15_000) * 100.0, places=2)
+        self.assertAlmostEqual(eff["local_leverage_ratio"], 2.0, places=4)
+        zero_eff = compute_efficiency_metrics(0, 0, 0)
+        self.assertEqual(zero_eff["savings_efficiency_pct"], 0.0)
+        self.assertEqual(zero_eff["local_leverage_ratio"], 0.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "tasks").mkdir(parents=True)
+            (root / "os" / "scripts").mkdir(parents=True)
+            (root / "os" / "scripts" / "sample.sh").write_bytes(b"#!/usr/bin/env bash\necho ok\n")
+            (root / "tasks" / "queue.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "tickets": [
+                            {
+                                "id": "L-01",
+                                "title": "Escalated seed",
+                                "tier": "tier2_builder",
+                                "target_files": ["os/scripts/sample.sh"],
+                                "goal": "Keep LF",
+                                "verify_cmd": "python -c \"exit(0)\"",
+                                "status": "escalated",
+                                "attempts": 2,
+                                "last_error": "boom",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            srv = create_server(root, "127.0.0.1", 0)
+            st = threading.Thread(target=srv.serve_forever, daemon=True)
+            st.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                port = srv.server_address[1]
+
+                def post_json(route: str, payload: dict) -> dict:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{route}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with opener.open(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                # UI exposes 1-click Sprint, Local Agent strip, Math Formulas & Draft PR controls
+                with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as resp:
+                    html = resp.read().decode("utf-8")
+                for needle in (
+                    "learning-formulas",
+                    "agent-pipeline-strip",
+                    "btn-sprint-os",
+                    "btn-sprint-safety",
+                    "btn-toggle-quick-task",
+                    "btn-run-sprint",
+                    "btn-retry-failed",
+                    "btn-preview-pr",
+                    "btn-create-pr",
+                    "git-status-pill",
+                ):
+                    self.assertIn(needle, html)
+                self.assertNotIn("http://", html)
+                self.assertNotIn("https://", html)
+
+                # /api/learning includes math formulas, UCB1 scores, and efficiency
+                with opener.open(f"http://127.0.0.1:{port}/api/learning", timeout=3) as resp:
+                    learn = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("ucb1_scores", learn)
+                self.assertIn("efficiency", learn)
+                self.assertIn("formulas", learn)
+                self.assertIn("ucb1", learn["formulas"])
+
+                # /api/sprint/create preset + custom
+                p_res = post_json("/api/sprint/create", {"preset": "os-layering"})
+                self.assertTrue(p_res["ok"])
+                self.assertEqual(len(p_res["created"]), 2)
+                self.assertEqual(p_res["created"][0]["id"], "L-02")
+
+                c_res = post_json(
+                    "/api/sprint/create",
+                    {
+                        "preset": "custom",
+                        "title": "Custom LF check",
+                        "file": "os/scripts/sample.sh",
+                        "goal": "Ensure clean script",
+                    },
+                )
+                self.assertTrue(c_res["ok"])
+                self.assertEqual(c_res["created"][0]["id"], "L-04")
+
+                # /api/sprint/retry-failed resets L-01
+                r_res = post_json("/api/sprint/retry-failed", {})
+                self.assertEqual(r_res["reset_ids"], ["L-01"])
+
+                # /api/sprint/run executes sequentially with supervisor LF check
+                run_res = post_json("/api/sprint/run", {"backend": "dry-run", "limit": 1})
+                self.assertTrue(run_res["ok"])
+                self.assertEqual(
+                    run_res["pipeline"],
+                    ["scout", "builder", "supervisor", "escalation"],
+                )
+                self.assertEqual(len(run_res["results"]), 1)
+                self.assertTrue(run_res["results"][0]["supervisor"]["ok"])
+
+                # /api/git/status & /api/git/pr (dry_run)
+                with opener.open(f"http://127.0.0.1:{port}/api/git/status", timeout=5) as resp:
+                    gs = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("branch", gs)
+                self.assertIn("ahead", gs)
+                self.assertIn("dirty_count", gs)
+
+                pr = post_json("/api/git/pr", {"draft": True, "dry_run": True, "title": "Test Draft PR"})
+                self.assertTrue(pr["ok"])
+                self.assertTrue(pr["dry_run"])
+                self.assertTrue(pr["draft"])
+                self.assertEqual(pr["title"], "Test Draft PR")
+                self.assertTrue(any("gh pr create --draft" in cmd for cmd in pr["commands"]))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

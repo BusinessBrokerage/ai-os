@@ -4,10 +4,51 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import pathlib
 import sqlite3
 import time
 from typing import Any
+
+
+def compute_ucb1_score(
+    mean_reward: float,
+    route_runs: int,
+    total_runs: int,
+    c: float = 0.6,
+) -> float:
+    """UCB1 exploration-exploitation route score."""
+    return float(mean_reward) + float(c) * math.sqrt(
+        math.log(max(1, int(total_runs)) + 1.0) / (max(0, int(route_runs)) + 1.0)
+    )
+
+
+def compute_efficiency_metrics(
+    cloud_tokens_saved: int,
+    local_tokens: int,
+    escalated_count: int,
+) -> dict[str, Any]:
+    """Token-savings efficiency and local leverage ratio metrics."""
+    saved = max(0, int(cloud_tokens_saved))
+    local = max(0, int(local_tokens))
+    esc = max(0, int(escalated_count))
+    savings_efficiency_pct = round((saved / max(1, saved + esc * 2500)) * 100.0, 2)
+    local_leverage_ratio = round(saved / max(1, local), 4)
+    return {
+        "cloud_tokens_saved": saved,
+        "local_tokens": local,
+        "escalated_count": esc,
+        "savings_efficiency_pct": savings_efficiency_pct,
+        "local_leverage_ratio": local_leverage_ratio,
+    }
+
+
+_MATH_FORMULAS: dict[str, str] = {
+    "ema": "EMA_t = α · r_t + (1 - α) · EMA_{t-1}  (α = 0.30)",
+    "ucb1": "UCB1(a) = μ_a + c · sqrt(ln(N + 1) / (n_a + 1))  (c = 0.60)",
+    "efficiency": "Eff = cloud_saved / max(1, cloud_saved + escalated · 2500) × 100%",
+    "vram_margin": "Margin = vram_cap_mb - peak_vram_mb  (5,300 internal / 4,800 external)",
+}
 
 
 class Ledger:
@@ -268,14 +309,29 @@ class Ledger:
                 }
             )
 
+        run_summary = self.summary()
+        efficiency = compute_efficiency_metrics(
+            run_summary["total_cloud_tokens_saved"],
+            run_summary["total_local_tokens"],
+            run_summary["escalated"],
+        )
+
         total_signals = len(sig_rows)
         if total_signals == 0:
+            zero_ucb1 = {
+                "gpu_gateway": round(compute_ucb1_score(0.0, 0, 0), 4),
+                "cpu_router": round(compute_ucb1_score(0.0, 0, 0), 4),
+            }
             return {
                 "total_signals": 0,
                 "first_pass_rate": 0.0,
                 "avg_reward": 0.0,
                 "ema_reward": 0.0,
                 "preferred_route": "gpu_gateway",
+                "ucb1_recommended_route": "gpu_gateway",
+                "ucb1_scores": zero_ucb1,
+                "efficiency": efficiency,
+                "formulas": dict(_MATH_FORMULAS),
                 "route_stats": {},
                 "failure_taxonomy": {},
                 "adapted_hints": [],
@@ -335,12 +391,28 @@ class Ledger:
         else:
             preferred_route = "gpu_gateway"
 
+        ucb1_scores: dict[str, float] = {}
+        for r_name in sorted(set(route_stats.keys()) | {"gpu_gateway", "cpu_router"}):
+            st = route_stats.get(r_name)
+            mean_r = float(st["avg_reward"]) if st else 0.0
+            n_r = int(st["runs"]) if st else 0
+            ucb1_scores[r_name] = round(compute_ucb1_score(mean_r, n_r, total_signals), 4)
+
+        ucb1_recommended_route = max(
+            ("gpu_gateway", "cpu_router"),
+            key=lambda r: (ucb1_scores.get(r, 0.0), 1 if r == "gpu_gateway" else 0),
+        )
+
         return {
             "total_signals": total_signals,
             "first_pass_rate": round(first_passes / total_signals, 4),
             "avg_reward": round(total_reward / total_signals, 4),
             "ema_reward": round(ema_reward, 4),
             "preferred_route": preferred_route,
+            "ucb1_recommended_route": ucb1_recommended_route,
+            "ucb1_scores": ucb1_scores,
+            "efficiency": efficiency,
+            "formulas": dict(_MATH_FORMULAS),
             "route_stats": route_stats,
             "failure_taxonomy": failure_taxonomy,
             "adapted_hints": [],

@@ -1213,6 +1213,19 @@
       ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
     }
 
+    const formEl = document.getElementById('learning-formulas');
+    if (formEl) {
+      const ucb = learning.ucb1_scores || {};
+      const eff = learning.efficiency || {};
+      const fm = learning.formulas || {};
+      formEl.innerHTML = [
+        ['UCB1 GPU Score', ucb.gpu_gateway !== undefined ? Number(ucb.gpu_gateway).toFixed(4) : '-', fm.ucb1 || ''],
+        ['UCB1 CPU Score', ucb.cpu_router !== undefined ? Number(ucb.cpu_router).toFixed(4) : '-', `Best: ${learning.ucb1_recommended_route || 'gpu_gateway'}`],
+        ['Savings Efficiency', eff.savings_efficiency_pct !== undefined ? `${Number(eff.savings_efficiency_pct).toFixed(1)}%` : '-', fm.efficiency || ''],
+        ['Leverage Ratio', eff.local_leverage_ratio !== undefined ? `${Number(eff.local_leverage_ratio).toFixed(2)}x` : '-', fm.ema || ''],
+      ].map(([l, v, sub]) => `<div class="formula-card"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div><div class="hint">${esc(sub)}</div></div>`).join('');
+    }
+
     const taxEl = document.getElementById('learning-taxonomy');
     if (taxEl) {
       const entries = Object.entries(learning.failure_taxonomy || {});
@@ -1279,8 +1292,12 @@
     });
   }
 
+  let currentTaskFilter = 'all';
+  let lastTasksSnapshot = null;
+
   function renderTasksFromState(s) {
     if (!s) return;
+    lastTasksSnapshot = s;
     document.getElementById('task-kpis').innerHTML = [
       ['Total Runs', s.ledger.total_runs],
       ['Passed', s.ledger.passed],
@@ -1288,10 +1305,17 @@
       ['Tokens Saved', s.ledger.total_cloud_tokens_saved.toLocaleString()],
     ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
 
-    document.getElementById('ticket-rows').innerHTML = (s.tickets || []).map((t) => `
+    const filtered = (s.tickets || []).filter((t) => {
+      if (currentTaskFilter === 'all') return true;
+      if (currentTaskFilter === 'escalated') return t.status === 'escalated' || t.status === 'failed';
+      return t.status === currentTaskFilter;
+    });
+
+    document.getElementById('ticket-rows').innerHTML = filtered.length
+      ? filtered.map((t) => `
       <tr>
         <td><code>${esc(t.id)}</code></td>
-        <td>${esc(t.status)}</td>
+        <td><span class="pill ${t.status === 'passed' ? 'ok' : (t.status === 'pending' ? 'info' : 'warn')}">${esc(t.status)}</span></td>
         <td class="tnum">${t.attempts}/${t.max_attempts}</td>
         <td><code>${esc((t.target_files || [])[0] || '-')}</code></td>
         <td>${esc(t.title)}</td>
@@ -1301,15 +1325,174 @@
           <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}">Run</button>
           <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}">Reset</button>
         </td>
-      </tr>`).join('');
+      </tr>`).join('')
+      : '<tr><td colspan="6" class="hint">No tasks match the selected filter.</td></tr>';
+  }
+
+  async function loadGitStatus() {
+    const pill = document.getElementById('git-status-pill');
+    if (!pill) return;
+    try {
+      const gs = await api('/api/git/status');
+      const dirtyTxt = gs.dirty_count ? `${gs.dirty_count} modified` : 'clean';
+      pill.textContent = `Git: ${gs.branch || 'unknown'} • ${gs.ahead || 0} ahead • ${dirtyTxt}`;
+      pill.className = `pill ${gs.dirty_count ? 'warn' : 'ok'}`;
+    } catch {
+      pill.textContent = 'Git: Unavailable';
+      pill.className = 'pill warn';
+    }
   }
 
   async function loadTasks() {
     const s = await api('/api/state');
     applyStateSnapshot(s);
+    await loadGitStatus();
   }
 
+  const taskConsole = document.getElementById('task-console');
   document.getElementById('btn-refresh-tasks').addEventListener('click', loadTasks);
+
+  const filterPillsEl = document.getElementById('sprint-filter-pills');
+  if (filterPillsEl) {
+    filterPillsEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-tfilter]');
+      if (!btn) return;
+      currentTaskFilter = btn.dataset.tfilter || 'all';
+      filterPillsEl.querySelectorAll('button[data-tfilter]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (lastTasksSnapshot) renderTasksFromState(lastTasksSnapshot);
+    });
+  }
+
+  async function createSprintPreset(preset) {
+    try {
+      const res = await api('/api/sprint/create', { preset });
+      taskConsole.textContent = JSON.stringify(res, null, 2);
+      toast(`Created ${preset} sprint (${(res.created || []).length} tasks)`);
+      await loadTasks();
+    } catch (err) {
+      toast(`Sprint error: ${err.message || err}`);
+    }
+  }
+
+  const btnSprintOs = document.getElementById('btn-sprint-os');
+  if (btnSprintOs) btnSprintOs.addEventListener('click', () => createSprintPreset('os-layering'));
+  const btnSprintSafety = document.getElementById('btn-sprint-safety');
+  if (btnSprintSafety) btnSprintSafety.addEventListener('click', () => createSprintPreset('safety-audit'));
+
+  const quickTaskForm = document.getElementById('quick-task-form');
+  const btnToggleQuick = document.getElementById('btn-toggle-quick-task');
+  if (btnToggleQuick && quickTaskForm) {
+    btnToggleQuick.addEventListener('click', () => {
+      quickTaskForm.classList.toggle('hidden');
+    });
+    quickTaskForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(quickTaskForm);
+      const payload = {
+        preset: 'custom',
+        title: String(fd.get('title') || '').trim(),
+        file: String(fd.get('file') || '').trim(),
+        goal: String(fd.get('goal') || '').trim(),
+        verify: String(fd.get('verify') || '').trim(),
+      };
+      try {
+        const res = await api('/api/sprint/create', payload);
+        taskConsole.textContent = JSON.stringify(res, null, 2);
+        quickTaskForm.reset();
+        quickTaskForm.classList.add('hidden');
+        toast(`Added task ${((res.created || [])[0] || {}).id || ''}`);
+        await loadTasks();
+      } catch (err) {
+        toast(`Add task failed: ${err.message || err}`);
+      }
+    });
+  }
+
+  const btnRunSprint = document.getElementById('btn-run-sprint');
+  if (btnRunSprint) {
+    btnRunSprint.addEventListener('click', async () => {
+      btnRunSprint.disabled = true;
+      const sel = document.getElementById('run-backend-select');
+      const backend = sel ? sel.value : 'auto';
+      toast(`Running supervised sprint (${backend})…`);
+      try {
+        const res = await api('/api/sprint/run', { backend, limit: 3 });
+        taskConsole.textContent = JSON.stringify(res, null, 2);
+        if (res.learning) renderLearningPanel(res.learning);
+        const count = (res.results || []).length;
+        toast(count ? `Sprint complete (${count} task${count === 1 ? '' : 's'} supervised)` : 'No pending tasks');
+        await loadTasks();
+      } catch (err) {
+        toast(`Sprint run failed: ${err.message || err}`);
+      } finally {
+        btnRunSprint.disabled = false;
+      }
+    });
+  }
+
+  const btnRetryFailed = document.getElementById('btn-retry-failed');
+  if (btnRetryFailed) {
+    btnRetryFailed.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/sprint/retry-failed', {});
+        taskConsole.textContent = JSON.stringify(res, null, 2);
+        const n = (res.reset_ids || []).length;
+        toast(n ? `Reset ${n} task(s) to pending` : 'No failed/escalated tasks');
+        await loadTasks();
+      } catch (err) {
+        toast(`Retry failed: ${err.message || err}`);
+      }
+    });
+  }
+
+  const btnPreviewPr = document.getElementById('btn-preview-pr');
+  if (btnPreviewPr) {
+    btnPreviewPr.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/git/pr', { draft: true, dry_run: true });
+        taskConsole.textContent = JSON.stringify(res, null, 2);
+        toast(`Draft PR preview ready (${res.branch || ''})`);
+      } catch (err) {
+        toast(`PR preview failed: ${err.message || err}`);
+      }
+    });
+  }
+
+  const btnCreatePr = document.getElementById('btn-create-pr');
+  if (btnCreatePr) {
+    btnCreatePr.addEventListener('click', async () => {
+      btnCreatePr.disabled = true;
+      try {
+        const res = await api('/api/git/pr', { draft: true, dry_run: false });
+        taskConsole.textContent = JSON.stringify(res, null, 2);
+        toast(res.ok ? `Draft PR created: ${res.url || res.branch}` : `PR failed: ${res.detail || ''}`);
+        await loadGitStatus();
+      } catch (err) {
+        toast(`PR failed: ${err.message || err}`);
+      } finally {
+        btnCreatePr.disabled = false;
+      }
+    });
+  }
+
+  const btnSprintCi = document.getElementById('btn-sprint-local-ci');
+  if (btnSprintCi) {
+    btnSprintCi.addEventListener('click', async () => {
+      btnSprintCi.disabled = true;
+      toast('Running local zero-token CI…');
+      try {
+        const res = await api('/api/local-ci', {});
+        taskConsole.textContent = res.output || JSON.stringify(res, null, 2);
+        toast(res.ok ? 'Local CI passed (0 tokens)' : `Local CI failed (exit ${res.exit_code})`);
+      } catch (err) {
+        toast(`Local CI error: ${err.message || err}`);
+      } finally {
+        btnSprintCi.disabled = false;
+      }
+    });
+  }
+
+  loadGitStatus();
   document.getElementById('ticket-rows').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('button[data-tact]');
     if (!btn) return;

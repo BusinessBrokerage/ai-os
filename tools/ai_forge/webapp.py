@@ -53,6 +53,137 @@ def _origin_allowed(origin: str | None) -> bool:
     return (parsed.hostname or "").lower() in _ALLOWED_ORIGIN_HOSTS
 
 
+_SPRINT_PIPELINE = ["scout", "builder", "supervisor", "escalation"]
+
+_SPRINT_PRESETS: dict[str, list[dict[str, str]]] = {
+    "os-layering": [
+        {
+            "title": "Audit bootc Containerfile COPY sources and Unix LF",
+            "tier": "tier2_builder",
+            "file": "tools/ai_forge/tests/test_layers.py",
+            "goal": "Ensure every COPY source in os/Containerfile exists and all os/scripts/*.sh and os/nftables/*.nft use strict Unix LF.",
+            "verify": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+        },
+        {
+            "title": "Check layers.py parity with os/Containerfile",
+            "tier": "tier2_builder",
+            "file": "tools/ai_forge/layers.py",
+            "goal": "Verify render_containerfile keeps thermal guard, checkpoint, air-gap nftables, PipeWire AEC, and kv-cache in sync with os/Containerfile.",
+            "verify": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+        },
+    ],
+    "safety-audit": [
+        {
+            "title": "Verify IntentGate secret-read exfiltration block",
+            "tier": "tier1_scout",
+            "file": "crates/ai-osd-core/src/intent.rs",
+            "goal": "Verify TAINT_SECRET_READ blocks network_connect with DenySecretExfiltration and all taint tests pass.",
+            "verify": "cargo test -p ai-osd-core intent::tests",
+        },
+        {
+            "title": "Verify PSI & thermal policy thresholds",
+            "tier": "tier1_scout",
+            "file": "crates/ai-osd-core/src/hardware.rs",
+            "goal": "Verify PSI eviction thresholds and thermal/battery D3cold governor policy pass all unit tests.",
+            "verify": "cargo test -p ai-osd-core hardware::tests",
+        },
+    ],
+}
+
+
+def _next_ticket_id(tickets: list[TaskTicket]) -> str:
+    max_num = 0
+    for t in tickets:
+        m = re.match(r"^L-(\d+)$", t.id.strip())
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"L-{max_num + 1:02d}"
+
+
+def _supervisor_lf_audit(repo_root: pathlib.Path, target_files: list[str]) -> dict[str, Any]:
+    """Tier 0 deterministic post-check verifying Unix LF line endings on shell/nftables targets."""
+    checked: list[str] = []
+    crlf_found: list[str] = []
+    root_resolved = repo_root.resolve()
+    for rel in target_files:
+        if not rel.endswith((".sh", ".nft")):
+            continue
+        full = (root_resolved / rel).resolve()
+        if root_resolved not in full.parents or not full.exists():
+            continue
+        checked.append(rel)
+        if b"\r" in full.read_bytes():
+            crlf_found.append(rel)
+    return {
+        "checked": checked,
+        "crlf_found": crlf_found,
+        "ok": len(crlf_found) == 0,
+    }
+
+
+def _read_git_status(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Offline-safe read-only git repository status summary."""
+    def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+
+    branch_proc = _git("rev-parse", "--abbrev-ref", "HEAD")
+    branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "unknown"
+
+    ahead = 0
+    ahead_proc = _git("rev-list", "--count", "@{u}..HEAD")
+    if ahead_proc.returncode == 0:
+        try:
+            ahead = int(ahead_proc.stdout.strip() or "0")
+        except ValueError:
+            ahead = 0
+
+    status_proc = _git("status", "--short")
+    dirty_files = [
+        ln.strip() for ln in (status_proc.stdout or "").splitlines() if ln.strip()
+    ] if status_proc.returncode == 0 else []
+
+    log_proc = _git("log", "-5", "--oneline")
+    recent_commits = [
+        ln.strip() for ln in (log_proc.stdout or "").splitlines() if ln.strip()
+    ] if log_proc.returncode == 0 else []
+
+    return {
+        "ok": branch_proc.returncode == 0,
+        "branch": branch,
+        "ahead": ahead,
+        "dirty_count": len(dirty_files),
+        "dirty_files": dirty_files,
+        "recent_commits": recent_commits,
+    }
+
+
+def _find_gh_bin() -> str | None:
+    which = shutil.which("gh")
+    if which:
+        return which
+    plugin_gh = (
+        pathlib.Path.home()
+        / ".gemini"
+        / "config"
+        / "plugins"
+        / "github"
+        / "skills"
+        / "github"
+        / "scripts"
+        / "gh.cmd"
+    )
+    if plugin_gh.exists():
+        return str(plugin_gh)
+    return None
+
+
 def _autodetect_local_llm() -> tuple[str, str]:
     """Probes clean llama-server (:8080) then leased local gateway (:12349) with short timeout."""
     candidates = (
@@ -1055,6 +1186,10 @@ def create_server(
                 self._send_json(200, engine.get_learning_state())
                 return
 
+            if path == "/api/git/status":
+                self._send_json(200, _read_git_status(root))
+                return
+
             if path == "/api/layers":
                 try:
                     layers = profiles.load_layers(profile)
@@ -1628,6 +1763,316 @@ def create_server(
                     )
                     engine.queue.add(ticket)
                     self._send_json(200, {"ok": True, "ticket_id": ticket.id})
+                    return
+
+                if path == "/api/sprint/create":
+                    preset = str(body.get("preset", "custom")).strip().lower()
+                    created: list[dict[str, Any]] = []
+                    if preset in _SPRINT_PRESETS:
+                        for item in _SPRINT_PRESETS[preset]:
+                            tid = _next_ticket_id(engine.queue.list_tickets())
+                            ticket = TaskTicket(
+                                id=tid,
+                                title=item["title"],
+                                tier=item["tier"],
+                                target_files=[item["file"]],
+                                goal=item["goal"],
+                                verify_cmd=item["verify"],
+                            )
+                            engine.queue.add(ticket)
+                            created.append(ticket.to_dict())
+                    elif preset == "custom":
+                        title = str(body.get("title", "")).strip()
+                        rel_file = str(body.get("file", "")).strip()
+                        goal = str(body.get("goal", "")).strip()
+                        if not title or not rel_file or not goal:
+                            self._send_json(
+                                400,
+                                {"ok": False, "error": "title, file, and goal are required"},
+                            )
+                            return
+                        tier = str(body.get("tier", "tier2_builder")).strip() or "tier2_builder"
+                        verify = str(body.get("verify", "")).strip()
+                        if not verify:
+                            if rel_file.endswith(".rs"):
+                                verify = "cargo test --workspace"
+                            elif rel_file.endswith(".py"):
+                                verify = "python -m unittest discover -s tools/ai_forge/tests"
+                            else:
+                                verify = "python -c \"import pathlib; assert pathlib.Path('" + rel_file.replace("\\", "/") + "').exists()\""
+                        tid = _next_ticket_id(engine.queue.list_tickets())
+                        ticket = TaskTicket(
+                            id=tid,
+                            title=title,
+                            tier=tier,
+                            target_files=[rel_file],
+                            goal=goal,
+                            verify_cmd=verify,
+                        )
+                        engine.queue.add(ticket)
+                        created.append(ticket.to_dict())
+                    else:
+                        self._send_json(400, {"ok": False, "error": f"unknown sprint preset: {preset!r}"})
+                        return
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "preset": preset,
+                            "created": created,
+                            "queue": [t.to_dict() for t in engine.queue.list_tickets()],
+                        },
+                    )
+                    return
+
+                if path == "/api/sprint/retry-failed":
+                    reset_ids: list[str] = []
+                    for t in list(engine.queue.list_tickets()):
+                        if t.status in ("failed", "escalated"):
+                            engine.queue.reset(t.id)
+                            reset_ids.append(t.id)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "reset_ids": reset_ids,
+                            "queue": [t.to_dict() for t in engine.queue.list_tickets()],
+                        },
+                    )
+                    return
+
+                if path == "/api/sprint/run":
+                    raw_limit = body.get("limit", 3)
+                    try:
+                        limit = max(1, min(5, int(raw_limit)))
+                    except (TypeError, ValueError):
+                        limit = 3
+                    mode = str(body.get("backend", "auto")).strip().lower()
+                    if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
+                        raise ValueError(f"unsupported backend: {mode!r}")
+                    pending = engine.queue.next_local_pending(limit)
+                    if not pending:
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "results": [],
+                                "pipeline": list(_SPRINT_PIPELINE),
+                                "detail": "no pending local tickets",
+                                "learning": engine.get_learning_state(),
+                            },
+                        )
+                        return
+
+                    cfg = self._current_settings()
+                    results: list[dict[str, Any]] = []
+                    for ticket in pending:
+                        active_route = mode
+                        if mode == "dry-run":
+                            dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
+                            backend: Any = DryRunBackend(simulate_mode=dry_mode)
+                            active_route = "dry_run"
+                        elif mode in ("local", "gpu"):
+                            backend = LocalGatewayBackend(
+                                endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                            )
+                            active_route = "gpu_gateway"
+                        elif mode == "cpu":
+                            backend = LocalGatewayBackend(
+                                endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                            )
+                            active_route = "cpu_router"
+                        else:
+                            pair = _get_gateway_pair(timeout_s=0.3)
+                            route_stats = engine.ledger.learning_summary().get("route_stats")
+                            route_rec = recommend_route_for_ticket(
+                                ticket.to_dict(),
+                                gpu_healthy=bool(pair["gpu"]["healthy"]),
+                                cpu_healthy=bool(pair["cpu"]["healthy"]),
+                                route_stats=route_stats,
+                            )
+                            active_route = str(route_rec["route"])
+                            if active_route != "tier3_cloud" and not route_rec["available"]:
+                                results.append(
+                                    {
+                                        "ticket_id": ticket.id,
+                                        "status": "backend_offline",
+                                        "route": active_route,
+                                        "reason": route_rec["reason"],
+                                    }
+                                )
+                                continue
+                            if active_route == "cpu_router":
+                                backend = LocalGatewayBackend(
+                                    endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                                )
+                            else:
+                                backend = LocalGatewayBackend(
+                                    endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                                )
+
+                        _begin_execution(active_route)
+                        run_status = "error"
+                        final_route = active_route
+                        try:
+                            res = engine.run_ticket(ticket.id, backend)
+                            run_status = str(res.get("status", ""))
+                            final_route = str(res.get("route", active_route))
+                            supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                            res["supervisor"] = supervisor
+                            if not supervisor["ok"] and res.get("status") == "passed":
+                                res["supervisor_warning"] = f"CR bytes detected in: {supervisor['crlf_found']}"
+                            results.append(res)
+                        finally:
+                            _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "results": results,
+                            "pipeline": list(_SPRINT_PIPELINE),
+                            "learning": engine.get_learning_state(),
+                        },
+                    )
+                    return
+
+                if path == "/api/git/pr":
+                    gs = _read_git_status(root)
+                    draft = bool(body.get("draft", True))
+                    dry_run = bool(body.get("dry_run", False))
+                    current_branch = str(gs.get("branch", "unknown"))
+                    target_branch = (
+                        f"sprint/{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                        if current_branch in ("master", "main")
+                        else current_branch
+                    )
+                    default_title = f"feat(ai-os): sprint update ({target_branch})"
+                    title = str(body.get("title", "")).strip() or default_title
+                    recent_lines = "\n".join(f"- {c}" for c in gs.get("recent_commits", []))
+                    default_body = (
+                        "Automated draft PR created from AI-OS Studio.\n\n"
+                        f"### Recent Commits\n{recent_lines or '- (none)'}\n"
+                    )
+                    pr_body = str(body.get("body", "")).strip() or default_body
+                    draft_flag = ["--draft"] if draft else []
+                    planned_cmds: list[str] = []
+                    if target_branch != current_branch:
+                        planned_cmds.append(f"git checkout -b {target_branch}")
+                    planned_cmds.append(f"git push -u origin {target_branch}")
+                    planned_cmds.append(
+                        "gh pr create "
+                        + " ".join(draft_flag)
+                        + f" --title \"{title}\" --body \"...\""
+                    )
+                    if dry_run:
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "dry_run": True,
+                                "branch": target_branch,
+                                "current_branch": current_branch,
+                                "ahead": gs.get("ahead", 0),
+                                "draft": draft,
+                                "title": title,
+                                "commands": planned_cmds,
+                                "url": "",
+                                "detail": "dry-run preview (no git or network changes made)",
+                            },
+                        )
+                        return
+
+                    gh_bin = _find_gh_bin()
+                    if not gh_bin:
+                        self._send_json(
+                            400,
+                            {
+                                "ok": False,
+                                "dry_run": False,
+                                "branch": target_branch,
+                                "url": "",
+                                "detail": "gh CLI not found in PATH or GitHub plugin",
+                            },
+                        )
+                        return
+
+                    if target_branch != current_branch:
+                        co = subprocess.run(
+                            ["git", "checkout", "-b", target_branch],
+                            cwd=root,
+                            capture_output=True,
+                            text=True,
+                            timeout=15,
+                            check=False,
+                        )
+                        if co.returncode != 0:
+                            self._send_json(
+                                400,
+                                {
+                                    "ok": False,
+                                    "dry_run": False,
+                                    "branch": target_branch,
+                                    "url": "",
+                                    "detail": (co.stderr or co.stdout).strip(),
+                                },
+                            )
+                            return
+
+                    push = subprocess.run(
+                        ["git", "push", "-u", "origin", target_branch],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    if push.returncode != 0:
+                        self._send_json(
+                            400,
+                            {
+                                "ok": False,
+                                "dry_run": False,
+                                "branch": target_branch,
+                                "url": "",
+                                "detail": (push.stderr or push.stdout).strip(),
+                            },
+                        )
+                        return
+
+                    pr_cmd = [
+                        gh_bin,
+                        "pr",
+                        "create",
+                        *draft_flag,
+                        "--title",
+                        title,
+                        "--body",
+                        pr_body,
+                    ]
+                    pr_proc = subprocess.run(
+                        pr_cmd,
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    out = (pr_proc.stdout or "").strip()
+                    err = (pr_proc.stderr or "").strip()
+                    url = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("https://")), "")
+                    self._send_json(
+                        200 if pr_proc.returncode == 0 else 400,
+                        {
+                            "ok": pr_proc.returncode == 0,
+                            "dry_run": False,
+                            "branch": target_branch,
+                            "draft": draft,
+                            "title": title,
+                            "url": url,
+                            "detail": out or err,
+                        },
+                    )
                     return
 
                 if path == "/api/local-ci":

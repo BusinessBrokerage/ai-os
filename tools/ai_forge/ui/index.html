@@ -451,6 +451,7 @@
             </div>
           </div>
           <div class="kpi-strip mt" id="learning-kpis"></div>
+          <div class="formula-grid mt" id="learning-formulas"></div>
           <div class="two-col-equal mt">
             <div class="subpanel">
               <div class="sub-label">Failure Taxonomy &amp; Adapted Hints</div>
@@ -465,12 +466,12 @@
           <div id="learning-plan-view" class="plan-view hidden mt"></div>
         </div>
 
-        <!-- Pro Mode: Developer Task Queue -->
-        <div class="card pro-only hidden" id="pro-tasks-card">
+        <!-- Always-Visible: Sprint, Local Agents & Pull Request Manager -->
+        <div class="card" id="pro-tasks-card">
           <div class="row-between">
             <div>
-              <h3>Developer Task Queue (<code>ai-forge</code>)</h3>
-              <p class="hint">Single-file local GPU/CPU tickets with rollback protection, 5-step planning, and SQLite token ledger.</p>
+              <h3>Sprint, Local Agents &amp; Pull Request Manager</h3>
+              <p class="hint">One-click sprints, sequential local GPU/CPU execution with Tier 0 LF/CI supervision, and draft PR helper.</p>
             </div>
             <div class="inline-group">
               <label class="inline-group" for="run-backend-select">
@@ -482,9 +483,58 @@
                   <option value="dry-run">Dry-Run (Sim)</option>
                 </select>
               </label>
-              <button type="button" id="btn-refresh-tasks" class="btn-soft">Refresh Queue</button>
+              <button type="button" id="btn-refresh-tasks" class="btn-soft">Refresh</button>
             </div>
           </div>
+
+          <div class="agent-strip mt" id="agent-pipeline-strip" aria-label="Local agent supervision pipeline">
+            <span class="pill info">1. Scout (Tier 1)</span>
+            <span class="agent-arrow">→</span>
+            <span class="pill ok">2. Builder (GPU :12349)</span>
+            <span class="agent-arrow">→</span>
+            <span class="pill ok">3. Supervisor (Tier 0 LF/CI)</span>
+            <span class="agent-arrow">→</span>
+            <span class="pill warn">4. Escalation (Cloud)</span>
+            <span class="pill">1 GPU Lease</span>
+          </div>
+
+          <div class="sprint-bar mt">
+            <div class="inline-group">
+              <button type="button" id="btn-sprint-os" class="btn-soft">+ OS Layering Sprint</button>
+              <button type="button" id="btn-sprint-safety" class="btn-soft">+ Safety Audit Sprint</button>
+              <button type="button" id="btn-toggle-quick-task" class="btn-soft">+ Quick Task</button>
+            </div>
+            <div class="inline-group">
+              <button type="button" id="btn-run-sprint" class="btn-primary">▶ Run Supervised Sprint</button>
+              <button type="button" id="btn-retry-failed" class="btn-soft">↻ Retry Failed</button>
+            </div>
+          </div>
+
+          <form id="quick-task-form" class="quick-task-form hidden mt">
+            <input name="title" placeholder="Task title (e.g. Add thermal test)" required />
+            <input name="file" placeholder="Target file (e.g. crates/ai-ctl/src/main.rs)" required />
+            <input name="goal" placeholder="Short goal description" required />
+            <input name="verify" placeholder="Verify cmd (auto if blank)" />
+            <button type="submit" class="btn-primary">Add Task</button>
+          </form>
+
+          <div class="git-pr-bar mt">
+            <div class="inline-group">
+              <span id="git-status-pill" class="pill">Git: Checking…</span>
+              <div class="filter-pills" id="sprint-filter-pills" role="group" aria-label="Task status filter">
+                <button type="button" class="filter-pill active" data-tfilter="all">All</button>
+                <button type="button" class="filter-pill" data-tfilter="pending">Pending</button>
+                <button type="button" class="filter-pill" data-tfilter="passed">Passed</button>
+                <button type="button" class="filter-pill" data-tfilter="escalated">Escalated</button>
+              </div>
+            </div>
+            <div class="inline-group">
+              <button type="button" id="btn-preview-pr" class="btn-soft">Preview PR</button>
+              <button type="button" id="btn-create-pr" class="btn-primary">Create Draft PR</button>
+              <button type="button" id="btn-sprint-local-ci" class="btn-soft">Run Local CI</button>
+            </div>
+          </div>
+
           <div class="kpi-strip mt" id="task-kpis"></div>
           <div class="table-wrap mt">
             <table>

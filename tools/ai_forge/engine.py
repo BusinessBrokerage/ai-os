@@ -476,7 +476,11 @@ class ForgeEngine:
 
             if apply_changes:
                 primary_path.parent.mkdir(parents=True, exist_ok=True)
-                primary_path.write_text(new_content, encoding="utf-8")
+                primary_path.write_text(
+                    new_content.replace("\r\n", "\n").replace("\r", "\n"),
+                    encoding="utf-8",
+                    newline="\n",
+                )
 
             try:
                 ok, verify_out = self._run_verify(ticket.verify_cmd)
