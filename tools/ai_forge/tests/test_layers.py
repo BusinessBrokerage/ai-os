@@ -79,7 +79,13 @@ class TestLayers(unittest.TestCase):
                 matches = list(repo_root.glob(src))
                 self.assertTrue(matches, f"COPY source missing in repo: {src} ({line})")
 
-        for pattern in ("os/scripts/*.sh", "os/nftables/*.nft"):
+        for pattern in (
+            "os/scripts/*.sh",
+            "os/nftables/*.nft",
+            "hud/*.sh",
+            "os/systemd/*.service",
+            "os/systemd/*.timer",
+        ):
             files = sorted(repo_root.glob(pattern))
             self.assertTrue(files, f"expected files matching {pattern}")
             for f in files:
@@ -91,6 +97,8 @@ class TestLayers(unittest.TestCase):
         cf = render_containerfile("default", pm.load_layers("default"))
         for needle in (
             "ai-os-thermal-guard",
+            "ai-os-thermal-guard.timer",
+            "ai-os-status",
             "ai-os-checkpoint",
             "ai-os-airgap.nft",
             "90-ai-os-voice-duck.conf",

@@ -110,6 +110,41 @@ _SPRINT_PRESETS: dict[str, list[dict[str, str]]] = {
             "goal": "Create a short bash script (#!/usr/bin/env bash, set -euo pipefail, zero network calls) that runs ai-ctl psi and ai-ctl thermal (with safe empty-JSON fallbacks) and prints one combined JSON line with psi and thermal keys.",
             "verify": "python -c \"import pathlib; p=pathlib.Path('hud/ai-os-status.sh'); b=p.read_bytes(); s=b.decode('utf-8'); assert b'\\r' not in b and 'ai-ctl psi' in s and 'ai-ctl thermal' in s\"",
         },
+        {
+            "title": "Add boot health verification script",
+            "tier": "tier2_builder",
+            "file": "os/scripts/ai-os-boot-verify.sh",
+            "goal": "Create a short offline bash script (#!/usr/bin/env bash, set -euo pipefail) checking /proc/cmdline for intel_pstate=passive, psi=1, and bpf LSM, checking /run/ai-os/ai-osd.sock exists, and printing a compact JSON pass/warn summary.",
+            "verify": "python -c \"import pathlib; p=pathlib.Path('os/scripts/ai-os-boot-verify.sh'); b=p.read_bytes(); s=b.decode('utf-8'); assert b'\\r' not in b and 'intel_pstate=passive' in s and 'psi=1' in s\"",
+        },
+        {
+            "title": "Add nftables air-gap loader systemd service",
+            "tier": "tier2_builder",
+            "file": "os/systemd/ai-os-airgap.service",
+            "goal": "Create a minimal systemd Type=oneshot unit (RemainAfterExit=yes, Before=ai-osd.service) that loads /etc/nftables/ai-os-airgap.nft using /usr/sbin/nft -f with ConditionPathExists=/etc/nftables/ai-os-airgap.nft.",
+            "verify": "python -c \"import pathlib; s=pathlib.Path('os/systemd/ai-os-airgap.service').read_text(encoding='utf-8'); assert 'Type=oneshot' in s and 'ai-os-airgap.nft' in s and 'RemainAfterExit=yes' in s\"",
+        },
+        {
+            "title": "Add C ABI header for libaios",
+            "tier": "tier2_builder",
+            "file": "sdk/c/libaios.h",
+            "goal": "Create a concise, dependency-free C header (LIBAIOS_H include guard, extern C guards) defining AIOS_DEFAULT_SOCKET, aios_priority_t enum, and declarations for aios_rpc_call and aios_evaluate_intent.",
+            "verify": "python -c \"import pathlib; s=pathlib.Path('sdk/c/libaios.h').read_text(encoding='utf-8'); assert 'LIBAIOS_H' in s and 'AIOS_DEFAULT_SOCKET' in s and 'aios_evaluate_intent' in s\"",
+        },
+        {
+            "title": "Add Wayland HUD taint badge helper script",
+            "tier": "tier2_builder",
+            "file": "hud/ai-os-taint-badge.sh",
+            "goal": "Create a short offline bash script (#!/usr/bin/env bash, set -euo pipefail) that prints a compact JSON Waybar/Quickshell badge object with text, tooltip, and class reflecting ai-ctl status.",
+            "verify": "python -c \"import pathlib; p=pathlib.Path('hud/ai-os-taint-badge.sh'); b=p.read_bytes(); s=b.decode('utf-8'); assert b'\\r' not in b and 'tooltip' in s and 'ai-ctl' in s\"",
+        },
+        {
+            "title": "Add BPF_LSM readiness check script",
+            "tier": "tier2_builder",
+            "file": "os/scripts/ai-os-ebpf-check.sh",
+            "goal": "Create a short offline bash script (#!/usr/bin/env bash, set -euo pipefail) that checks /sys/kernel/security/lsm for bpf and selinux, checks /proc/sys/kernel/unprivileged_userfaultfd_sysctl if present, and prints JSON status.",
+            "verify": "python -c \"import pathlib; p=pathlib.Path('os/scripts/ai-os-ebpf-check.sh'); b=p.read_bytes(); s=b.decode('utf-8'); assert b'\\r' not in b and '/sys/kernel/security/lsm' in s and 'bpf' in s\"",
+        },
     ],
 }
 
@@ -2095,8 +2130,14 @@ def create_server(
                     preset = str(body.get("preset", "custom")).strip().lower()
                     created: list[dict[str, Any]] = []
                     reused: list[dict[str, Any]] = []
+                    already_done = False
+                    detail_msg = ""
                     if preset in _SPRINT_PRESETS:
+                        is_build_backlog = preset == "phase3-build"
+                        batch_cap = 3 if is_build_backlog else len(_SPRINT_PRESETS[preset])
                         for item in _SPRINT_PRESETS[preset]:
+                            if len(created) + len(reused) >= batch_cap:
+                                break
                             existing_tickets = engine.queue.list_tickets()
                             dup = next(
                                 (
@@ -2111,6 +2152,15 @@ def create_server(
                             if dup is not None:
                                 reused.append(dup.to_dict())
                                 continue
+                            if is_build_backlog:
+                                done_match = any(
+                                    t.status == "passed"
+                                    and t.title == item["title"]
+                                    and t.target_files == [item["file"]]
+                                    for t in existing_tickets
+                                )
+                                if done_match or (root / item["file"]).exists():
+                                    continue
                             tid = _next_ticket_id(existing_tickets)
                             ticket = TaskTicket(
                                 id=tid,
@@ -2122,6 +2172,9 @@ def create_server(
                             )
                             engine.queue.add(ticket)
                             created.append(ticket.to_dict())
+                        if is_build_backlog and not created and not reused:
+                            already_done = True
+                            detail_msg = "All built-in OS backlog tasks are already done — click + Custom Task or run a free check!"
                     elif preset == "custom":
                         title = str(body.get("title", "")).strip()
                         rel_file = str(body.get("file", "")).strip()
@@ -2176,6 +2229,8 @@ def create_server(
                             "preset": preset,
                             "created": created,
                             "reused": reused,
+                            "already_done": already_done,
+                            "detail": detail_msg,
                             "queue": [t.to_dict() for t in engine.queue.list_tickets()],
                         },
                     )

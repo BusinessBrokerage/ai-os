@@ -978,10 +978,16 @@ class TestAiForge(unittest.TestCase):
                 self.assertEqual(len(p_dup["created"]), 0)
                 self.assertEqual(len(p_dup["reused"]), 2)
 
+                (root / "os" / "systemd").mkdir(parents=True)
+                (root / "os" / "systemd" / "ai-os-thermal-guard.service").write_text("[Unit]\n", encoding="utf-8")
                 b_res = post_json("/api/sprint/create", {"preset": "phase3-build"})
                 self.assertTrue(b_res["ok"])
                 self.assertEqual(len(b_res["created"]), 3)
                 self.assertEqual(b_res["created"][0]["tier"], "tier2_builder")
+                # Must skip the file that already exists on disk and advance to the next unbuilt item
+                created_files = [t["target_files"][0] for t in b_res["created"]]
+                self.assertNotIn("os/systemd/ai-os-thermal-guard.service", created_files)
+                self.assertIn("os/scripts/ai-os-boot-verify.sh", created_files)
 
                 c_res = post_json(
                     "/api/sprint/create",
@@ -1058,6 +1064,46 @@ class TestAiForge(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_libaios_python_sdk_calls_ai_osd_stdio(self) -> None:
+        import importlib.util
+        import os
+
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        sdk_path = repo_root / "sdk" / "python" / "libaios.py"
+        self.assertTrue(sdk_path.exists())
+        self.assertNotIn(b"\r", sdk_path.read_bytes())
+
+        spec = importlib.util.spec_from_file_location("libaios", sdk_path)
+        self.assertIsNotNone(spec)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        bin_name = "ai-osd.exe" if os.name == "nt" else "ai-osd"
+        bin_path = repo_root / "target" / "debug" / bin_name
+        self.assertTrue(bin_path.exists(), f"missing compiled ai-osd binary: {bin_path}")
+
+        status = mod.AiosClient.call_stdio(bin_path, mod.METHOD_GET_STATUS, {})
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["result"]["status"], "serving")
+
+        exfil = mod.AiosClient.call_stdio(
+            bin_path,
+            mod.METHOD_EVALUATE_INTENT,
+            {
+                "verb": "network_connect",
+                "target": "evil.example:443",
+                "tainted": True,
+                "secret_read": True,
+            },
+        )
+        self.assertTrue(exfil["ok"])
+        self.assertEqual(exfil["result"]["decision"], "DENY_SECRET_EXFILTRATION")
+
+        yld = mod.AiosClient.call_stdio(bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3)
+        self.assertTrue(yld["ok"])
+        self.assertTrue(yld["result"]["yielded"])
 
 
 if __name__ == "__main__":

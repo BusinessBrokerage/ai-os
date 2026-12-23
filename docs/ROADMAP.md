@@ -24,11 +24,13 @@
 - [ ] `fanotify` + embedded `sqlite-vec` + `FTS5` indexer (`< 5 ms` recall)
 - [ ] Headless `EGLImage` + `DMA-BUF` Wayland damage vision (auto-tagged `TaintedExternal`, `< 2 ms` diff)
 - [x] PipeWire AEC push-to-talk audio ducking + persistent NVMe KV-cache (`< 150 ms` TTFT)
-- [x] Thermal & Power Governor policy (`evaluate_thermal_policy`)
+- [x] Thermal & Power Governor policy (`evaluate_thermal_policy`) + `ai-os-thermal-guard.timer` wired into `bootc` image
 
 ## Phase 4: Polish & SDK (Weeks 11–14) — Developer SDK & Desktop UX
 - [x] **AI-OS Studio** (offline Dark-Glass Cockpit, 4-step flow, Knowledge Hub, Live System Pulse, Cloud CI monitor, GPU/CPU routing, 108-item [OPTIMIZATION_CATALOG.md](OPTIMIZATION_CATALOG.md))
-- [ ] Typed Rust/Python/C ABI client crate (`libaios`)
-- [x] Typed libaios RPC request framing (`RpcRequest`, `format_request_json`, `parse_response_ok`)
-- [ ] Wayland HUD overlay (taint badge + live VRAM/RAM meter)
+- [x] Persistent `ai-osd` UNIX-socket (`--serve`) & cross-platform `--serve-stdio` JSON-RPC daemon
+- [x] Zero-dependency Python `libaios` client SDK ([sdk/python/libaios.py](../sdk/python/libaios.py))
+- [x] Typed `libaios` RPC request framing (`RpcRequest`, `format_request_json`, `parse_response_ok`)
+- [x] Wayland HUD offline status JSON helper (`hud/ai-os-status.sh` → `/usr/bin/ai-os-status`)
+- [ ] Rust/C ABI bindings for `libaios` & full QML Wayland overlay widget
 - [ ] Reproducible direct-boot USB image / ISO installer (`build-iso.yml`)

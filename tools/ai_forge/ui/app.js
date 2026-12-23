@@ -1534,7 +1534,12 @@
       const reusedCount = (res.reused || []).length;
       const totalReady = createdCount + reusedCount;
       await loadTasks();
-      if (autoRun && totalReady > 0) {
+      if (res.already_done) {
+        const msg = res.detail || 'All built-in tasks are already complete ✓';
+        const sumEl = document.getElementById('sprint-live-summary');
+        if (sumEl) sumEl.textContent = msg;
+        toast(msg);
+      } else if (autoRun && totalReady > 0) {
         toast(`Running ${totalReady} task${totalReady === 1 ? '' : 's'} live…`);
         await launchAsyncSprint(Math.min(5, totalReady));
       } else if (createdCount > 0) {
