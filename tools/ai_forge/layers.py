@@ -216,6 +216,7 @@ def render_containerfile(
             "",
             "COPY os/systemd/*.slice os/systemd/*.service /usr/lib/systemd/system/",
             "COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rules",
+            "COPY os/nftables/ai-os-airgap.nft /etc/nftables/ai-os-airgap.nft",
             "COPY os/scripts/gaming-vram-yield.sh /usr/bin/ai-os-gaming-yield",
             "COPY os/scripts/fetch_models.sh /usr/bin/ai-os-fetch-models",
             "COPY benchmarks/models.manifest.json /usr/share/ai-os/models.manifest.json",

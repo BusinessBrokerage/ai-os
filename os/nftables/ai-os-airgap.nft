@@ -1,0 +1,10 @@
+# AI-OS v2.4 — Per-cgroup nftables egress air-gap (< 1 ms, zero veth overhead)
+# Blocks all outbound non-loopback traffic from untrusted AI workers in ai-core.slice.
+# Load on Linux with: sudo nft -f /etc/nftables/ai-os-airgap.nft
+table inet ai_os_airgap {
+    chain ai_worker_egress {
+        type filter hook output priority 0; policy accept;
+        oifname "lo" accept
+        socket cgroupv2 level 1 "ai-core.slice" counter drop
+    }
+}

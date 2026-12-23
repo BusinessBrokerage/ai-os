@@ -342,6 +342,69 @@ fn format_cpu_list(cores: &[u32]) -> String {
         .join(",")
 }
 
+/// Parsed Linux `/proc/pressure/memory` (PSI) 10-second stall averages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PsiMemoryReading {
+    pub some_avg10: f32,
+    pub full_avg10: f32,
+}
+
+/// Action emitted by the PSI memory pressure guard to protect 16 GB hosts from OOM freezes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPressureAction {
+    Normal,
+    EvictIdleCpuModel,
+    EvictAllAiModels,
+}
+
+impl MemoryPressureAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "NORMAL",
+            Self::EvictIdleCpuModel => "EVICT_IDLE_CPU_MODEL",
+            Self::EvictAllAiModels => "EVICT_ALL_AI_MODELS",
+        }
+    }
+}
+
+fn parse_psi_avg10(line: &str) -> Option<f32> {
+    for token in line.split_whitespace() {
+        if let Some(val) = token.strip_prefix("avg10=") {
+            return val.parse::<f32>().ok();
+        }
+    }
+    None
+}
+
+/// Parses Linux `/proc/pressure/memory` content into `PsiMemoryReading`.
+pub fn parse_psi_memory(raw: &str) -> Option<PsiMemoryReading> {
+    let mut some_avg10 = None;
+    let mut full_avg10 = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("some ") {
+            some_avg10 = parse_psi_avg10(trimmed);
+        } else if trimmed.starts_with("full ") {
+            full_avg10 = parse_psi_avg10(trimmed);
+        }
+    }
+    Some(PsiMemoryReading {
+        some_avg10: some_avg10?,
+        full_avg10: full_avg10?,
+    })
+}
+
+/// Evaluates whether AI models should be evicted to prevent OOM stalls before desktop/games freeze.
+pub fn evaluate_memory_pressure(reading: &PsiMemoryReading) -> MemoryPressureAction {
+    if reading.full_avg10 >= 5.0 || reading.some_avg10 >= 35.0 {
+        MemoryPressureAction::EvictAllAiModels
+    } else if reading.some_avg10 >= 15.0 {
+        MemoryPressureAction::EvictIdleCpuModel
+    } else {
+        MemoryPressureAction::Normal
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +517,28 @@ mod tests {
             assert!(*c < 8, "voice core {c} landed on SMT sibling");
         }
         assert_eq!(render_voice_affinity_dropin(&profile.voice_cores), "[Service]\nCPUAffinity=4,5\n");
+    }
+
+    #[test]
+    fn parses_psi_memory_and_evaluates_eviction_thresholds() {
+        let sample = "some avg10=18.50 avg60=10.00 avg300=4.00 total=12345\nfull avg10=1.20 avg60=0.50 avg300=0.10 total=678\n";
+        let reading = parse_psi_memory(sample).expect("valid PSI sample");
+        assert!((reading.some_avg10 - 18.5).abs() < 0.01);
+        assert!((reading.full_avg10 - 1.2).abs() < 0.01);
+        assert_eq!(evaluate_memory_pressure(&reading), MemoryPressureAction::EvictIdleCpuModel);
+
+        assert_eq!(
+            evaluate_memory_pressure(&PsiMemoryReading { some_avg10: 4.0, full_avg10: 0.0 }),
+            MemoryPressureAction::Normal
+        );
+        assert_eq!(
+            evaluate_memory_pressure(&PsiMemoryReading { some_avg10: 10.0, full_avg10: 5.5 }),
+            MemoryPressureAction::EvictAllAiModels
+        );
+        assert_eq!(
+            evaluate_memory_pressure(&PsiMemoryReading { some_avg10: 36.0, full_avg10: 0.5 }),
+            MemoryPressureAction::EvictAllAiModels
+        );
+        assert!(parse_psi_memory("garbage").is_none());
     }
 }
