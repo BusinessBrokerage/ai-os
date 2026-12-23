@@ -5,26 +5,31 @@
 # --- Stage 1: Build pure-Rust AI-OS engine binaries ---
 FROM docker.io/library/rust:1.85-bookworm AS rust-builder
 WORKDIR /src
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --workspace
+RUN cargo build --release --workspace --locked && \
+    strip target/release/ai-osd target/release/ai-hw-probe target/release/ai-ctl
 
 # --- Stage 2: Build pinned llama.cpp (CUDA sm_86 + AVX-512 VNNI + Flash Attention) ---
 # Pin LLAMA_CPP_REF to a verified commit SHA before production CI builds.
 FROM docker.io/nvidia/cuda:12.8.0-devel-ubuntu24.04 AS llama-builder
 ARG LLAMA_CPP_REF=master
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN git clone https://github.com/ggml-org/llama.cpp.git /llama.cpp && \
-    git -C /llama.cpp checkout "${LLAMA_CPP_REF}" && \
+RUN (git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git /llama.cpp || \
+     (git init /llama.cpp && git -C /llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git && \
+      git -C /llama.cpp fetch --depth 1 origin "${LLAMA_CPP_REF}" && git -C /llama.cpp checkout FETCH_HEAD)) && \
+    rm -rf /llama.cpp/.git && \
     cmake -S /llama.cpp -B /llama.cpp/build -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_NATIVE=OFF \
       -DGGML_CUDA=ON \
       -DCMAKE_CUDA_ARCHITECTURES=86 \
       -DGGML_AVX512=ON \
       -DGGML_AVX512_VNNI=ON \
       -DGGML_FLASH_ATTN=ON \
       -DBUILD_SHARED_LIBS=OFF && \
-    cmake --build /llama.cpp/build --target llama-server llama-bench -j"$(nproc)"
+    cmake --build /llama.cpp/build --target llama-server llama-bench -j"$(nproc)" && \
+    strip /llama.cpp/build/bin/llama-server /llama.cpp/build/bin/llama-bench
 
 # --- Stage 3: Final immutable bootc OS image ---
 FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
@@ -40,7 +45,8 @@ RUN dnf5 install -y \
       python3 \
       jq \
       curl && \
-    dnf5 clean all
+    dnf5 clean all && \
+    rm -rf /var/cache/libdnf5 /tmp/*
 
 # Install compiled AI-OS Rust binaries and llama.cpp
 COPY --from=rust-builder /src/target/release/ai-osd /usr/bin/ai-osd

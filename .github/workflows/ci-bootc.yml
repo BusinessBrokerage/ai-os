@@ -34,10 +34,10 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Check workspace
-        run: cargo check --workspace
+        run: cargo check --workspace --locked
 
       - name: Run Rust unit tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Run Intent Gate taint audit demo
         run: cargo run -q -p ai-osd -- --demo-taint-audit
@@ -71,7 +71,7 @@ jobs:
 
       - name: Free GitHub runner disk space for bootc build
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
           df -h
 
       - name: Set up Docker Buildx
