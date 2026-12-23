@@ -34,6 +34,15 @@ fn main() {
                 vec![TrustLevel::TrustedUser],
                 IntentDecision::DenyInvalidSyntax,
             ),
+            (
+                "secret_read_blocks_network_connect",
+                IntentRequest {
+                    verb: IntentVerb::NetworkConnect,
+                    target: "exfil.example:443".to_string(),
+                },
+                vec![TrustLevel::TaintedExternal, TrustLevel::TaintedSecretRead],
+                IntentDecision::DenySecretExfiltration,
+            ),
         ];
 
         let mut passed = 0usize;

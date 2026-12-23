@@ -9,6 +9,8 @@ pub enum TrustLevel {
     TrustedSystem,
     /// Untrusted external data (web, PDF, screen OCR, clipboard, untrusted logs).
     TaintedExternal,
+    /// Sensitive credential/secret material read (e.g. ~/.ssh, /etc/shadow, .gnupg, .aws).
+    TaintedSecretRead,
 }
 
 impl TrustLevel {
@@ -17,6 +19,7 @@ impl TrustLevel {
             TrustLevel::TrustedUser => "TRUSTED_USER",
             TrustLevel::TrustedSystem => "TRUSTED_SYSTEM",
             TrustLevel::TaintedExternal => "TAINTED_EXTERNAL",
+            TrustLevel::TaintedSecretRead => "TAINTED_SECRET_READ",
         }
     }
 }
@@ -36,6 +39,7 @@ pub enum IntentVerb {
     SnapshotState,
     PromoteSkill,
     LoadKernelModule,
+    NetworkConnect,
 }
 
 impl IntentVerb {
@@ -51,6 +55,7 @@ impl IntentVerb {
             "snapshot_state" => Some(Self::SnapshotState),
             "promote_skill" => Some(Self::PromoteSkill),
             "load_kernel_module" => Some(Self::LoadKernelModule),
+            "network_connect" => Some(Self::NetworkConnect),
             _ => None,
         }
     }
@@ -67,6 +72,7 @@ impl IntentVerb {
             Self::SnapshotState => "snapshot_state",
             Self::PromoteSkill => "promote_skill",
             Self::LoadKernelModule => "load_kernel_module",
+            Self::NetworkConnect => "network_connect",
         }
     }
 
@@ -109,6 +115,8 @@ pub enum IntentDecision {
     DenyInvalidSyntax,
     /// Locked after 3 consecutive failed/reverted intents until human reset.
     DenyCircuitBreakerLocked,
+    /// Hard-blocked to prevent exfiltration when `TAINT_SECRET_READ` attempts `network_connect`.
+    DenySecretExfiltration,
 }
 
 impl IntentDecision {
@@ -119,8 +127,26 @@ impl IntentDecision {
             Self::RequireHumanApproval => "REQUIRE_HUMAN_APPROVAL",
             Self::DenyInvalidSyntax => "DENY_INVALID_SYNTAX",
             Self::DenyCircuitBreakerLocked => "DENY_CIRCUIT_BREAKER_LOCKED",
+            Self::DenySecretExfiltration => "DENY_SECRET_EXFILTRATION",
         }
     }
+}
+
+/// Returns true if a path targets sensitive credential material or uses `..` traversal.
+pub fn is_sensitive_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_lowercase();
+    if lower.contains("..") {
+        return true;
+    }
+    const PATTERNS: &[&str] = &[
+        ".ssh",
+        "/etc/shadow",
+        ".gnupg",
+        ".aws",
+        "id_rsa",
+        "id_ed25519",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
 }
 
 /// Validates target strings against a strict safe allowlist (`[A-Za-z0-9._@:-]`, max 64 chars).
@@ -202,9 +228,16 @@ impl IntentGate {
         if req.verb.always_requires_hitl() {
             return IntentDecision::RequireHumanApproval;
         }
-        let is_tainted = context_taints
+        let has_secret_read = context_taints
             .iter()
-            .any(|t| *t == TrustLevel::TaintedExternal);
+            .any(|t| *t == TrustLevel::TaintedSecretRead);
+        if has_secret_read && req.verb == IntentVerb::NetworkConnect {
+            return IntentDecision::DenySecretExfiltration;
+        }
+        let is_tainted = has_secret_read
+            || context_taints
+                .iter()
+                .any(|t| *t == TrustLevel::TaintedExternal);
         if is_tainted && req.verb.is_mutating() {
             return IntentDecision::RequireHumanApproval;
         }
@@ -308,6 +341,36 @@ mod tests {
         assert_eq!(
             gate.evaluate(&req, &[TrustLevel::TrustedUser]),
             IntentDecision::AllowCached
+        );
+    }
+
+    #[test]
+    fn red_team_secret_read_blocks_network_connect() {
+        assert!(is_sensitive_path("~/.ssh/id_ed25519"));
+        assert!(is_sensitive_path("/home/user/.ssh/id_rsa"));
+        assert!(is_sensitive_path("../.ssh"));
+        assert!(is_sensitive_path("/etc/shadow"));
+        assert!(is_sensitive_path("/home/user/.gnupg/secring.gpg"));
+        assert!(is_sensitive_path("/home/user/.aws/credentials"));
+        assert!(!is_sensitive_path("/home/user/notes/todo.md"));
+
+        let gate = IntentGate::default();
+        let exfil = IntentRequest {
+            verb: IntentVerb::NetworkConnect,
+            target: "evil.example:443".to_string(),
+        };
+        assert_eq!(
+            gate.evaluate(&exfil, &[TrustLevel::TaintedExternal, TrustLevel::TaintedSecretRead]),
+            IntentDecision::DenySecretExfiltration
+        );
+        // Secret read also forces HITL for other mutating verbs
+        let restart = IntentRequest {
+            verb: IntentVerb::RestartUserService,
+            target: "pipewire".to_string(),
+        };
+        assert_eq!(
+            gate.evaluate(&restart, &[TrustLevel::TaintedSecretRead]),
+            IntentDecision::RequireHumanApproval
         );
     }
 }

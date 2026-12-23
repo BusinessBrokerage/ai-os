@@ -61,9 +61,10 @@ COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rul
 COPY os/nftables/ai-os-airgap.nft /etc/nftables/ai-os-airgap.nft
 COPY os/scripts/gaming-vram-yield.sh /usr/bin/ai-os-gaming-yield
 COPY os/scripts/fetch_models.sh /usr/bin/ai-os-fetch-models
+COPY os/scripts/ai-os-checkpoint.sh /usr/bin/ai-os-checkpoint
 COPY benchmarks/models.manifest.json /usr/share/ai-os/models.manifest.json
 COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf
-RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models
+RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint
 
 # Mutable state directories on bootc (NEVER /opt/ai-os/)
 RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root root -\nd /var/lib/ai-os/skills 0755 root root -\nd /var/lib/ai-os/memory 0700 root root -\n" \

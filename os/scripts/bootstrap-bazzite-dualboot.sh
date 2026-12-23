@@ -20,9 +20,10 @@ head -n 1 /sys/devices/system/cpu/cpu[0-7]/topology/core_cpus_list 2>/dev/null |
 echo "=== 1b. Kernel Args & BPF_LSM Check ==="
 if command -v rpm-ostree >/dev/null 2>&1; then
   sudo rpm-ostree kargs --append-if-missing=intel_pstate=passive
-  echo "[OK] Ensured intel_pstate=passive (for scx_lavd Tiger Lake frequency control)."
+  sudo rpm-ostree kargs --append-if-missing=psi=1
+  echo "[OK] Ensured intel_pstate=passive and psi=1 (scx_lavd + PSI eviction)."
 else
-  echo "[INFO] rpm-ostree not found — ensure intel_pstate=passive is set in bootloader kargs."
+  echo "[INFO] rpm-ostree not found — ensure intel_pstate=passive and psi=1 are set in bootloader kargs."
 fi
 if [[ -r /proc/cmdline ]]; then
   CMDLINE="$(cat /proc/cmdline)"

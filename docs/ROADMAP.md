@@ -1,58 +1,32 @@
-# AI-OS v2.4 — Production-to-Live Roadmap
+# AI-OS v2.4 — 4-Phase Execution Roadmap
 
-Every stage has a strict **Go/No-Go Gate** verified on bare-metal target hardware (`i7-11800H` / `RTX 3060 6 GB` / `16 GB DDR4-3200`). Do not promote to the next stage until the current gate passes.
+> Reference Hardware: Intel Core i7-11800H (8C/16T, split-SMT `(0,8)`, AVX-512 VNNI) • NVIDIA RTX 3060 Laptop (6,144 MB GDDR6, `sm_86`, `nvidia-open`) • 16 GB DDR4-3200 • NVMe
+> Architecture Baseline: [ARCHITECTURE.md](ARCHITECTURE.md)
 
----
+## Phase 1: Foundation (Weeks 1–3) — Bootable `bootc` Image + Resource Arbiter
+- [x] Custom `bootc` `Containerfile` on `bazzite-nvidia-open:stable` with stripped Rust binaries + shallow-cloned `llama.cpp` (`sm_86` + AVX-512 VNNI + Flash Attention) + `bootc container lint`
+- [x] Cloud CI (`ci-bootc.yml`) green with GHA layer cache (~7 min rebuilds) + weekly `cron` + Renovate + Cosign signing
+- [x] `systemd` slices (`ai-core.slice`), dynamic split-SMT `(0,8)` pinning (`ai-hw-probe`), `5,300 / 4,800 MB` VRAM caps, `D3cold` battery rule
+- [x] PSI memory pressure parser & eviction policy (`parse_psi_memory`, `evaluate_memory_pressure`)
+- [x] `intel_pstate=passive` + `psi=1` kernel arg setup in `bootstrap-bazzite-dualboot.sh`
+- [ ] **Hardware Gate:** Boot bare-metal on i7-11800H / RTX 3060, run `benchmarks/bench_matrix.py --live`, and verify Vulkan game launch drops AI VRAM to `0 MB` in `< 300 ms`
 
-## Stage 0 — Hardware Truth & Model Benchmark Harness (Week 1)
-- Provision stock Fedora Atomic / Bazzite (`nvidia-open`, Btrfs) on test partition or secondary NVMe.
-- Compile pinned `llama.cpp` (`-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DGGML_AVX512=ON -DGGML_AVX512_VNNI=ON -DGGML_FLASH_ATTN=ON`).
-- Run `benchmarks/bench_matrix.py --live` across internal vs external display:
-  - Scenario 1: bare `Qwen3.5-4B` Q4_K_M vs `+ 0.8B` draft vs `ngram-simple` (verify Gated DeltaNet overhead).
-  - Scenario 2: `Qwen3.5-9B` IQ3_XS vs IQ4_XS (confirm zero PCIe spill).
-  - Scenario 3: `Qwen3.5-4B` + `mmproj` vs `Gemma 4 E2B` vs `Gemma 4 E4B` (with PLE offloaded to CPU).
-  - Scenario 4: `Qwen3-Coder-30B-A3B` IQ3_XXS RAM pressure (gated to ≥24 GB RAM).
-  - Scenario 5: `LFM3-1.7B` Q4_K_M on dynamic physical P-cores.
-- Confirm real `sysfs` `core_cpus_list` numbering and `D3cold` behavior on AC unplug (internal vs external monitor).
-- **Go/No-Go Gate:** Peak VRAM ≤ 5,300 MB (internal) / ≤ 4,800 MB (external), peak host RAM ≤ 13.5 GB, `D3cold` verified on internal-display battery mode.
+## Phase 2: IntentGate (Weeks 4–6) — Zero-Trust Kernel Sandbox
+- [x] Pure-`std` `IntentGate` with allowlisted verbs, `TaintedExternal` HITL privilege drop, and 3-strike circuit breaker
+- [x] `TAINT_SECRET_READ` (`is_sensitive_path`) blocking `network_connect` (`DenySecretExfiltration`) + automated red-team test & `--demo-taint-audit`
+- [x] `nftables` per-cgroup egress air-gap ruleset (`os/nftables/ai-os-airgap.nft`, `< 1 ms`, zero `veth` overhead)
+- [x] Atomic Btrfs CoW checkpoint helper (`os/scripts/ai-os-checkpoint.sh`)
+- [x] Split `BPF_LSM` (`bpf_d_path()`) + `seccomp_unotify`/`ADDFD` enforcement spec ([ADR-003](adr/003-taint-security-and-sandbox.md))
+- [ ] **Linux Runtime Gate:** Load `BPF_PROG_TYPE_LSM` bytecode (`lsm=...,bpf`), `seccomp_unotify` + `ADDFD` network broker, and pass kernel-level red-team suite (`~/.ssh` read → `connect()` blocked)
 
-## Stage 1 — Headless Rust Engine MVP (`ai-osd`) (Weeks 2–4)
-- Enable Linux crates (`tokio`, `zbus`, `rusqlite` + `sqlite-vec` + `FTS5`).
-- Wire `ai-hw-probe` to real `sysfs`, NVML, and DRM connector state.
-- Supervise `llama-server` Router Mode (`:8080` GPU, `--models-max 1`; `:8081` CPU, `--models-max 2`) under `ai-core.slice`.
-- Wire `zbus` (`UPower` AC/battery events) and `gamemoded` → `os/scripts/gaming-vram-yield.sh`.
-- Complete `fetch_models.sh` with pinned Hugging Face revisions and SHA256 verification.
-- **Go/No-Go Gate:** 50 AC unplug/replug cycles, 20 HDMI hotplug cycles, 10 Proton game launches with 0 stuck VRAM and <500 ms handoff.
+## Phase 3: Sensory & Memory (Weeks 7–10) — Ambient Context & Local Recall
+- [x] Pure-`std` hybrid BM25 + vector RRF + FSRS `consolidate_entries()` memory module
+- [ ] `fanotify` + embedded `sqlite-vec` + `FTS5` indexer (`< 5 ms` recall)
+- [ ] Headless `EGLImage` + `DMA-BUF` Wayland damage vision (auto-tagged `TaintedExternal`, `< 2 ms` diff)
+- [ ] PipeWire AEC push-to-talk audio ducking + persistent NVMe KV-cache (`< 150 ms` TTFT)
 
-## Stage 2 — Fast OS Dev Loop (`bootc` + `systemd-sysext`) (Weeks 4–5)
-- Bring up persistent `bootc` dev VM backed by `virtiofs` + `systemd-sysext` (`just sysext-stage` / `just vm-sync`) for ~20–30 s hot-reload iteration.
-- Validate `udev` rules, systemd sandboxing (`ProtectSystem=strict`, `ReadWritePaths=/var/lib/ai-os /run/ai-os`), and Btrfs pre-action snapshots.
-- **Go/No-Go Gate:** Clean ~30 s hot-swap cycle with zero reboots; Intent Gate passes ≥25 indirect prompt-injection payloads with 0% unauthorized privileged intent execution.
-
-## Stage 3 — "Next Windows" Wayland HUD, Vision & Voice (Weeks 6–8)
-- Deploy Hyprland with dynamic `AQ_DRM_DEVICES` Intel iGPU isolation (`hud/hyprland-ai-os.conf`).
-- Connect trimmed `GhostInTheQuickshell` HUD over Varlink UDS:
-  - `Super + Space` streaming AI Command Bar + `<1 ms` cached intent autocomplete.
-  - Live System Orb (Scenario 1–5, VRAM/RAM, AC/`D3cold`, taint badge).
-  - Native HITL confirmation modal for tainted/privileged intents.
-- Wire `Super + V` zero-copy `/dev/shm/ai-os/frame.png` vision capture (auto-tagged `TAINTED_EXTERNAL`, auto-wiped post-inference).
-- Wire `ai-voice.service` (`sherpa-onnx` streaming STT + `Kokoro-82M`/`Piper` TTS) pinned to 2 probed physical P-cores.
-- **Go/No-Go Gate:** Login ready <8 s post-UEFI; `Super + Space` <50 ms; `Super + V` <3 s offline; Steam/Proton FPS within ±1% of stock Bazzite.
-
-## Stage 4 — Ring 0 Hardening, Signed CI/CD & Auto-Rollback (Weeks 9–11)
-- Add minimal `aya` non-sleepable BPF LSM (`crates/ai-ebpf`) protecting `/etc/ai-os/identity.json` and audit DB, blocking unauthorized `kexec`/`init_module` from agent subtrees.
-- Enable mainline `sched_ext` (`scx_lavd`).
-- GitHub Actions builds `os/Containerfile` → SBOM (`syft`) → scan (`trivy`) → **Cosign** sign → publish `:canary` & `:stable` → ISO via `bootc-image-builder` → `systemd-bless-boot` 3-fail auto-rollback.
-- **Go/No-Go Gate:** Fresh ISO install boots cleanly; intentionally broken `:canary` image auto-rolls back cleanly.
-
-## Stage 5 — Burn-In, Chaos Drills & Live Cutover (Weeks 12–13)
-- 72-hour continuous burn-in (builds, vision, voice, journal fault injection, suspend/resume, gaming).
-- Mandatory chaos drills: (A) 1-byte corrupted GGUF, (B) OOM storm, (C) looping self-heal failure / 3-strike lock, (D) HDMI + AC unplug while asleep.
-- Dual-boot Ring 0 (1 week) → primary daily driver cutover (Ring 1) → multi-hardware APU/dGPU expansion (Ring 2).
-
----
-
-## Isolated v3.0 R&D Track (Post-Live, Non-Blocking)
-- Dedicated `:lab` branch for `eunomia-bpf/gpu_ext` (custom patched `nvidia-open` + kernel headers) benchmarking UVM offloading for 30B+ MoE models.
-- Benchmark `eunomia-bpf/schedcp` vs mainline `scx_lavd`.
-- Track upstream mainline Linux merge progress for `cache_ext`.
+## Phase 4: Polish & SDK (Weeks 11–14) — Developer SDK & Desktop UX
+- [x] **AI-OS Studio** (offline Dark-Glass Cockpit, 4-step flow, Knowledge Hub, Live System Pulse, Cloud CI monitor, GPU/CPU routing, 108-item [OPTIMIZATION_CATALOG.md](OPTIMIZATION_CATALOG.md))
+- [ ] Typed Rust/Python/C ABI client crate (`libaios`)
+- [ ] Wayland HUD overlay (taint badge + live VRAM/RAM meter)
+- [ ] Reproducible direct-boot USB image / ISO installer (`build-iso.yml`)
