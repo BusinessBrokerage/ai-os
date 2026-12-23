@@ -74,11 +74,12 @@ COPY os/scripts/ai-os-kv-slot.sh /usr/bin/ai-os-kv-slot
 COPY hud/ai-os-status.sh /usr/bin/ai-os-status
 COPY hud/ai-os-taint-badge.sh /usr/bin/ai-os-taint-badge
 COPY hud/ai-os-ghostpill.py /usr/bin/ai-os-ghostpill
+COPY hud/ai-os-ghostpill-action.sh /usr/bin/ai-os-ghostpill-action
 COPY benchmarks/models.manifest.json /usr/share/ai-os/models.manifest.json
 COPY os/lora/adapters.manifest.json /usr/share/ai-os/lora-adapters.manifest.json
 COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf
 COPY os/pipewire/ai-os-voice-duck.conf /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
-RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot
+RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-ghostpill-action /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot
 
 # Mutable state directories on bootc (NEVER /opt/ai-os/)
 RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root root -\nh /var/lib/ai-os/models - - - - +C\nd /var/lib/ai-os/loras 0755 root root -\nd /var/lib/ai-os/skills 0755 root root -\nd /var/lib/ai-os/memory 0700 root root -\nd /var/lib/ai-os/kv-cache 0755 root root -\nd /var/lib/ai-os/snapshots 0750 root root -\n" \

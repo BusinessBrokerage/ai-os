@@ -117,6 +117,7 @@ class TestLayers(unittest.TestCase):
             "ai-os-status",
             "ai-os-taint-badge",
             "ai-os-ghostpill",
+            "ai-os-ghostpill-action",
             "ai-os-checkpoint",
             "ai-os-airgap.nft",
             "90-ai-os-voice-duck.conf",

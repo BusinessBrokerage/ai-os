@@ -209,6 +209,9 @@ jobs:
               /usr/bin/ai-os-kv-slot --dry-run clone base.bin session.bin | jq . >/dev/null
               test -x /usr/bin/ai-os-ghostpill
               /usr/bin/ai-os-ghostpill --demo | jq . >/dev/null
+              test -x /usr/bin/ai-os-ghostpill-action
+              bash -n /usr/bin/ai-os-ghostpill-action
+              /usr/bin/ai-os-ghostpill-action --dry-run approve req-1 | jq . >/dev/null
               for s in ai-os-boot-verify ai-os-ebpf-check ai-os-status ai-os-taint-badge ai-os-thermal-guard; do
                 out="$("/usr/bin/${s}")"
                 echo "${s}: ${out}"

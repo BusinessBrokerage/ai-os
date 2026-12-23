@@ -925,6 +925,23 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-59",
+      "title": "Add interactive GhostPill action handler hud/ai-os-ghostpill-action.sh",
+      "tier": "tier2_builder",
+      "target_files": [
+        "hud/ai-os-ghostpill-action.sh"
+      ],
+      "goal": "Create a clean bash script starting with #!/usr/bin/env bash and set -euo pipefail supporting [--dry-run] <approve|reject|undo> <id>. In --dry-run mode print compact JSON ({\"ok\":true,\"action\":\"...\",\"id\":\"...\",\"dry_run\":true}) and exit 0. In live mode send a newline-delimited JSON line to /run/ai-os/ai-osd.sock via python3 for approve/reject, or invoke /usr/bin/ai-os-checkpoint rollback <id> for undo. Zero network URLs. Strict Unix LF.",
+      "constraints": [
+        "Return the complete bash script inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('hud/ai-os-ghostpill-action.sh').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'approve' in s and 'reject' in s and 'undo' in s and '--dry-run' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }
