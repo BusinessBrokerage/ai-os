@@ -36,11 +36,34 @@
     },
   };
 
+  const CI_ICON = {
+    success: '✓',
+    failure: '✗',
+    cancelled: '⊘',
+    skipped: '–',
+    in_progress: '⏳',
+    queued: '○',
+    waiting: '○',
+  };
+
+  const CI_STEP_INFO = {
+    'Build and push bootc OCI image with GHA layer cache':
+      'Running 3 stages: (1) Rust engine (ai-osd / ai-hw-probe / ai-ctl) → (2) llama.cpp CUDA sm_86 + AVX-512 VNNI → (3) bazzite-nvidia-open + bootc container lint → push to ghcr.io.',
+    'Free GitHub runner disk space for bootc build':
+      'Removing unused runner toolchains so CUDA + Bazzite layers fit safely.',
+    'Sign pushed image digest (keyless OIDC)':
+      'Signing the published OCI digest with Sigstore Cosign.',
+  };
+
   let currentStep = 1;
   let activeProfile = 'default';
   let proMode = false;
   let activeJobId = null;
   let activeSSE = null;
+  let kbFilter = 'all';
+  let kbCache = null;
+  let ciPollEnabled = true;
+  let ciPollTimer = null;
 
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   async function api(url, body) {
@@ -60,6 +83,14 @@
     toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
   }
 
+  function fmtDur(sec) {
+    if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return '';
+    const s = Math.max(0, Math.floor(Number(sec)));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
   function applyProVisibility() {
     document.querySelectorAll('.pro-only').forEach((el) => {
       el.classList.toggle('hidden', !proMode);
@@ -71,11 +102,11 @@
     proMode = ev.target.checked;
     applyProVisibility();
     loadLayers();
-    toast(proMode ? 'Pro Mode enabled — advanced controls visible' : 'Guided Mode — showing simple controls');
+    toast(proMode ? 'Pro Mode ON — advanced controls visible' : 'Guided Mode — clean layout');
   });
 
   function gotoStep(n) {
-    currentStep = Math.max(1, Math.min(5, Number(n)));
+    currentStep = Math.max(1, Math.min(4, Number(n)));
     document.querySelectorAll('.step-pill').forEach((b) => {
       const s = Number(b.dataset.step);
       b.classList.toggle('active', s === currentStep);
@@ -84,10 +115,13 @@
     document.querySelectorAll('.wizard-step').forEach((sec) => {
       sec.classList.toggle('active', sec.id === `step-${currentStep}`);
     });
-    if (currentStep === 2) loadLayers();
-    if (currentStep === 3) loadModels();
-    if (currentStep === 4) loadResearch();
-    if (currentStep === 5) {
+    if (currentStep === 1) loadLayers();
+    if (currentStep === 2) loadModels();
+    if (currentStep === 3) {
+      loadKnowledge();
+      loadResearch();
+    }
+    if (currentStep === 4) {
       loadCiStatus();
       if (proMode) loadTasks();
     }
@@ -101,8 +135,16 @@
   document.body.addEventListener('click', (ev) => {
     const go = ev.target.closest('button[data-goto]');
     if (go) gotoStep(go.dataset.goto);
+    const cp = ev.target.closest('button[data-copy]');
+    if (cp) {
+      const src = document.getElementById(cp.dataset.copy);
+      if (src && navigator.clipboard) {
+        navigator.clipboard.writeText(src.textContent.trim()).then(() => toast('Copied command!'));
+      }
+    }
   });
 
+  /* --- Overview & Mission Control Top Bar --- */
   async function loadOverview() {
     const data = await api('/api/overview');
     const sel = document.getElementById('profile-select');
@@ -112,17 +154,19 @@
 
     const aiPill = document.getElementById('ai-pill');
     aiPill.textContent = data.health.healthy
-      ? `Local AI: Ready (${data.model})`
-      : 'Local AI: Standby (Offline)';
+      ? `Local AI: ${data.model}`
+      : 'Local AI: Standby';
     aiPill.className = 'pill ' + (data.health.healthy ? 'ok' : '');
 
     const h = data.host;
     const ramGb = Math.round(h.ram_mb / 1024);
     const vramGb = (h.vram_mb / 1024).toFixed(1).replace(/\.0$/, '');
-    document.querySelector('.pc-title').textContent = `Your PC: ${ramGb} GB RAM • ${h.cpu_threads} CPU threads • ${vramGb} GB GPU (${h.gpu_name})`;
+    document.getElementById('top-hw-pill').textContent = `${ramGb} GB RAM • ${vramGb} GB GPU`;
+    document.getElementById('top-hw-pill').className = 'pill info';
+    document.querySelector('.pc-title').textContent = `Your PC: ${ramGb} GB RAM • ${h.cpu_threads} threads • ${vramGb} GB GPU (${h.gpu_name})`;
     document.getElementById('pc-chips').innerHTML = [
-      `${ramGb >= 16 ? '✓' : '•'} ${ramGb >= 16 ? 'Great for AI-OS' : 'Use Battery OS preset'}`,
-      `0 MB GPU while designing`,
+      `${ramGb >= 16 ? '✓' : '•'} ${ramGb >= 16 ? 'Ready for AI-OS' : 'Use Battery OS preset'}`,
+      '0 MB GPU while designing',
     ].map((t) => `<span class="chip ok">${esc(t)}</span>`).join('');
 
     document.getElementById('toolchain-chips').innerHTML = Object.entries(h.tools || {})
@@ -136,7 +180,12 @@
 
   document.getElementById('profile-select').addEventListener('change', (ev) => {
     activeProfile = ev.target.value;
-    toast(`Switched to OS project: ${activeProfile}`);
+    toast(`Switched to OS profile: ${activeProfile}`);
+    loadLayers();
+    if (currentStep === 3) {
+      loadKnowledge();
+      loadResearch();
+    }
   });
 
   document.getElementById('btn-new-profile').addEventListener('click', async () => {
@@ -146,17 +195,17 @@
     if (res.ok) {
       activeProfile = res.profile;
       await loadOverview();
-      toast(`Created OS project: ${res.profile}`);
+      await loadLayers();
+      toast(`Created OS profile: ${res.profile}`);
     } else {
-      toast(res.error || 'Could not create OS project');
+      toast(res.error || 'Could not create OS profile');
     }
   });
 
   document.getElementById('preset-grid').addEventListener('click', async (ev) => {
     const card = ev.target.closest('.preset-card');
     if (!card) return;
-    const presetKey = card.dataset.preset;
-    const preset = PRESETS[presetKey];
+    const preset = PRESETS[card.dataset.preset];
     if (!preset) return;
     document.querySelectorAll('.preset-card').forEach((c) => c.classList.toggle('active', c === card));
     const current = await api(`/api/layers?profile=${encodeURIComponent(activeProfile)}`);
@@ -167,6 +216,7 @@
     for (const id of preset.disable) {
       if (existingIds.has(id)) await api('/api/layers/toggle', { profile: activeProfile, layer_id: id, enabled: false });
     }
+    await loadLayers();
     toast(`Applied "${preset.label}" blueprint`);
   });
 
@@ -185,7 +235,7 @@
     try {
       const res = await api('/api/settings/autodetect', {});
       document.getElementById('settings-status').textContent = res.healthy
-        ? `Detected active local AI: ${res.model}`
+        ? `Connected to active local AI: ${res.model}`
         : `No local AI running yet (defaulted to ${res.model})`;
       toast(res.healthy ? `Connected to ${res.model}` : 'No local AI server detected');
       await loadOverview();
@@ -194,6 +244,7 @@
     }
   });
 
+  /* --- Step 1: Layers --- */
   document.getElementById('btn-toggle-custom-layer').addEventListener('click', () => {
     document.getElementById('custom-layer-drawer').classList.toggle('hidden');
   });
@@ -205,7 +256,11 @@
       (w) => `<div class="alert ${w.severity === 'error' ? 'error' : ''}">${esc(w.message)}</div>`
     ).join('');
 
-    document.getElementById('layers-grid').innerHTML = (data.layers || []).map((l) => {
+    const layers = data.layers || [];
+    const onCount = layers.filter((l) => l.enabled).length;
+    document.getElementById('layers-count-hint').textContent = `${onCount} of ${layers.length} installed`;
+
+    document.getElementById('layers-grid').innerHTML = layers.map((l) => {
       const cat = CATEGORY_LABELS[l.category] || l.category;
       const labWarn = l.risk_level === 'lab_warning';
       return `
@@ -259,70 +314,7 @@
     document.getElementById('containerfile-preview').textContent = res.containerfile || res.error || '';
   });
 
-  // Smart Online Discovery
-  document.getElementById('discover-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const f = new FormData(ev.target);
-    const useAi = document.getElementById('discover-ai').checked;
-    const recBox = document.getElementById('discover-rec');
-    const out = document.getElementById('discover-results');
-    recBox.classList.add('hidden');
-    out.innerHTML = '<div class="hint">Searching online…</div>';
-    const res = await api('/api/discover', {
-      query: f.get('query'), source: f.get('source'), use_ai: useAi,
-    });
-    if (!res.ok) {
-      out.innerHTML = `<div class="alert error">${esc(res.error || 'Discovery failed')}</div>`;
-      return;
-    }
-    if (res.recommendation && res.recommendation.ok) {
-      recBox.textContent = `Local AI Pick (${res.recommendation.model}): ${res.recommendation.text}`;
-      recBox.classList.remove('hidden');
-    }
-    const items = res.items || [];
-    if (!items.length) {
-      out.innerHTML = '<div class="hint">No results found. Try a broader search.</div>';
-      return;
-    }
-    out.innerHTML = items.map((it) => `
-      <div class="layer-card on ${it.risk_level === 'lab_warning' ? 'warn' : ''}">
-        <div class="layer-top">
-          <div>
-            <div class="layer-name">${esc(it.name)}</div>
-            <span class="layer-cat">${esc(it.language)} • ${it.source === 'crates' ? 'downloads' : '★'} ${Number(it.stars).toLocaleString()}${it.risk_level === 'lab_warning' ? ' • Experimental' : ''}</span>
-          </div>
-          <button type="button" class="btn-primary btn-add-found"
-            data-id="${esc(it.id)}" data-name="${esc(it.name)}" data-url="${esc(it.repo_url)}"
-            data-ref="${esc(it.default_branch)}" data-desc="${esc(it.description)}" data-risk="${esc(it.risk_level)}">+ Add</button>
-        </div>
-        <p class="layer-desc">${esc(it.description || 'No description provided.')}</p>
-      </div>`).join('');
-  });
-
-  document.getElementById('discover-results').addEventListener('click', async (ev) => {
-    const btn = ev.target.closest('.btn-add-found');
-    if (!btn) return;
-    btn.disabled = true;
-    const res = await api('/api/layers/add', {
-      profile: activeProfile,
-      id: btn.dataset.id,
-      name: btn.dataset.name,
-      category: 'custom_repo',
-      repo_url: btn.dataset.url,
-      ref: btn.dataset.ref || 'main',
-      compatibility_notes: btn.dataset.desc,
-      risk_level: btn.dataset.risk || 'production',
-    });
-    if (res.ok) {
-      btn.textContent = 'Added ✓';
-      await loadLayers();
-      toast(`Added ${btn.dataset.name} to your OS`);
-    } else {
-      btn.disabled = false;
-      toast(res.error || 'Could not add layer');
-    }
-  });
-
+  /* --- Step 2: AI Models --- */
   async function loadModels() {
     const ext = document.getElementById('model-ext-toggle').checked ? '1' : '0';
     const data = await api(`/api/models?external=${ext}`);
@@ -363,6 +355,134 @@
     await loadModels();
   });
 
+  /* --- Step 3: Knowledge Hub, Research & Discovery --- */
+  async function loadKnowledge() {
+    kbCache = await api(`/api/knowledge?profile=${encodeURIComponent(activeProfile)}`);
+    const inst = kbCache.installed_layers || [];
+    const avail = kbCache.available_layers || [];
+    const pkts = kbCache.research_packets || [];
+    const docs = kbCache.docs || [];
+    document.getElementById('kb-kpis').innerHTML = [
+      ['Installed Layers', inst.length],
+      ['Available to Install', avail.length],
+      ['Research Packets', pkts.length],
+      ['ADRs & Specs', docs.length],
+    ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
+    renderKnowledgeList();
+  }
+
+  function renderKnowledgeList() {
+    if (!kbCache) return;
+    const q = (document.getElementById('kb-search').value || '').trim().toLowerCase();
+    const items = [];
+
+    if (kbFilter === 'all' || kbFilter === 'installed') {
+      (kbCache.installed_layers || []).forEach((l) => {
+        items.push({
+          kind: 'installed',
+          title: l.name,
+          sub: `${CATEGORY_LABELS[l.category] || l.category} • ref: ${l.ref}${l.upstream_repo ? ' • ' + l.upstream_repo : ''}`,
+          badge: ['Installed ✓', 'ok'],
+          body: l.compatibility_notes || '',
+          layerId: l.id,
+          enabled: true,
+        });
+      });
+    }
+    if (kbFilter === 'all' || kbFilter === 'available') {
+      (kbCache.available_layers || []).forEach((l) => {
+        items.push({
+          kind: 'available',
+          title: l.name,
+          sub: `${CATEGORY_LABELS[l.category] || l.category} • ref: ${l.ref}${l.risk_level === 'lab_warning' ? ' • Experimental' : ''}`,
+          badge: [l.risk_level === 'lab_warning' ? 'Lab Only' : 'Available', l.risk_level === 'lab_warning' ? 'warn' : ''],
+          body: l.compatibility_notes || '',
+          layerId: l.id,
+          enabled: false,
+        });
+      });
+    }
+    if (kbFilter === 'all' || kbFilter === 'research') {
+      (kbCache.research_packets || []).forEach((p) => {
+        items.push({
+          kind: 'research',
+          title: p.title,
+          sub: p.name,
+          badge: ['Research Packet', 'info'],
+          body: p.content || p.preview || '',
+        });
+      });
+    }
+    if (kbFilter === 'all' || kbFilter === 'docs') {
+      (kbCache.docs || []).forEach((d) => {
+        items.push({
+          kind: 'docs',
+          title: d.title,
+          sub: d.name,
+          badge: ['Spec / ADR', ''],
+          body: d.content || '',
+        });
+      });
+    }
+
+    const filtered = q
+      ? items.filter((it) => (it.title + ' ' + it.sub + ' ' + it.body).toLowerCase().includes(q))
+      : items;
+
+    const listEl = document.getElementById('kb-list');
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="hint">No matching items found.</div>';
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((it) => {
+      if (it.kind === 'installed' || it.kind === 'available') {
+        const btnLabel = it.enabled ? 'Remove' : 'Install';
+        const btnCls = it.enabled ? 'btn-soft' : 'btn-primary';
+        return `
+          <div class="radar-row">
+            <div class="radar-main">
+              <div class="radar-title">${esc(it.title)}</div>
+              <div class="radar-sub">${esc(it.sub)}${it.body ? ' — ' + esc(it.body) : ''}</div>
+            </div>
+            <div class="inline-group">
+              <span class="pill ${esc(it.badge[1])}">${esc(it.badge[0])}</span>
+              <button type="button" class="${btnCls}" data-kb-toggle="${esc(it.layerId)}" data-kb-next="${it.enabled ? '0' : '1'}">${btnLabel}</button>
+            </div>
+          </div>`;
+      }
+      return `
+        <details class="kb-item">
+          <summary>
+            <div>
+              <div class="radar-title">${esc(it.title)}</div>
+              <div class="radar-sub">${esc(it.sub)}</div>
+            </div>
+            <span class="pill ${esc(it.badge[1])}">${esc(it.badge[0])}</span>
+          </summary>
+          <pre class="code-box mt">${esc(it.body)}</pre>
+        </details>`;
+    }).join('');
+  }
+
+  document.getElementById('kb-filters').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-kb-filter]');
+    if (!btn) return;
+    kbFilter = btn.dataset.kbFilter;
+    document.querySelectorAll('#kb-filters .filter-pill').forEach((p) => p.classList.toggle('active', p === btn));
+    renderKnowledgeList();
+  });
+  document.getElementById('kb-search').addEventListener('input', renderKnowledgeList);
+  document.getElementById('kb-list').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-kb-toggle]');
+    if (!btn) return;
+    const enable = btn.dataset.kbNext === '1';
+    btn.disabled = true;
+    await api('/api/layers/toggle', { profile: activeProfile, layer_id: btn.dataset.kbToggle, enabled: enable });
+    toast(enable ? `Installed ${btn.dataset.kbToggle}` : `Disabled ${btn.dataset.kbToggle}`);
+    await loadKnowledge();
+  });
+
   async function loadResearch() {
     const data = await api(`/api/research?profile=${encodeURIComponent(activeProfile)}`);
     const last = data.meta.last_scan_ts ? new Date(data.meta.last_scan_ts * 1000).toLocaleString() : 'never';
@@ -373,7 +493,7 @@
     document.getElementById('radar-list').innerHTML = (data.layers || []).filter((l) => l.upstream_repo).map((l) => {
       const s = byId[l.id] || {};
       const st = s.status || 'NOT_CHECKED';
-      const friendly = st === 'UP_TO_DATE' ? ['Up to date', 'ok'] : (st === 'UPDATE_AVAILABLE' ? ['Update available', 'warn'] : (st === 'UNREACHABLE' ? ['Offline / Unreachable', ''] : ['Not checked yet', '']));
+      const friendly = st === 'UP_TO_DATE' ? ['Up to date', 'ok'] : (st === 'UPDATE_AVAILABLE' ? ['Update available', 'warn'] : (st === 'UNREACHABLE' ? ['Offline', ''] : ['Not checked', '']));
       return `
         <div class="radar-row">
           <div class="radar-main">
@@ -387,10 +507,6 @@
           </div>
         </div>`;
     }).join('');
-
-    document.getElementById('packets-list').innerHTML = (data.packets || []).length
-      ? data.packets.map((p) => `<div class="mini-item"><strong>${esc(p.name)}</strong><div class="hint">${esc(p.preview)}</div></div>`).join('')
-      : '<div class="hint">No saved summaries yet. Click "Check for Updates (Free)" first.</div>';
   }
 
   document.getElementById('btn-scan-radar').addEventListener('click', async (ev) => {
@@ -407,9 +523,10 @@
   document.getElementById('btn-smart-refresh').addEventListener('click', async (ev) => {
     ev.target.disabled = true;
     try {
-      toast('Scanning repos & summarizing top updates locally…');
+      toast('Scanning repos & summarizing updates locally…');
       const res = await api('/api/research/smart-refresh', { profile: activeProfile });
       await loadResearch();
+      await loadKnowledge();
       toast(`Scanned ${res.scanned} repos • ${(res.distilled || []).length} summarized`);
     } finally {
       ev.target.disabled = false;
@@ -424,8 +541,9 @@
         const res = await api('/api/layers/upgrade-pin', {
           profile: activeProfile, layer_id: up.dataset.upgradePin, new_ref: up.dataset.newRef,
         });
-        toast(res.ok ? `Backed up & updated ${up.dataset.upgradePin} → ${res.new_ref}` : `Rolled back: ${res.error || 'validation failed'}`);
+        toast(res.ok ? `Updated ${up.dataset.upgradePin} → ${res.new_ref}` : `Rolled back: ${res.error || 'failed'}`);
         await loadResearch();
+        await loadKnowledge();
       } finally {
         up.disabled = false;
       }
@@ -436,10 +554,75 @@
     btn.disabled = true;
     try {
       const res = await api('/api/research/distill', { profile: activeProfile, layer_id: btn.dataset.distill });
-      toast(res.ok ? `Saved summary: ${res.packet_path}` : `Local AI unavailable: ${res.error || res.status}`);
+      toast(res.ok ? `Saved packet: ${res.packet_path}` : `Local AI unavailable: ${res.error || res.status}`);
       await loadResearch();
+      await loadKnowledge();
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  // Smart Online Discovery
+  document.getElementById('discover-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target);
+    const useAi = document.getElementById('discover-ai').checked;
+    const recBox = document.getElementById('discover-rec');
+    const out = document.getElementById('discover-results');
+    recBox.classList.add('hidden');
+    out.innerHTML = '<div class="hint">Searching online…</div>';
+    const res = await api('/api/discover', {
+      query: f.get('query'), source: f.get('source'), use_ai: useAi,
+    });
+    if (!res.ok) {
+      out.innerHTML = `<div class="alert error">${esc(res.error || 'Discovery failed')}</div>`;
+      return;
+    }
+    if (res.recommendation && res.recommendation.ok) {
+      recBox.textContent = `Local AI Pick (${res.recommendation.model}): ${res.recommendation.text}`;
+      recBox.classList.remove('hidden');
+    }
+    const items = res.items || [];
+    if (!items.length) {
+      out.innerHTML = '<div class="hint">No results found.</div>';
+      return;
+    }
+    out.innerHTML = items.map((it) => `
+      <div class="layer-card on ${it.risk_level === 'lab_warning' ? 'warn' : ''}">
+        <div class="layer-top">
+          <div>
+            <div class="layer-name">${esc(it.name)}</div>
+            <span class="layer-cat">${esc(it.language)} • ${it.source === 'crates' ? 'downloads' : '★'} ${Number(it.stars).toLocaleString()}</span>
+          </div>
+          <button type="button" class="btn-primary btn-add-found"
+            data-id="${esc(it.id)}" data-name="${esc(it.name)}" data-url="${esc(it.repo_url)}"
+            data-ref="${esc(it.default_branch)}" data-desc="${esc(it.description)}" data-risk="${esc(it.risk_level)}">+ Install</button>
+        </div>
+        <p class="layer-desc">${esc(it.description || 'No description provided.')}</p>
+      </div>`).join('');
+  });
+
+  document.getElementById('discover-results').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('.btn-add-found');
+    if (!btn) return;
+    btn.disabled = true;
+    const res = await api('/api/layers/add', {
+      profile: activeProfile,
+      id: btn.dataset.id,
+      name: btn.dataset.name,
+      category: 'custom_repo',
+      repo_url: btn.dataset.url,
+      ref: btn.dataset.ref || 'main',
+      compatibility_notes: btn.dataset.desc,
+      risk_level: btn.dataset.risk || 'production',
+    });
+    if (res.ok) {
+      btn.textContent = 'Installed ✓';
+      await loadKnowledge();
+      toast(`Installed ${btn.dataset.name}`);
+    } else {
+      btn.disabled = false;
+      toast(res.error || 'Could not install layer');
     }
   });
 
@@ -459,12 +642,154 @@
       ev.target.disabled = false;
     }
   });
-
   document.getElementById('btn-show-sched').addEventListener('click', async () => {
     const res = await api('/api/research/scheduler');
     document.getElementById('scheduler-box').textContent = res.windows + '\n---\n' + res.linux;
   });
 
+  /* --- Step 4: Live Cloud bootc CI Monitor --- */
+  function ciPillInfo(status, conclusion) {
+    if (status === 'completed') {
+      if (conclusion === 'success') return ['Passed ✓', 'ok'];
+      if (conclusion === 'failure') return ['Failed ✗', 'bad'];
+      return [conclusion || 'Completed', 'warn'];
+    }
+    if (status === 'in_progress') return ['Building…', 'warn'];
+    if (status === 'queued' || status === 'waiting') return ['Queued', 'info'];
+    return [status || 'Idle', ''];
+  }
+
+  async function loadCiStatus() {
+    const badge = document.getElementById('ci-status-badge');
+    const topPill = document.getElementById('top-ci-pill');
+    const meta = document.getElementById('ci-meta');
+    const list = document.getElementById('ci-jobs-list');
+    try {
+      const data = await api('/api/ci-status');
+      if (!data.ok) {
+        badge.textContent = 'Offline';
+        badge.className = 'pill bad';
+        topPill.textContent = 'Cloud CI: Offline';
+        topPill.className = 'pill bad';
+        meta.textContent = data.error || 'Could not reach GitHub Actions.';
+        return;
+      }
+      if (data.repo) {
+        document.getElementById('cmd-switch').textContent =
+          `sudo bootc switch ghcr.io/${data.repo.toLowerCase()}:canary`;
+      }
+      const runs = data.runs || [];
+      if (!runs.length) {
+        badge.textContent = 'No Runs';
+        badge.className = 'pill';
+        topPill.textContent = 'Cloud CI: Idle';
+        topPill.className = 'pill';
+        meta.textContent = `${data.repo} • No workflow runs yet.`;
+        list.textContent = '';
+        return;
+      }
+      const latest = runs[0];
+      const [label, cls] = ciPillInfo(latest.status, latest.conclusion);
+      badge.textContent = label;
+      badge.className = 'pill ' + cls;
+      topPill.textContent = `Cloud CI: ${label}`;
+      topPill.className = 'pill ' + cls;
+      const updated = latest.updated_at ? new Date(latest.updated_at).toLocaleTimeString() : '';
+      const warnNote = data.warning ? ` • ${data.warning}` : '';
+      meta.textContent = `${data.repo} • Run #${latest.id} (${latest.head_branch}@${latest.head_sha}) • ${latest.display_title || latest.name}${updated ? ' • Updated ' + updated : ''}${warnNote}`;
+
+      const jobs = data.jobs || [];
+      list.innerHTML = jobs.map((j) => {
+        const icon = j.status === 'completed' ? (CI_ICON[j.conclusion] || '•') : (CI_ICON[j.status] || '○');
+        const [, jcls] = ciPillInfo(j.status, j.conclusion);
+        const jdur = fmtDur(j.duration_s);
+        const activeBanner = j.active_step
+          ? `<div class="ci-active-banner"><strong>Currently Working On:</strong> ${esc(j.active_step)}${CI_STEP_INFO[j.active_step] ? '<br />' + esc(CI_STEP_INFO[j.active_step]) : ''}</div>`
+          : '';
+        const stepsHtml = (j.steps || []).map((s) => {
+          const sicon = s.status === 'completed' ? (CI_ICON[s.conclusion] || '•') : (CI_ICON[s.status] || '○');
+          const sdur = fmtDur(s.duration_s);
+          const isActive = s.status === 'in_progress';
+          return `<div class="ci-step-row ${isActive ? 'active' : ''}"><span>${esc(sicon)} ${esc(s.name)}</span><span class="tnum">${esc(sdur)}</span></div>`;
+        }).join('');
+        return `
+          <div class="ci-job-card mb">
+            <div class="row-between">
+              <strong>${esc(icon)} ${esc(j.name)}${jdur ? ' <span class="hint tnum" style="font-weight:400">(' + esc(jdur) + ')</span>' : ''}</strong>
+              <div class="inline-group">
+                <button type="button" class="btn-soft" data-ci-logs="${esc(j.id)}">View Logs</button>
+                <button type="button" class="btn-soft" data-ci-diag="${esc(j.id)}">Diagnose (Local AI)</button>
+                <span class="pill ${esc(jcls)}">${esc(j.conclusion || j.status)}</span>
+              </div>
+            </div>
+            ${activeBanner}
+            <div class="mt">${stepsHtml}</div>
+            <pre class="code-box mt hidden" id="ci-log-${esc(j.id)}"></pre>
+          </div>`;
+      }).join('');
+    } catch (err) {
+      badge.textContent = 'Error';
+      badge.className = 'pill bad';
+      topPill.textContent = 'Cloud CI: Error';
+      topPill.className = 'pill bad';
+      meta.textContent = String(err);
+    }
+  }
+
+  document.getElementById('ci-jobs-list').addEventListener('click', async (ev) => {
+    const logBtn = ev.target.closest('button[data-ci-logs]');
+    if (logBtn) {
+      const box = document.getElementById(`ci-log-${logBtn.dataset.ciLogs}`);
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.textContent = 'Loading job logs…';
+      const res = await api(`/api/ci-logs?job_id=${encodeURIComponent(logBtn.dataset.ciLogs)}`);
+      box.textContent = res.ok ? (res.lines || []).join('\n') : (res.error || 'Logs unavailable.');
+      return;
+    }
+    const diagBtn = ev.target.closest('button[data-ci-diag]');
+    if (diagBtn) {
+      const box = document.getElementById(`ci-log-${diagBtn.dataset.ciDiag}`);
+      if (!box) return;
+      diagBtn.disabled = true;
+      box.classList.remove('hidden');
+      box.textContent = 'Asking Local AI to diagnose log tail (0 cloud tokens)…';
+      try {
+        const res = await api('/api/ci-diagnose', { job_id: diagBtn.dataset.ciDiag });
+        box.textContent = res.ok ? `Local AI (${res.model}):\n${res.diagnosis}` : (res.error || 'Diagnosis unavailable.');
+      } finally {
+        diagBtn.disabled = false;
+      }
+    }
+  });
+
+  document.getElementById('btn-trigger-ci').addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const res = await api('/api/ci-trigger', {});
+      toast(res.ok ? 'Triggered new cloud bootc build!' : (res.error || 'Failed to trigger build'));
+      if (res.ok) setTimeout(loadCiStatus, 3500);
+    } finally {
+      ev.target.disabled = false;
+    }
+  });
+
+  function startCiPolling() {
+    clearInterval(ciPollTimer);
+    if (ciPollEnabled) {
+      ciPollTimer = setInterval(loadCiStatus, 60000);
+    }
+  }
+
+  document.getElementById('btn-refresh-ci').addEventListener('click', loadCiStatus);
+  document.getElementById('btn-toggle-ci-poll').addEventListener('click', (ev) => {
+    ciPollEnabled = !ciPollEnabled;
+    ev.currentTarget.textContent = ciPollEnabled ? 'Auto: ON (60s)' : 'Auto: OFF';
+    ev.currentTarget.setAttribute('aria-pressed', String(ciPollEnabled));
+    startCiPolling();
+  });
+
+  /* --- Step 4: Local SSE Jobs --- */
   async function startJob(recipe) {
     const term = document.getElementById('build-console');
     const pill = document.getElementById('job-pill');
@@ -513,6 +838,7 @@
     term.scrollTop = term.scrollHeight;
   });
 
+  /* --- Pro Mode: Developer Task Queue --- */
   async function loadTasks() {
     const s = await api('/api/state');
     document.getElementById('task-kpis').innerHTML = [
@@ -526,7 +852,7 @@
       <tr>
         <td><code>${esc(t.id)}</code></td>
         <td>${esc(t.status)}</td>
-        <td>${t.attempts}/${t.max_attempts}</td>
+        <td class="tnum">${t.attempts}/${t.max_attempts}</td>
         <td><code>${esc((t.target_files || [])[0] || '-')}</code></td>
         <td>${esc(t.title)}</td>
         <td class="inline-group">
@@ -555,142 +881,8 @@
     }
   });
 
-  const CI_ICON = {
-    success: '✓',
-    failure: '✗',
-    cancelled: '⊘',
-    skipped: '–',
-    in_progress: '⏳',
-    queued: '○',
-    waiting: '○',
-  };
-
-  const CI_STEP_INFO = {
-    'Build and push bootc OCI image with GHA layer cache':
-      'Running 3 stages: (1) Rust engine (ai-osd / ai-hw-probe / ai-ctl) → (2) llama.cpp CUDA sm_86 + AVX-512 VNNI → (3) bazzite-nvidia-open + bootc container lint → push to ghcr.io.',
-    'Free GitHub runner disk space for bootc build':
-      'Removing unused toolchains so CUDA + Bazzite base layers fit comfortably on the free runner.',
-    'Sign pushed image digest (keyless OIDC)':
-      'Signing the published container digest with Sigstore Cosign.',
-  };
-
-  function fmtDur(sec) {
-    if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return '';
-    const s = Math.max(0, Math.floor(Number(sec)));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-  }
-
-  let ciPollEnabled = true;
-  let ciPollTimer = null;
-
-  function ciPillInfo(status, conclusion) {
-    if (status === 'completed') {
-      if (conclusion === 'success') return ['Passed ✓', 'ok'];
-      if (conclusion === 'failure') return ['Failed ✗', 'bad'];
-      return [conclusion || 'Completed', 'warn'];
-    }
-    if (status === 'in_progress') return ['Building…', 'warn'];
-    if (status === 'queued' || status === 'waiting') return ['Queued', ''];
-    return [status || 'Idle', ''];
-  }
-
-  async function loadCiStatus() {
-    const badge = document.getElementById('ci-status-badge');
-    const meta = document.getElementById('ci-meta');
-    const list = document.getElementById('ci-jobs-list');
-    if (!badge || !meta || !list) return;
-    try {
-      const data = await api('/api/ci-status');
-      if (!data.ok) {
-        badge.textContent = 'Offline';
-        badge.className = 'pill bad';
-        meta.textContent = data.error || 'Could not reach GitHub Actions.';
-        list.textContent = '';
-        return;
-      }
-      const runs = data.runs || [];
-      if (!runs.length) {
-        badge.textContent = 'No Runs';
-        badge.className = 'pill';
-        meta.textContent = `${data.repo} • No workflow runs yet.`;
-        list.textContent = '';
-        return;
-      }
-      const latest = runs[0];
-      const [label, cls] = ciPillInfo(latest.status, latest.conclusion);
-      badge.textContent = label;
-      badge.className = 'pill ' + cls;
-      const updated = latest.updated_at ? new Date(latest.updated_at).toLocaleTimeString() : '';
-      const warnNote = data.warning ? ` • ${data.warning}` : '';
-      meta.textContent = `${data.repo} • Run #${latest.id} (${latest.head_branch}@${latest.head_sha}) • ${latest.display_title || latest.name}${updated ? ' • Updated ' + updated : ''}${warnNote}`;
-
-      const jobs = data.jobs || [];
-      list.innerHTML = jobs.map((j) => {
-        const icon = j.status === 'completed' ? (CI_ICON[j.conclusion] || '•') : (CI_ICON[j.status] || '○');
-        const [, jcls] = ciPillInfo(j.status, j.conclusion);
-        const jdur = fmtDur(j.duration_s);
-        const activeBanner = j.active_step
-          ? `<div class="hint mt" style="padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3)"><strong>Currently Working On:</strong> ${esc(j.active_step)}${CI_STEP_INFO[j.active_step] ? '<br />' + esc(CI_STEP_INFO[j.active_step]) : ''}</div>`
-          : '';
-        const stepsHtml = (j.steps || []).map((s) => {
-          const sicon = s.status === 'completed' ? (CI_ICON[s.conclusion] || '•') : (CI_ICON[s.status] || '○');
-          const sdur = fmtDur(s.duration_s);
-          const durHtml = sdur ? `<span style="opacity:0.75;font-variant-numeric:tabular-nums">${esc(sdur)}</span>` : '';
-          return `<div class="hint row-between" style="padding:2px 0 2px 14px"><span>${esc(sicon)} ${esc(s.name)}</span>${durHtml}</div>`;
-        }).join('');
-        return `
-          <div style="border:1px solid rgba(148,163,184,0.22);border-radius:10px;padding:10px 12px;margin-bottom:8px">
-            <div class="row-between">
-              <strong>${esc(icon)} ${esc(j.name)}${jdur ? ' <span class="hint" style="font-weight:400">(' + esc(jdur) + ')</span>' : ''}</strong>
-              <div class="inline-group">
-                <button type="button" class="btn-soft" data-ci-logs="${esc(j.id)}">View Logs</button>
-                <span class="pill ${esc(jcls)}">${esc(j.conclusion || j.status)}</span>
-              </div>
-            </div>
-            ${activeBanner}
-            <div class="mt">${stepsHtml}</div>
-            <pre class="code-box mt hidden" id="ci-log-${esc(j.id)}"></pre>
-          </div>`;
-      }).join('');
-    } catch (err) {
-      badge.textContent = 'Error';
-      badge.className = 'pill bad';
-      meta.textContent = String(err);
-    }
-  }
-
-  document.getElementById('ci-jobs-list').addEventListener('click', async (ev) => {
-    const btn = ev.target.closest('button[data-ci-logs]');
-    if (!btn) return;
-    const jobId = btn.dataset.ciLogs;
-    const box = document.getElementById(`ci-log-${jobId}`);
-    if (!box) return;
-    box.classList.remove('hidden');
-    box.textContent = 'Loading job logs…';
-    const res = await api(`/api/ci-logs?job_id=${encodeURIComponent(jobId)}`);
-    box.textContent = res.ok ? (res.lines || []).join('\n') : (res.error || 'Logs unavailable.');
-  });
-
-  function startCiPolling() {
-    clearInterval(ciPollTimer);
-    if (ciPollEnabled) {
-      ciPollTimer = setInterval(() => {
-        if (currentStep === 5) loadCiStatus();
-      }, 60000);
-    }
-  }
-
-  document.getElementById('btn-refresh-ci').addEventListener('click', loadCiStatus);
-  document.getElementById('btn-toggle-ci-poll').addEventListener('click', (ev) => {
-    ciPollEnabled = !ciPollEnabled;
-    ev.currentTarget.textContent = ciPollEnabled ? 'Auto: ON (60s)' : 'Auto: OFF';
-    ev.currentTarget.setAttribute('aria-pressed', String(ciPollEnabled));
-    startCiPolling();
-  });
-
   loadOverview();
+  loadLayers();
   applyProVisibility();
   loadCiStatus();
   startCiPolling();

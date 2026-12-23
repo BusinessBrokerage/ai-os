@@ -191,6 +191,121 @@ def _fetch_ci_logs(root: pathlib.Path, job_id: str, tail: int = 60) -> dict[str,
     return {"ok": True, "job_id": job_id, "lines": lines}
 
 
+def _find_gh_bin() -> str:
+    plugin_gh = (
+        pathlib.Path.home()
+        / ".gemini"
+        / "config"
+        / "plugins"
+        / "github"
+        / "skills"
+        / "github"
+        / "scripts"
+        / "gh.cmd"
+    )
+    return str(plugin_gh) if plugin_gh.exists() else (shutil.which("gh") or "")
+
+
+def _trigger_ci_build(root: pathlib.Path) -> dict[str, Any]:
+    repo = _detect_github_repo(root)
+    if not repo:
+        return {"ok": False, "error": "no GitHub origin remote configured"}
+    gh_bin = _find_gh_bin()
+    if not gh_bin:
+        return {"ok": False, "error": "gh CLI not available to trigger workflow"}
+    try:
+        res = subprocess.run(
+            [gh_bin, "workflow", "run", "ci-bootc.yml", "--repo", repo],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": str(exc)}
+    if res.returncode != 0:
+        return {"ok": False, "error": (res.stderr or res.stdout or "workflow run failed").strip()}
+    _CI_STATUS_CACHE.pop(repo, None)
+    _CI_ETAG_CACHE.clear()
+    return {"ok": True, "repo": repo, "message": "Triggered ci-bootc.yml cloud build"}
+
+
+def _read_md_title(path: pathlib.Path, text: str) -> str:
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("# "):
+            return s[2:].strip()
+    return path.stem.replace("-", " ").replace("_", " ").title()
+
+
+def _collect_knowledge(root: pathlib.Path, profiles: ProfileManager, profile: str) -> dict[str, Any]:
+    try:
+        layers = profiles.load_layers(profile)
+    except (KeyError, ValueError):
+        layers = []
+    installed_layers = [l.to_dict() for l in layers if l.enabled]
+    available_layers = [l.to_dict() for l in layers if not l.enabled]
+
+    research_packets: list[dict[str, str]] = []
+    research_dir = root / "docs" / "research"
+    if research_dir.exists():
+        for md in sorted(research_dir.glob("*.md"), key=lambda p: p.name, reverse=True):
+            try:
+                text = md.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            preview_lines = [
+                ln.strip()
+                for ln in text.splitlines()
+                if ln.strip() and not ln.strip().startswith("#") and not ln.strip().startswith("```")
+            ]
+            research_packets.append(
+                {
+                    "name": md.name,
+                    "title": _read_md_title(md, text),
+                    "preview": " ".join(preview_lines[:2])[:180],
+                    "content": text[:8000],
+                }
+            )
+
+    docs: list[dict[str, str]] = []
+    doc_paths: list[pathlib.Path] = []
+    arch = root / "docs" / "ARCHITECTURE.md"
+    if arch.exists():
+        doc_paths.append(arch)
+    roadmap = root / "docs" / "ROADMAP.md"
+    if roadmap.exists():
+        doc_paths.append(roadmap)
+    adr_dir = root / "docs" / "adr"
+    if adr_dir.exists():
+        doc_paths.extend(sorted(adr_dir.glob("*.md")))
+    for md in doc_paths:
+        try:
+            text = md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = md.relative_to(root).as_posix()
+        docs.append(
+            {
+                "name": rel,
+                "title": _read_md_title(md, text),
+                "preview": rel,
+                "content": text[:8000],
+            }
+        )
+
+    return {
+        "ok": True,
+        "profile": profile,
+        "installed_layers": installed_layers,
+        "available_layers": available_layers,
+        "research_packets": research_packets,
+        "docs": docs,
+    }
+
+
 def _fetch_ci_status(root: pathlib.Path) -> dict[str, Any]:
     """Fetches latest GitHub Actions runs + live job/step progress with ETag + TTL caching."""
     repo = _detect_github_repo(root)
@@ -478,6 +593,10 @@ def create_server(
                 self._send_json(200, SelfUpgrader(root).check_studio_status())
                 return
 
+            if path == "/api/knowledge":
+                self._send_json(200, _collect_knowledge(root, profiles, profile))
+                return
+
             if path == "/api/ci-status":
                 self._send_json(200, _fetch_ci_status(root))
                 return
@@ -529,6 +648,43 @@ def create_server(
             path = urlparse(self.path).path
             engine = ForgeEngine(root)
             try:
+                if path == "/api/ci-trigger":
+                    self._send_json(200, _trigger_ci_build(root))
+                    return
+
+                if path == "/api/ci-diagnose":
+                    job_id = str(body.get("job_id", "")).strip()
+                    logs = _fetch_ci_logs(root, job_id, tail=60)
+                    if not logs.get("ok"):
+                        self._send_json(200, {"ok": False, "error": logs.get("error", "logs unavailable")})
+                        return
+                    gw = LocalGatewayBackend(endpoint=state["endpoint"], model=state["model"])
+                    healthy, detail = gw.health_check()
+                    if not healthy:
+                        self._send_json(
+                            200,
+                            {
+                                "ok": False,
+                                "error": f"Local AI is offline ({detail}). Start your local model server to diagnose for 0 cloud tokens.",
+                            },
+                        )
+                        return
+                    snippet = "\n".join(logs.get("lines") or [])
+                    prompt = (
+                        "Analyze this GitHub Actions bootc build log tail and reply in 3 concise bullets:\n"
+                        "1) Root cause\n2) Exact file/line or package involved\n3) Minimal fix\n\n"
+                        f"```text\n{snippet}\n```"
+                    )
+                    result = gw.generate(prompt)
+                    if not result.ok:
+                        self._send_json(200, {"ok": False, "error": result.error or "Local AI diagnosis failed"})
+                        return
+                    self._send_json(
+                        200,
+                        {"ok": True, "model": result.model, "diagnosis": result.content.strip()},
+                    )
+                    return
+
                 if path == "/api/discover":
                     query = str(body.get("query", "")).strip()
                     source = str(body.get("source", "github")).strip().lower()
