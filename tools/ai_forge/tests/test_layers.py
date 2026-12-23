@@ -26,7 +26,12 @@ class TestLayers(unittest.TestCase):
         cf = render_containerfile("default", layers)
         self.assertIn("FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable", cf)
         self.assertIn("/var/lib/ai-os/models", cf)
-        self.assertIn("cargo build --release --workspace", cf)
+        self.assertIn("cargo build --release --workspace --locked", cf)
+        self.assertIn("strip target/release/ai-osd", cf)
+        self.assertIn("--depth 1", cf)
+        self.assertIn("-DGGML_NATIVE=OFF", cf)
+        self.assertIn("strip /llama.cpp/build/bin/llama-server", cf)
+        self.assertIn("RUN bootc container lint", cf)
 
     def test_enabling_lab_gpu_ext_emits_warning_and_custom_profile_copies(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[3]

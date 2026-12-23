@@ -133,9 +133,10 @@ def render_containerfile(
         "# --- Stage 1: Pure-Rust AI-OS core engine ---",
         "FROM docker.io/library/rust:1.85-bookworm AS rust-builder",
         "WORKDIR /src",
-        "COPY Cargo.toml ./",
+        "COPY Cargo.toml Cargo.lock ./",
         "COPY crates ./crates",
-        "RUN cargo build --release --workspace",
+        "RUN cargo build --release --workspace --locked && \\",
+        "    strip target/release/ai-osd target/release/ai-hw-probe target/release/ai-ctl",
         "",
     ]
 
@@ -146,17 +147,21 @@ def render_containerfile(
                 "FROM docker.io/nvidia/cuda:12.8.0-devel-ubuntu24.04 AS llama-builder",
                 f"ARG LLAMA_CPP_REF={llama_ref}",
                 "RUN apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build curl ca-certificates && rm -rf /var/lib/apt/lists/*",
-                "RUN git clone https://github.com/ggml-org/llama.cpp.git /llama.cpp && \\",
-                '    git -C /llama.cpp checkout "${LLAMA_CPP_REF}" && \\',
+                'RUN (git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git /llama.cpp || \\',
+                "     (git init /llama.cpp && git -C /llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git && \\",
+                '      git -C /llama.cpp fetch --depth 1 origin "${LLAMA_CPP_REF}" && git -C /llama.cpp checkout FETCH_HEAD)) && \\',
+                "    rm -rf /llama.cpp/.git && \\",
                 "    cmake -S /llama.cpp -B /llama.cpp/build -G Ninja \\",
                 "      -DCMAKE_BUILD_TYPE=Release \\",
+                "      -DGGML_NATIVE=OFF \\",
                 "      -DGGML_CUDA=ON \\",
                 f'      -DCMAKE_CUDA_ARCHITECTURES="{cuda_arch}" \\',
                 "      -DGGML_AVX512=ON \\",
                 "      -DGGML_AVX512_VNNI=ON \\",
                 "      -DGGML_FLASH_ATTN=ON \\",
                 "      -DBUILD_SHARED_LIBS=OFF && \\",
-                '    cmake --build /llama.cpp/build --target llama-server llama-bench -j"$(nproc)"',
+                '    cmake --build /llama.cpp/build --target llama-server llama-bench -j"$(nproc)" && \\',
+                "    strip /llama.cpp/build/bin/llama-server /llama.cpp/build/bin/llama-bench",
                 "",
             ]
         )
@@ -175,7 +180,8 @@ def render_containerfile(
             lines.append(f"      {pkg} && \\")
         else:
             lines.append(f"      {pkg}{suffix[:-4]} \\")
-    lines.append("    dnf5 clean all")
+    lines.append("    dnf5 clean all && \\")
+    lines.append("    rm -rf /var/cache/libdnf5 /tmp/*")
     lines.append("")
 
     lines.extend(
@@ -221,6 +227,9 @@ def render_containerfile(
             "    > /usr/lib/tmpfiles.d/ai-os.conf",
             "",
             "RUN systemctl enable ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service",
+            "",
+            "# Validate bootc filesystem and container structure at build time",
+            "RUN bootc container lint",
             "",
         ]
     )
