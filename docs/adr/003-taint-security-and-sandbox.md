@@ -10,10 +10,16 @@ Tagging rows `TAINTED` in SQLite alone does not stop indirect prompt injection o
 1. **Strict Intent ABI:** All AI-to-OS actions pass through `ai-osd-core::intent::IntentGate` as typed allowlisted verbs + validated target arguments. Raw shell string passthrough from LLMs is forbidden. Any shell metacharacter (`;`, `|`, `&`, `$`, `` ` ``, `>`, `<`, `\n`) is immediately denied (`DenyInvalidSyntax`).
 2. **CaMeL-Style Deterministic Privilege Drop:** `ai-osd` tracks context taint outside the LLM. If *any* `TAINTED_EXTERNAL` chunk enters a turn (including all `Super + V` screen OCR output), every mutating/privileged intent is deterministically forced to `RequireHumanApproval` via an out-of-band Quickshell modal displaying the exact raw verb and target.
 3. **3-Strike Circuit Breaker:** Three consecutive failed/reverted intents lock autonomous execution (`DenyCircuitBreakerLocked`) until explicit human reset. Pre-action Btrfs snapshots protect `/var/lib/ai-os`.
-4. **Consolidated Two-Layer Sandbox:**
+4. **Split Kernel Enforcement Model (Race-Free Sandbox):**
    - **Outer layer (system services):** `systemd` hardening (`ProtectSystem=strict`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, cgroup v2 limits) + Fedora `SELinux`.
-   - **Inner layer (untrusted skills/tools):** Single sandbox (`ai-openshell/openshell` or `Landlock` + `seccomp`, `--net=none` by default).
-   - **Stage 4 Ring 0:** One minimal `aya` non-sleepable BPF LSM guarding `/etc/ai-os/identity.json`, audit logs, and blocking `kexec`/`init_module` from agent subtrees.
+   - **Never validate paths via `seccomp_unotify` + `SECCOMP_USER_NOTIF_FLAG_CONTINUE`:** A malicious worker thread can swap path pointers between check and syscall execution (TOCTOU race).
+   - **Verify `lsm=...,bpf` in `/proc/cmdline`** so `BPF_PROG_TYPE_LSM` runs alongside `SELinux`.
+
+   | Enforcement Layer | Kernel Primitive | What It Blocks / Virtualizes | Latency |
+   | :--- | :--- | :--- | ---: |
+   | 1. Static Syscall Floor | `seccomp-bpf` allowlist | Blocks `ptrace`, `bpf`, `io_uring_setup`, `userfaultfd`, `mount`, `kexec_load` inside AI workers | ~0.1 µs |
+   | 2. Race-Free Path & Net ACL | `BPF_PROG_TYPE_LSM` (`file_open`, `socket_connect`) | Inspects kernel-resolved `struct file` (`bpf_d_path()`) and `sockaddr` against per-cgroup CaMeL taint maps | < 8 µs |
+   | 3. Brokered Capabilities | `seccomp_unotify` + `SECCOMP_IOCTL_NOTIF_ADDFD` | Intercepts `connect()` / privileged `openat()`, validates intent in `ai-osd-core`, injects vetted FD directly | ~10s µs |
 5. **Skill Promotion Pipeline (`/var/lib/ai-os/skills/`):** Draft → static lint (`ruff`/`shellcheck`) → dry-run inside ephemeral sandbox → explicit human approval → SHA256-pinned registration.
 
 ## Consequences

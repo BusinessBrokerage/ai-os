@@ -17,6 +17,22 @@ df -T /var | tail -n 1
 echo "Physical SMT core map (first 8 CPUs):"
 head -n 1 /sys/devices/system/cpu/cpu[0-7]/topology/core_cpus_list 2>/dev/null || true
 
+echo "=== 1b. Kernel Args & BPF_LSM Check ==="
+if command -v rpm-ostree >/dev/null 2>&1; then
+  sudo rpm-ostree kargs --append-if-missing=intel_pstate=passive
+  echo "[OK] Ensured intel_pstate=passive (for scx_lavd Tiger Lake frequency control)."
+else
+  echo "[INFO] rpm-ostree not found — ensure intel_pstate=passive is set in bootloader kargs."
+fi
+if [[ -r /proc/cmdline ]]; then
+  CMDLINE="$(cat /proc/cmdline)"
+  if [[ "$CMDLINE" =~ lsm=[^[:space:]]*bpf ]]; then
+    echo "[OK] BPF_LSM is active in /proc/cmdline."
+  else
+    echo "[WARN] 'bpf' not detected in /proc/cmdline lsm=. Enable lsm=...,bpf via rpm-ostree kargs for Stage 1 BPF_PROG_TYPE_LSM."
+  fi
+fi
+
 echo "=== 2. Verify Mutable Directories ==="
 sudo mkdir -p /var/lib/ai-os/{models,skills,memory}
 sudo mkdir -p /run/ai-os

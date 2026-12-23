@@ -42,6 +42,9 @@ This document locks the architectural boundaries, data structures, and IPC/secur
 - **Topology & Power:** `parse_core_cpus_list` handles both interleaved (`0-1`) and Tiger Lake split-SMT (`0,8`) layouts. `cpu_router` and `voice` receive disjoint primary physical cores (SMT siblings left free for Wayland/audio IRQs). `d3cold_eligible = discrete_vram.is_some() && !on_ac_power && !external_dgpu_display`. `allow_30b_moe = total_ram_mb >= 24,576`.
 - **RAM ceiling:** `<= 13,500 MB` on `<= 16 GB` systems (reserves headroom for compositor and page cache).
 - **Gaming VRAM Yield:** Deterministic `POST /models/unload` (zero VRAM) — no speculative heuristics or pinned-memory claims.
+- **Tiger Lake `scx_lavd` Frequency Control:** Set `intel_pstate=passive` (paired with `schedutil` or `performance` governor) in `bootc`/`rpm-ostree` `kargs` so `scx_lavd` directly drives core frequencies alongside split-SMT `(0,8)` pinning.
+- **Wayland DMA-BUF → CUDA Vision Bridge (Stage 1+):** Never call `cudaImportExternalMemory` directly on raw Wayland/DRM DMA-BUF FDs (block-linear modifiers + iGPU compositing cause FD-reuse/copy traps). Route through headless `EGLImage` (`eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` → `cuGraphicsEGLRegisterImage` → `cuGraphicsResourceGetMappedEglFrame`).
+- **MoE Expert Paging (`>= 24 GB` hosts, Stage 1+):** Keep `vm.unprivileged_userfaultfd=0` intact. Privileged `ai-osd` (`CAP_SYS_PTRACE`) allocates the MoE expert arena via `memfd_create` + `userfaultfd` and passes the pre-registered mapping to the unprivileged worker (`-ot "exps=CPU"`).
 
 ### Contract 2 — IPC (`crates/ai-osd-core/src/protocol.rs`)
 - Transport: Flat, versioned newline-delimited JSON-RPC (Varlink-style) over Unix socket `/run/ai-os/ai-osd.sock` (`DEFAULT_SOCKET_PATH`).
@@ -58,6 +61,10 @@ This document locks the architectural boundaries, data structures, and IPC/secur
 - **Provenance tracking (`TrustLevel`):** `TrustedUser`, `TrustedSystem`, `TaintedExternal` (web, PDF, OCR, clipboard, untrusted logs) tracked outside the LLM.
 - **Allowlisted verbs (`IntentVerb`):** Read-only (`query_status`, `read_logs`, `search_memory`) vs. mutating (`restart_user_service`, `restart_system_service`, `yield_vram_for_game`, `clean_shader_cache`, `snapshot_state`) vs. always-HITL (`promote_skill`, `load_kernel_module`).
 - **Single choke point (`IntentGate`):** Returns one of `ALLOW_CACHED`, `ALLOW_EXECUTE`, `REQUIRE_HUMAN_APPROVAL`, `DENY_INVALID_SYNTAX`, or `DENY_CIRCUIT_BREAKER_LOCKED` (3-strike lock after consecutive failures until human reset). Tainted context forces mutating verbs to HITL.
+- **Split Kernel Enforcement Model (Race-Free, Stage 1+):**
+  1. *Static Syscall Floor (`seccomp-bpf`, ~0.1 µs):* Allowlist blocking `ptrace`, `bpf`, `io_uring_setup`, `userfaultfd`, `mount`, `kexec_load` inside AI workers.
+  2. *Race-Free Path & Net ACL (`BPF_PROG_TYPE_LSM`, < 8 µs):* `lsm/file_open` and `socket_connect` inspect kernel-resolved `struct file` (`bpf_d_path()`) and `sockaddr` against per-cgroup CaMeL taint maps — **never** validate path pointers with `seccomp_unotify` + `SECCOMP_USER_NOTIF_FLAG_CONTINUE` (TOCTOU race). Requires `bpf` in `/proc/cmdline` `lsm=` alongside SELinux.
+  3. *Brokered Capabilities (`seccomp_unotify` + `SECCOMP_IOCTL_NOTIF_ADDFD`):* `ai-osd-core` opens vetted files/sockets itself and injects the FD directly into the worker.
 
 ### Contract 4 — Declarative Manifests (Immutable / Content-Addressed)
 - `projects/default/layers.manifest.json` — pinned upstream repos, refs, build commands, and risk levels for OS image assembly.
