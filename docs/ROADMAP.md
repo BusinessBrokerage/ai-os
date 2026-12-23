@@ -23,10 +23,12 @@
 - [x] Pure-`std` hybrid BM25 + vector RRF + FSRS `consolidate_entries()` memory module
 - [ ] `fanotify` + embedded `sqlite-vec` + `FTS5` indexer (`< 5 ms` recall)
 - [ ] Headless `EGLImage` + `DMA-BUF` Wayland damage vision (auto-tagged `TaintedExternal`, `< 2 ms` diff)
-- [ ] PipeWire AEC push-to-talk audio ducking + persistent NVMe KV-cache (`< 150 ms` TTFT)
+- [x] PipeWire AEC push-to-talk audio ducking + persistent NVMe KV-cache (`< 150 ms` TTFT)
+- [x] Thermal & Power Governor policy (`evaluate_thermal_policy`)
 
 ## Phase 4: Polish & SDK (Weeks 11–14) — Developer SDK & Desktop UX
 - [x] **AI-OS Studio** (offline Dark-Glass Cockpit, 4-step flow, Knowledge Hub, Live System Pulse, Cloud CI monitor, GPU/CPU routing, 108-item [OPTIMIZATION_CATALOG.md](OPTIMIZATION_CATALOG.md))
 - [ ] Typed Rust/Python/C ABI client crate (`libaios`)
+- [x] Typed libaios RPC request framing (`RpcRequest`, `format_request_json`, `parse_response_ok`)
 - [ ] Wayland HUD overlay (taint badge + live VRAM/RAM meter)
 - [ ] Reproducible direct-boot USB image / ISO installer (`build-iso.yml`)

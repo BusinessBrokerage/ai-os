@@ -181,6 +181,57 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-11",
+      "title": "Add ai-ctl thermal subcommand",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-ctl/src/main.rs"
+      ],
+      "goal": "Import evaluate_thermal_policy and ThermalReading from ai_osd_core::hardware. Add format_thermal_report(cpu_temp_c: f32, gpu_temp_c: f32, on_ac_power: bool) -> String returning JSON with keys cpu_temp_c, gpu_temp_c, on_ac_power, and action. Add CLI subcommand thermal [--cpu <c>] [--gpu <c>] [--battery] with defaults cpu=68.0, gpu=62.0, on_ac_power=true (--battery sets on_ac_power=false). Keep all existing commands and tests unchanged and add one unit test covering normal, throttle (>=82.0), and battery cases.",
+      "constraints": [
+        "Return the complete updated Rust file inside a fenced code block. Do not remove existing commands or tests. Use only std and ai_osd_core."
+      ],
+      "verify_cmd": "cargo test -p ai-ctl",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-12",
+      "title": "Add offline thermal guard shell helper",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/scripts/ai-os-thermal-guard.sh"
+      ],
+      "goal": "Create a clean bash script with #!/usr/bin/env bash and set -euo pipefail that reads CPU millidegrees from /sys/class/thermal/thermal_zone0/temp (fallback 65000), converts to Celsius via awk, reads AC online state from the first /sys/class/power_supply/AC*/online file (fallback 1), adds --battery if online is 0, reads GPU temp via nvidia-smi if present (fallback 60.0), and executes ai-ctl thermal --cpu <cpu> --gpu <gpu> [flag] printing the JSON decision.",
+      "constraints": [
+        "Return the complete bash script inside a fenced code block. Zero network calls. Offline only. Use Unix LF line endings."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('os/scripts/ai-os-thermal-guard.sh').read_text(encoding='utf-8'); assert 'ai-ctl thermal' in s and '\\r' not in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-13",
+      "title": "Update ROADMAP with Phase 3 and 4 progress",
+      "tier": "tier2_builder",
+      "target_files": [
+        "docs/ROADMAP.md"
+      ],
+      "goal": "Mark PipeWire AEC voice-ducking template and persistent NVMe KV-cache config as completed [x] under Phase 3, add a checked [x] line for Thermal & Power Governor policy (evaluate_thermal_policy), and add a checked [x] line under Phase 4 for typed libaios RPC request framing (RpcRequest, format_request_json, parse_response_ok). Keep all existing unchecked hardware/runtime gates unchanged.",
+      "constraints": [
+        "Return the complete updated markdown file inside a fenced code block. Preserve headings and formatting."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('docs/ROADMAP.md').read_text(encoding='utf-8'); assert 'Thermal' in s and 'KV-cache' in s and 'RpcRequest' in s\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }

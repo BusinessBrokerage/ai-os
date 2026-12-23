@@ -1,7 +1,7 @@
 use ai_osd_core::hardware::{
-    compute_profile, evaluate_memory_pressure, parse_core_cpus_list, parse_psi_memory,
-    render_cpu_preset_ini, render_gpu_preset_ini, render_hardware_json, HardwareProbeInput,
-    HardwareProfile,
+    compute_profile, evaluate_memory_pressure, evaluate_thermal_policy, parse_core_cpus_list,
+    parse_psi_memory, render_cpu_preset_ini, render_gpu_preset_ini, render_hardware_json,
+    HardwareProbeInput, HardwareProfile, ThermalReading,
 };
 use ai_osd_core::intent::{IntentGate, IntentRequest, IntentVerb, TrustLevel};
 use ai_osd_core::protocol::{format_response_json, RpcMethod, DEFAULT_SOCKET_PATH};
@@ -37,6 +37,41 @@ fn format_psi_report(raw: &str, source: &str) -> String {
         }
         None => format!("{{\"source\":\"{}\",\"error\":\"invalid_psi_format\"}}\n", source),
     }
+}
+
+fn format_thermal_report(cpu_temp_c: f32, gpu_temp_c: f32, on_ac_power: bool) -> String {
+    let reading = ThermalReading {
+        cpu_temp_c,
+        gpu_temp_c,
+        on_ac_power,
+    };
+    let action = evaluate_thermal_policy(&reading);
+    format!(
+        "{{\"cpu_temp_c\":{:.1},\"gpu_temp_c\":{:.1},\"on_ac_power\":{},\"action\":\"{}\"}}\n",
+        cpu_temp_c,
+        gpu_temp_c,
+        on_ac_power,
+        action.as_str()
+    )
+}
+
+fn parse_flag_f32(args: &[String], flag: &str, default: f32) -> f32 {
+    let eq_prefix = format!("{flag}=");
+    for w in args.windows(2) {
+        if w[0] == flag {
+            if let Ok(v) = w[1].parse::<f32>() {
+                return v;
+            }
+        }
+    }
+    for a in args {
+        if let Some(rest) = a.strip_prefix(&eq_prefix) {
+            if let Ok(v) = rest.parse::<f32>() {
+                return v;
+            }
+        }
+    }
+    default
 }
 
 fn format_presets(profile: &HardwareProfile) -> String {
@@ -84,6 +119,12 @@ fn main() {
                 print!("{}", format_psi_report(DEFAULT_PSI_SAMPLE, "demo_sample"));
             }
         }
+        "thermal" => {
+            let cpu = parse_flag_f32(&args[1..], "--cpu", 68.0);
+            let gpu = parse_flag_f32(&args[1..], "--gpu", 62.0);
+            let on_ac_power = !args.iter().any(|a| a == "--battery");
+            print!("{}", format_thermal_report(cpu, gpu, on_ac_power));
+        }
         "eval" => {
             if args.len() < 3 {
                 eprintln!("usage: ai-ctl eval <verb> <target> [--tainted]");
@@ -114,7 +155,7 @@ fn main() {
             );
         }
         other => {
-            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | eval <verb> <target> [--tainted]");
+            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | thermal [--cpu <c>] [--gpu <c>] [--battery] | eval <verb> <target> [--tainted]");
             std::process::exit(2);
         }
     }
@@ -156,5 +197,20 @@ mod tests {
             "test",
         );
         assert!(critical.contains("\"action\":\"EVICT_ALL_AI_MODELS\""));
+    }
+
+    #[test]
+    fn format_thermal_report_evaluates_normal_throttle_and_battery() {
+        let normal = format_thermal_report(68.0, 62.0, true);
+        assert!(normal.contains("\"cpu_temp_c\":68.0"));
+        assert!(normal.contains("\"on_ac_power\":true"));
+        assert!(normal.contains("\"action\":\"FULL_PERFORMANCE\""));
+
+        let throttle = format_thermal_report(82.0, 65.0, true);
+        assert!(throttle.contains("\"action\":\"THROTTLE_BACKGROUND\""));
+
+        let battery = format_thermal_report(55.0, 48.0, false);
+        assert!(battery.contains("\"on_ac_power\":false"));
+        assert!(battery.contains("\"action\":\"SUSPEND_GPU_TO_D3COLD\""));
     }
 }
