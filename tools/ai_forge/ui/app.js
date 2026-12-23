@@ -87,7 +87,10 @@
     if (currentStep === 2) loadLayers();
     if (currentStep === 3) loadModels();
     if (currentStep === 4) loadResearch();
-    if (currentStep === 5 && proMode) loadTasks();
+    if (currentStep === 5) {
+      loadCiStatus();
+      if (proMode) loadTasks();
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -552,6 +555,102 @@
     }
   });
 
+  const CI_ICON = {
+    success: '✓',
+    failure: '✗',
+    cancelled: '⊘',
+    skipped: '–',
+    in_progress: '⏳',
+    queued: '○',
+    waiting: '○',
+  };
+
+  let ciPollEnabled = true;
+  let ciPollTimer = null;
+
+  function ciPillInfo(status, conclusion) {
+    if (status === 'completed') {
+      if (conclusion === 'success') return ['Passed ✓', 'ok'];
+      if (conclusion === 'failure') return ['Failed ✗', 'bad'];
+      return [conclusion || 'Completed', 'warn'];
+    }
+    if (status === 'in_progress') return ['Building…', 'warn'];
+    if (status === 'queued' || status === 'waiting') return ['Queued', ''];
+    return [status || 'Idle', ''];
+  }
+
+  async function loadCiStatus() {
+    const badge = document.getElementById('ci-status-badge');
+    const meta = document.getElementById('ci-meta');
+    const list = document.getElementById('ci-jobs-list');
+    if (!badge || !meta || !list) return;
+    try {
+      const data = await api('/api/ci-status');
+      if (!data.ok) {
+        badge.textContent = 'Offline';
+        badge.className = 'pill bad';
+        meta.textContent = data.error || 'Could not reach GitHub Actions.';
+        list.textContent = '';
+        return;
+      }
+      const runs = data.runs || [];
+      if (!runs.length) {
+        badge.textContent = 'No Runs';
+        badge.className = 'pill';
+        meta.textContent = `${data.repo} • No workflow runs yet.`;
+        list.textContent = '';
+        return;
+      }
+      const latest = runs[0];
+      const [label, cls] = ciPillInfo(latest.status, latest.conclusion);
+      badge.textContent = label;
+      badge.className = 'pill ' + cls;
+      const updated = latest.updated_at ? new Date(latest.updated_at).toLocaleTimeString() : '';
+      meta.textContent = `${data.repo} • Run #${latest.id} (${latest.head_branch}@${latest.head_sha}) • ${latest.display_title || latest.name}${updated ? ' • Updated ' + updated : ''}`;
+
+      const jobs = data.jobs || [];
+      list.innerHTML = jobs.map((j) => {
+        const icon = j.status === 'completed' ? (CI_ICON[j.conclusion] || '•') : (CI_ICON[j.status] || '○');
+        const [, jcls] = ciPillInfo(j.status, j.conclusion);
+        const stepsHtml = (j.steps || []).map((s) => {
+          const sicon = s.status === 'completed' ? (CI_ICON[s.conclusion] || '•') : (CI_ICON[s.status] || '○');
+          return `<div class="hint" style="padding:2px 0 2px 14px">${esc(sicon)} ${esc(s.name)}</div>`;
+        }).join('');
+        return `
+          <div style="border:1px solid rgba(148,163,184,0.22);border-radius:10px;padding:10px 12px;margin-bottom:8px">
+            <div class="row-between">
+              <strong>${esc(icon)} ${esc(j.name)}</strong>
+              <span class="pill ${esc(jcls)}">${esc(j.conclusion || j.status)}</span>
+            </div>
+            ${stepsHtml}
+          </div>`;
+      }).join('');
+    } catch (err) {
+      badge.textContent = 'Error';
+      badge.className = 'pill bad';
+      meta.textContent = String(err);
+    }
+  }
+
+  function startCiPolling() {
+    clearInterval(ciPollTimer);
+    if (ciPollEnabled) {
+      ciPollTimer = setInterval(() => {
+        if (currentStep === 5) loadCiStatus();
+      }, 15000);
+    }
+  }
+
+  document.getElementById('btn-refresh-ci').addEventListener('click', loadCiStatus);
+  document.getElementById('btn-toggle-ci-poll').addEventListener('click', (ev) => {
+    ciPollEnabled = !ciPollEnabled;
+    ev.currentTarget.textContent = ciPollEnabled ? 'Auto: ON (15s)' : 'Auto: OFF';
+    ev.currentTarget.setAttribute('aria-pressed', String(ciPollEnabled));
+    startCiPolling();
+  });
+
   loadOverview();
   applyProVisibility();
+  loadCiStatus();
+  startCiPolling();
 })();

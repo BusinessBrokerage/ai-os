@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -59,6 +60,90 @@ def _autodetect_local_llm() -> tuple[str, str]:
         except (urllib.error.URLError, TimeoutError, OSError):
             continue
     return "http://127.0.0.1:8080/v1/chat/completions", "daily-flow"
+
+
+def _detect_github_repo(root: pathlib.Path) -> str | None:
+    """Extracts `owner/repo` from the git `origin` remote URL, if it points to GitHub."""
+    try:
+        res = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    url = res.stdout.strip()
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m else None
+
+
+def _gh_get_json(url: str, timeout: float = 5.0) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "ai-os-studio",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _fetch_ci_status(root: pathlib.Path) -> dict[str, Any]:
+    """Fetches latest GitHub Actions runs + live job/step progress for the origin repo."""
+    repo = _detect_github_repo(root)
+    if not repo:
+        return {"ok": False, "repo": None, "error": "no GitHub origin remote configured", "runs": []}
+    try:
+        runs_data = _gh_get_json(f"https://api.github.com/repos/{repo}/actions/runs?per_page=3")
+        raw_runs = runs_data.get("workflow_runs") or []
+        runs = [
+            {
+                "id": r.get("id"),
+                "name": r.get("name"),
+                "display_title": r.get("display_title"),
+                "head_branch": r.get("head_branch"),
+                "head_sha": str(r.get("head_sha") or "")[:7],
+                "status": r.get("status"),
+                "conclusion": r.get("conclusion"),
+                "created_at": r.get("created_at"),
+                "updated_at": r.get("updated_at"),
+                "html_url": r.get("html_url"),
+            }
+            for r in raw_runs
+        ]
+        jobs: list[dict[str, Any]] = []
+        if runs and runs[0].get("id"):
+            jobs_data = _gh_get_json(
+                f"https://api.github.com/repos/{repo}/actions/runs/{runs[0]['id']}/jobs?per_page=20"
+            )
+            for j in jobs_data.get("jobs") or []:
+                jobs.append(
+                    {
+                        "id": j.get("id"),
+                        "name": j.get("name"),
+                        "status": j.get("status"),
+                        "conclusion": j.get("conclusion"),
+                        "started_at": j.get("started_at"),
+                        "completed_at": j.get("completed_at"),
+                        "steps": [
+                            {
+                                "name": s.get("name"),
+                                "status": s.get("status"),
+                                "conclusion": s.get("conclusion"),
+                            }
+                            for s in (j.get("steps") or [])
+                        ],
+                    }
+                )
+        return {"ok": True, "repo": repo, "runs": runs, "jobs": jobs}
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return {"ok": False, "repo": repo, "error": str(exc), "runs": [], "jobs": []}
 
 
 def _load_saved_settings(settings_path: pathlib.Path) -> dict[str, str]:
@@ -274,6 +359,10 @@ def create_server(
 
             if path == "/api/self-upgrade/status":
                 self._send_json(200, SelfUpgrader(root).check_studio_status())
+                return
+
+            if path == "/api/ci-status":
+                self._send_json(200, _fetch_ci_status(root))
                 return
 
             if path == "/api/jobs":

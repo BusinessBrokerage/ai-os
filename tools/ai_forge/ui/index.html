@@ -323,6 +323,21 @@
           </div>
         </div>
 
+        <div class="card mt" id="ci-monitor-card">
+          <div class="row-between">
+            <div>
+              <h3>Live Cloud <code>bootc</code> Build Monitor</h3>
+              <p class="hint" id="ci-meta">Checking GitHub Actions status…</p>
+            </div>
+            <div class="inline-group">
+              <span class="pill" id="ci-status-badge">Idle</span>
+              <button type="button" id="btn-refresh-ci" class="btn-soft">Refresh</button>
+              <button type="button" id="btn-toggle-ci-poll" class="btn-soft" aria-pressed="true">Auto: ON (15s)</button>
+            </div>
+          </div>
+          <div id="ci-jobs-list" class="mt"></div>
+        </div>
+
         <!-- Pro Mode: Developer Task Queue -->
         <div class="card pro-only hidden" id="pro-tasks-card">
           <div class="row-between">
