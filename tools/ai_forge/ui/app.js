@@ -158,6 +158,10 @@
       ? `Local AI: ${data.model}`
       : 'Local AI: Standby';
     aiPill.className = 'pill ' + (data.health.healthy ? 'ok' : '');
+    const footAi = document.getElementById('foot-ai');
+    if (footAi) footAi.textContent = aiPill.textContent;
+    const footProf = document.getElementById('foot-profile');
+    if (footProf) footProf.textContent = `Profile: ${activeProfile}`;
 
     const h = data.host;
     const ramGb = Math.round(h.ram_mb / 1024);
@@ -317,13 +321,31 @@
     document.getElementById('containerfile-preview').textContent = res.containerfile || res.error || '';
   });
 
-  /* --- Step 2: AI Models --- */
+  /* --- Step 2: AI Models + Visual VRAM Budget Bar --- */
   async function loadModels() {
-    const ext = document.getElementById('model-ext-toggle').checked ? '1' : '0';
-    const data = await api(`/api/models?external=${ext}`);
+    const ext = document.getElementById('model-ext-toggle').checked;
+    const capMb = ext ? 4800 : 5300;
+    const totalMb = 6144;
+    const resMb = totalMb - capMb;
+    const capPct = Math.round((capMb / totalMb) * 100);
+    const lbl = document.getElementById('vram-budget-label');
+    const resLbl = document.getElementById('vram-budget-reserve');
+    const fill = document.getElementById('vram-budget-fill');
+    const resBar = document.getElementById('vram-budget-resbar');
+    if (lbl) lbl.textContent = `VRAM Safety Ceiling: ${capMb.toLocaleString()} MB / ${totalMb.toLocaleString()} MB (${ext ? 'External dGPU Display' : 'Internal Display'})`;
+    if (resLbl) resLbl.textContent = `${resMb.toLocaleString()} MB reserved for compositor & desktop`;
+    if (fill) {
+      fill.style.width = `${capPct}%`;
+      fill.className = 'vram-bar-fill' + (ext ? ' warn' : '');
+    }
+    if (resBar) resBar.style.width = `${100 - capPct}%`;
+
+    const data = await api(`/api/models?external=${ext ? '1' : '0'}`);
     document.getElementById('models-grid').innerHTML = (data.models || []).map((m) => {
       const [label, cls] = FRIENDLY_FIT[m.fit] || [m.fit, ''];
       const disk = m.installed ? `Downloaded (${(m.size_bytes / (1024 * 1024)).toFixed(1)} MB)` : 'Not downloaded yet';
+      const meterPct = m.fit === 'FITS_CPU_ONLY' ? 8 : (m.fit === 'OVER_VRAM_CAP' ? 100 : (m.fit === 'GATED_RAM' ? 92 : 76));
+      const meterCls = m.fit === 'OVER_VRAM_CAP' ? 'bad' : (m.fit === 'GATED_RAM' ? 'warn' : '');
       return `
         <div class="model-card">
           <div class="row-between">
@@ -331,9 +353,10 @@
             <span class="pill ${cls}">${esc(label)}</span>
           </div>
           <div class="model-file">${esc(m.model_file)}</div>
+          <div class="mini-meter"><div class="vram-bar-fill ${meterCls}" style="width:${meterPct}%"></div></div>
           <div class="hint">${esc(disk)}</div>
           <div class="model-foot">
-            <span class="hint">${m.device === 'cpu' ? 'Runs on CPU' : 'Uses GPU'}</span>
+            <span class="hint">${m.device === 'cpu' ? 'Runs on CPU (0 GPU VRAM)' : 'Uses GPU (single resident)'}</span>
             <button type="button" class="btn-soft" data-verify="${esc(m.model_file)}" data-sha="${esc(m.expected_sha256)}" ${m.installed ? '' : 'disabled'}>Verify File</button>
           </div>
         </div>`;
@@ -434,7 +457,14 @@
 
     const listEl = document.getElementById('kb-list');
     if (!filtered.length) {
-      listEl.innerHTML = '<div class="hint">No matching items found.</div>';
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <div>No items match this filter yet.</div>
+          <div class="inline-group">
+            <button type="button" class="btn-soft" data-empty-act="clear">Clear Filter</button>
+            <button type="button" class="btn-primary" data-empty-act="scan">Run Free Upstream Scan</button>
+          </div>
+        </div>`;
       return;
     }
 
@@ -477,6 +507,18 @@
   });
   document.getElementById('kb-search').addEventListener('input', renderKnowledgeList);
   document.getElementById('kb-list').addEventListener('click', async (ev) => {
+    const emp = ev.target.closest('button[data-empty-act]');
+    if (emp) {
+      if (emp.dataset.emptyAct === 'clear') {
+        kbFilter = 'all';
+        document.getElementById('kb-search').value = '';
+        document.querySelectorAll('#kb-filters .filter-pill').forEach((p) => p.classList.toggle('active', p.dataset.kbFilter === 'all'));
+        renderKnowledgeList();
+      } else {
+        document.getElementById('btn-scan-radar').click();
+      }
+      return;
+    }
     const btn = ev.target.closest('button[data-kb-toggle]');
     if (!btn) return;
     const enable = btn.dataset.kbNext === '1';
@@ -733,6 +775,7 @@
             </div>
             ${activeBanner}
             <div class="mt">${stepsHtml}</div>
+            <div class="ci-err-pin mt hidden" id="ci-err-${esc(j.id)}"></div>
             <pre class="code-box mt hidden" id="ci-log-${esc(j.id)}"></pre>
           </div>`;
       }).join('');
@@ -745,15 +788,32 @@
     }
   }
 
+  function extractCiErrors(lines) {
+    const rx = /(ERROR:|No match for argument|exit code:\s*[1-9]|FAILED|fatal:)/i;
+    return (lines || []).filter((ln) => rx.test(ln)).slice(-6);
+  }
+
   document.getElementById('ci-jobs-list').addEventListener('click', async (ev) => {
     const logBtn = ev.target.closest('button[data-ci-logs]');
     if (logBtn) {
       const box = document.getElementById(`ci-log-${logBtn.dataset.ciLogs}`);
+      const errPin = document.getElementById(`ci-err-${logBtn.dataset.ciLogs}`);
       if (!box) return;
       box.classList.remove('hidden');
+      if (errPin) errPin.classList.add('hidden');
       box.textContent = 'Loading job logs…';
       const res = await api(`/api/ci-logs?job_id=${encodeURIComponent(logBtn.dataset.ciLogs)}`);
-      box.textContent = res.ok ? (res.lines || []).join('\n') : (res.error || 'Logs unavailable.');
+      if (res.ok) {
+        const lines = res.lines || [];
+        const errs = extractCiErrors(lines);
+        if (errPin && errs.length) {
+          errPin.textContent = `Key Error Lines:\n${errs.join('\n')}`;
+          errPin.classList.remove('hidden');
+        }
+        box.textContent = lines.join('\n');
+      } else {
+        box.textContent = res.error || 'Logs unavailable.';
+      }
       return;
     }
     const diagBtn = ev.target.closest('button[data-ci-diag]');
@@ -927,6 +987,82 @@
     } finally {
       btn.disabled = false;
     }
+  });
+
+  /* --- Global Command Palette (Ctrl+K) & Keyboard Shortcuts --- */
+  const cmdkBackdrop = document.getElementById('cmdk-backdrop');
+  const cmdkInput = document.getElementById('cmdk-input');
+  const cmdkList = document.getElementById('cmdk-list');
+  let cmdkActions = [];
+  let cmdkIndex = 0;
+
+  function buildCmdkActions() {
+    return [
+      { label: 'Go to Step 1 — Blueprint & Layers', hint: '1', run: () => gotoStep(1) },
+      { label: 'Go to Step 2 — AI Models & VRAM Fit', hint: '2', run: () => gotoStep(2) },
+      { label: 'Go to Step 3 — Knowledge & Updates', hint: '3', run: () => gotoStep(3) },
+      { label: 'Go to Step 4 — Build, Cloud CI & Boot', hint: '4', run: () => gotoStep(4) },
+      { label: 'Run Auto-Pilot (Check → Export → Cloud Build)', hint: 'CI', run: () => { gotoStep(4); document.getElementById('btn-autopilot').click(); } },
+      { label: 'Trigger Cloud bootc Build', hint: 'GH', run: () => { gotoStep(4); document.getElementById('btn-trigger-ci').click(); } },
+      { label: 'Refresh Cloud CI Status', hint: 'GH', run: () => loadCiStatus() },
+      { label: 'Run Local Safety Check (0 Tokens)', hint: 'CI', run: () => { gotoStep(4); startJob('local-ci'); } },
+      { label: 'Export OS Package Bundle', hint: 'OS', run: () => { gotoStep(4); startJob('export-bundle'); } },
+      { label: 'Check Upstream Updates (Free)', hint: 'KB', run: () => { gotoStep(3); document.getElementById('btn-scan-radar').click(); } },
+      { label: 'Smart Auto-Research (Local AI)', hint: 'AI', run: () => { gotoStep(3); document.getElementById('btn-smart-refresh').click(); } },
+      { label: 'Toggle Pro Mode', hint: 'UI', run: () => { const el = document.getElementById('pro-toggle'); el.checked = !el.checked; el.dispatchEvent(new Event('change')); } },
+    ];
+  }
+
+  function renderCmdk() {
+    const q = (cmdkInput.value || '').trim().toLowerCase();
+    cmdkActions = buildCmdkActions().filter((a) => !q || a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q));
+    cmdkIndex = Math.min(cmdkIndex, Math.max(0, cmdkActions.length - 1));
+    cmdkList.innerHTML = cmdkActions.length
+      ? cmdkActions.map((a, i) => `<button type="button" class="cmdk-item ${i === cmdkIndex ? 'active' : ''}" data-cmdk-idx="${i}"><span>${esc(a.label)}</span><span class="cmdk-kbd">${esc(a.hint)}</span></button>`).join('')
+      : '<div class="hint" style="padding:12px">No matching commands.</div>';
+  }
+
+  function openCmdk() {
+    cmdkBackdrop.classList.remove('hidden');
+    cmdkInput.value = '';
+    cmdkIndex = 0;
+    renderCmdk();
+    cmdkInput.focus();
+  }
+
+  function closeCmdk() {
+    cmdkBackdrop.classList.add('hidden');
+  }
+
+  document.getElementById('btn-open-cmdk').addEventListener('click', openCmdk);
+  document.getElementById('foot-cmdk-btn').addEventListener('click', openCmdk);
+  cmdkBackdrop.addEventListener('click', (ev) => { if (ev.target === cmdkBackdrop) closeCmdk(); });
+  cmdkInput.addEventListener('input', () => { cmdkIndex = 0; renderCmdk(); });
+  cmdkList.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-cmdk-idx]');
+    if (!btn) return;
+    const act = cmdkActions[Number(btn.dataset.cmdkIdx)];
+    closeCmdk();
+    if (act) act.run();
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+      ev.preventDefault();
+      if (cmdkBackdrop.classList.contains('hidden')) openCmdk();
+      else closeCmdk();
+      return;
+    }
+    if (!cmdkBackdrop.classList.contains('hidden')) {
+      if (ev.key === 'Escape') { closeCmdk(); return; }
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); cmdkIndex = Math.min(cmdkActions.length - 1, cmdkIndex + 1); renderCmdk(); return; }
+      if (ev.key === 'ArrowUp') { ev.preventDefault(); cmdkIndex = Math.max(0, cmdkIndex - 1); renderCmdk(); return; }
+      if (ev.key === 'Enter' && cmdkActions[cmdkIndex]) { ev.preventDefault(); const act = cmdkActions[cmdkIndex]; closeCmdk(); act.run(); return; }
+      return;
+    }
+    const tag = (ev.target && ev.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (['1', '2', '3', '4'].includes(ev.key)) gotoStep(Number(ev.key));
   });
 
   loadOverview();

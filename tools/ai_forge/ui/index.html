@@ -24,6 +24,7 @@
     </div>
 
     <div class="topbar-controls">
+      <button type="button" id="btn-open-cmdk" class="btn-soft" title="Open Command Palette (Ctrl+K)">Search <span class="cmdk-kbd">Ctrl+K</span></button>
       <select id="profile-select" aria-label="OS Project Profile"></select>
       <label class="pro-switch" title="Show advanced Containerfile preview, endpoint config, and task queue">
         <input id="pro-toggle" type="checkbox" />
@@ -67,7 +68,7 @@
         <div class="preset-grid" id="preset-grid">
           <button type="button" class="preset-card active" data-preset="gaming">
             <div class="preset-badge">Recommended</div>
-            <div class="preset-icon">⚡</div>
+            <div class="preset-icon"><svg class="svg-ico" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>
             <h3>Gaming &amp; Daily AI Laptop</h3>
             <p>Full FPS, offline voice, Wayland desktop, and safe single-resident local AI tuned for 6 GB VRAM.</p>
             <div class="preset-meta">RTX 3060 / 6 GB+ GPU • 16 GB RAM</div>
@@ -75,7 +76,7 @@
 
           <button type="button" class="preset-card" data-preset="battery">
             <div class="preset-badge subtle">Light &amp; Cool</div>
-            <div class="preset-icon">🔋</div>
+            <div class="preset-icon"><svg class="svg-ico" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><path d="M22 11v2"/><path d="M6 10v4M10 10v4"/></svg></div>
             <h3>Lightweight Battery OS</h3>
             <p>CPU-only operation for basic laptops. Drops dGPU draw and skips heavy compositor extras.</p>
             <div class="preset-meta">Any CPU • 8–16 GB RAM • No GPU needed</div>
@@ -83,7 +84,7 @@
 
           <button type="button" class="preset-card" data-preset="workstation">
             <div class="preset-badge subtle">Power User</div>
-            <div class="preset-icon">🧠</div>
+            <div class="preset-icon"><svg class="svg-ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg></div>
             <h3>Heavy Research Workstation</h3>
             <p>Full layer stack plus diagnostics and deeper local AI headroom for 24–32 GB RAM hosts.</p>
             <div class="preset-meta">8 GB+ GPU • 24–32 GB RAM</div>
@@ -160,6 +161,17 @@
             <input id="model-ext-toggle" type="checkbox" />
             <span>External monitor on dGPU (4,800 MB cap)</span>
           </label>
+        </div>
+
+        <div class="card" id="vram-budget-card">
+          <div class="row-between">
+            <strong id="vram-budget-label">VRAM Safety Ceiling: 5,300 MB / 6,144 MB (Internal Display)</strong>
+            <span class="hint tnum" id="vram-budget-reserve">844 MB reserved for compositor &amp; desktop</span>
+          </div>
+          <div class="vram-bar-track">
+            <div class="vram-bar-fill" id="vram-budget-fill" style="width:86%"></div>
+            <div class="vram-bar-reserve" id="vram-budget-resbar" style="width:14%"></div>
+          </div>
         </div>
 
         <div id="models-grid" class="models-grid"></div>
@@ -272,7 +284,7 @@
             <p class="lead">Monitor live GitHub Actions <code>bootc</code> builds, inspect logs, diagnose failures locally, and copy your boot command.</p>
           </div>
           <div class="inline-group">
-            <button type="button" id="btn-autopilot" class="btn-primary">⚡ Auto-Pilot (Check → Export → Cloud Build)</button>
+            <button type="button" id="btn-autopilot" class="btn-primary"><svg class="svg-ico" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>Auto-Pilot (Check → Export → Cloud Build)</button>
             <span id="job-pill" class="pill">Local Idle</span>
           </div>
         </div>
@@ -375,6 +387,27 @@
       </section>
     </main>
   </div>
+
+  <!-- Global Command Palette (Ctrl+K) -->
+  <div id="cmdk-backdrop" class="cmdk-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmdk-dialog">
+      <input id="cmdk-input" class="cmdk-input" placeholder="Type a command, step, or layer… (Esc to close)" autocomplete="off" />
+      <div id="cmdk-list" class="cmdk-list"></div>
+    </div>
+  </div>
+
+  <!-- Persistent Low-Profile Telemetry Footer -->
+  <footer class="status-footer">
+    <div class="inline-group">
+      <span id="foot-profile">Profile: default</span>
+      <span>•</span>
+      <span id="foot-ai">Local AI: Standby</span>
+    </div>
+    <div class="inline-group">
+      <button type="button" class="btn-soft" id="foot-cmdk-btn" style="padding:2px 8px;font-size:11px">Commands <span class="cmdk-kbd">Ctrl+K</span></button>
+      <span>100% Offline UI</span>
+    </div>
+  </footer>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script src="/app.js"></script>
