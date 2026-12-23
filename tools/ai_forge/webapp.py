@@ -59,36 +59,78 @@ _SPRINT_PRESETS: dict[str, list[dict[str, str]]] = {
     "os-layering": [
         {
             "title": "Audit bootc Containerfile COPY sources and Unix LF",
-            "tier": "tier2_builder",
+            "tier": "tier0_audit",
             "file": "tools/ai_forge/tests/test_layers.py",
-            "goal": "Ensure every COPY source in os/Containerfile exists and all os/scripts/*.sh and os/nftables/*.nft use strict Unix LF.",
+            "goal": "Read-only Tier 0 check: verify every COPY source in os/Containerfile exists and all os/scripts/*.sh and os/nftables/*.nft use strict Unix LF.",
             "verify": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
         },
         {
-            "title": "Check layers.py parity with os/Containerfile",
-            "tier": "tier2_builder",
+            "title": "Audit layers.py parity with os/Containerfile",
+            "tier": "tier0_audit",
             "file": "tools/ai_forge/layers.py",
-            "goal": "Verify render_containerfile keeps thermal guard, checkpoint, air-gap nftables, PipeWire AEC, and kv-cache in sync with os/Containerfile.",
+            "goal": "Read-only Tier 0 check: verify render_containerfile keeps thermal guard, checkpoint, air-gap nftables, PipeWire AEC, and kv-cache in sync.",
             "verify": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
         },
     ],
     "safety-audit": [
         {
-            "title": "Verify IntentGate secret-read exfiltration block",
-            "tier": "tier1_scout",
+            "title": "Audit IntentGate secret-read exfiltration block",
+            "tier": "tier0_audit",
             "file": "crates/ai-osd-core/src/intent.rs",
-            "goal": "Verify TAINT_SECRET_READ blocks network_connect with DenySecretExfiltration and all taint tests pass.",
+            "goal": "Read-only Tier 0 check: verify TAINT_SECRET_READ blocks network_connect with DenySecretExfiltration.",
             "verify": "cargo test -p ai-osd-core intent::tests",
         },
         {
-            "title": "Verify PSI & thermal policy thresholds",
-            "tier": "tier1_scout",
+            "title": "Audit PSI & thermal policy thresholds",
+            "tier": "tier0_audit",
             "file": "crates/ai-osd-core/src/hardware.rs",
-            "goal": "Verify PSI eviction thresholds and thermal/battery D3cold governor policy pass all unit tests.",
+            "goal": "Read-only Tier 0 check: verify PSI eviction thresholds and thermal/battery D3cold governor policy pass all unit tests.",
             "verify": "cargo test -p ai-osd-core hardware::tests",
         },
     ],
+    "phase3-build": [
+        {
+            "title": "Add hardened systemd unit for ai-os-thermal-guard",
+            "tier": "tier2_builder",
+            "file": "os/systemd/ai-os-thermal-guard.service",
+            "goal": "Create a small hardened systemd Type=oneshot unit running /usr/bin/ai-os-thermal-guard inside Slice=ai-core.slice with ProtectSystem=strict, NoNewPrivileges=true, and FailureAction=none.",
+            "verify": "python -c \"import pathlib; s=pathlib.Path('os/systemd/ai-os-thermal-guard.service').read_text(encoding='utf-8'); assert 'Type=oneshot' in s and '/usr/bin/ai-os-thermal-guard' in s and 'ai-core.slice' in s\"",
+        },
+        {
+            "title": "Add systemd timer for ai-os-thermal-guard",
+            "tier": "tier2_builder",
+            "file": "os/systemd/ai-os-thermal-guard.timer",
+            "goal": "Create a minimal systemd timer unit triggering ai-os-thermal-guard.service with OnBootSec=30s, OnUnitActiveSec=15s, and WantedBy=timers.target.",
+            "verify": "python -c \"import pathlib; s=pathlib.Path('os/systemd/ai-os-thermal-guard.timer').read_text(encoding='utf-8'); assert 'OnBootSec=30s' in s and 'OnUnitActiveSec=15s' in s and 'timers.target' in s\"",
+        },
+        {
+            "title": "Add offline Wayland HUD status JSON helper",
+            "tier": "tier2_builder",
+            "file": "hud/ai-os-status.sh",
+            "goal": "Create a short bash script (#!/usr/bin/env bash, set -euo pipefail, zero network calls) that runs ai-ctl psi and ai-ctl thermal (with safe empty-JSON fallbacks) and prints one combined JSON line with psi and thermal keys.",
+            "verify": "python -c \"import pathlib; p=pathlib.Path('hud/ai-os-status.sh'); b=p.read_bytes(); s=b.decode('utf-8'); assert b'\\r' not in b and 'ai-ctl psi' in s and 'ai-ctl thermal' in s\"",
+        },
+    ],
 }
+
+
+def _apply_online_ucb1(learning: dict[str, Any], pair: dict[str, Any]) -> dict[str, Any]:
+    """Filters UCB1 recommendation strictly to currently healthy local routes."""
+    health = {
+        "gpu_gateway": bool((pair.get("gpu") or {}).get("healthy")),
+        "cpu_router": bool((pair.get("cpu") or {}).get("healthy")),
+    }
+    learning["route_health"] = health
+    scores = learning.get("ucb1_scores") or {}
+    online = [r for r in ("gpu_gateway", "cpu_router") if health[r]]
+    if online:
+        learning["ucb1_recommended_route"] = max(
+            online,
+            key=lambda r: (float(scores.get(r, 0.0)), 1 if r == "gpu_gateway" else 0),
+        )
+    else:
+        learning["ucb1_recommended_route"] = "gpu_gateway"
+    return learning
 
 
 def _next_ticket_id(tickets: list[TaskTicket]) -> str:
@@ -1094,7 +1136,7 @@ def create_server(
                 pair = _get_gateway_pair(timeout_s=0.3)
                 gpu_info = pair["gpu"]
                 ledger_summary = engine.ledger.summary()
-                learning = engine.get_learning_state()
+                learning = _apply_online_ucb1(engine.get_learning_state(), pair)
                 tickets = [t.to_dict() for t in engine.queue.list_tickets()]
                 all_jobs = jobs.list_jobs()
                 active_jobs = [j for j in all_jobs if j.get("status") == "running"]
@@ -1173,7 +1215,7 @@ def create_server(
                         "cpu_model": cfg["cpu_model"],
                         "ledger": engine.ledger.summary(),
                         "radar": radar.get_meta(),
-                        "learning": engine.get_learning_state(),
+                        "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
                         "models_runtime": pair,
                         "update_priorities": update_priorities,
                         "recommendations_summary": recommendations_summary,
@@ -1183,7 +1225,8 @@ def create_server(
 
             if path == "/api/learning":
                 engine = ForgeEngine(root)
-                self._send_json(200, engine.get_learning_state())
+                pair = _get_gateway_pair(timeout_s=0.3)
+                self._send_json(200, _apply_online_ucb1(engine.get_learning_state(), pair))
                 return
 
             if path == "/api/git/status":
@@ -1852,6 +1895,7 @@ def create_server(
                         raise ValueError(f"unsupported backend: {mode!r}")
                     pending = engine.queue.next_local_pending(limit)
                     if not pending:
+                        pair = _get_gateway_pair(timeout_s=0.3)
                         self._send_json(
                             200,
                             {
@@ -1859,14 +1903,67 @@ def create_server(
                                 "results": [],
                                 "pipeline": list(_SPRINT_PIPELINE),
                                 "detail": "no pending local tickets",
-                                "learning": engine.get_learning_state(),
+                                "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
                             },
                         )
                         return
 
                     cfg = self._current_settings()
+                    pair = _get_gateway_pair(timeout_s=0.3)
                     results: list[dict[str, Any]] = []
                     for ticket in pending:
+                        if ticket.tier == "tier0_audit":
+                            t0 = time.monotonic()
+                            proc = subprocess.run(
+                                ticket.verify_cmd,
+                                cwd=root,
+                                shell=True,
+                                capture_output=True,
+                                text=True,
+                                timeout=120,
+                                check=False,
+                            )
+                            dur_ms = int((time.monotonic() - t0) * 1000)
+                            supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                            passed = proc.returncode == 0 and bool(supervisor["ok"])
+                            ticket.attempts += 1
+                            ticket.status = "passed" if passed else "failed"
+                            if passed:
+                                ticket.last_error = ""
+                            else:
+                                err_txt = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+                                if not supervisor["ok"]:
+                                    err_txt = f"CR bytes detected in: {supervisor['crlf_found']}\n{err_txt}".strip()
+                                ticket.last_error = err_txt[-400:]
+                            engine.queue.update(ticket)
+                            saved = 1500 if passed else 0
+                            engine.ledger.record_run(
+                                ticket_id=ticket.id,
+                                tier="tier0_audit",
+                                backend="tier0_local",
+                                model="deterministic",
+                                attempt=ticket.attempts,
+                                status=ticket.status,
+                                prompt_tokens=0,
+                                output_tokens=0,
+                                cloud_tokens_saved=saved,
+                                duration_ms=dur_ms,
+                            )
+                            results.append(
+                                {
+                                    "ticket_id": ticket.id,
+                                    "status": ticket.status,
+                                    "attempts": ticket.attempts,
+                                    "route": "tier0_local",
+                                    "exit_code": proc.returncode,
+                                    "duration_ms": dur_ms,
+                                    "cloud_tokens_saved": saved,
+                                    "supervisor": supervisor,
+                                    "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
+                                }
+                            )
+                            continue
+
                         active_route = mode
                         if mode == "dry-run":
                             dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
@@ -1883,7 +1980,6 @@ def create_server(
                             )
                             active_route = "cpu_router"
                         else:
-                            pair = _get_gateway_pair(timeout_s=0.3)
                             route_stats = engine.ledger.learning_summary().get("route_stats")
                             route_rec = recommend_route_for_ticket(
                                 ticket.to_dict(),
@@ -1932,7 +2028,7 @@ def create_server(
                             "ok": True,
                             "results": results,
                             "pipeline": list(_SPRINT_PIPELINE),
-                            "learning": engine.get_learning_state(),
+                            "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
                         },
                     )
                     return

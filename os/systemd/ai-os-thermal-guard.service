@@ -1,0 +1,28 @@
+[Unit]
+Description=AI OS Thermal Guard Oneshot
+After=local-fs.target ai-core.slice
+ConditionPathExists=/usr/bin/ai-os-thermal-guard
+FailureAction=none
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ai-os-thermal-guard
+WorkingDirectory=/var/lib/ai-os
+StandardOutput=journal
+StandardError=journal
+Slice=ai-core.slice
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/ai-os
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

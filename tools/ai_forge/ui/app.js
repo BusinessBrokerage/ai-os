@@ -1216,11 +1216,14 @@
     const formEl = document.getElementById('learning-formulas');
     if (formEl) {
       const ucb = learning.ucb1_scores || {};
+      const health = learning.route_health || {};
       const eff = learning.efficiency || {};
       const fm = learning.formulas || {};
+      const gpuLbl = health.gpu_gateway === false ? 'UCB1 GPU Score (offline)' : 'UCB1 GPU Score';
+      const cpuLbl = health.cpu_router === false ? 'UCB1 CPU Score (offline)' : 'UCB1 CPU Score';
       formEl.innerHTML = [
-        ['UCB1 GPU Score', ucb.gpu_gateway !== undefined ? Number(ucb.gpu_gateway).toFixed(4) : '-', fm.ucb1 || ''],
-        ['UCB1 CPU Score', ucb.cpu_router !== undefined ? Number(ucb.cpu_router).toFixed(4) : '-', `Best: ${learning.ucb1_recommended_route || 'gpu_gateway'}`],
+        [gpuLbl, ucb.gpu_gateway !== undefined ? Number(ucb.gpu_gateway).toFixed(4) : '-', fm.ucb1 || ''],
+        [cpuLbl, ucb.cpu_router !== undefined ? Number(ucb.cpu_router).toFixed(4) : '-', `Best Online: ${learning.ucb1_recommended_route || 'gpu_gateway'}`],
         ['Savings Efficiency', eff.savings_efficiency_pct !== undefined ? `${Number(eff.savings_efficiency_pct).toFixed(1)}%` : '-', fm.efficiency || ''],
         ['Leverage Ratio', eff.local_leverage_ratio !== undefined ? `${Number(eff.local_leverage_ratio).toFixed(2)}x` : '-', fm.ema || ''],
       ].map(([l, v, sub]) => `<div class="formula-card"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div><div class="hint">${esc(sub)}</div></div>`).join('');
@@ -1365,9 +1368,22 @@
 
   async function createSprintPreset(preset) {
     try {
+      const autoRun = Boolean(document.getElementById('chk-sprint-autorun')?.checked);
       const res = await api('/api/sprint/create', { preset });
       taskConsole.textContent = JSON.stringify(res, null, 2);
-      toast(`Created ${preset} sprint (${(res.created || []).length} tasks)`);
+      const createdCount = (res.created || []).length;
+      if (autoRun && createdCount > 0) {
+        const sel = document.getElementById('run-backend-select');
+        const backend = sel ? sel.value : 'auto';
+        toast(`Created ${createdCount} task(s); auto-running (${backend})…`);
+        const runRes = await api('/api/sprint/run', { backend, limit: Math.min(5, createdCount) });
+        taskConsole.textContent = JSON.stringify(runRes, null, 2);
+        if (runRes.learning) renderLearningPanel(runRes.learning);
+        const doneCount = (runRes.results || []).length;
+        toast(`1-click ${preset} complete (${doneCount} task${doneCount === 1 ? '' : 's'})`);
+      } else {
+        toast(`Created ${preset} sprint (${createdCount} tasks)`);
+      }
       await loadTasks();
     } catch (err) {
       toast(`Sprint error: ${err.message || err}`);
@@ -1378,6 +1394,8 @@
   if (btnSprintOs) btnSprintOs.addEventListener('click', () => createSprintPreset('os-layering'));
   const btnSprintSafety = document.getElementById('btn-sprint-safety');
   if (btnSprintSafety) btnSprintSafety.addEventListener('click', () => createSprintPreset('safety-audit'));
+  const btnSprintPhase3 = document.getElementById('btn-sprint-phase3');
+  if (btnSprintPhase3) btnSprintPhase3.addEventListener('click', () => createSprintPreset('phase3-build'));
 
   const quickTaskForm = document.getElementById('quick-task-form');
   const btnToggleQuick = document.getElementById('btn-toggle-quick-task');

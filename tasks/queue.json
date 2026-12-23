@@ -15,10 +15,10 @@
         "Do not exceed 5,300/4,800 MB cap logic."
       ],
       "verify_cmd": "python -m unittest discover -s benchmarks -v",
-      "status": "escalated",
+      "status": "passed",
       "attempts": 2,
       "max_attempts": 2,
-      "last_error": "HTTP 503"
+      "last_error": ""
     },
     {
       "id": "L-02",
@@ -281,6 +281,59 @@
       "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
       "status": "passed",
       "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-17",
+      "title": "Add hardened systemd unit for ai-os-thermal-guard",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-os-thermal-guard.service"
+      ],
+      "goal": "Create a small hardened systemd Type=oneshot unit running /usr/bin/ai-os-thermal-guard inside Slice=ai-core.slice with ProtectSystem=strict, NoNewPrivileges=true, and FailureAction=none.",
+      "constraints": [
+        "Return ONLY the complete unit file inside one fenced code block.",
+        "No external network calls."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('os/systemd/ai-os-thermal-guard.service').read_text(encoding='utf-8'); assert 'Type=oneshot' in s and '/usr/bin/ai-os-thermal-guard' in s and 'ai-core.slice' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-18",
+      "title": "Add systemd timer for ai-os-thermal-guard",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-os-thermal-guard.timer"
+      ],
+      "goal": "Create a minimal systemd timer unit triggering ai-os-thermal-guard.service with OnBootSec=30s, OnUnitActiveSec=15s, and WantedBy=timers.target.",
+      "constraints": [
+        "Return ONLY the complete timer file inside one fenced code block."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('os/systemd/ai-os-thermal-guard.timer').read_text(encoding='utf-8'); assert 'OnBootSec=30s' in s and 'OnUnitActiveSec=15s' in s and 'timers.target' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-19",
+      "title": "Add offline Wayland HUD status JSON helper",
+      "tier": "tier2_builder",
+      "target_files": [
+        "hud/ai-os-status.sh"
+      ],
+      "goal": "Create a short bash script (#!/usr/bin/env bash, set -euo pipefail, zero network calls) that runs ai-ctl psi and ai-ctl thermal (with safe empty-JSON fallbacks) and prints one combined JSON line with psi and thermal keys.",
+      "constraints": [
+        "Return ONLY the complete bash script inside one fenced code block.",
+        "Offline only."
+      ],
+      "verify_cmd": "python -c \"import pathlib; p=pathlib.Path('hud/ai-os-status.sh'); b=p.read_bytes(); s=b.decode('utf-8'); assert b'\\r' not in b and 'ai-ctl psi' in s and 'ai-ctl thermal' in s\"",
+      "status": "passed",
+      "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
     }

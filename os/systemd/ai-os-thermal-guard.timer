@@ -1,0 +1,10 @@
+[Unit]
+Description=AI OS Thermal Guard Timer
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+Unit=ai-os-thermal-guard.service
+
+[Install]
+WantedBy=timers.target

@@ -935,6 +935,8 @@ class TestAiForge(unittest.TestCase):
                     "agent-pipeline-strip",
                     "btn-sprint-os",
                     "btn-sprint-safety",
+                    "btn-sprint-phase3",
+                    "chk-sprint-autorun",
                     "btn-toggle-quick-task",
                     "btn-run-sprint",
                     "btn-retry-failed",
@@ -946,19 +948,26 @@ class TestAiForge(unittest.TestCase):
                 self.assertNotIn("http://", html)
                 self.assertNotIn("https://", html)
 
-                # /api/learning includes math formulas, UCB1 scores, and efficiency
+                # /api/learning includes math formulas, UCB1 scores, route_health, and efficiency
                 with opener.open(f"http://127.0.0.1:{port}/api/learning", timeout=3) as resp:
                     learn = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("ucb1_scores", learn)
+                self.assertIn("route_health", learn)
                 self.assertIn("efficiency", learn)
                 self.assertIn("formulas", learn)
                 self.assertIn("ucb1", learn["formulas"])
 
-                # /api/sprint/create preset + custom
+                # /api/sprint/create preset (tier0_audit) + phase3-build + custom
                 p_res = post_json("/api/sprint/create", {"preset": "os-layering"})
                 self.assertTrue(p_res["ok"])
                 self.assertEqual(len(p_res["created"]), 2)
                 self.assertEqual(p_res["created"][0]["id"], "L-02")
+                self.assertEqual(p_res["created"][0]["tier"], "tier0_audit")
+
+                b_res = post_json("/api/sprint/create", {"preset": "phase3-build"})
+                self.assertTrue(b_res["ok"])
+                self.assertEqual(len(b_res["created"]), 3)
+                self.assertEqual(b_res["created"][0]["tier"], "tier2_builder")
 
                 c_res = post_json(
                     "/api/sprint/create",
@@ -970,21 +979,35 @@ class TestAiForge(unittest.TestCase):
                     },
                 )
                 self.assertTrue(c_res["ok"])
-                self.assertEqual(c_res["created"][0]["id"], "L-04")
+                self.assertEqual(c_res["created"][0]["id"], "L-07")
+
+                # tier0_audit permits read-only policy checks on protected paths (intent.rs)
+                from ai_forge.policy import recommend_route_for_ticket, validate_ticket_for_local
+                audit_ticket = {
+                    "tier": "tier0_audit",
+                    "target_files": ["crates/ai-osd-core/src/intent.rs"],
+                    "verify_cmd": "cargo test -p ai-osd-core intent::tests",
+                }
+                self.assertEqual(validate_ticket_for_local(audit_ticket), [])
+                self.assertEqual(
+                    recommend_route_for_ticket(audit_ticket, gpu_healthy=False, cpu_healthy=False)["route"],
+                    "tier0_local",
+                )
 
                 # /api/sprint/retry-failed resets L-01
                 r_res = post_json("/api/sprint/retry-failed", {})
                 self.assertEqual(r_res["reset_ids"], ["L-01"])
 
-                # /api/sprint/run executes sequentially with supervisor LF check
-                run_res = post_json("/api/sprint/run", {"backend": "dry-run", "limit": 1})
+                # /api/sprint/run executes L-01 (dry-run) and L-02 (tier0_audit, 0 tokens)
+                run_res = post_json("/api/sprint/run", {"backend": "dry-run", "limit": 2})
                 self.assertTrue(run_res["ok"])
                 self.assertEqual(
                     run_res["pipeline"],
                     ["scout", "builder", "supervisor", "escalation"],
                 )
-                self.assertEqual(len(run_res["results"]), 1)
+                self.assertEqual(len(run_res["results"]), 2)
                 self.assertTrue(run_res["results"][0]["supervisor"]["ok"])
+                self.assertEqual(run_res["results"][1]["route"], "tier0_local")
 
                 # /api/git/status & /api/git/pr (dry_run)
                 with opener.open(f"http://127.0.0.1:{port}/api/git/status", timeout=5) as resp:

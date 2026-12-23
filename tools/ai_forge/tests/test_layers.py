@@ -83,7 +83,9 @@ class TestLayers(unittest.TestCase):
             files = sorted(repo_root.glob(pattern))
             self.assertTrue(files, f"expected files matching {pattern}")
             for f in files:
-                self.assertNotIn(b"\r", f.read_bytes(), f"CRLF/CR found in {f}")
+                content = f.read_bytes()
+                self.assertNotIn(b"\r\n", content, f"CRLF found in {f.name}")
+                self.assertNotIn(b"\r", content, f"CR found in {f.name}")
 
         pm = ProfileManager(repo_root)
         cf = render_containerfile("default", pm.load_layers("default"))

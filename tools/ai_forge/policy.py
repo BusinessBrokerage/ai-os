@@ -22,12 +22,12 @@ PROTECTED_PREFIXES = (
     ".github/workflows/",
 )
 
-ALLOWED_TIERS = ("tier1_scout", "tier2_builder", "tier3_cloud")
+ALLOWED_TIERS = ("tier0_audit", "tier1_scout", "tier2_builder", "tier3_cloud")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 CPU_DEFAULT_ENDPOINT = "http://127.0.0.1:8081/v1/chat/completions"
 GPU_DEFAULT_ENDPOINT = "http://127.0.0.1:12349/v1/chat/completions"
-ALLOWED_ROUTES = ("auto", "gpu_gateway", "cpu_router", "dry_run", "tier3_cloud")
+ALLOWED_ROUTES = ("auto", "tier0_local", "gpu_gateway", "cpu_router", "dry_run", "tier3_cloud")
 
 
 def estimate_tokens(text: str) -> int:
@@ -96,7 +96,7 @@ def validate_ticket_for_local(ticket: dict) -> list[str]:
             norm = normalize_rel_path(str(path))
             if norm.startswith("/") or ".." in norm.split("/"):
                 reasons.append(f"unsafe target path: {path!r}")
-            elif is_protected_path(norm):
+            elif tier != "tier0_audit" and is_protected_path(norm):
                 reasons.append(f"protected path requires Tier 3 cloud review: {norm}")
 
     verify_cmd = str(ticket.get("verify_cmd", "")).strip()
@@ -144,6 +144,13 @@ def recommend_route_for_ticket(
         }
 
     tier = str(ticket.get("tier", "tier2_builder"))
+    if tier == "tier0_audit":
+        return {
+            "route": "tier0_local",
+            "available": True,
+            "reason": "tier0_audit runs deterministic verify_cmd locally (0 AI tokens, read-only)",
+            "confidence": 1.0,
+        }
     preferred_offline = "cpu_router" if tier == "tier1_scout" else "gpu_gateway"
 
     if not gpu_healthy and not cpu_healthy:

@@ -500,11 +500,16 @@
 
           <div class="sprint-bar mt">
             <div class="inline-group">
-              <button type="button" id="btn-sprint-os" class="btn-soft">+ OS Layering Sprint</button>
-              <button type="button" id="btn-sprint-safety" class="btn-soft">+ Safety Audit Sprint</button>
+              <button type="button" id="btn-sprint-os" class="btn-soft">+ OS Layering Audit</button>
+              <button type="button" id="btn-sprint-safety" class="btn-soft">+ Safety Audit</button>
+              <button type="button" id="btn-sprint-phase3" class="btn-soft">+ Phase 3/4 Build</button>
               <button type="button" id="btn-toggle-quick-task" class="btn-soft">+ Quick Task</button>
             </div>
             <div class="inline-group">
+              <label class="inline-group" title="Immediately execute created preset tasks in one click">
+                <input id="chk-sprint-autorun" type="checkbox" checked />
+                <span class="hint">1-Click Auto-Run</span>
+              </label>
               <button type="button" id="btn-run-sprint" class="btn-primary">▶ Run Supervised Sprint</button>
               <button type="button" id="btn-retry-failed" class="btn-soft">↻ Retry Failed</button>
             </div>

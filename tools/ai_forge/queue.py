@@ -102,5 +102,5 @@ class TaskQueue:
         return [
             t
             for t in self.tickets
-            if t.status == "pending" and t.tier in ("tier1_scout", "tier2_builder")
+            if t.status == "pending" and t.tier in ("tier0_audit", "tier1_scout", "tier2_builder")
         ][:limit]
