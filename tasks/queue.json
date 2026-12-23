@@ -109,6 +109,78 @@
       "attempts": 0,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-07",
+      "title": "Add ai-ctl psi subcommand for live memory pressure checks",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-ctl/src/main.rs"
+      ],
+      "goal": "Add `ai-ctl psi [--sample <text>]` using ai_osd_core::hardware::{parse_psi_memory, evaluate_memory_pressure} (reads /proc/pressure/memory on Linux or uses built-in demo sample on Windows) and unit tests.",
+      "constraints": [
+        "Pure Rust std-only.",
+        "Keep existing status, probe, preset, and eval subcommands unchanged."
+      ],
+      "verify_cmd": "cargo test -p ai-ctl",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-08",
+      "title": "Add PipeWire AEC voice-ducking config template",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/pipewire/ai-os-voice-duck.conf"
+      ],
+      "goal": "Create a declarative PipeWire AEC (echo-cancel) filter-chain config template for offline push-to-talk ai-voice audio ducking (0 MB GPU VRAM).",
+      "constraints": [
+        "Use valid PipeWire SPA config syntax.",
+        "No external network references or hardcoded user paths."
+      ],
+      "verify_cmd": "python -c \"import pathlib; t=pathlib.Path('os/pipewire/ai-os-voice-duck.conf').read_text(); assert 'echo-cancel' in t and 'context.modules' in t\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-09",
+      "title": "Add priority preemption policy to ai-osd-core protocol",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-osd-core/src/protocol.rs"
+      ],
+      "goal": "Add RequestPriority enum (GameYield > InteractiveUser > BackgroundIndex) with preemption helper should_preempt(active, incoming) -> bool and unit tests.",
+      "constraints": [
+        "Pure Rust std-only.",
+        "Keep DEFAULT_SOCKET_PATH, RpcMethod, and format_response_json unchanged."
+      ],
+      "verify_cmd": "cargo test -p ai-osd-core",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-10",
+      "title": "Add persistent NVMe KV-cache flag to ai-gpu-router.service",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-gpu-router.service"
+      ],
+      "goal": "Add --slot-save-path /var/lib/ai-os/kv-cache to ai-gpu-router.service ExecStart for sub-150 ms warm TTFT while preserving ai-core.slice and existing hardening directives.",
+      "constraints": [
+        "Keep --models-max 1 and ai-core.slice unchanged.",
+        "Do not hardcode GPU PCI bus IDs."
+      ],
+      "verify_cmd": "python -c \"import pathlib; t=pathlib.Path('os/systemd/ai-gpu-router.service').read_text(); assert 'ai-core.slice' in t and '--models-max 1' in t and '/var/lib/ai-os/kv-cache' in t\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }
