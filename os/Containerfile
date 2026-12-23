@@ -35,8 +35,8 @@ RUN (git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org
 FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
 
 # Install Wayland HUD, scheduler, and utility packages
-RUN dnf5 install -y \
-      hyprland \
+# (hyprland is optional via COPR; stock bazzite-nvidia-open ships KDE Plasma Wayland + wl-clipboard + scx-scheds)
+RUN dnf5 install -y --skip-unavailable \
       grim \
       slurp \
       wl-clipboard \

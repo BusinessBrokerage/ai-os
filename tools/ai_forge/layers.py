@@ -171,7 +171,7 @@ def render_containerfile(
             "# --- Stage 3: Immutable bootc OS image (slowest layers first for cache hits) ---",
             "FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable",
             "",
-            "RUN dnf5 install -y \\",
+            "RUN dnf5 install -y --skip-unavailable \\",
         ]
     )
     for idx, pkg in enumerate(pkg_list):
