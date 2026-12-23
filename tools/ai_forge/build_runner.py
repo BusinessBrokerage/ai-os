@@ -52,7 +52,15 @@ def _detect_ram_mb() -> int:
         return 16384
 
 
-def detect_host_capabilities() -> dict[str, Any]:
+_HOST_CAPS_TTL_S = 300.0
+_HOST_CAPS_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+def detect_host_capabilities(force: bool = False) -> dict[str, Any]:
+    global _HOST_CAPS_CACHE
+    now = time.monotonic()
+    if not force and _HOST_CAPS_CACHE and (now - _HOST_CAPS_CACHE[0]) < _HOST_CAPS_TTL_S:
+        return dict(_HOST_CAPS_CACHE[1])
     tools = {
         name: shutil.which(name) is not None
         for name in ("cargo", "git", "python", "python3", "wsl", "podman", "docker", "cmake", "ninja")
@@ -77,7 +85,7 @@ def detect_host_capabilities() -> dict[str, Any]:
                     vram_mb = int(float(parts[1]))
         except Exception:
             pass
-    return {
+    caps = {
         "os": os.name,
         "cpu_threads": os.cpu_count() or 1,
         "ram_mb": _detect_ram_mb(),
@@ -85,6 +93,8 @@ def detect_host_capabilities() -> dict[str, Any]:
         "vram_mb": vram_mb,
         "tools": tools,
     }
+    _HOST_CAPS_CACHE = (now, caps)
+    return dict(caps)
 
 
 @dataclass

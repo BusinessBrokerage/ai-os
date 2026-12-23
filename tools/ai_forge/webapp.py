@@ -88,6 +88,7 @@ def _detect_github_repo(root: pathlib.Path) -> str | None:
 _CI_TTL_SECONDS = 45.0
 _CI_ETAG_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
 _CI_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_GH_RATE_LIMITED_UNTIL = 0.0
 
 
 def _gh_cli_get_json(api_path: str, timeout: float = 10.0) -> dict[str, Any] | None:
@@ -118,6 +119,12 @@ def _gh_cli_get_json(api_path: str, timeout: float = 10.0) -> dict[str, Any] | N
 
 
 def _gh_get_json(url: str, timeout: float = 5.0) -> dict[str, Any]:
+    global _GH_RATE_LIMITED_UNTIL
+    if time.monotonic() < _GH_RATE_LIMITED_UNTIL and url.startswith("https://api.github.com/"):
+        fallback = _gh_cli_get_json(url.removeprefix("https://api.github.com/"))
+        if fallback is not None:
+            _CI_ETAG_CACHE[url] = ("", fallback)
+            return fallback
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "ai-os-studio",
@@ -136,6 +143,7 @@ def _gh_get_json(url: str, timeout: float = 5.0) -> dict[str, Any]:
         if exc.code == 304 and cached:
             return cached[1]
         if exc.code == 403 and url.startswith("https://api.github.com/"):
+            _GH_RATE_LIMITED_UNTIL = time.monotonic() + 600.0
             fallback = _gh_cli_get_json(url.removeprefix("https://api.github.com/"))
             if fallback is not None:
                 _CI_ETAG_CACHE[url] = ("", fallback)

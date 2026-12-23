@@ -64,6 +64,7 @@
   let kbCache = null;
   let ciPollEnabled = true;
   let ciPollTimer = null;
+  let autoScannedThisSession = false;
 
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   async function api(url, body) {
@@ -210,12 +211,14 @@
     document.querySelectorAll('.preset-card').forEach((c) => c.classList.toggle('active', c === card));
     const current = await api(`/api/layers?profile=${encodeURIComponent(activeProfile)}`);
     const existingIds = new Set((current.layers || []).map((l) => l.id));
+    const ops = [];
     for (const id of preset.enable) {
-      if (existingIds.has(id)) await api('/api/layers/toggle', { profile: activeProfile, layer_id: id, enabled: true });
+      if (existingIds.has(id)) ops.push(api('/api/layers/toggle', { profile: activeProfile, layer_id: id, enabled: true }));
     }
     for (const id of preset.disable) {
-      if (existingIds.has(id)) await api('/api/layers/toggle', { profile: activeProfile, layer_id: id, enabled: false });
+      if (existingIds.has(id)) ops.push(api('/api/layers/toggle', { profile: activeProfile, layer_id: id, enabled: false }));
     }
+    await Promise.all(ops);
     await loadLayers();
     toast(`Applied "${preset.label}" blueprint`);
   });
@@ -487,6 +490,12 @@
     const data = await api(`/api/research?profile=${encodeURIComponent(activeProfile)}`);
     const last = data.meta.last_scan_ts ? new Date(data.meta.last_scan_ts * 1000).toLocaleString() : 'never';
     document.getElementById('radar-meta').textContent = `Last checked: ${last} • ${data.meta.scan_due ? 'Check recommended' : 'Up to date'}`;
+    if (data.meta.scan_due && !autoScannedThisSession) {
+      autoScannedThisSession = true;
+      api('/api/research/scan', { profile: activeProfile }).then(() => {
+        if (currentStep === 3) loadResearch();
+      }).catch(() => {});
+    }
     const byId = {};
     (data.state || []).forEach((s) => { byId[s.layer_id] = s; });
 
@@ -777,7 +786,9 @@
   function startCiPolling() {
     clearInterval(ciPollTimer);
     if (ciPollEnabled) {
-      ciPollTimer = setInterval(loadCiStatus, 60000);
+      ciPollTimer = setInterval(() => {
+        if (!document.hidden) loadCiStatus();
+      }, 60000);
     }
   }
 
@@ -789,41 +800,78 @@
     startCiPolling();
   });
 
-  /* --- Step 4: Local SSE Jobs --- */
-  async function startJob(recipe) {
-    const term = document.getElementById('build-console');
-    const pill = document.getElementById('job-pill');
-    const btnCancel = document.getElementById('btn-cancel-job');
-    const btnDiag = document.getElementById('btn-diagnose-job');
-    term.textContent = '';
-    btnDiag.disabled = true;
-    const res = await api('/api/jobs/start', { recipe, profile: activeProfile });
-    if (!res.ok) {
-      term.textContent = JSON.stringify(res, null, 2);
-      return;
-    }
-    activeJobId = res.job.id;
-    pill.textContent = `Running: ${recipe}`;
-    pill.className = 'pill warn';
-    btnCancel.disabled = false;
-    if (activeSSE) activeSSE.close();
-    activeSSE = new EventSource(`/api/jobs/${encodeURIComponent(activeJobId)}/stream`);
-    activeSSE.onmessage = (e) => {
-      term.textContent += e.data + '\n';
-      term.scrollTop = term.scrollHeight;
-    };
-    activeSSE.addEventListener('done', (e) => {
-      activeSSE.close();
-      activeSSE = null;
-      const summary = JSON.parse(e.data);
-      const ok = summary.status === 'passed';
-      pill.textContent = ok ? 'Done ✓' : (summary.status === 'needs_linux_toolchain' ? 'Needs Linux / WSL2' : 'Failed');
-      pill.className = 'pill ' + (ok ? 'ok' : (summary.status === 'needs_linux_toolchain' ? 'warn' : 'bad'));
-      btnCancel.disabled = true;
-      btnDiag.disabled = ok;
-      toast(ok ? `${recipe} completed!` : `${recipe}: ${summary.status}`);
+  /* --- Step 4: Local SSE Jobs & Auto-Pilot --- */
+  function runJobPromise(recipe) {
+    return new Promise((resolve) => {
+      const term = document.getElementById('build-console');
+      const pill = document.getElementById('job-pill');
+      const btnCancel = document.getElementById('btn-cancel-job');
+      const btnDiag = document.getElementById('btn-diagnose-job');
+      term.textContent += `\n=== ${recipe} ===\n`;
+      btnDiag.disabled = true;
+      api('/api/jobs/start', { recipe, profile: activeProfile }).then((res) => {
+        if (!res.ok) {
+          term.textContent += JSON.stringify(res, null, 2) + '\n';
+          resolve(false);
+          return;
+        }
+        activeJobId = res.job.id;
+        pill.textContent = `Running: ${recipe}`;
+        pill.className = 'pill warn';
+        btnCancel.disabled = false;
+        if (activeSSE) activeSSE.close();
+        activeSSE = new EventSource(`/api/jobs/${encodeURIComponent(activeJobId)}/stream`);
+        activeSSE.onmessage = (e) => {
+          term.textContent += e.data + '\n';
+          term.scrollTop = term.scrollHeight;
+        };
+        activeSSE.addEventListener('done', (e) => {
+          activeSSE.close();
+          activeSSE = null;
+          const summary = JSON.parse(e.data);
+          const ok = summary.status === 'passed';
+          pill.textContent = ok ? 'Done ✓' : (summary.status === 'needs_linux_toolchain' ? 'Needs Linux / WSL2' : 'Failed');
+          pill.className = 'pill ' + (ok ? 'ok' : (summary.status === 'needs_linux_toolchain' ? 'warn' : 'bad'));
+          btnCancel.disabled = true;
+          btnDiag.disabled = ok;
+          resolve(ok);
+        });
+      }).catch(() => resolve(false));
     });
   }
+
+  async function startJob(recipe) {
+    document.getElementById('build-console').textContent = '';
+    const ok = await runJobPromise(recipe);
+    toast(ok ? `${recipe} completed!` : `${recipe} stopped or failed`);
+  }
+
+  document.getElementById('btn-autopilot').addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    const term = document.getElementById('build-console');
+    term.textContent = 'Starting Auto-Pilot pipeline: Safety Check → Export OS Package → Cloud bootc Build\n';
+    try {
+      const ciOk = await runJobPromise('local-ci');
+      if (!ciOk) {
+        toast('Auto-Pilot stopped: Safety Check failed');
+        return;
+      }
+      const expOk = await runJobPromise('export-bundle');
+      if (!expOk) {
+        toast('Auto-Pilot stopped: Export failed');
+        return;
+      }
+      term.textContent += '\n=== trigger cloud bootc build ===\n';
+      const trig = await api('/api/ci-trigger', {});
+      term.textContent += (trig.ok ? trig.message : (trig.error || 'Cloud trigger skipped')) + '\n';
+      term.scrollTop = term.scrollHeight;
+      toast(trig.ok ? 'Auto-Pilot complete — Cloud build triggered!' : 'Local checks & export passed!');
+      if (trig.ok) setTimeout(loadCiStatus, 3500);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   document.querySelectorAll('.job-btn').forEach((b) => b.addEventListener('click', () => startJob(b.dataset.recipe)));
   document.getElementById('btn-cancel-job').addEventListener('click', async () => {

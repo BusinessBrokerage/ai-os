@@ -1,0 +1,24 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "schedule:weekly"
+  ],
+  "labels": ["dependencies", "automated"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "fileMatch": ["^os/Containerfile$"],
+      "matchStrings": [
+        "FROM\\s+(?:docker\\.io/|ghcr\\.io/)?(?<depName>[^\\s:@]+):(?<currentValue>[^\\s]+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["custom.regex"],
+      "groupName": "bootc base images"
+    }
+  ]
+}
