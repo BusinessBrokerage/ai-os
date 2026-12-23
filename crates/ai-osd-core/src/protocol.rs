@@ -10,6 +10,7 @@ pub enum RpcMethod {
     ProbeHardware,
     EvaluateIntent,
     YieldVramForGame,
+    SelectInferencePlan,
 }
 
 impl RpcMethod {
@@ -19,6 +20,7 @@ impl RpcMethod {
             Self::ProbeHardware => "org.aios.Engine.ProbeHardware",
             Self::EvaluateIntent => "org.aios.Engine.EvaluateIntent",
             Self::YieldVramForGame => "org.aios.Engine.YieldVramForGame",
+            Self::SelectInferencePlan => "org.aios.Engine.SelectInferencePlan",
         }
     }
 }

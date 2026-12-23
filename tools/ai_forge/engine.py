@@ -40,6 +40,29 @@ def _infer_route(backend: Any) -> str:
     return "gpu_gateway"
 
 
+ORACLE_RETRY_TEMPS: tuple[float, ...] = (0.25, 0.55, 0.80)
+
+
+def _call_backend_generate(
+    backend: Any,
+    prompt: str,
+    current_file_content: str | None,
+    *,
+    temperature: float = 0.15,
+    min_p: float = 0.05,
+) -> Any:
+    """Calls backend.generate with temperature/min_p when supported (backwards-compatible)."""
+    try:
+        return backend.generate(
+            prompt,
+            current_file_content=current_file_content,
+            temperature=temperature,
+            min_p=min_p,
+        )
+    except TypeError:
+        return backend.generate(prompt, current_file_content=current_file_content)
+
+
 def _derive_adapted_hints(learning_summary: dict[str, Any]) -> list[str]:
     tax = learning_summary.get("failure_taxonomy") or {}
     hints: list[str] = []
@@ -415,83 +438,82 @@ class ForgeEngine:
                     "error_kind": "budget_exceeded",
                 }
 
-            res = backend.generate(prompt, current_file_content=original_text if existed else None)
-            if not res.ok:
-                duration_ms = int((time.monotonic() - t0) * 1000)
-                total_prompt_tokens += res.prompt_tokens
-                total_output_tokens += res.output_tokens
-                total_duration_ms += duration_ms
-                last_error = res.error or "worker generation failed"
-                last_error_kind = "backend_error"
-                ticket.last_error = last_error
-                self.queue.update(ticket)
-                self.ledger.record_run(
-                    ticket_id=ticket.id,
-                    tier=ticket.tier,
-                    backend=backend.name,
-                    model=res.model,
-                    attempt=ticket.attempts,
-                    status="failed",
-                    prompt_tokens=res.prompt_tokens,
-                    output_tokens=res.output_tokens,
-                    cloud_tokens_saved=0,
-                    duration_ms=duration_ms,
+            use_oracle = ticket.attempts >= 2 and getattr(backend, "name", "") != "dry-run"
+            candidate_temps: tuple[float, ...] = ORACLE_RETRY_TEMPS if use_oracle else (0.15,)
+            oracle_candidates_tried = 0
+            last_res_model = getattr(backend, "model", "unknown")
+            last_res_p_tok = 0
+            last_res_o_tok = 0
+            passed_candidate = False
+            hit_backend_error = False
+
+            for cand_temp in candidate_temps:
+                oracle_candidates_tried += 1
+                res = _call_backend_generate(
+                    backend,
+                    prompt,
+                    original_text if existed else None,
+                    temperature=cand_temp,
+                    min_p=0.05,
                 )
-                continue
+                last_res_model = res.model
+                last_res_p_tok += res.prompt_tokens
+                last_res_o_tok += res.output_tokens
+                if not res.ok:
+                    last_error = res.error or "worker generation failed"
+                    last_error_kind = "backend_error"
+                    hit_backend_error = True
+                    break
 
-            new_content = extract_file_content(res.content)
-            if new_content is None:
-                duration_ms = int((time.monotonic() - t0) * 1000)
-                total_prompt_tokens += res.prompt_tokens
-                total_output_tokens += res.output_tokens
-                total_duration_ms += duration_ms
-                last_error = "worker output did not contain a valid fenced code block"
-                last_error_kind = "bad_output"
-                ticket.last_error = last_error
-                self.queue.update(ticket)
-                self.ledger.record_run(
-                    ticket_id=ticket.id,
-                    tier=ticket.tier,
-                    backend=backend.name,
-                    model=res.model,
-                    attempt=ticket.attempts,
-                    status="failed",
-                    prompt_tokens=res.prompt_tokens,
-                    output_tokens=res.output_tokens,
-                    cloud_tokens_saved=0,
-                    duration_ms=duration_ms,
+                new_content = extract_file_content(res.content)
+                if new_content is None:
+                    last_error = "worker output did not contain a valid fenced code block"
+                    last_error_kind = "bad_output"
+                    continue
+
+                if not new_content.endswith("\n"):
+                    new_content += "\n"
+
+                diff_lines = difflib.unified_diff(
+                    original_text.splitlines(keepends=True),
+                    new_content.splitlines(keepends=True),
+                    fromfile=f"a/{primary_rel}",
+                    tofile=f"b/{primary_rel}",
                 )
-                continue
+                last_diff = "".join(diff_lines)
 
-            if not new_content.endswith("\n"):
-                new_content += "\n"
+                if apply_changes:
+                    primary_path.parent.mkdir(parents=True, exist_ok=True)
+                    primary_path.write_text(
+                        new_content.replace("\r\n", "\n").replace("\r", "\n"),
+                        encoding="utf-8",
+                        newline="\n",
+                    )
 
-            diff_lines = difflib.unified_diff(
-                original_text.splitlines(keepends=True),
-                new_content.splitlines(keepends=True),
-                fromfile=f"a/{primary_rel}",
-                tofile=f"b/{primary_rel}",
-            )
-            last_diff = "".join(diff_lines)
+                try:
+                    ok, verify_out = self._run_verify(ticket.verify_cmd)
+                except Exception as exc:  # pragma: no cover - defensive restore
+                    ok, verify_out = False, str(exc)
 
-            if apply_changes:
-                primary_path.parent.mkdir(parents=True, exist_ok=True)
-                primary_path.write_text(
-                    new_content.replace("\r\n", "\n").replace("\r", "\n"),
-                    encoding="utf-8",
-                    newline="\n",
-                )
+                if ok:
+                    passed_candidate = True
+                    break
 
-            try:
-                ok, verify_out = self._run_verify(ticket.verify_cmd)
-            except Exception as exc:  # pragma: no cover - defensive restore
-                ok, verify_out = False, str(exc)
+                # Roll back immediately on Tier 0 failure before trying next oracle candidate.
+                if apply_changes:
+                    if existed and original_bytes is not None:
+                        primary_path.write_bytes(original_bytes)
+                    elif not existed and primary_path.exists():
+                        primary_path.unlink()
+                last_error = verify_out or "verification command returned non-zero"
+                last_error_kind = "verify_failed"
 
             duration_ms = int((time.monotonic() - t0) * 1000)
-            total_prompt_tokens += res.prompt_tokens
-            total_output_tokens += res.output_tokens
+            total_prompt_tokens += last_res_p_tok
+            total_output_tokens += last_res_o_tok
             total_duration_ms += duration_ms
-            if ok:
+
+            if passed_candidate:
                 reward = 1.0 if ticket.attempts == 1 else 0.6
                 ticket.status = "passed"
                 ticket.last_error = ""
@@ -500,18 +522,18 @@ class ForgeEngine:
                     ticket_id=ticket.id,
                     tier=ticket.tier,
                     backend=backend.name,
-                    model=res.model,
+                    model=last_res_model,
                     attempt=ticket.attempts,
                     status="passed",
-                    prompt_tokens=res.prompt_tokens,
-                    output_tokens=res.output_tokens,
+                    prompt_tokens=last_res_p_tok,
+                    output_tokens=last_res_o_tok,
                     cloud_tokens_saved=DEFAULT_BASELINE_CLOUD_TOKENS,
                     duration_ms=duration_ms,
                 )
                 self.ledger.record_learning_signal(
                     ticket_id=ticket.id,
                     route=route,
-                    model=res.model,
+                    model=last_res_model,
                     tier=ticket.tier,
                     outcome="passed",
                     reward=reward,
@@ -527,34 +549,28 @@ class ForgeEngine:
                     "ticket_id": ticket.id,
                     "status": "passed",
                     "attempts": ticket.attempts,
+                    "oracle_candidates_tried": oracle_candidates_tried,
                     "cloud_tokens_saved": DEFAULT_BASELINE_CLOUD_TOKENS,
                     "route": route,
                     "reward": reward,
                 }
 
-            # Roll back immediately on Tier 0 failure so broken code never stays on disk.
-            if apply_changes:
-                if existed and original_bytes is not None:
-                    primary_path.write_bytes(original_bytes)
-                elif not existed and primary_path.exists():
-                    primary_path.unlink()
-
-            last_error = verify_out or "verification command returned non-zero"
-            last_error_kind = "verify_failed"
             ticket.last_error = last_error
             self.queue.update(ticket)
             self.ledger.record_run(
                 ticket_id=ticket.id,
                 tier=ticket.tier,
                 backend=backend.name,
-                model=res.model,
+                model=last_res_model,
                 attempt=ticket.attempts,
                 status="failed",
-                prompt_tokens=res.prompt_tokens,
-                output_tokens=res.output_tokens,
+                prompt_tokens=last_res_p_tok,
+                output_tokens=last_res_o_tok,
                 cloud_tokens_saved=0,
                 duration_ms=duration_ms,
             )
+            if hit_backend_error:
+                continue
 
         # Max local attempts exhausted -> escalate cleanly with <= 1,500-token pack.
         ticket.status = "escalated"

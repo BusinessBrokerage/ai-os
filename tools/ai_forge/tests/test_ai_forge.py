@@ -1105,6 +1105,76 @@ class TestAiForge(unittest.TestCase):
         self.assertTrue(yld["ok"])
         self.assertTrue(yld["result"]["yielded"])
 
+        plan = mod.AiosClient.call_stdio(
+            bin_path,
+            mod.METHOD_SELECT_INFERENCE_PLAN,
+            {
+                "difficulty": "architectural",
+                "context": "crates/ai-osd/src/main.rs",
+                "external_display": False,
+                "on_ac_power": True,
+            },
+        )
+        self.assertTrue(plan["ok"])
+        self.assertEqual(plan["result"]["preset"], "deep-architect")
+        self.assertEqual(plan["result"]["lora_name"], "rust-systems")
+        self.assertEqual(plan["result"]["offload_advisory"], "VRAM_RESIDENT")
+
+    def test_compiler_oracle_best_of_n_recovers_on_later_candidate(self) -> None:
+        from ai_forge.backends import WorkerResult
+        from ai_forge.engine import ORACLE_RETRY_TEMPS
+
+        class SequenceOracleBackend:
+            name = "mock-oracle"
+            model = "qwen3.5-4b-mtp"
+
+            def __init__(self) -> None:
+                self.temps: list[float] = []
+                self.min_ps: list[float] = []
+
+            def health_check(self) -> tuple[bool, str]:
+                return True, "mock oracle ready"
+
+            def generate(
+                self,
+                prompt: str,
+                current_file_content: str | None = None,
+                *,
+                temperature: float = 0.15,
+                min_p: float = 0.05,
+            ) -> WorkerResult:
+                del prompt, current_file_content
+                self.temps.append(temperature)
+                self.min_ps.append(min_p)
+                # Candidate 1 (attempt 1) fails; candidate 2 (attempt 2, T=0.25) fails;
+                # candidate 3 (attempt 2, T=0.55) passes — candidate 4 (T=0.80) must NOT run.
+                if len(self.temps) <= 2:
+                    return WorkerResult(True, "```text\nBAD\n```", self.model, 100, 10)
+                return WorkerResult(True, "```text\nGOOD_ORACLE\n```", self.model, 100, 10)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "target.txt").write_text("ORIG\n", encoding="utf-8")
+            eng = ForgeEngine(root)
+            eng.queue.add(
+                TaskTicket(
+                    id="O-01",
+                    title="Oracle recovery",
+                    tier="tier2_builder",
+                    target_files=["target.txt"],
+                    goal="Write GOOD_ORACLE",
+                    verify_cmd="python -c \"assert 'GOOD_ORACLE' in open('target.txt').read()\"",
+                )
+            )
+            backend = SequenceOracleBackend()
+            res = eng.run_ticket("O-01", backend)
+            self.assertEqual(res["status"], "passed")
+            self.assertEqual(res["attempts"], 2)
+            self.assertEqual(res["oracle_candidates_tried"], 2)
+            self.assertEqual(backend.temps, [0.15, ORACLE_RETRY_TEMPS[0], ORACLE_RETRY_TEMPS[1]])
+            self.assertEqual(backend.min_ps, [0.05, 0.05, 0.05])
+            self.assertIn("GOOD_ORACLE", (root / "target.txt").read_text(encoding="utf-8"))
+
     def test_auto_sprint_autopilot_and_schedule(self) -> None:
         import urllib.request
 

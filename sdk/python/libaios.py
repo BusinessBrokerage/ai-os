@@ -14,6 +14,7 @@ METHOD_GET_STATUS = "org.aios.Engine.GetStatus"
 METHOD_PROBE_HARDWARE = "org.aios.Engine.ProbeHardware"
 METHOD_EVALUATE_INTENT = "org.aios.Engine.EvaluateIntent"
 METHOD_YIELD_VRAM = "org.aios.Engine.YieldVramForGame"
+METHOD_SELECT_INFERENCE_PLAN = "org.aios.Engine.SelectInferencePlan"
 
 
 class AiosClient:
@@ -108,3 +109,22 @@ class AiosClient:
 
     def yield_vram_for_game(self) -> dict[str, Any]:
         return self.call_unix(METHOD_YIELD_VRAM, {}, priority=3)
+
+    def select_inference_plan(
+        self,
+        difficulty: str = "standard",
+        context: str = "",
+        *,
+        external_display: bool = False,
+        on_ac_power: bool = True,
+    ) -> dict[str, Any]:
+        return self.call_unix(
+            METHOD_SELECT_INFERENCE_PLAN,
+            {
+                "difficulty": difficulty,
+                "context": context,
+                "external_display": bool(external_display),
+                "on_ac_power": bool(on_ac_power),
+            },
+            priority=2,
+        )

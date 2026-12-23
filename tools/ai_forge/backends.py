@@ -61,7 +61,15 @@ class DryRunBackend:
             return False, "simulated backend offline"
         return True, "dry-run ready"
 
-    def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
+    def generate(
+        self,
+        prompt: str,
+        current_file_content: str | None = None,
+        *,
+        temperature: float = 0.15,
+        min_p: float = 0.05,
+    ) -> WorkerResult:
+        del temperature, min_p
         p_tok = estimate_tokens(prompt)
         if self.simulate_mode == "offline":
             return WorkerResult(False, "", self.model, p_tok, 0, "simulated backend offline")
@@ -140,10 +148,17 @@ class LocalGatewayBackend:
                 return False, f"local gateway unreachable ({url}): {exc}"
         return False, last_err
 
-    def _do_generate(self, prompt: str) -> WorkerResult:
+    def _do_generate(
+        self,
+        prompt: str,
+        *,
+        temperature: float = 0.15,
+        min_p: float = 0.05,
+    ) -> WorkerResult:
         payload = {
             "model": self.model,
-            "temperature": 0.1,
+            "temperature": float(temperature),
+            "min_p": float(min_p),
             "messages": [
                 {
                     "role": "system",
@@ -194,13 +209,20 @@ class LocalGatewayBackend:
         o_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
         return WorkerResult(True, content, self.model, p_tok, o_tok)
 
-    def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
+    def generate(
+        self,
+        prompt: str,
+        current_file_content: str | None = None,
+        *,
+        temperature: float = 0.15,
+        min_p: float = 0.05,
+    ) -> WorkerResult:
         del current_file_content  # prompt already carries bounded file context
         port = urlparse(self.endpoint).port
         if self.role != "cpu" or port in _GPU_PORTS:
             with _GPU_LEASE_LOCK:
-                return self._do_generate(prompt)
-        return self._do_generate(prompt)
+                return self._do_generate(prompt, temperature=temperature, min_p=min_p)
+        return self._do_generate(prompt, temperature=temperature, min_p=min_p)
 
 
 def probe_gateway_pair(

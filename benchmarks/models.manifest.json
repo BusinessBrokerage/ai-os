@@ -37,7 +37,7 @@
       "max_rss_mb": 3500,
       "target_tok_s": 45.0,
       "sha256": "PENDING_STAGE0_PIN",
-      "notes": "Replaces IQ4_XS (~6.1+ GB real). External display falls back to Qwen3.5-4B-Q8_0."
+      "notes": "Replaces IQ4_XS (~6.1+ GB real) and avoids 14B IQ2_XS 2-bit syntax collapse. External display falls back to Qwen3.5-4B-Q8_0. Includes 32K q4_0 [long-context] preset and dynamic LoRA bank (<=256 MB)."
     },
     {
       "id": "scenario-3-vision-copilot",

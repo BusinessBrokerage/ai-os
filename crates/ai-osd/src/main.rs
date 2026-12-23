@@ -1,8 +1,10 @@
 use std::io::{BufRead, Write};
 
 use ai_osd_core::hardware::{
-    compute_profile, evaluate_memory_pressure, evaluate_thermal_policy, parse_core_cpus_list,
-    parse_psi_memory, render_hardware_json, HardwareProbeInput, ThermalReading,
+    compute_profile, estimate_kv_cache_mb, estimate_offload_advisory, evaluate_memory_pressure,
+    evaluate_thermal_policy, parse_core_cpus_list, parse_psi_memory, render_hardware_json,
+    select_lora_for_context, select_quant_preset, select_speculative_mode, HardwareProbeInput,
+    KvQuant, TaskDifficulty, ThermalReading,
 };
 use ai_osd_core::intent::{IntentDecision, IntentGate, IntentRequest, IntentVerb, TrustLevel};
 use ai_osd_core::protocol::{format_response_json, RpcMethod, DEFAULT_SOCKET_PATH};
@@ -142,6 +144,49 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate) -> String {
                 true,
                 "{\"yielded\":true,\"target\":\"gpu-router\",\"max_budget_ms\":300}",
             )
+        }
+        m if m == RpcMethod::SelectInferencePlan.as_str() => {
+            let diff_str = extract_json_str(trimmed, "difficulty").unwrap_or_else(|| "standard".to_string());
+            let difficulty = TaskDifficulty::parse(&diff_str).unwrap_or(TaskDifficulty::Standard);
+            let ctx = extract_json_str(trimmed, "context").unwrap_or_default();
+            let external = extract_json_bool(trimmed, "external_display").unwrap_or(false);
+            let on_ac = extract_json_bool(trimmed, "on_ac_power").unwrap_or(true);
+
+            let entries = ["0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15"];
+            let profile = compute_profile(&HardwareProbeInput {
+                total_ram_mb: 16_384,
+                uma_carveout_mb: 0,
+                discrete_vram_mb: Some(6_144),
+                physical_core_ids: parse_core_cpus_list(&entries),
+                external_dgpu_display: external,
+                on_ac_power: on_ac,
+            });
+            let preset = select_quant_preset(&profile, difficulty);
+            let model_est_mb = match preset {
+                "deep-architect" => if external { 4_200 } else { 3_700 },
+                "battery-cpu" => 0,
+                _ => 2_600,
+            };
+            let kv_32k_q4_mb = estimate_kv_cache_mb(32_768, 32, 4, 128, 0.25, KvQuant::Q4_0);
+            let margin_mb = profile.vram_cap_mb.saturating_sub(model_est_mb + kv_32k_q4_mb);
+            let lora = select_lora_for_context(&ctx, margin_mb);
+            let (lora_id_json, lora_name_json) = match lora {
+                Some(l) => (l.id.to_string(), format!("\"{}\"", l.name)),
+                None => ("null".to_string(), "null".to_string()),
+            };
+            let spec = select_speculative_mode(preset == "daily-flow", None, margin_mb, false);
+            let offload = estimate_offload_advisory(model_est_mb, kv_32k_q4_mb, profile.vram_cap_mb, 34.0);
+            let payload = format!(
+                "{{\"preset\":\"{}\",\"vram_cap_mb\":{},\"lora_id\":{},\"lora_name\":{},\"spec_mode\":\"{}\",\"kv_32k_q4_mb\":{},\"offload_advisory\":\"{}\"}}",
+                preset,
+                profile.vram_cap_mb,
+                lora_id_json,
+                lora_name_json,
+                spec.as_str(),
+                kv_32k_q4_mb,
+                offload.advisory
+            );
+            format_response_json(RpcMethod::SelectInferencePlan, true, &payload)
         }
         _ => format_response_json(
             RpcMethod::GetStatus,
@@ -365,5 +410,24 @@ mod tests {
         let unk = handle_rpc_line("{\"method\":\"org.aios.Engine.Nope\"}", &gate);
         assert!(unk.contains("\"ok\":false"));
         assert!(unk.contains("unknown_method"));
+    }
+
+    #[test]
+    fn rpc_select_inference_plan_returns_quant_lora_spec_and_offload() {
+        let gate = IntentGate::default();
+        let arch = handle_rpc_line(
+            "{\"method\":\"org.aios.Engine.SelectInferencePlan\",\"priority\":2,\"params\":{\"difficulty\":\"architectural\",\"context\":\"editing crates/ai-osd/src/main.rs\",\"external_display\":false,\"on_ac_power\":true}}",
+            &gate,
+        );
+        assert!(arch.contains("\"ok\":true"));
+        assert!(arch.contains("\"preset\":\"deep-architect\""));
+        assert!(arch.contains("\"lora_name\":\"rust-systems\""));
+        assert!(arch.contains("\"offload_advisory\":\"VRAM_RESIDENT\""));
+
+        let long_bat = handle_rpc_line(
+            "{\"method\":\"org.aios.Engine.SelectInferencePlan\",\"priority\":2,\"params\":{\"difficulty\":\"long\",\"context\":\"bash script\",\"external_display\":false,\"on_ac_power\":false}}",
+            &gate,
+        );
+        assert!(long_bat.contains("\"preset\":\"battery-cpu\""));
     }
 }

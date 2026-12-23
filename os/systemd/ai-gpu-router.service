@@ -20,7 +20,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
-ReadOnlyPaths=/var/lib/ai-os/models /run/ai-os
+ReadOnlyPaths=/var/lib/ai-os/models /var/lib/ai-os/loras /run/ai-os
 ReadWritePaths=/var/lib/ai-os/kv-cache
 
 [Install]

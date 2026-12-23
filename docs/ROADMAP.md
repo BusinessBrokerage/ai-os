@@ -26,6 +26,7 @@
 - [ ] Headless `EGLImage` + `DMA-BUF` Wayland damage vision (auto-tagged `TaintedExternal`, `< 2 ms` diff)
 - [x] PipeWire AEC push-to-talk audio ducking + persistent NVMe KV-cache (`< 150 ms` TTFT)
 - [x] Thermal & Power Governor policy (`evaluate_thermal_policy`) + `ai-os-thermal-guard.timer` wired into `bootc` image
+- [x] Next-gen 6 GB inference policies: adaptive quant selector, hybrid Gated DeltaNet `q4_0` 32K KV math, DDR4 spill bandwidth guard, LoRA hot-swap (`adapters.manifest.json`, `ai-os-lora-swap`), NVMe KV-slot Btrfs clone (`ai-os-kv-slot`), MTP/EAGLE-3/ngram selector, and Best-of-3 Compiler Oracle (`T=0.25/0.55/0.80`, `min_p=0.05`)
 
 ## Phase 4: Polish & SDK (Weeks 11–14) — Developer SDK & Desktop UX
 - [x] **AI-OS Studio** (offline Dark-Glass Cockpit, 4-step flow, Knowledge Hub, Live System Pulse, Cloud CI monitor, GPU/CPU routing, 108-item [OPTIMIZATION_CATALOG.md](OPTIMIZATION_CATALOG.md))

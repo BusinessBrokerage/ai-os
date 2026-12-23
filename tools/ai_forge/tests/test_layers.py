@@ -82,6 +82,7 @@ class TestLayers(unittest.TestCase):
         for pattern in (
             "os/scripts/*.sh",
             "os/nftables/*.nft",
+            "os/lora/*.json",
             "hud/*.sh",
             "os/systemd/*.service",
             "os/systemd/*.timer",
@@ -102,6 +103,10 @@ class TestLayers(unittest.TestCase):
             "ai-os-airgap.service",
             "ai-os-boot-verify",
             "ai-os-ebpf-check",
+            "ai-os-lora-swap",
+            "ai-os-kv-slot",
+            "lora-adapters.manifest.json",
+            "/var/lib/ai-os/loras",
             "ai-os-status",
             "ai-os-taint-badge",
             "ai-os-checkpoint",

@@ -1,7 +1,9 @@
 use ai_osd_core::hardware::{
-    compute_profile, evaluate_memory_pressure, evaluate_thermal_policy, parse_core_cpus_list,
-    parse_psi_memory, render_cpu_preset_ini, render_gpu_preset_ini, render_hardware_json,
-    HardwareProbeInput, HardwareProfile, ThermalReading,
+    compute_profile, estimate_kv_cache_mb, estimate_offload_advisory, evaluate_memory_pressure,
+    evaluate_thermal_policy, parse_core_cpus_list, parse_psi_memory, render_cpu_preset_ini,
+    render_gpu_preset_ini, render_hardware_json, select_lora_for_context, select_quant_preset,
+    select_speculative_mode, HardwareProbeInput, HardwareProfile, KvQuant, TaskDifficulty,
+    ThermalReading,
 };
 use ai_osd_core::intent::{IntentGate, IntentRequest, IntentVerb, TrustLevel};
 use ai_osd_core::protocol::{format_response_json, RpcMethod, DEFAULT_SOCKET_PATH};
@@ -74,6 +76,40 @@ fn parse_flag_f32(args: &[String], flag: &str, default: f32) -> f32 {
     default
 }
 
+fn format_inference_plan(
+    difficulty: TaskDifficulty,
+    context_hint: &str,
+    external: bool,
+    battery: bool,
+) -> String {
+    let profile = probe_reference_profile(external, battery);
+    let preset = select_quant_preset(&profile, difficulty);
+    let model_est_mb = match preset {
+        "deep-architect" => if external { 4_200 } else { 3_700 },
+        "battery-cpu" => 0,
+        _ => 2_600,
+    };
+    let kv_32k_q4_mb = estimate_kv_cache_mb(32_768, 32, 4, 128, 0.25, KvQuant::Q4_0);
+    let margin_mb = profile.vram_cap_mb.saturating_sub(model_est_mb + kv_32k_q4_mb);
+    let lora = select_lora_for_context(context_hint, margin_mb);
+    let (lora_id_json, lora_name_json) = match lora {
+        Some(l) => (l.id.to_string(), format!("\"{}\"", l.name)),
+        None => ("null".to_string(), "null".to_string()),
+    };
+    let spec = select_speculative_mode(preset == "daily-flow", None, margin_mb, false);
+    let offload = estimate_offload_advisory(model_est_mb, kv_32k_q4_mb, profile.vram_cap_mb, 34.0);
+    format!(
+        "{{\"preset\":\"{}\",\"vram_cap_mb\":{},\"lora_id\":{},\"lora_name\":{},\"spec_mode\":\"{}\",\"kv_32k_q4_mb\":{},\"offload_advisory\":\"{}\"}}\n",
+        preset,
+        profile.vram_cap_mb,
+        lora_id_json,
+        lora_name_json,
+        spec.as_str(),
+        kv_32k_q4_mb,
+        offload.advisory
+    )
+}
+
 fn format_presets(profile: &HardwareProfile) -> String {
     format!(
         "# === gpu_preset.ini ===\n{}\n# === cpu_preset.ini ===\n{}",
@@ -125,6 +161,22 @@ fn main() {
             let on_ac_power = !args.iter().any(|a| a == "--battery");
             print!("{}", format_thermal_report(cpu, gpu, on_ac_power));
         }
+        "plan-inference" => {
+            let diff_raw = args
+                .windows(2)
+                .find(|w| w[0] == "--difficulty")
+                .map(|w| w[1].as_str())
+                .unwrap_or("standard");
+            let difficulty = TaskDifficulty::parse(diff_raw).unwrap_or(TaskDifficulty::Standard);
+            let context_hint = args
+                .windows(2)
+                .find(|w| w[0] == "--context")
+                .map(|w| w[1].as_str())
+                .unwrap_or("");
+            let external = args.iter().any(|a| a == "--external-monitor");
+            let battery = args.iter().any(|a| a == "--battery");
+            print!("{}", format_inference_plan(difficulty, context_hint, external, battery));
+        }
         "eval" => {
             if args.len() < 3 {
                 eprintln!("usage: ai-ctl eval <verb> <target> [--tainted]");
@@ -155,7 +207,7 @@ fn main() {
             );
         }
         other => {
-            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | thermal [--cpu <c>] [--gpu <c>] [--battery] | eval <verb> <target> [--tainted]");
+            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | thermal [--cpu <c>] [--gpu <c>] [--battery] | plan-inference [--difficulty reflex|standard|architectural|long] [--context <hint>] [--external-monitor] [--battery] | eval <verb> <target> [--tainted]");
             std::process::exit(2);
         }
     }
@@ -212,5 +264,18 @@ mod tests {
         let battery = format_thermal_report(55.0, 48.0, false);
         assert!(battery.contains("\"on_ac_power\":false"));
         assert!(battery.contains("\"action\":\"SUSPEND_GPU_TO_D3COLD\""));
+    }
+
+    #[test]
+    fn format_inference_plan_selects_preset_lora_and_spec_mode() {
+        let arch = format_inference_plan(TaskDifficulty::Architectural, "rust cargo", false, false);
+        assert!(arch.contains("\"preset\":\"deep-architect\""));
+        assert!(arch.contains("\"lora_name\":\"rust-systems\""));
+        assert!(arch.contains("\"offload_advisory\":\"VRAM_RESIDENT\""));
+
+        let long_ext = format_inference_plan(TaskDifficulty::LongContext, "bash script", true, false);
+        assert!(long_ext.contains("\"preset\":\"long-context\""));
+        assert!(long_ext.contains("\"vram_cap_mb\":4800"));
+        assert!(long_ext.contains("\"lora_name\":\"bash-security\""));
     }
 }
