@@ -1590,7 +1590,8 @@ tr.row-running td {
 }
 
 .sprint-bar,
-.git-pr-bar {
+.git-pr-bar,
+.autopilot-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1600,6 +1601,18 @@ tr.row-running td {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: rgba(9, 14, 26, 0.65);
+}
+
+.autopilot-bar {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: linear-gradient(135deg, rgba(14, 30, 58, 0.72), rgba(9, 14, 26, 0.85));
+}
+
+.autopilot-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 
 .quick-task-form {

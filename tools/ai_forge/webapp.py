@@ -1017,9 +1017,156 @@ def create_server(
         "passed_count": 0,
         "failed_count": 0,
         "tokens_saved_run": 0,
+        "pr_preview": None,
+        "pr_url": "",
         "summary": "Ready — pick a 1-click action above or click Run on any task.",
         "events": [],
     }
+
+    schedule_path = root / "tools" / "ai_forge" / "state" / "sprint_schedule.json"
+    schedule_lock = threading.Lock()
+    sched_stop = threading.Event()
+
+    def _default_schedule() -> dict[str, Any]:
+        return {
+            "enabled": False,
+            "interval_min": 60,
+            "auto_pr": False,
+            "backend": "auto",
+            "last_run_at": 0.0,
+        }
+
+    def _load_schedule() -> dict[str, Any]:
+        data = _default_schedule()
+        if schedule_path.exists():
+            try:
+                raw = json.loads(schedule_path.read_text(encoding="utf-8"))
+                data["enabled"] = bool(raw.get("enabled", False))
+                data["interval_min"] = max(15, min(1440, int(raw.get("interval_min", 60))))
+                data["auto_pr"] = bool(raw.get("auto_pr", False))
+                b = str(raw.get("backend", "auto")).strip().lower()
+                data["backend"] = b if b in ("auto", "gpu", "cpu", "dry-run") else "auto"
+                data["last_run_at"] = float(raw.get("last_run_at", 0.0) or 0.0)
+            except (ValueError, TypeError, json.JSONDecodeError):
+                pass
+        return data
+
+    def _save_schedule(cfg_sched: dict[str, Any]) -> None:
+        schedule_path.parent.mkdir(parents=True, exist_ok=True)
+        schedule_path.write_text(json.dumps(cfg_sched, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    def _schedule_snapshot() -> dict[str, Any]:
+        with schedule_lock:
+            s = _load_schedule()
+        if s["enabled"]:
+            interval_s = s["interval_min"] * 60
+            elapsed = max(0.0, time.time() - s["last_run_at"]) if s["last_run_at"] else interval_s
+            s["next_run_in_s"] = max(0, int(interval_s - elapsed))
+        else:
+            s["next_run_in_s"] = 0
+        return s
+
+    def _run_local_ci_cmd() -> subprocess.CompletedProcess[str]:
+        if os.name == "nt":
+            cmd = [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(root / "scripts" / "local-ci.ps1"),
+            ]
+        else:
+            cmd = ["sh", str(root / "scripts" / "local-ci.sh")]
+        return subprocess.run(
+            cmd,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+
+    def _generate_auto_sprint(gen_engine: ForgeEngine, limit: int = 3) -> dict[str, Any]:
+        created: list[dict[str, Any]] = []
+        reused: list[dict[str, Any]] = []
+        cap = max(1, min(5, int(limit)))
+        candidates = list(_SPRINT_PRESETS["phase3-build"])
+
+        # Auto-detect wiring gaps in os/Containerfile for newly built OS files.
+        cf_path = root / "os" / "Containerfile"
+        if cf_path.exists():
+            cf_text = cf_path.read_text(encoding="utf-8")
+            wiring_checks = [
+                ("os/scripts/ai-os-boot-verify.sh", "ai-os-boot-verify"),
+                ("os/scripts/ai-os-ebpf-check.sh", "ai-os-ebpf-check"),
+                ("hud/ai-os-taint-badge.sh", "ai-os-taint-badge"),
+            ]
+            for rel_src, dest_name in wiring_checks:
+                if (root / rel_src).exists() and rel_src not in cf_text:
+                    candidates.append(
+                        {
+                            "title": f"Wire {dest_name} into os/Containerfile",
+                            "tier": "tier2_builder",
+                            "file": "os/Containerfile",
+                            "goal": f"Add COPY {rel_src} /usr/bin/{dest_name} and include /usr/bin/{dest_name} in chmod 0755.",
+                            "verify": f"python -c \"import pathlib; s=pathlib.Path('os/Containerfile').read_text(encoding='utf-8'); assert '{dest_name}' in s\"",
+                        }
+                    )
+
+        for item in candidates:
+            if len(created) + len(reused) >= cap:
+                break
+            existing_tickets = gen_engine.queue.list_tickets()
+            dup = next(
+                (
+                    t
+                    for t in existing_tickets
+                    if t.status == "pending"
+                    and t.title == item["title"]
+                    and t.target_files == [item["file"]]
+                ),
+                None,
+            )
+            if dup is not None:
+                reused.append(dup.to_dict())
+                continue
+            done_match = any(
+                t.status == "passed"
+                and t.title == item["title"]
+                and t.target_files == [item["file"]]
+                for t in existing_tickets
+            )
+            if done_match or (item["file"] != "os/Containerfile" and (root / item["file"]).exists()):
+                continue
+            tid = _next_ticket_id(existing_tickets)
+            ticket = TaskTicket(
+                id=tid,
+                title=item["title"],
+                tier=item["tier"],
+                target_files=[item["file"]],
+                goal=item["goal"],
+                verify_cmd=item["verify"],
+            )
+            gen_engine.queue.add(ticket)
+            created.append(ticket.to_dict())
+
+        already_done = len(created) == 0 and len(reused) == 0
+        detail_msg = (
+            "All built-in OS backlog tasks are already done — click + Custom Task or run a free check!"
+            if already_done
+            else f"Generated {len(created)} new task(s) ({len(reused)} already waiting)."
+        )
+        return {
+            "ok": True,
+            "preset": "auto",
+            "source": "backlog+containerfile",
+            "created": created,
+            "reused": reused,
+            "already_done": already_done,
+            "detail": detail_msg,
+            "queue": [t.to_dict() for t in gen_engine.queue.list_tickets()],
+        }
 
     def _sprint_live_snapshot() -> dict[str, Any]:
         with sprint_live_lock:
@@ -1281,6 +1428,288 @@ def create_server(
                 summary=f"Sprint interrupted: {exc}",
             )
         return results, _apply_online_ucb1(run_engine.get_learning_state(), pair)
+
+    def _run_sprint_autopilot(
+        mode: str,
+        dry_mode: str,
+        limit: int,
+        auto_pr: bool,
+        skip_ci: bool,
+        cfg: dict[str, str],
+    ) -> dict[str, Any]:
+        ap_engine = ForgeEngine(root)
+        t_start = time.time()
+        _sprint_set(
+            running=True,
+            started_at=t_start,
+            elapsed_s=0.0,
+            stage="scout",
+            completed_count=0,
+            total_count=0,
+            passed_count=0,
+            failed_count=0,
+            tokens_saved_run=0,
+            pr_preview=None,
+            pr_url="",
+            summary="Auto-Pilot: scanning OS backlog for next unbuilt tasks…",
+        )
+        _sprint_push_event("Auto-Pilot started: generating next sprint tasks", "info")
+
+        gen = _generate_auto_sprint(ap_engine, limit=limit)
+        pending_tickets = ap_engine.queue.next_local_pending(limit)
+        if not pending_tickets:
+            elapsed = round(max(0.0, time.time() - t_start), 1)
+            msg = gen.get("detail") or "All built-in OS backlog tasks are already complete."
+            _sprint_push_event(f"✓ {msg}", "ok")
+            _sprint_set(
+                running=False,
+                elapsed_s=elapsed,
+                stage="done",
+                summary=msg,
+            )
+            pair = _get_gateway_pair(timeout_s=0.3)
+            return {
+                "ok": True,
+                "already_done": True,
+                "generated": gen,
+                "results": [],
+                "ci_ok": None,
+                "pr_preview": None,
+                "pr_url": "",
+                "live": _sprint_live_snapshot(),
+                "learning": _apply_online_ucb1(ap_engine.get_learning_state(), pair),
+            }
+
+        results, learning_after = _execute_sprint_batch(pending_tickets, mode, dry_mode, cfg)
+        passed_results = [r for r in results if r.get("status") == "passed"]
+        passed_ids = {str(r.get("ticket_id")) for r in passed_results}
+        touched_files = sorted(
+            {
+                rel
+                for t in pending_tickets
+                if t.id in passed_ids
+                for rel in t.target_files
+            }
+        )
+        saved_run = sum(int(r.get("cloud_tokens_saved", 0) or 0) for r in passed_results)
+
+        if not passed_results:
+            elapsed = round(max(0.0, time.time() - t_start), 1)
+            _sprint_set(
+                running=False,
+                elapsed_s=elapsed,
+                stage="escalation",
+                summary=f"Auto-Pilot paused: 0/{len(results)} tasks passed — PR skipped.",
+            )
+            return {
+                "ok": True,
+                "generated": gen,
+                "results": results,
+                "ci_ok": False,
+                "pr_preview": None,
+                "pr_url": "",
+                "live": _sprint_live_snapshot(),
+                "learning": learning_after,
+            }
+
+        # Stage 3: Full Local CI Gate (never commit or open a PR if CI fails)
+        _sprint_set(
+            running=True,
+            started_at=t_start,
+            stage="supervisor",
+            summary="Auto-Pilot: running full local CI gate before preparing PR…",
+        )
+        ci_ok = True
+        ci_detail = "CI skipped (test mode)"
+        if not skip_ci:
+            ci_proc = _run_local_ci_cmd()
+            ci_ok = ci_proc.returncode == 0
+            ci_detail = (ci_proc.stdout + "\n" + ci_proc.stderr).strip()[-400:]
+            if ci_ok:
+                _sprint_push_event("✓ Local CI gate passed (0 cloud tokens)", "ok")
+            else:
+                _sprint_push_event("⚠ Local CI gate failed — PR blocked for safety", "warn")
+
+        if not ci_ok:
+            elapsed = round(max(0.0, time.time() - t_start), 1)
+            _sprint_set(
+                running=False,
+                elapsed_s=elapsed,
+                stage="escalation",
+                summary="Auto-Pilot halted: local CI failed — PR was NOT opened.",
+            )
+            return {
+                "ok": False,
+                "generated": gen,
+                "results": results,
+                "ci_ok": False,
+                "ci_detail": ci_detail,
+                "pr_preview": None,
+                "pr_url": "",
+                "live": _sprint_live_snapshot(),
+                "learning": learning_after,
+            }
+
+        # Stage 4: Draft PR Preview or Auto-Commit + Push + Draft PR
+        _sprint_set(
+            running=True,
+            started_at=t_start,
+            stage="pr",
+            summary="Auto-Pilot: preparing CI-gated Draft PR…",
+        )
+        gs = _read_git_status(root)
+        cur_branch = str(gs.get("branch", "unknown"))
+        target_branch = (
+            f"sprint/{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            if cur_branch in ("master", "main")
+            else cur_branch
+        )
+        ids_label = ", ".join(sorted(passed_ids))
+        pr_title = f"feat(os): auto-sprint {ids_label}"
+        files_md = "\n".join(f"- `{f}`" for f in touched_files) or "- (none)"
+        pr_body = (
+            "CI-gated draft PR generated automatically by **AI-OS Studio Auto-Pilot**.\n\n"
+            f"### Tasks Completed\n- {ids_label}\n\n"
+            f"### Files Updated\n{files_md}\n\n"
+            f"### Efficiency\n- Cloud tokens saved this sprint: **{saved_run:,}**\n"
+            f"- Local CI gate: **PASS**\n"
+        )
+        planned_cmds: list[str] = []
+        if target_branch != cur_branch:
+            planned_cmds.append(f"git checkout -b {target_branch}")
+        if touched_files:
+            planned_cmds.append("git add " + " ".join(touched_files))
+            planned_cmds.append(f'git commit -m "{pr_title}"')
+        planned_cmds.append(f"git push -u origin {target_branch}")
+        planned_cmds.append(f'gh pr create --draft --title "{pr_title}" --body "..."')
+        pr_preview = {
+            "branch": target_branch,
+            "current_branch": cur_branch,
+            "title": pr_title,
+            "body": pr_body,
+            "files": touched_files,
+            "draft": True,
+            "commands": planned_cmds,
+            "tokens_saved": saved_run,
+        }
+        pr_url = ""
+        if auto_pr:
+            gh_bin = _find_gh_bin()
+            if not gh_bin:
+                _sprint_push_event("⚠ gh CLI not found — saved Draft PR preview instead", "warn")
+            else:
+                ok_git = True
+                if target_branch != cur_branch:
+                    co = subprocess.run(
+                        ["git", "checkout", "-b", target_branch],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
+                    ok_git = co.returncode == 0
+                    if not ok_git:
+                        _sprint_push_event(f"⚠ Branch create failed: {(co.stderr or co.stdout).strip()[:120]}", "warn")
+                if ok_git and touched_files:
+                    subprocess.run(["git", "add", *touched_files], cwd=root, capture_output=True, timeout=15, check=False)
+                    subprocess.run(["git", "commit", "-m", pr_title], cwd=root, capture_output=True, timeout=15, check=False)
+                if ok_git:
+                    push = subprocess.run(
+                        ["git", "push", "-u", "origin", target_branch],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    ok_git = push.returncode == 0
+                    if not ok_git:
+                        _sprint_push_event(f"⚠ Push failed: {(push.stderr or push.stdout).strip()[:120]}", "warn")
+                if ok_git:
+                    pr_proc = subprocess.run(
+                        [gh_bin, "pr", "create", "--draft", "--title", pr_title, "--body", pr_body],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    out = (pr_proc.stdout or "").strip()
+                    pr_url = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("https://")), "")
+                    if pr_proc.returncode == 0:
+                        _sprint_push_event(f"✓ Draft PR opened: {pr_url or target_branch}", "ok")
+                    else:
+                        _sprint_push_event(f"⚠ Draft PR create failed: {(pr_proc.stderr or out)[:120]}", "warn")
+        else:
+            _sprint_push_event(
+                f"✓ CI green! Draft PR preview ready for {target_branch} ({len(touched_files)} file(s))",
+                "ok",
+            )
+
+        elapsed = round(max(0.0, time.time() - t_start), 1)
+        final_summary = (
+            f"Auto-Pilot complete in {elapsed:.1f}s! {len(passed_results)}/{len(results)} passed • Draft PR opened."
+            if pr_url
+            else f"Auto-Pilot complete in {elapsed:.1f}s! {len(passed_results)}/{len(results)} passed • Draft PR preview ready."
+        )
+        _sprint_set(
+            running=False,
+            elapsed_s=elapsed,
+            stage="done",
+            pr_preview=pr_preview,
+            pr_url=pr_url,
+            summary=final_summary,
+        )
+        return {
+            "ok": True,
+            "generated": gen,
+            "results": results,
+            "ci_ok": True,
+            "pr_preview": pr_preview,
+            "pr_url": pr_url,
+            "live": _sprint_live_snapshot(),
+            "learning": learning_after,
+        }
+
+    def _scheduler_loop() -> None:
+        while not sched_stop.wait(15.0):
+            try:
+                with schedule_lock:
+                    sched = _load_schedule()
+                if not sched["enabled"]:
+                    continue
+                if _sprint_live_snapshot().get("running"):
+                    continue
+                now = time.time()
+                if sched["last_run_at"] and (now - sched["last_run_at"]) < sched["interval_min"] * 60:
+                    continue
+                pair = _get_gateway_pair(timeout_s=0.3)
+                mode = str(sched["backend"])
+                if mode in ("auto", "gpu") and not (pair["gpu"]["healthy"] or pair["cpu"]["healthy"]):
+                    continue
+                with schedule_lock:
+                    sched["last_run_at"] = now
+                    _save_schedule(sched)
+                cfg = dict(state)
+                res = _run_sprint_autopilot(
+                    mode=mode,
+                    dry_mode="pass",
+                    limit=3,
+                    auto_pr=bool(sched["auto_pr"]),
+                    skip_ci=False,
+                    cfg=cfg,
+                )
+                if res.get("already_done"):
+                    with schedule_lock:
+                        sched = _load_schedule()
+                        sched["enabled"] = False
+                        _save_schedule(sched)
+            except Exception:  # pragma: no cover - defensive background loop
+                continue
+
+    sched_thread = threading.Thread(target=_scheduler_loop, daemon=True)
+    sched_thread.start()
 
     health_lock = threading.Lock()
     health_cache: dict[str, Any] = {
@@ -1545,6 +1974,10 @@ def create_server(
 
             if path == "/api/sprint/live":
                 self._send_json(200, _sprint_live_snapshot())
+                return
+
+            if path == "/api/sprint/schedule":
+                self._send_json(200, _schedule_snapshot())
                 return
 
             if path == "/api/git/status":
@@ -2236,6 +2669,89 @@ def create_server(
                     )
                     return
 
+                if path == "/api/sprint/auto-generate":
+                    raw_limit = body.get("limit", 3)
+                    try:
+                        limit = max(1, min(5, int(raw_limit)))
+                    except (TypeError, ValueError):
+                        limit = 3
+                    self._send_json(200, _generate_auto_sprint(engine, limit=limit))
+                    return
+
+                if path == "/api/sprint/schedule":
+                    with schedule_lock:
+                        sched = _load_schedule()
+                        if "enabled" in body:
+                            sched["enabled"] = bool(body["enabled"])
+                        if "interval_min" in body:
+                            try:
+                                sched["interval_min"] = max(15, min(1440, int(body["interval_min"])))
+                            except (TypeError, ValueError):
+                                pass
+                        if "auto_pr" in body:
+                            sched["auto_pr"] = bool(body["auto_pr"])
+                        if "backend" in body:
+                            b = str(body["backend"]).strip().lower()
+                            if b in ("auto", "gpu", "cpu", "dry-run"):
+                                sched["backend"] = b
+                        if body.get("reset_timer"):
+                            sched["last_run_at"] = 0.0
+                        _save_schedule(sched)
+                    self._send_json(200, {"ok": True, **_schedule_snapshot()})
+                    return
+
+                if path == "/api/sprint/autopilot":
+                    raw_limit = body.get("limit", 3)
+                    try:
+                        limit = max(1, min(5, int(raw_limit)))
+                    except (TypeError, ValueError):
+                        limit = 3
+                    mode = str(body.get("backend", "auto")).strip().lower()
+                    if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
+                        raise ValueError(f"unsupported backend: {mode!r}")
+                    dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
+                    auto_pr = bool(body.get("auto_pr", False))
+                    skip_ci = bool(body.get("skip_ci", False))
+                    run_async = bool(body.get("async", True))
+                    if run_async and _sprint_live_snapshot().get("running"):
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "already_running": True,
+                                "live": _sprint_live_snapshot(),
+                            },
+                        )
+                        return
+                    cfg = self._current_settings()
+                    if run_async:
+                        _sprint_set(
+                            running=True,
+                            started_at=time.time(),
+                            elapsed_s=0.0,
+                            stage="scout",
+                            summary="Auto-Pilot starting…",
+                        )
+                        t = threading.Thread(
+                            target=_run_sprint_autopilot,
+                            args=(mode, dry_mode, limit, auto_pr, skip_ci, cfg),
+                            daemon=True,
+                        )
+                        t.start()
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "started": True,
+                                "pipeline": ["scout", "builder", "supervisor", "pr", "escalation"],
+                                "live": _sprint_live_snapshot(),
+                            },
+                        )
+                        return
+                    ap_res = _run_sprint_autopilot(mode, dry_mode, limit, auto_pr, skip_ci, cfg)
+                    self._send_json(200, ap_res)
+                    return
+
                 if path == "/api/sprint/retry-failed":
                     reset_ids: list[str] = []
                     for t in list(engine.queue.list_tickets()):
@@ -2474,25 +2990,7 @@ def create_server(
                     return
 
                 if path == "/api/local-ci":
-                    if os.name == "nt":
-                        cmd = [
-                            "powershell.exe",
-                            "-NoProfile",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-File",
-                            str(root / "scripts" / "local-ci.ps1"),
-                        ]
-                    else:
-                        cmd = ["sh", str(root / "scripts" / "local-ci.sh")]
-                    proc = subprocess.run(
-                        cmd,
-                        cwd=root,
-                        capture_output=True,
-                        text=True,
-                        timeout=180,
-                        check=False,
-                    )
+                    proc = _run_local_ci_cmd()
                     self._send_json(
                         200,
                         {
@@ -2507,7 +3005,12 @@ def create_server(
             except (KeyError, ValueError, RuntimeError) as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
 
-    return ThreadingHTTPServer((host, port), StudioHandler)
+    class _StudioServer(ThreadingHTTPServer):
+        def server_close(self) -> None:
+            sched_stop.set()
+            super().server_close()
+
+    return _StudioServer((host, port), StudioHandler)
 
 
 def serve_forever(

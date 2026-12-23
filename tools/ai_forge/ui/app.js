@@ -1414,7 +1414,7 @@
       fillEl.classList.toggle('is-running', Boolean(live.running));
     }
 
-    const order = ['scout', 'builder', 'supervisor', 'escalation'];
+    const order = ['scout', 'builder', 'supervisor', 'pr', 'escalation'];
     const curIdx = order.indexOf(live.stage);
     document.querySelectorAll('#agent-pipeline-strip .pipeline-node').forEach((node) => {
       const st = node.dataset.stage;
@@ -1432,6 +1432,14 @@
       feedEl.innerHTML = events.length
         ? events.slice(0, 6).map((ev) => `<div class="event-item ${esc(ev.kind || 'info')}"><span class="event-time">${esc(ev.time || '')}</span><span>${esc(ev.text || '')}</span></div>`).join('')
         : '<div class="hint">No recent activity yet.</div>';
+    }
+
+    if (live.pr_preview && taskConsole && !live.running) {
+      taskConsole.textContent = JSON.stringify(
+        { pr_url: live.pr_url || '', pr_preview: live.pr_preview },
+        null,
+        2
+      );
     }
 
     if (lastTasksSnapshot) renderTasksFromState(lastTasksSnapshot);
@@ -1667,7 +1675,92 @@
     });
   }
 
+  function renderSprintSchedule(sched) {
+    if (!sched) return;
+    const chk = document.getElementById('chk-sprint-schedule');
+    const sel = document.getElementById('sel-schedule-interval');
+    const pill = document.getElementById('schedule-status-pill');
+    const chkPr = document.getElementById('chk-autopilot-pr');
+    if (chk) chk.checked = Boolean(sched.enabled);
+    if (sel && sched.interval_min) sel.value = String(sched.interval_min);
+    if (chkPr && typeof sched.auto_pr === 'boolean') chkPr.checked = sched.auto_pr;
+    if (pill) {
+      if (sched.enabled) {
+        pill.textContent = `Auto every ${sched.interval_min || 60}m`;
+        pill.className = 'pill ok';
+      } else {
+        pill.textContent = 'Schedule: OFF';
+        pill.className = 'pill';
+      }
+    }
+  }
+
+  async function loadSprintSchedule() {
+    try {
+      const sched = await api('/api/sprint/schedule');
+      renderSprintSchedule(sched);
+    } catch {
+      // ignore if endpoint unavailable
+    }
+  }
+
+  async function saveSprintSchedule() {
+    const chk = document.getElementById('chk-sprint-schedule');
+    const sel = document.getElementById('sel-schedule-interval');
+    const chkPr = document.getElementById('chk-autopilot-pr');
+    const routeSel = document.getElementById('run-backend-select');
+    try {
+      const res = await api('/api/sprint/schedule', {
+        enabled: Boolean(chk?.checked),
+        interval_min: Number(sel?.value || 60),
+        auto_pr: Boolean(chkPr?.checked),
+        backend: routeSel ? routeSel.value : 'auto',
+      });
+      renderSprintSchedule(res);
+      toast(res.enabled ? `Auto-Schedule ON (every ${res.interval_min}m)` : 'Auto-Schedule OFF');
+    } catch (err) {
+      toast(`Schedule error: ${err.message || err}`);
+    }
+  }
+
+  const btnAutopilotSprint = document.getElementById('btn-sprint-autopilot');
+  if (btnAutopilotSprint) {
+    btnAutopilotSprint.addEventListener('click', async () => {
+      btnAutopilotSprint.disabled = true;
+      const routeSel = document.getElementById('run-backend-select');
+      const chkPr = document.getElementById('chk-autopilot-pr');
+      const backend = routeSel ? routeSel.value : 'auto';
+      const autoPr = Boolean(chkPr?.checked);
+      toast(`Auto-Pilot started (${backend}, ${autoPr ? 'Draft PR ON' : 'PR Preview'})…`);
+      try {
+        const res = await api('/api/sprint/autopilot', {
+          backend,
+          limit: 3,
+          auto_pr: autoPr,
+          async: true,
+        });
+        taskConsole.textContent = JSON.stringify(res, null, 2);
+        if (res.live) renderSprintLive(res.live);
+        if (res.started || res.already_running) {
+          startSprintLivePolling();
+        }
+      } catch (err) {
+        toast(`Auto-Pilot failed: ${err.message || err}`);
+      } finally {
+        btnAutopilotSprint.disabled = false;
+      }
+    });
+  }
+
+  const chkScheduleEl = document.getElementById('chk-sprint-schedule');
+  const selScheduleEl = document.getElementById('sel-schedule-interval');
+  const chkAutopilotPrEl = document.getElementById('chk-autopilot-pr');
+  if (chkScheduleEl) chkScheduleEl.addEventListener('change', saveSprintSchedule);
+  if (selScheduleEl) selScheduleEl.addEventListener('change', saveSprintSchedule);
+  if (chkAutopilotPrEl) chkAutopilotPrEl.addEventListener('change', saveSprintSchedule);
+
   loadGitStatus();
+  loadSprintSchedule();
   pollSprintLive();
   document.getElementById('ticket-rows').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('button[data-tact]');

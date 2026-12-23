@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AI-OS Studio — Mission Control</title>
-  <link rel="stylesheet" href="/styles.css?v=242" />
+  <link rel="stylesheet" href="/styles.css?v=243" />
 </head>
 <body>
   <!-- Sticky Mission Control Top Bar -->
@@ -487,16 +487,42 @@
             </div>
           </div>
 
-          <!-- Animated 4-Stage Live Pipeline -->
+          <!-- Animated 5-Stage Live Pipeline -->
           <div class="agent-strip mt" id="agent-pipeline-strip" aria-label="Local agent supervision pipeline">
             <span class="pipeline-node" data-stage="scout">1. Check Safety</span>
             <span class="agent-arrow">→</span>
             <span class="pipeline-node" data-stage="builder">2. Local AI Build</span>
             <span class="agent-arrow">→</span>
-            <span class="pipeline-node" data-stage="supervisor">3. Verify &amp; Test</span>
+            <span class="pipeline-node" data-stage="supervisor">3. Verify &amp; CI</span>
             <span class="agent-arrow">→</span>
-            <span class="pipeline-node" data-stage="escalation">4. Done / Review</span>
+            <span class="pipeline-node" data-stage="pr">4. Draft PR</span>
+            <span class="agent-arrow">→</span>
+            <span class="pipeline-node" data-stage="escalation">5. Done / Review</span>
             <span class="pill ml-auto" id="agent-lease-pill">1 GPU Slot</span>
+          </div>
+
+          <!-- 1-Click Auto-Sprint & CI-Gated Auto-PR Bar -->
+          <div id="autopilot-bar" class="autopilot-bar mt">
+            <div class="autopilot-left">
+              <button type="button" id="btn-sprint-autopilot" class="btn-primary">⚡ Auto-Generate Sprint &amp; PR</button>
+              <span class="hint">Generates next OS tasks → builds on Local GPU → verifies Local CI → prepares Draft PR</span>
+            </div>
+            <div class="inline-group">
+              <label class="inline-group" title="When unchecked, creates a safe dry-run PR preview only. When checked, branches, commits only passed files, pushes, and opens a Draft PR on GitHub.">
+                <input id="chk-autopilot-pr" type="checkbox" />
+                <span class="hint">Auto-open Draft PR on GitHub (CI-gated)</span>
+              </label>
+              <label class="inline-group" title="Automatically run Auto-Pilot on a repeating interval when the local GPU is idle">
+                <input id="chk-sprint-schedule" type="checkbox" />
+                <span class="hint">Auto-Schedule</span>
+              </label>
+              <select id="sel-schedule-interval" aria-label="Auto-schedule interval">
+                <option value="30">30m</option>
+                <option value="60" selected>60m</option>
+                <option value="180">180m</option>
+              </select>
+              <span id="schedule-status-pill" class="pill">Schedule: OFF</span>
+            </div>
           </div>
 
           <!-- 4 Self-Explanatory 1-Click Action Cards -->
@@ -637,6 +663,6 @@
   </footer>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=242"></script>
+  <script src="/app.js?v=243"></script>
 </body>
 </html>

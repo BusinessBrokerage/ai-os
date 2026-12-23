@@ -1105,6 +1105,110 @@ class TestAiForge(unittest.TestCase):
         self.assertTrue(yld["ok"])
         self.assertTrue(yld["result"]["yielded"])
 
+    def test_auto_sprint_autopilot_and_schedule(self) -> None:
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "tasks").mkdir(parents=True)
+            (root / "os" / "scripts").mkdir(parents=True)
+            (root / "os" / "systemd").mkdir(parents=True)
+            (root / "os" / "systemd" / "ai-os-thermal-guard.service").write_text("[Unit]\n", encoding="utf-8")
+            (root / "os" / "scripts" / "sample.sh").write_bytes(b"#!/usr/bin/env bash\necho ok\n")
+            (root / "tasks" / "queue.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "tickets": [
+                            {
+                                "id": "L-01",
+                                "title": "Seed dry-run ticket",
+                                "tier": "tier2_builder",
+                                "target_files": ["os/scripts/sample.sh"],
+                                "goal": "Keep LF",
+                                "verify_cmd": "python -c \"exit(0)\"",
+                                "status": "pending",
+                                "attempts": 0,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            srv = create_server(root, "127.0.0.1", 0)
+            st = threading.Thread(target=srv.serve_forever, daemon=True)
+            st.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                port = srv.server_address[1]
+
+                def post_json(route: str, payload: dict) -> dict:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{route}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with opener.open(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                # UI elements & zero external URLs
+                with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as resp:
+                    html = resp.read().decode("utf-8")
+                for needle in (
+                    "btn-sprint-autopilot",
+                    "chk-autopilot-pr",
+                    "chk-sprint-schedule",
+                    "sel-schedule-interval",
+                    'data-stage="pr"',
+                ):
+                    self.assertIn(needle, html)
+                self.assertNotIn("http://", html)
+                self.assertNotIn("https://", html)
+
+                # /api/sprint/auto-generate skips existing files
+                gen = post_json("/api/sprint/auto-generate", {"limit": 2})
+                self.assertTrue(gen["ok"])
+                self.assertEqual(len(gen["created"]), 2)
+                gen_files = [t["target_files"][0] for t in gen["created"]]
+                self.assertNotIn("os/systemd/ai-os-thermal-guard.service", gen_files)
+
+                # /api/sprint/autopilot runs L-01 -> LF check -> pr_preview -> stage=done
+                ap = post_json(
+                    "/api/sprint/autopilot",
+                    {
+                        "backend": "dry-run",
+                        "limit": 1,
+                        "auto_pr": False,
+                        "skip_ci": True,
+                        "async": False,
+                    },
+                )
+                self.assertTrue(ap["ok"])
+                self.assertTrue(ap["ci_ok"])
+                self.assertEqual(len(ap["results"]), 1)
+                self.assertEqual(ap["results"][0]["status"], "passed")
+                self.assertIsNotNone(ap["pr_preview"])
+                self.assertTrue(ap["pr_preview"]["draft"])
+                self.assertEqual(ap["live"]["stage"], "done")
+
+                # /api/sprint/schedule GET/POST persists & clamps interval_min
+                with opener.open(f"http://127.0.0.1:{port}/api/sprint/schedule", timeout=3) as resp:
+                    s0 = json.loads(resp.read().decode("utf-8"))
+                self.assertFalse(s0["enabled"])
+
+                s_low = post_json("/api/sprint/schedule", {"enabled": True, "interval_min": 5, "auto_pr": True})
+                self.assertTrue(s_low["enabled"])
+                self.assertEqual(s_low["interval_min"], 15)
+                self.assertTrue(s_low["auto_pr"])
+
+                s_high = post_json("/api/sprint/schedule", {"enabled": False, "interval_min": 9999})
+                self.assertFalse(s_high["enabled"])
+                self.assertEqual(s_high["interval_min"], 1440)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
