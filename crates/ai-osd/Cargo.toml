@@ -5,5 +5,12 @@ edition.workspace = true
 license.workspace = true
 description = "AI-OS v2.4 headless core engine daemon (Stage 0 scaffold)"
 
+[features]
+default = []
+linux-baremetal = ["ai-osd-core/linux-baremetal", "dep:libc"]
+
 [dependencies]
 ai-osd-core = { path = "../ai-osd-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }

@@ -80,6 +80,8 @@ class TestLayers(unittest.TestCase):
                 self.assertTrue(matches, f"COPY source missing in repo: {src} ({line})")
 
         for pattern in (
+            "os/bootc/*.toml",
+            "crates/ai-osd-core/bpf/*.c",
             "os/scripts/*.sh",
             "os/nftables/*.nft",
             "os/lora/*.json",
@@ -99,6 +101,10 @@ class TestLayers(unittest.TestCase):
         cf = render_containerfile("default", pm.load_layers("default"))
         for needle in (
             "ai-os-thermal-guard",
+            "ai-osd-pilot",
+            "20-ai-os-kargs.toml",
+            "+C",
+            "/var/lib/ai-os/snapshots",
             "ai-os-thermal-guard.timer",
             "ai-os-airgap.service",
             "ai-os-boot-verify",

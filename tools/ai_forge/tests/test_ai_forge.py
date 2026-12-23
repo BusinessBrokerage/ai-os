@@ -858,11 +858,25 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(actual_py, expected_py)
 
         cargo_toml = (repo_root / "crates" / "ai-osd-core" / "Cargo.toml").read_text(encoding="utf-8")
-        deps_section = cargo_toml.split("[dependencies]", 1)[1].strip()
-        non_comment = [
-            ln.strip() for ln in deps_section.splitlines() if ln.strip() and not ln.strip().startswith("#")
-        ]
-        self.assertEqual(non_comment, [], "crates/ai-osd-core must remain dependency-free")
+        deps_tail = cargo_toml.split("[dependencies]", 1)[1]
+        deps_lines = []
+        for ln in deps_tail.splitlines():
+            s = ln.strip()
+            if s.startswith("["):
+                break
+            if s and not s.startswith("#"):
+                deps_lines.append(s)
+        self.assertEqual(deps_lines, [], "crates/ai-osd-core default [dependencies] must remain empty")
+
+        linux_header = "[target.'cfg(target_os = \"linux\")'.dependencies]"
+        if linux_header in cargo_toml:
+            linux_tail = cargo_toml.split(linux_header, 1)[1]
+            for ln in linux_tail.splitlines():
+                s = ln.strip()
+                if s.startswith("["):
+                    break
+                if s and not s.startswith("#"):
+                    self.assertIn("optional = true", s, f"Linux dep must be optional: {s}")
 
 
     def test_sprint_pr_supervision_and_math_formulas(self) -> None:

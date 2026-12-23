@@ -4,6 +4,7 @@ members = [
     "crates/ai-osd-core",
     "crates/ai-hw-probe",
     "crates/ai-osd",
+    "crates/ai-osd-pilot",
     "crates/ai-ctl",
 ]
 

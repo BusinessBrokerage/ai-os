@@ -1,5 +1,10 @@
 use std::io::{BufRead, Write};
 
+#[allow(dead_code)]
+mod btrfs_snapshot;
+#[allow(dead_code)]
+mod compiler_reflex;
+
 use ai_osd_core::hardware::{
     compute_profile, estimate_kv_cache_mb, estimate_offload_advisory, evaluate_memory_pressure,
     evaluate_thermal_policy, parse_core_cpus_list, parse_psi_memory, render_hardware_json,

@@ -136,7 +136,7 @@ def render_containerfile(
         "COPY Cargo.toml Cargo.lock ./",
         "COPY crates ./crates",
         "RUN cargo build --release --workspace --locked && \\",
-        "    strip target/release/ai-osd target/release/ai-hw-probe target/release/ai-ctl",
+        "    strip target/release/ai-osd target/release/ai-osd-pilot target/release/ai-hw-probe target/release/ai-ctl",
         "",
     ]
 
@@ -187,6 +187,7 @@ def render_containerfile(
     lines.extend(
         [
             "COPY --from=rust-builder /src/target/release/ai-osd /usr/bin/ai-osd",
+            "COPY --from=rust-builder /src/target/release/ai-osd-pilot /usr/bin/ai-osd-pilot",
             "COPY --from=rust-builder /src/target/release/ai-hw-probe /usr/bin/ai-hw-probe",
             "COPY --from=rust-builder /src/target/release/ai-ctl /usr/bin/ai-ctl",
         ]
@@ -214,6 +215,7 @@ def render_containerfile(
     lines.extend(
         [
             "",
+            "COPY os/bootc/20-ai-os-kargs.toml /usr/lib/bootc/kargs.d/20-ai-os.toml",
             "COPY os/systemd/*.slice os/systemd/*.service os/systemd/*.timer /usr/lib/systemd/system/",
             "COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rules",
             "COPY os/nftables/ai-os-airgap.nft /etc/nftables/ai-os-airgap.nft",
@@ -234,7 +236,7 @@ def render_containerfile(
             "RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot",
             "",
             "# Mutable state directories on bootc (NEVER /opt/ai-os/)",
-            'RUN printf "d /var/lib/ai-os 0755 root root -\\nd /var/lib/ai-os/models 0755 root root -\\nd /var/lib/ai-os/loras 0755 root root -\\nd /var/lib/ai-os/skills 0755 root root -\\nd /var/lib/ai-os/memory 0700 root root -\\nd /var/lib/ai-os/kv-cache 0755 root root -\\n" \\',
+            'RUN printf "d /var/lib/ai-os 0755 root root -\\nd /var/lib/ai-os/models 0755 root root -\\nh /var/lib/ai-os/models - - - - +C\\nd /var/lib/ai-os/loras 0755 root root -\\nd /var/lib/ai-os/skills 0755 root root -\\nd /var/lib/ai-os/memory 0700 root root -\\nd /var/lib/ai-os/kv-cache 0755 root root -\\nd /var/lib/ai-os/snapshots 0750 root root -\\n" \\',
             "    > /usr/lib/tmpfiles.d/ai-os.conf",
             "",
             "RUN systemctl enable ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.timer",

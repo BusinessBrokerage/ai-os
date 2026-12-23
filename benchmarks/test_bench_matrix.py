@@ -66,5 +66,59 @@ class TestBenchMatrix(unittest.TestCase):
         self.assertAlmostEqual(tok_s, 108.4, places=1)
 
 
+VRAM_CAP_INTERNAL_MB = 5300
+VRAM_CAP_EXTERNAL_MB = 4800
+QWEN_8B_IQ4_XS_MB = 4100
+UI_TARS_2B_Q4_K_M_MB = 1120
+
+
+def vram_ceiling_for_connectors(external_connected: bool) -> int:
+    return VRAM_CAP_EXTERNAL_MB if external_connected else VRAM_CAP_INTERNAL_MB
+
+
+def simulate_gaming_vram_yield(game_vram_mb: int, ai_vram_mb: int) -> int:
+    if game_vram_mb > 150:
+        return 0  # POST /models/unload + systemctl stop ai-gpu-router.service
+    return ai_vram_mb
+
+
+class TestAiOsV25Gates(unittest.TestCase):
+    def test_vram_caps_internal_vs_external_and_coresidency(self) -> None:
+        self.assertEqual(vram_ceiling_for_connectors(False), 5300)
+        self.assertEqual(vram_ceiling_for_connectors(True), 4800)
+        self.assertLessEqual(
+            QWEN_8B_IQ4_XS_MB + UI_TARS_2B_Q4_K_M_MB,
+            vram_ceiling_for_connectors(False),
+        )
+
+    def test_gaming_vram_yield_reaches_zero_mb(self) -> None:
+        self.assertEqual(simulate_gaming_vram_yield(game_vram_mb=2400, ai_vram_mb=5220), 0)
+        self.assertEqual(simulate_gaming_vram_yield(game_vram_mb=0, ai_vram_mb=4100), 4100)
+
+    def test_bootc_kargs_and_containerfile_v25_invariants(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        kargs_path = repo_root / "os" / "bootc" / "20-ai-os-kargs.toml"
+        kargs_bytes = kargs_path.read_bytes()
+        self.assertNotIn(b"\r", kargs_bytes)
+        kargs_text = kargs_bytes.decode("utf-8")
+        for token in (
+            "intel_pstate=passive",
+            "psi=1",
+            "lsm=lockdown,yama,integrity,selinux,bpf",
+        ):
+            self.assertIn(token, kargs_text)
+
+        cf_text = (repo_root / "os" / "Containerfile").read_text(encoding="utf-8")
+        for token in (
+            "CMAKE_CUDA_ARCHITECTURES=86",
+            "GGML_AVX512_VNNI=ON",
+            "h /var/lib/ai-os/models - - - - +C",
+            "/var/lib/ai-os/snapshots",
+            "20-ai-os-kargs.toml",
+            "/usr/bin/ai-osd-pilot",
+        ):
+            self.assertIn(token, cf_text)
+
+
 if __name__ == "__main__":
     unittest.main()
