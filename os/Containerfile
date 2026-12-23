@@ -64,3 +64,6 @@ RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root
 
 # Enable core AI-OS services (routers start asynchronously after graphical.target)
 RUN systemctl enable ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service
+
+# Validate bootc filesystem and container structure at build time
+RUN bootc container lint
