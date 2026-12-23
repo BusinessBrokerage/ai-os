@@ -1,6 +1,7 @@
 use ai_osd_core::hardware::{
-    compute_profile, parse_core_cpus_list, render_cpu_preset_ini, render_gpu_preset_ini,
-    render_hardware_json, HardwareProbeInput, HardwareProfile,
+    compute_profile, evaluate_memory_pressure, parse_core_cpus_list, parse_psi_memory,
+    render_cpu_preset_ini, render_gpu_preset_ini, render_hardware_json, HardwareProbeInput,
+    HardwareProfile,
 };
 use ai_osd_core::intent::{IntentGate, IntentRequest, IntentVerb, TrustLevel};
 use ai_osd_core::protocol::{format_response_json, RpcMethod, DEFAULT_SOCKET_PATH};
@@ -17,6 +18,25 @@ fn probe_reference_profile(external: bool, battery: bool) -> HardwareProfile {
         external_dgpu_display: external,
         on_ac_power: !battery,
     })
+}
+
+const DEFAULT_PSI_SAMPLE: &str =
+    "some avg10=2.50 avg60=1.20 avg300=0.80 total=1000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+
+fn format_psi_report(raw: &str, source: &str) -> String {
+    match parse_psi_memory(raw) {
+        Some(reading) => {
+            let action = evaluate_memory_pressure(&reading);
+            format!(
+                "{{\"source\":\"{}\",\"some_avg10\":{:.2},\"full_avg10\":{:.2},\"action\":\"{}\"}}\n",
+                source,
+                reading.some_avg10,
+                reading.full_avg10,
+                action.as_str()
+            )
+        }
+        None => format!("{{\"source\":\"{}\",\"error\":\"invalid_psi_format\"}}\n", source),
+    }
 }
 
 fn format_presets(profile: &HardwareProfile) -> String {
@@ -51,6 +71,19 @@ fn main() {
             let profile = probe_reference_profile(external, battery);
             print!("{}", format_presets(&profile));
         }
+        "psi" => {
+            let sample_arg = args
+                .windows(2)
+                .find(|w| w[0] == "--sample")
+                .map(|w| w[1].as_str());
+            if let Some(sample) = sample_arg {
+                print!("{}", format_psi_report(sample, "sample"));
+            } else if let Ok(content) = std::fs::read_to_string("/proc/pressure/memory") {
+                print!("{}", format_psi_report(&content, "/proc/pressure/memory"));
+            } else {
+                print!("{}", format_psi_report(DEFAULT_PSI_SAMPLE, "demo_sample"));
+            }
+        }
         "eval" => {
             if args.len() < 3 {
                 eprintln!("usage: ai-ctl eval <verb> <target> [--tainted]");
@@ -81,7 +114,7 @@ fn main() {
             );
         }
         other => {
-            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | eval <verb> <target> [--tainted]");
+            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | eval <verb> <target> [--tainted]");
             std::process::exit(2);
         }
     }
@@ -111,5 +144,17 @@ mod tests {
         let bat = format_presets(&probe_reference_profile(false, true));
         assert!(bat.contains("GPU router disabled"));
         assert!(bat.contains("[battery-cpu]"));
+    }
+
+    #[test]
+    fn format_psi_report_evaluates_normal_and_critical_pressure() {
+        let normal = format_psi_report(DEFAULT_PSI_SAMPLE, "demo");
+        assert!(normal.contains("\"action\":\"NORMAL\""));
+
+        let critical = format_psi_report(
+            "some avg10=40.00 avg60=20.00 avg300=5.00 total=9\nfull avg10=6.50 avg60=2.00 avg300=0.50 total=3\n",
+            "test",
+        );
+        assert!(critical.contains("\"action\":\"EVICT_ALL_AI_MODELS\""));
     }
 }

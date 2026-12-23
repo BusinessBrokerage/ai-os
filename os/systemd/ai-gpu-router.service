@@ -8,7 +8,7 @@ FailureAction=none
 [Service]
 Type=simple
 Slice=ai-core.slice
-ExecStart=/usr/bin/llama-server --host 127.0.0.1 --port 8080 --models-max 1 --models-preset /run/ai-os/gpu_preset.ini --cache-reuse 256
+ExecStart=/usr/bin/llama-server --host 127.0.0.1 --port 8080 --models-max 1 --slot-save-path /var/lib/ai-os/kv-cache --models-preset /run/ai-os/gpu_preset.ini --cache-reuse 256
 Restart=on-failure
 RestartSec=3
 StartLimitBurst=3
@@ -21,6 +21,7 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 ReadOnlyPaths=/var/lib/ai-os/models /run/ai-os
+ReadWritePaths=/var/lib/ai-os/kv-cache
 
 [Install]
 WantedBy=graphical.target

@@ -15,10 +15,10 @@
         "Do not exceed 5,300/4,800 MB cap logic."
       ],
       "verify_cmd": "python -m unittest discover -s benchmarks -v",
-      "status": "passed",
-      "attempts": 0,
+      "status": "escalated",
+      "attempts": 2,
       "max_attempts": 2,
-      "last_error": ""
+      "last_error": "HTTP 503"
     },
     {
       "id": "L-02",
@@ -123,8 +123,8 @@
         "Keep existing status, probe, preset, and eval subcommands unchanged."
       ],
       "verify_cmd": "cargo test -p ai-ctl",
-      "status": "pending",
-      "attempts": 0,
+      "status": "passed",
+      "attempts": 2,
       "max_attempts": 2,
       "last_error": ""
     },
@@ -141,8 +141,8 @@
         "No external network references or hardcoded user paths."
       ],
       "verify_cmd": "python -c \"import pathlib; t=pathlib.Path('os/pipewire/ai-os-voice-duck.conf').read_text(); assert 'echo-cancel' in t and 'context.modules' in t\"",
-      "status": "pending",
-      "attempts": 0,
+      "status": "passed",
+      "attempts": 2,
       "max_attempts": 2,
       "last_error": ""
     },
@@ -159,8 +159,8 @@
         "Keep DEFAULT_SOCKET_PATH, RpcMethod, and format_response_json unchanged."
       ],
       "verify_cmd": "cargo test -p ai-osd-core",
-      "status": "pending",
-      "attempts": 0,
+      "status": "passed",
+      "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
     },
@@ -177,8 +177,8 @@
         "Do not hardcode GPU PCI bus IDs."
       ],
       "verify_cmd": "python -c \"import pathlib; t=pathlib.Path('os/systemd/ai-gpu-router.service').read_text(); assert 'ai-core.slice' in t and '--models-max 1' in t and '/var/lib/ai-os/kv-cache' in t\"",
-      "status": "pending",
-      "attempts": 0,
+      "status": "passed",
+      "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
     }
