@@ -593,8 +593,8 @@
     document.getElementById('kb-kpis').innerHTML = [
       ['Installed Layers', inst.length],
       ['Available to Install', avail.length],
-      ['Research Packets', pkts.length],
-      ['ADRs & Specs', docs.length],
+      ['Update Summaries', pkts.length],
+      ['System Notes', docs.length],
     ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
     renderKnowledgeList();
   }
@@ -922,7 +922,7 @@
       if (!data.ok) {
         badge.textContent = 'Offline';
         badge.className = 'pill bad';
-        topPill.textContent = 'Cloud CI: Offline';
+        topPill.textContent = 'Cloud Build: Offline';
         topPill.className = 'pill bad';
         meta.textContent = data.error || 'Could not reach GitHub Actions.';
         return;
@@ -935,7 +935,7 @@
       if (!runs.length) {
         badge.textContent = 'No Runs';
         badge.className = 'pill';
-        topPill.textContent = 'Cloud CI: Idle';
+        topPill.textContent = 'Cloud Build: Idle';
         topPill.className = 'pill';
         meta.textContent = `${data.repo} • No workflow runs yet.`;
         list.textContent = '';
@@ -945,7 +945,7 @@
       const [label, cls] = ciPillInfo(latest.status, latest.conclusion);
       badge.textContent = label;
       badge.className = 'pill ' + cls;
-      topPill.textContent = `Cloud CI: ${label}`;
+      topPill.textContent = `Cloud Build: ${label}`;
       topPill.className = 'pill ' + cls;
       const updated = latest.updated_at ? new Date(latest.updated_at).toLocaleTimeString() : '';
       const warnNote = data.warning ? ` • ${data.warning}` : '';
@@ -984,7 +984,7 @@
     } catch (err) {
       badge.textContent = 'Error';
       badge.className = 'pill bad';
-      topPill.textContent = 'Cloud CI: Error';
+      topPill.textContent = 'Cloud Build: Error';
       topPill.className = 'pill bad';
       meta.textContent = String(err);
     }
@@ -1346,17 +1346,17 @@
 
   function buildCmdkActions() {
     return [
-      { label: 'Go to Step 1 — Blueprint & Layers', hint: '1', run: () => gotoStep(1) },
-      { label: 'Go to Step 2 — AI Models & VRAM Fit', hint: '2', run: () => gotoStep(2) },
-      { label: 'Go to Step 3 — Knowledge & Updates', hint: '3', run: () => gotoStep(3) },
-      { label: 'Go to Step 4 — Build, Cloud CI & Boot', hint: '4', run: () => gotoStep(4) },
-      { label: 'Run Auto-Pilot (Check → Export → Cloud Build)', hint: 'CI', run: () => { gotoStep(4); document.getElementById('btn-autopilot').click(); } },
-      { label: 'Trigger Cloud bootc Build', hint: 'GH', run: () => { gotoStep(4); document.getElementById('btn-trigger-ci').click(); } },
-      { label: 'Refresh Cloud CI Status', hint: 'GH', run: () => loadCiStatus() },
-      { label: 'Run Local Safety Check (0 Tokens)', hint: 'CI', run: () => { gotoStep(4); startJob('local-ci'); } },
-      { label: 'Export OS Package Bundle', hint: 'OS', run: () => { gotoStep(4); startJob('export-bundle'); } },
-      { label: 'Check Upstream Updates (Free)', hint: 'KB', run: () => { gotoStep(3); document.getElementById('btn-scan-radar').click(); } },
-      { label: 'Smart Auto-Research (Local AI)', hint: 'AI', run: () => { gotoStep(3); document.getElementById('btn-smart-refresh').click(); } },
+      { label: 'Go to Step 1 — Setup & Features', hint: '1', run: () => gotoStep(1) },
+      { label: 'Go to Step 2 — Local AI Models', hint: '2', run: () => gotoStep(2) },
+      { label: 'Go to Step 3 — Updates & Library', hint: '3', run: () => gotoStep(3) },
+      { label: 'Go to Step 4 — Build & Install', hint: '4', run: () => gotoStep(4) },
+      { label: 'Run One-Click Build (Check → Package → Cloud)', hint: 'CI', run: () => { gotoStep(4); document.getElementById('btn-autopilot').click(); } },
+      { label: 'Start Cloud Build', hint: 'GH', run: () => { gotoStep(4); document.getElementById('btn-trigger-ci').click(); } },
+      { label: 'Refresh Cloud Build Status', hint: 'GH', run: () => loadCiStatus() },
+      { label: 'Run All Tests (0 Tokens)', hint: 'CI', run: () => { gotoStep(4); startJob('local-ci'); } },
+      { label: 'Save USB Package', hint: 'OS', run: () => { gotoStep(4); startJob('export-bundle'); } },
+      { label: 'Check Software Updates (Free)', hint: 'KB', run: () => { gotoStep(3); document.getElementById('btn-scan-radar').click(); } },
+      { label: 'Check & Summarize Updates (Local AI)', hint: 'AI', run: () => { gotoStep(3); document.getElementById('btn-smart-refresh').click(); } },
       { label: 'Toggle Pro Mode', hint: 'UI', run: () => { const el = document.getElementById('pro-toggle'); el.checked = !el.checked; el.dispatchEvent(new Event('change')); } },
     ];
   }
@@ -1775,7 +1775,7 @@
     const actPill = document.getElementById('neural-activity-pill');
     const isLive = tel.mode === 'active';
     if (modePill) {
-      modePill.textContent = isLive ? 'Mode: Live Signal' : 'Mode: Ambient Idle';
+      modePill.textContent = isLive ? 'Status: Active' : 'Status: Ready (Idle)';
       modePill.className = 'pill ' + (isLive ? 'ok' : 'info');
     }
     if (actPill) {
@@ -1793,26 +1793,23 @@
     const jobsPill = document.getElementById('rt-jobs-pill');
 
     if (gpuPill) {
-      const gp = portFromUrl(gpu.endpoint, 12349);
       const busyTxt = gpu.busy ? ' • BUSY' : '';
-      gpuPill.textContent = `GPU :${gp}: ${gpu.healthy ? 'Online' : 'Standby'} (max ${gpu.resident_max ?? 1}${busyTxt})`;
+      gpuPill.textContent = `Fast AI (GPU): ${gpu.healthy ? 'Ready' : 'Standby'}${busyTxt}`;
       gpuPill.className = 'pill ' + (gpu.busy ? 'warn' : (gpu.healthy ? 'ok' : ''));
     }
     if (cpuPill) {
-      const cp = portFromUrl(cpu.endpoint, 8081);
-      cpuPill.textContent = `CPU :${cp}: ${cpu.healthy ? 'Online' : 'Standby'} (${cpu.vram_mb ?? 0} MB VRAM)`;
+      cpuPill.textContent = `Battery AI (CPU): ${cpu.healthy ? 'Ready' : 'Standby'}`;
       cpuPill.className = 'pill ' + (cpu.healthy ? 'ok' : '');
     }
     if (learnPill && s.learning) {
       const fpr = Math.round(Number(s.learning.first_pass_rate || 0) * 100);
-      const ema = Number(s.learning.ema_reward || 0).toFixed(2);
-      learnPill.textContent = `First-Pass: ${fpr}% • EMA: ${ema}`;
+      learnPill.textContent = `Success Rate: ${fpr}%`;
       learnPill.className = 'pill info';
     }
     if (jobsPill) {
       const pending = (s.tickets || []).filter((t) => t.status === 'pending').length;
       const activeJ = (s.active_jobs || []).length;
-      jobsPill.textContent = `Queue: ${pending} pending • Jobs: ${activeJ}`;
+      jobsPill.textContent = activeJ > 0 ? `Tasks: ${pending} waiting • ${activeJ} running` : `Tasks: ${pending} waiting`;
       jobsPill.className = 'pill ' + (activeJ > 0 ? 'warn' : '');
     }
 

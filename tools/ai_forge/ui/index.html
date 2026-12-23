@@ -19,7 +19,7 @@
 
     <div class="topbar-status">
       <span id="ai-pill" class="pill">Local AI: Checking…</span>
-      <button type="button" id="top-ci-pill" class="pill" data-goto="4" title="Jump to Build & Cloud CI">Cloud CI: Checking…</button>
+      <button type="button" id="top-ci-pill" class="pill" data-goto="4" title="Jump to Build & Install">Cloud Build: Checking…</button>
       <span id="top-hw-pill" class="pill">PC: Detecting…</span>
     </div>
 
@@ -40,11 +40,11 @@
       <div class="neural-head">
         <div>
           <div class="inline-group">
-            <h2>Neural Telemetry Mesh</h2>
-            <span id="neural-mode-pill" class="pill info">Mode: Ambient Idle</span>
+            <h2>Live System Pulse</h2>
+            <span id="neural-mode-pill" class="pill info">Status: Ready (Idle)</span>
             <span id="neural-activity-pill" class="pill">Activity: 15%</span>
           </div>
-          <p class="hint mt-xs">4-layer live Studio signal flow: Telemetry Sensors → Learning &amp; Planning → GPU/CPU Model Routing → Execution &amp; Verification.</p>
+          <p class="hint mt-xs">Shows how Studio signals flow from sensors → planning → Fast/Battery AI → checks &amp; builds.</p>
         </div>
         <div class="neural-controls">
           <div class="filter-pills" id="neural-filter-pills" role="group" aria-label="Layer focus filter">
@@ -58,10 +58,10 @@
       </div>
 
       <div class="neural-runtime-strip" id="neural-runtime-strip">
-        <span id="rt-gpu-pill" class="pill">GPU :12349: Checking…</span>
-        <span id="rt-cpu-pill" class="pill">CPU :8081: Checking…</span>
-        <span id="rt-learn-pill" class="pill">First-Pass: 0% • EMA: 0.00</span>
-        <span id="rt-jobs-pill" class="pill">Queue: 0 pending • Jobs: 0</span>
+        <span id="rt-gpu-pill" class="pill">Fast AI (GPU): Checking…</span>
+        <span id="rt-cpu-pill" class="pill">Battery AI (CPU): Checking…</span>
+        <span id="rt-learn-pill" class="pill">Success Rate: 0%</span>
+        <span id="rt-jobs-pill" class="pill">Tasks: 0 waiting</span>
       </div>
 
       <div class="neural-body">
@@ -80,10 +80,10 @@
 
     <!-- 4-Step Segmented Flow -->
     <nav class="stepper" id="stepper" aria-label="Studio workflow">
-      <button type="button" data-step="1" class="step-pill active"><span class="step-num">1</span><span>Blueprint &amp; Layers</span></button>
-      <button type="button" data-step="2" class="step-pill"><span class="step-num">2</span><span>AI Models</span></button>
-      <button type="button" data-step="3" class="step-pill"><span class="step-num">3</span><span>Knowledge &amp; Updates</span></button>
-      <button type="button" data-step="4" class="step-pill"><span class="step-num">4</span><span>Build, Cloud CI &amp; Boot</span></button>
+      <button type="button" data-step="1" class="step-pill active"><span class="step-num">1</span><span>Setup &amp; Features</span></button>
+      <button type="button" data-step="2" class="step-pill"><span class="step-num">2</span><span>Local AI Models</span></button>
+      <button type="button" data-step="3" class="step-pill"><span class="step-num">3</span><span>Updates &amp; Library</span></button>
+      <button type="button" data-step="4" class="step-pill"><span class="step-num">4</span><span>Build &amp; Install</span></button>
     </nav>
 
     <main>
@@ -91,12 +91,12 @@
       <section id="step-1" class="wizard-step active">
         <div class="step-head">
           <div>
-            <h1>Design your custom AI-OS</h1>
-            <p class="lead">Pick a starter blueprint and toggle the exact layers baked into your immutable <code>bootc</code> image.</p>
+            <h1>Choose your OS setup</h1>
+            <p class="lead">Pick a starting preset and turn individual features on or off for your custom AI-OS.</p>
           </div>
           <div class="inline-group">
             <button type="button" id="btn-new-profile" class="btn-soft">+ New OS Profile</button>
-            <button type="button" id="btn-toggle-custom-layer" class="btn-soft">+ Custom Repo</button>
+            <button type="button" id="btn-toggle-custom-layer" class="btn-soft">+ Add Feature</button>
           </div>
         </div>
 
@@ -186,16 +186,16 @@
         </div>
 
         <div class="row-between mb">
-          <h3>OS Building Blocks (Layers)</h3>
-          <span class="hint" id="layers-count-hint">Loading layers…</span>
+          <h3>Included Features</h3>
+          <span class="hint" id="layers-count-hint">Loading features…</span>
         </div>
         <div id="layers-grid" class="layers-grid"></div>
 
         <div class="card pro-only hidden" id="pro-cf-card">
           <div class="row-between">
             <div>
-              <h3>Generated Containerfile Preview</h3>
-              <p class="hint">Built deterministically from your layer switches — 0 AI tokens.</p>
+              <h3>Build Recipe Preview</h3>
+              <p class="hint">Generated automatically from your feature switches — 0 AI tokens.</p>
             </div>
             <button type="button" id="btn-gen-cf" class="btn-soft">Refresh Preview</button>
           </div>
@@ -203,7 +203,7 @@
         </div>
 
         <div class="wizard-nav end">
-          <button type="button" class="btn-primary btn-lg" data-goto="2">Continue to AI Models →</button>
+          <button type="button" class="btn-primary btn-lg" data-goto="2">Continue to Local AI Models →</button>
         </div>
       </section>
 
@@ -211,8 +211,8 @@
       <section id="step-2" class="wizard-step">
         <div class="step-head">
           <div>
-            <h2>Offline AI Models &amp; Memory Fit</h2>
-            <p class="lead">Every model runs 100% locally. Green badges fit safely inside your RTX 3060 VRAM cap with zero PCIe spill.</p>
+            <h2>Choose Your Offline AI Models</h2>
+            <p class="lead">Every model runs 100% locally. Green badges fit safely inside your GPU memory limits.</p>
           </div>
           <label class="inline-check">
             <input id="model-ext-toggle" type="checkbox" />
@@ -234,10 +234,10 @@
         <div class="card" id="models-runtime-card">
           <div class="row-between">
             <div>
-              <h3>Live Local Model Gateways (GPU + CPU)</h3>
-              <p class="hint">Strictly 1 resident GPU model behind leased gateway <code>:12349</code>; CPU router on <code>:8081</code> uses 0 MB VRAM.</p>
+              <h3>Active AI Engines</h3>
+              <p class="hint">One fast GPU model at a time (<code>:12349</code>); lightweight CPU engine (<code>:8081</code>) uses 0 MB GPU memory.</p>
             </div>
-            <button type="button" id="btn-models-autodetect" class="btn-soft">Probe Gateways</button>
+            <button type="button" id="btn-models-autodetect" class="btn-soft">Check Connections</button>
           </div>
           <div class="two-col-equal mt" id="models-runtime-grid"></div>
         </div>
@@ -247,7 +247,7 @@
         <div class="card" id="upgrade-recs-card">
           <div class="row-between mb">
             <div>
-              <h3>Hardware-Fit Upgrade Recommendations</h3>
+              <h3>Recommended Upgrades for Your PC</h3>
               <p class="hint">Scored against your VRAM/RAM budget (Internal 5,300 MB / External 4,800 MB). No weights are downloaded automatically.</p>
             </div>
             <span class="pill info">Auto-Download: OFF</span>
@@ -256,7 +256,7 @@
         </div>
 
         <details class="card drawer" id="download-model-drawer">
-          <summary>Download a GGUF model directly to your PC (Resumable + SHA256 check)</summary>
+          <summary>Download a Model File (Resumable + Checksum)</summary>
           <form id="download-model-form" class="form-grid mt">
             <input name="filename" placeholder="Filename (e.g. model.gguf)" required />
             <input name="url" placeholder="Direct download URL" required />
@@ -268,7 +268,7 @@
 
         <div class="wizard-nav">
           <button type="button" class="btn-soft btn-lg" data-goto="1">← Back</button>
-          <button type="button" class="btn-primary btn-lg" data-goto="3">Continue to Knowledge &amp; Updates →</button>
+          <button type="button" class="btn-primary btn-lg" data-goto="3">Continue to Updates &amp; Library →</button>
         </div>
       </section>
 
@@ -276,12 +276,12 @@
       <section id="step-3" class="wizard-step">
         <div class="step-head">
           <div>
-            <h2>Knowledge Hub, Installed Layers &amp; Updates</h2>
-            <p class="lead">One sorted view of everything installed in your OS, available to install in 1 click, research packets, and architecture specs.</p>
+            <h2>Installed Features &amp; Updates</h2>
+            <p class="lead">One sorted view of what's installed, what you can add in 1 click, update summaries, and system notes.</p>
           </div>
           <div class="inline-group">
             <button type="button" id="btn-scan-radar" class="btn-soft">Check Updates (Free)</button>
-            <button type="button" id="btn-smart-refresh" class="btn-primary">Smart Auto-Research</button>
+            <button type="button" id="btn-smart-refresh" class="btn-primary">Check &amp; Summarize Updates</button>
           </div>
         </div>
 
@@ -293,8 +293,8 @@
               <button type="button" class="filter-pill active" data-kb-filter="all">All</button>
               <button type="button" class="filter-pill" data-kb-filter="installed">Installed</button>
               <button type="button" class="filter-pill" data-kb-filter="available">Available to Install</button>
-              <button type="button" class="filter-pill" data-kb-filter="research">Research Packets</button>
-              <button type="button" class="filter-pill" data-kb-filter="docs">ADRs &amp; Specs</button>
+              <button type="button" class="filter-pill" data-kb-filter="research">Update Summaries</button>
+              <button type="button" class="filter-pill" data-kb-filter="docs">System Notes</button>
             </div>
             <input id="kb-search" placeholder="Filter layers, packets, specs…" style="min-width:230px" />
           </div>
@@ -304,7 +304,7 @@
         <div class="card">
           <div class="row-between">
             <div>
-              <h3>Upstream Repo Radar</h3>
+              <h3>Software Updates</h3>
               <p class="hint" id="radar-meta">Checking upstream status…</p>
             </div>
             <button type="button" id="btn-show-sched" class="btn-soft pro-only hidden">Auto-Schedule Script</button>
@@ -313,7 +313,7 @@
         </div>
 
         <div class="card">
-          <h3>Smart Online Library &amp; Repo Finder (0 Cloud Tokens)</h3>
+          <h3>Find New Features Online (Free)</h3>
           <p class="hint">Search GitHub or Rust Crates.io, optionally ask your local AI to pick the best option, then install in 1 click.</p>
           <form id="discover-form" class="inline-form mt">
             <input id="discover-query" name="query" placeholder="e.g. wayland launcher, rust ebpf, local tts" required />
@@ -334,7 +334,7 @@
         <div class="card">
           <div class="row-between">
             <div>
-              <h3>Studio Self-Upgrade (Safe Auto-Rollback)</h3>
+              <h3>Update AI-OS Studio</h3>
               <p class="hint" id="self-upgrade-status">Checks your AI-OS Studio version and safely pulls verified updates with automatic rollback.</p>
             </div>
             <div class="inline-group">
@@ -351,7 +351,7 @@
 
         <div class="wizard-nav">
           <button type="button" class="btn-soft btn-lg" data-goto="2">← Back</button>
-          <button type="button" class="btn-primary btn-lg" data-goto="4">Continue to Build &amp; Cloud CI →</button>
+          <button type="button" class="btn-primary btn-lg" data-goto="4">Continue to Build &amp; Install →</button>
         </div>
       </section>
 
@@ -359,11 +359,11 @@
       <section id="step-4" class="wizard-step">
         <div class="step-head">
           <div>
-            <h2>Build, Cloud CI &amp; Boot</h2>
-            <p class="lead">Monitor live GitHub Actions <code>bootc</code> builds, inspect logs, diagnose failures locally, and copy your boot command.</p>
+            <h2>Build &amp; Install</h2>
+            <p class="lead">Track cloud builds, run local tests, save your USB package, and copy your install command.</p>
           </div>
           <div class="inline-group">
-            <button type="button" id="btn-autopilot" class="btn-primary"><svg class="svg-ico" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>Auto-Pilot (Check → Export → Cloud Build)</button>
+            <button type="button" id="btn-autopilot" class="btn-primary"><svg class="svg-ico" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>One-Click Build (Check → Package → Cloud)</button>
             <span id="job-pill" class="pill">Local Idle</span>
           </div>
         </div>
@@ -372,12 +372,12 @@
         <div class="card card-focal" id="ci-monitor-card">
           <div class="row-between">
             <div>
-              <h3>Live Cloud <code>bootc</code> Build Monitor</h3>
-              <p class="hint" id="ci-meta">Checking GitHub Actions status…</p>
+              <h3>Cloud OS Build Progress</h3>
+              <p class="hint" id="ci-meta">Checking cloud build status…</p>
             </div>
             <div class="inline-group">
               <span class="pill" id="ci-status-badge">Idle</span>
-              <button type="button" id="btn-trigger-ci" class="btn-primary">Trigger Cloud Build</button>
+              <button type="button" id="btn-trigger-ci" class="btn-primary">Start Cloud Build</button>
               <button type="button" id="btn-refresh-ci" class="btn-soft">Refresh</button>
               <button type="button" id="btn-toggle-ci-poll" class="btn-soft" aria-pressed="true">Auto: ON (60s)</button>
             </div>
@@ -389,21 +389,21 @@
         <div class="action-grid">
           <div class="action-card">
             <div class="action-step">Local A</div>
-            <h3>Safety Check (0 Tokens)</h3>
-            <p>Runs all Rust, benchmark, taint-audit, and Studio offline-UI tests locally.</p>
-            <button type="button" class="btn-soft job-btn" data-recipe="local-ci">Run Safety Check</button>
+            <h3>Test Everything</h3>
+            <p>Runs all Rust, safety, benchmark, and Studio checks locally (0 AI tokens).</p>
+            <button type="button" class="btn-soft job-btn" data-recipe="local-ci">Run All Tests</button>
           </div>
           <div class="action-card">
             <div class="action-step">Local B</div>
-            <h3>Compile OS Engine</h3>
+            <h3>Build Core Engine</h3>
             <p>Builds <code>ai-osd</code>, <code>ai-hw-probe</code>, and <code>ai-ctl</code> on this machine.</p>
             <button type="button" class="btn-soft job-btn" data-recipe="compile-rust">Compile Engine</button>
           </div>
           <div class="action-card featured">
             <div class="action-step">Local C</div>
-            <h3>Export OS Bundle</h3>
-            <p>Writes your Containerfile, lockfile, systemd units, and Linux bootstrap scripts.</p>
-            <button type="button" class="btn-primary job-btn" data-recipe="export-bundle">Export OS Package</button>
+            <h3>Save USB Package</h3>
+            <p>Saves your build recipe, services, and Linux setup scripts to disk.</p>
+            <button type="button" class="btn-primary job-btn" data-recipe="export-bundle">Save USB Package</button>
           </div>
         </div>
 
@@ -425,7 +425,7 @@
           </div>
 
           <div class="card">
-            <h3>Boot on Spare USB Drive (Zero Risk)</h3>
+            <h3>Install on Your Spare USB Drive</h3>
             <ol class="guide-list">
               <li>Flash stock <strong>Bazzite (nvidia-open)</strong> with Rufus (<strong>DD mode</strong>) and install onto your spare drive with its own EFI partition.</li>
               <li>Disable external SSD sleep &amp; run Stage 0 checks:
