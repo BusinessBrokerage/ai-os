@@ -25,7 +25,9 @@ def classify_fit(
     external_monitor: bool = False,
 ) -> str:
     min_ram = int(scenario.get("min_host_ram_mb", 8192))
-    if ram_mb < min_ram:
+    # 16 GB laptops reserve ~200–500 MB for BIOS/iGPU (e.g. 16,021 MB usable).
+    effective_min_ram = 15000 if min_ram == 16384 else min_ram
+    if ram_mb < effective_min_ram:
         return "GATED_RAM"
     if str(scenario.get("device", "gpu")) == "cpu":
         return "FITS_CPU_ONLY"
@@ -233,6 +235,9 @@ class ModelManager:
                 "min_host_ram_mb": 16384,
                 "expected_tok_s": "~95-108 tok/s",
                 "hf_repo": "unsloth/Qwen3.5-4B-GGUF",
+                "tagline": "Fast everyday coding & assistant brain tuned for 6 GB RTX 3060.",
+                "best_for": "Daily coding, quick scripts, shell automation, fast chat",
+                "capabilities": ["Fast Chat", "Daily Coding", "32K Context", "MTP Ready"],
             },
             {
                 "id": "upgrade-gpu-external-architect",
@@ -247,6 +252,9 @@ class ModelManager:
                 "min_host_ram_mb": 16384,
                 "expected_tok_s": "~75 tok/s",
                 "hf_repo": "unsloth/Qwen3.5-4B-GGUF",
+                "tagline": "Near-lossless 8-bit precision that still fits external-display 4.8 GB cap.",
+                "best_for": "High-accuracy code edits on external HDMI/DP monitors",
+                "capabilities": ["High Precision", "Ext. Display Safe", "Code Review"],
             },
             {
                 "id": "upgrade-gpu-deep-architect",
@@ -261,6 +269,9 @@ class ModelManager:
                 "min_host_ram_mb": 16384,
                 "expected_tok_s": "~45-49 tok/s",
                 "hf_repo": "unsloth/Qwen3.5-9B-GGUF",
+                "tagline": "Strongest single-GPU reasoning model inside the 5.3 GB internal cap.",
+                "best_for": "Architecture design, complex debugging, multi-step planning",
+                "capabilities": ["Deep Reasoning", "Architecture", "Code Review", "Internal Only"],
             },
             {
                 "id": "upgrade-gpu-vision-copilot",
@@ -275,6 +286,9 @@ class ModelManager:
                 "min_host_ram_mb": 16384,
                 "expected_tok_s": "~60-74 tok/s",
                 "hf_repo": "unsloth/Qwen3.5-4B-GGUF",
+                "tagline": "Reads screenshots, UI layouts, and diagrams locally alongside text.",
+                "best_for": "Screen understanding, OCR, visual UI debugging",
+                "capabilities": ["Screen Vision", "UI Grounding", "Multimodal"],
             },
             {
                 "id": "upgrade-hybrid-moe-research",
@@ -289,6 +303,9 @@ class ModelManager:
                 "min_host_ram_mb": 24576,
                 "expected_tok_s": "~19 tok/s",
                 "hf_repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+                "tagline": "30B sparse coding specialist streamed across GPU + DDR4 (needs 24 GB+ RAM).",
+                "best_for": "Heavy repo-wide coding & research after a RAM upgrade",
+                "capabilities": ["30B Sparse MoE", "Heavy Research", "Needs 24 GB+ RAM"],
             },
             {
                 "id": "upgrade-cpu-battery-fallback",
@@ -303,6 +320,9 @@ class ModelManager:
                 "min_host_ram_mb": 8192,
                 "expected_tok_s": "~25-30 tok/s",
                 "hf_repo": "LiquidAI/LFM3-1.7B-GGUF",
+                "tagline": "Ultra-light CPU assistant that runs while the RTX 3060 sleeps in D3cold.",
+                "best_for": "Battery travel, gaming background helper, quick routing",
+                "capabilities": ["0 MB GPU", "Battery Safe", "Fast Triage"],
             },
             {
                 "id": "upgrade-cpu-watcher-scout",
@@ -317,6 +337,9 @@ class ModelManager:
                 "min_host_ram_mb": 4096,
                 "expected_tok_s": "~42 tok/s",
                 "hf_repo": "unsloth/Qwen3.5-0.8B-GGUF",
+                "tagline": "Always-on background scout for log watching and quick classification.",
+                "best_for": "File watching, intent triage, short summaries",
+                "capabilities": ["0 MB GPU", "Always-On Scout", "Low RAM"],
             },
             {
                 "id": "upgrade-cpu-embed",
@@ -331,6 +354,9 @@ class ModelManager:
                 "min_host_ram_mb": 4096,
                 "expected_tok_s": "embeddings",
                 "hf_repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+                "tagline": "Powers instant local semantic search inside sqlite-vec + FTS5 memory.",
+                "best_for": "Indexing files, notes, terminal history & hybrid recall",
+                "capabilities": ["Semantic Search", "Local Memory", "0 MB GPU"],
             },
         ]
 
@@ -349,8 +375,9 @@ class ModelManager:
                 "max_vram_internal_mb": est_vram,
                 "max_vram_external_mb": est_vram,
             }
+            effective_min_ram = 15000 if min_ram == 16384 else min_ram
             if device != "cpu" and (vram_mb <= 0 or vram_mb < est_vram):
-                fit = "GATED_RAM" if ram_mb < min_ram else "OVER_VRAM_CAP"
+                fit = "GATED_RAM" if ram_mb < effective_min_ram else "OVER_VRAM_CAP"
             else:
                 fit = classify_fit(
                     scenario_like,
@@ -413,6 +440,9 @@ class ModelManager:
                     "sha256_status": sha_map.get(model_file, "PENDING_STAGE0_PIN"),
                     "installed": bool(model_exists and companion_exists),
                     "auto_download": False,
+                    "tagline": str(s.get("tagline", "")),
+                    "best_for": str(s.get("best_for", "")),
+                    "capabilities": list(s.get("capabilities", [])),
                 }
             )
         return recommendations

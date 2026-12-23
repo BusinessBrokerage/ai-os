@@ -156,6 +156,24 @@ class TestModelManager(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_16gb_usable_ram_carveout_does_not_gate_16gb_models(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as td:
+            mm = ModelManager(repo_root, models_dir=pathlib.Path(td) / "models")
+            recs = mm.recommend_upgrades(
+                vram_mb=6144, ram_mb=16021, cpu_threads=16, external_monitor=False
+            )
+            by_id = {r["id"]: r for r in recs}
+            for model_id in (
+                "upgrade-gpu-daily-flow",
+                "upgrade-gpu-external-architect",
+                "upgrade-gpu-deep-architect",
+                "upgrade-gpu-vision-copilot",
+            ):
+                self.assertEqual(by_id[model_id]["fit"], "FITS_INTERNAL", model_id)
+            self.assertEqual(by_id["upgrade-hybrid-moe-research"]["fit"], "GATED_RAM")
+            self.assertEqual(by_id["upgrade-cpu-battery-fallback"]["fit"], "FITS_CPU_ONLY")
+
 
 if __name__ == "__main__":
     unittest.main()

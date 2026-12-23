@@ -449,12 +449,24 @@
       const companionHtml = r.companion_file
         ? `<div class="hint">Companion: <code>${esc(r.companion_file)}</code></div>`
         : '';
+      const taglineHtml = r.tagline
+        ? `<div class="hint" style="margin:6px 0 4px;color:var(--text,#e2e8f0);">${esc(r.tagline)}</div>`
+        : '';
+      const bestForHtml = r.best_for
+        ? `<div class="hint" style="margin-bottom:6px;"><strong>Best for:</strong> ${esc(r.best_for)}</div>`
+        : '';
+      const capsHtml = Array.isArray(r.capabilities) && r.capabilities.length
+        ? `<div class="rec-meta-row" style="flex-wrap:wrap;gap:4px;">${r.capabilities.map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>`
+        : '';
       return `
         <div class="model-card">
           <div class="row-between">
             <div class="model-role">${esc(r.name)}</div>
             <span class="pill ${fitCls}">${esc(fitText)}</span>
           </div>
+          ${taglineHtml}
+          ${bestForHtml}
+          ${capsHtml}
           <div class="rec-meta-row">
             <span class="chip">${esc(String(r.target_device || 'gpu').toUpperCase())}</span>
             <span class="chip">${esc(r.quantization || '')}</span>
