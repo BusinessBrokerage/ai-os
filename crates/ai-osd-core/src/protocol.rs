@@ -47,6 +47,24 @@ impl RequestPriority {
     }
 }
 
+/// Typed JSON-RPC request frame emitted by `libaios` clients (`ai-ctl`, HUD, SDK).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcRequest {
+    pub method: RpcMethod,
+    pub priority: RequestPriority,
+    pub payload_json: String,
+}
+
+/// Formats a minimal JSON-RPC request envelope.
+pub fn format_request_json(req: &RpcRequest) -> String {
+    format!(
+        "{{\"method\":\"{}\",\"priority\":{},\"params\":{}}}",
+        req.method.as_str(),
+        req.priority.as_priority_level(),
+        req.payload_json
+    )
+}
+
 /// Formats a minimal JSON-RPC response envelope.
 pub fn format_response_json(method: RpcMethod, ok: bool, payload_json: &str) -> String {
     format!(
@@ -55,6 +73,23 @@ pub fn format_response_json(method: RpcMethod, ok: bool, payload_json: &str) -> 
         ok,
         payload_json
     )
+}
+
+/// Extracts the boolean `"ok"` field from a JSON-RPC response envelope.
+pub fn parse_response_ok(raw: &str) -> Option<bool> {
+    let idx = raw.find("\"ok\"")?;
+    let after_key = raw[idx + 4..].trim_start();
+    let after_colon = after_key.strip_prefix(':')?.trim_start();
+    if let Some(rest) = after_colon.strip_prefix("true") {
+        if rest.is_empty() || matches!(rest.chars().next(), Some(',' | '}' | ' ' | '\t' | '\r' | '\n')) {
+            return Some(true);
+        }
+    } else if let Some(rest) = after_colon.strip_prefix("false") {
+        if rest.is_empty() || matches!(rest.chars().next(), Some(',' | '}' | ' ' | '\t' | '\r' | '\n')) {
+            return Some(false);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -99,5 +134,29 @@ mod tests {
             RequestPriority::InteractiveUser,
             RequestPriority::InteractiveUser
         ));
+    }
+
+    #[test]
+    fn formats_request_json_and_parses_response_ok() {
+        let req = RpcRequest {
+            method: RpcMethod::YieldVramForGame,
+            priority: RequestPriority::GameYield,
+            payload_json: "{\"pid\":4242}".to_string(),
+        };
+        assert_eq!(
+            format_request_json(&req),
+            "{\"method\":\"org.aios.Engine.YieldVramForGame\",\"priority\":3,\"params\":{\"pid\":4242}}"
+        );
+
+        let ok_resp = format_response_json(RpcMethod::GetStatus, true, "{\"ready\":true}");
+        assert_eq!(parse_response_ok(&ok_resp), Some(true));
+
+        let err_resp = format_response_json(RpcMethod::EvaluateIntent, false, "{\"error\":\"denied\"}");
+        assert_eq!(parse_response_ok(&err_resp), Some(false));
+
+        assert_eq!(parse_response_ok("{ \"ok\" : true , \"result\": {} }"), Some(true));
+        assert_eq!(parse_response_ok("{ \"ok\" : false }"), Some(false));
+        assert_eq!(parse_response_ok("{\"ok\":trueish}"), None);
+        assert_eq!(parse_response_ok("{\"method\":\"org.aios.Engine.GetStatus\"}"), None);
     }
 }

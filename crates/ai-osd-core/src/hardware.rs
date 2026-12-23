@@ -405,6 +405,46 @@ pub fn evaluate_memory_pressure(reading: &PsiMemoryReading) -> MemoryPressureAct
     }
 }
 
+/// CPU/GPU thermal telemetry and AC power state for the Phase 3 Thermal & Power Governor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThermalReading {
+    pub cpu_temp_c: f32,
+    pub gpu_temp_c: f32,
+    pub on_ac_power: bool,
+}
+
+/// Action emitted by the Thermal & Power Governor to avoid thermal throttling and battery drain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalAction {
+    FullPerformance,
+    ThrottleBackground,
+    SuspendGpuToD3Cold,
+}
+
+impl ThermalAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FullPerformance => "FULL_PERFORMANCE",
+            Self::ThrottleBackground => "THROTTLE_BACKGROUND",
+            Self::SuspendGpuToD3Cold => "SUSPEND_GPU_TO_D3COLD",
+        }
+    }
+}
+
+/// Evaluates the thermal & power governor policy:
+/// - On battery (`!on_ac_power`): `SuspendGpuToD3Cold`
+/// - On AC with CPU or GPU >= 82.0 °C: `ThrottleBackground`
+/// - Otherwise: `FullPerformance`
+pub fn evaluate_thermal_policy(reading: &ThermalReading) -> ThermalAction {
+    if !reading.on_ac_power {
+        ThermalAction::SuspendGpuToD3Cold
+    } else if reading.cpu_temp_c >= 82.0 || reading.gpu_temp_c >= 82.0 {
+        ThermalAction::ThrottleBackground
+    } else {
+        ThermalAction::FullPerformance
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,5 +580,46 @@ mod tests {
             MemoryPressureAction::EvictAllAiModels
         );
         assert!(parse_psi_memory("garbage").is_none());
+    }
+
+    #[test]
+    fn evaluates_thermal_and_power_governor_policy() {
+        let battery = ThermalReading {
+            cpu_temp_c: 55.0,
+            gpu_temp_c: 48.0,
+            on_ac_power: false,
+        };
+        assert_eq!(evaluate_thermal_policy(&battery), ThermalAction::SuspendGpuToD3Cold);
+        assert_eq!(ThermalAction::SuspendGpuToD3Cold.as_str(), "SUSPEND_GPU_TO_D3COLD");
+
+        let hot_battery = ThermalReading {
+            cpu_temp_c: 90.0,
+            gpu_temp_c: 88.0,
+            on_ac_power: false,
+        };
+        assert_eq!(evaluate_thermal_policy(&hot_battery), ThermalAction::SuspendGpuToD3Cold);
+
+        let hot_cpu = ThermalReading {
+            cpu_temp_c: 82.0,
+            gpu_temp_c: 65.0,
+            on_ac_power: true,
+        };
+        assert_eq!(evaluate_thermal_policy(&hot_cpu), ThermalAction::ThrottleBackground);
+        assert_eq!(ThermalAction::ThrottleBackground.as_str(), "THROTTLE_BACKGROUND");
+
+        let hot_gpu = ThermalReading {
+            cpu_temp_c: 70.0,
+            gpu_temp_c: 84.5,
+            on_ac_power: true,
+        };
+        assert_eq!(evaluate_thermal_policy(&hot_gpu), ThermalAction::ThrottleBackground);
+
+        let cool_ac = ThermalReading {
+            cpu_temp_c: 74.0,
+            gpu_temp_c: 68.0,
+            on_ac_power: true,
+        };
+        assert_eq!(evaluate_thermal_policy(&cool_ac), ThermalAction::FullPerformance);
+        assert_eq!(ThermalAction::FullPerformance.as_str(), "FULL_PERFORMANCE");
     }
 }
