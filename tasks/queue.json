@@ -1855,6 +1855,21 @@
       "attempts": 2,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-117",
+      "title": "Add local-first supervision operator runbook",
+      "tier": "tier2_builder",
+      "target_files": [
+        "docs/operations/local-first-supervision.md"
+      ],
+      "goal": "Create docs/operations/local-first-supervision.md (UTF-8, Unix LF) as a concise operator runbook for the local-first AI-OS build stack. Include these exact facts: (1) one resident GPU model on an RTX 3060 6 GB; never call :1234 directly, always use the GameDevAI gateway endpoint http://127.0.0.1:12349/v1/chat/completions; (2) start LM Studio with `lms server start` and load `qwen3.5-4b-mtp@q4_k_m` with --gpu max -c 12288 --parallel 1; (3) ai-forge resolves settings from CLI args, then AI_OS_LLM_ENDPOINT/AI_FORGE_ENDPOINT, then tools/ai_forge/state/settings.json, then GPU_DEFAULT_ENDPOINT; (4) LocalGatewayBackend sends reasoning_effort none to suppress thinking tokens and retries once without it on HTTP 400/422; (5) supervision ladder: tier0_audit deterministic 0-token checks, tier2_builder local gateway with verify_cmd, automatic rollback on failed verification, no-op edit rejection, max 2 local attempts, then a compact <=1,500-token escalation pack under tools/ai_forge/escalations/; (6) example commands `python tools/ai-forge.py health`, `python tools/ai-forge.py list`, `python tools/ai-forge.py run L-117 --backend local --route auto`, and `python tools/ai-forge.py report`. Keep it under 60 lines.",
+      "constraints": [],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('docs/operations/local-first-supervision.md').read_bytes(); s=b.decode('utf-8'); assert '\\r' not in s; assert len(s)>400; assert all(x in s for x in ('127.0.0.1:12349',':1234','lms server start','reasoning_effort','none','Tier 0','rollback','1,500','ai-forge.py health','settings.json')); print('OK')\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }

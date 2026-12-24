@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from .policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT, estimate_tokens, validate_endpoint
 
 _FENCE_RE = re.compile(r"```[a-zA-Z0-9_+-]*\r?\n(.*?)\r?\n```", re.DOTALL)
+_OUTER_FENCE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*)\n\1$", re.DOTALL)
 _GPU_LEASE_LOCK = threading.Lock()
 _GPU_PORTS = (12349, 8080)
 
@@ -34,10 +35,18 @@ class WorkerResult:
 
 
 def extract_file_content(raw_text: str) -> str | None:
-    """Extracts the primary fenced code block from a local model response."""
+    """Extracts the primary fenced code block from a local model response.
+
+    A response that is one outer fenced block spanning the whole answer is unwrapped first,
+    so Markdown files containing their own inner ``` code fences are not truncated.
+    """
     if not raw_text or not raw_text.strip():
         return None
-    matches = _FENCE_RE.findall(raw_text)
+    stripped = raw_text.strip()
+    outer = _OUTER_FENCE_RE.match(stripped)
+    if outer and outer.group(2).strip():
+        return outer.group(2)
+    matches = _FENCE_RE.findall(stripped)
     if matches:
         best = max(matches, key=len)
         return best if best.strip() else None
@@ -102,9 +111,12 @@ class LocalGatewayBackend:
         timeout_s: int = 120,
         allow_remote: bool = False,
         role: str = "gpu",
+        reasoning_effort: str = "none",
     ) -> None:
         if role not in ("gpu", "cpu"):
             raise ValueError(f"unsupported gateway role: {role!r}")
+        if reasoning_effort not in ("", "none", "low", "medium", "high"):
+            raise ValueError(f"unsupported reasoning_effort: {reasoning_effort!r}")
         validate_endpoint(endpoint, allow_remote=allow_remote)
         port = urlparse(endpoint).port
         if role == "cpu" and port in _GPU_PORTS:
@@ -115,6 +127,7 @@ class LocalGatewayBackend:
         self.endpoint = endpoint
         self.model = model
         self.timeout_s = timeout_s
+        self.reasoning_effort = reasoning_effort
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _base_url(self) -> str:
@@ -148,6 +161,36 @@ class LocalGatewayBackend:
                 return False, f"local gateway unreachable ({url}): {exc}"
         return False, last_err
 
+    def _post_chat(self, payload: dict[str, Any]) -> tuple[Any, str, int, str]:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.endpoint,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with self._opener.open(req, timeout=self.timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8")), "", 200, ""
+        except urllib.error.HTTPError as exc:
+            detail = f"HTTP {exc.code}"
+            raw_err = ""
+            try:
+                raw_err = exc.read().decode("utf-8", errors="replace")
+                parsed_err = json.loads(raw_err)
+                err_obj = parsed_err.get("error")
+                if isinstance(err_obj, dict):
+                    err_type = err_obj.get("type", "")
+                    err_msg = err_obj.get("message", "")
+                    detail = f"HTTP {exc.code} {err_type}: {err_msg}".strip()
+                elif raw_err.strip():
+                    detail = f"HTTP {exc.code}: {raw_err.strip()}"
+            except Exception:
+                pass
+            return None, detail, int(exc.code), raw_err
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            return None, str(exc), 0, ""
+
     def _do_generate(
         self,
         prompt: str,
@@ -155,7 +198,7 @@ class LocalGatewayBackend:
         temperature: float = 0.15,
         min_p: float = 0.05,
     ) -> WorkerResult:
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "temperature": float(temperature),
             "min_p": float(min_p),
@@ -170,33 +213,22 @@ class LocalGatewayBackend:
                 {"role": "user", "content": prompt},
             ],
         }
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            self.endpoint,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with self._opener.open(req, timeout=self.timeout_s) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = f"HTTP {exc.code}"
-            try:
-                raw_err = exc.read().decode("utf-8", errors="replace")
-                parsed_err = json.loads(raw_err)
-                err_obj = parsed_err.get("error")
-                if isinstance(err_obj, dict):
-                    err_type = err_obj.get("type", "")
-                    err_msg = err_obj.get("message", "")
-                    detail = f"HTTP {exc.code} {err_type}: {err_msg}".strip()
-                elif raw_err.strip():
-                    detail = f"HTTP {exc.code}: {raw_err.strip()}"
-            except Exception:
-                pass
-            return WorkerResult(False, "", self.model, estimate_tokens(prompt), 0, detail)
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-            return WorkerResult(False, "", self.model, estimate_tokens(prompt), 0, str(exc))
+        # Qwen3.5/LFM thinking tokens are pure local overhead for scoped builder edits:
+        # they multiply latency and can exhaust output length before any fenced file appears.
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+        body, err, status, raw_err = self._post_chat(payload)
+        if (
+            body is None
+            and status in (400, 422)
+            and self.reasoning_effort
+            and "reasoning_effort" in raw_err.lower()
+        ):
+            # Older llama-server builds reject the field; retry once without it.
+            payload.pop("reasoning_effort", None)
+            body, err, status, raw_err = self._post_chat(payload)
+        if body is None:
+            return WorkerResult(False, "", self.model, estimate_tokens(prompt), 0, err)
 
         choices = body.get("choices") or []
         content = ""

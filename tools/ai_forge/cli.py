@@ -12,6 +12,7 @@ from .backends import DryRunBackend, LocalGatewayBackend, probe_gateway_pair
 from .engine import ForgeEngine
 from .policy import (
     CPU_DEFAULT_ENDPOINT,
+    GPU_DEFAULT_ENDPOINT,
     MAX_BATCH_SIZE,
     estimate_tokens,
     prompt_limit_for_tier,
@@ -21,29 +22,51 @@ from .policy import (
 )
 from .queue import TaskTicket
 
+DEFAULT_GPU_MODEL = "qwen3.5-4b-mtp@q4_k_m"
+DEFAULT_CPU_MODEL = "LFM3-1.7B-Q4_K_M"
 
-def _resolve_gateway_config(args: argparse.Namespace) -> tuple[str, str, str, str]:
+
+def _load_saved_settings(repo_root: pathlib.Path) -> dict[str, str]:
+    settings_path = repo_root / "tools" / "ai_forge" / "state" / "settings.json"
+    if not settings_path.exists():
+        return {}
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _resolve_gateway_config(
+    args: argparse.Namespace, repo_root: pathlib.Path | None = None
+) -> tuple[str, str, str, str]:
+    root = repo_root or pathlib.Path(__file__).resolve().parents[2]
+    saved = _load_saved_settings(root)
     gpu_endpoint = (
         args.endpoint
         or os.environ.get("AI_OS_LLM_ENDPOINT")
         or os.environ.get("AI_FORGE_ENDPOINT")
-        or "http://127.0.0.1:8080/v1/chat/completions"
+        or str(saved.get("endpoint") or "")
+        or GPU_DEFAULT_ENDPOINT
     )
     gpu_model = (
         args.model
         or os.environ.get("AI_OS_LLM_MODEL")
         or os.environ.get("AI_FORGE_MODEL")
-        or "daily-flow"
+        or str(saved.get("model") or "")
+        or DEFAULT_GPU_MODEL
     )
     cpu_endpoint = (
         getattr(args, "cpu_endpoint", "")
         or os.environ.get("AI_OS_CPU_ENDPOINT")
+        or str(saved.get("cpu_endpoint") or "")
         or CPU_DEFAULT_ENDPOINT
     )
     cpu_model = (
         getattr(args, "cpu_model", "")
         or os.environ.get("AI_OS_CPU_MODEL")
-        or "LFM3-1.7B-Q4_K_M"
+        or str(saved.get("cpu_model") or "")
+        or DEFAULT_CPU_MODEL
     )
     return gpu_endpoint, gpu_model, cpu_endpoint, cpu_model
 
@@ -52,6 +75,11 @@ def _build_backend(args: argparse.Namespace, route_override: str | None = None):
     if args.backend == "dry-run":
         return DryRunBackend(simulate_mode=args.dry_mode)
     gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
+    if route_override is None and getattr(args, "route", "gpu") == "auto":
+        pair = probe_gateway_pair(gpu_ep, gpu_model, cpu_ep, cpu_model)
+        gpu_healthy = bool(pair["gpu"]["healthy"])
+        cpu_healthy = bool(pair["cpu"]["healthy"])
+        route_override = "cpu" if (cpu_healthy and not gpu_healthy) else "gpu"
     route = route_override or getattr(args, "route", "gpu")
     if route == "cpu":
         return LocalGatewayBackend(endpoint=cpu_ep, model=cpu_model, role="cpu")
@@ -191,18 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "health":
-        endpoint = (
-            args.endpoint
-            or os.environ.get("AI_OS_LLM_ENDPOINT")
-            or os.environ.get("AI_FORGE_ENDPOINT")
-            or "http://127.0.0.1:8080/v1/chat/completions"
-        )
-        model = (
-            args.model
-            or os.environ.get("AI_OS_LLM_MODEL")
-            or os.environ.get("AI_FORGE_MODEL")
-            or "daily-flow"
-        )
+        endpoint, model, _, _ = _resolve_gateway_config(args, repo_root)
         try:
             gw = LocalGatewayBackend(endpoint=endpoint, model=model)
         except ValueError as exc:

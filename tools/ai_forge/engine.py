@@ -25,6 +25,27 @@ from .policy import (
 from .queue import TaskQueue, TaskTicket
 
 
+def audit_unix_lf(repo_root: pathlib.Path, target_files: list[str]) -> dict[str, Any]:
+    """Tier 0 deterministic check: shell/nftables targets must use Unix LF line endings."""
+    checked: list[str] = []
+    crlf_found: list[str] = []
+    root_resolved = repo_root.resolve()
+    for rel in target_files:
+        if not rel.endswith((".sh", ".nft")):
+            continue
+        full = (root_resolved / rel).resolve()
+        if root_resolved not in full.parents or not full.exists():
+            continue
+        checked.append(rel)
+        if b"\r" in full.read_bytes():
+            crlf_found.append(rel)
+    return {
+        "checked": checked,
+        "crlf_found": crlf_found,
+        "ok": len(crlf_found) == 0,
+    }
+
+
 def _infer_route(backend: Any) -> str:
     if getattr(backend, "name", "") == "dry-run":
         return "dry_run"
@@ -373,6 +394,58 @@ class ForgeEngine:
                 "error_kind": "policy_blocked",
             }
 
+        if ticket.tier == "tier0_audit":
+            # Deterministic audit tickets are read-only Tier 0 checks: 0 AI tokens, no model lease.
+            t0 = time.monotonic()
+            proc = subprocess.run(
+                ticket.verify_cmd,
+                cwd=self.repo_root,
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            supervisor = audit_unix_lf(self.repo_root, ticket.target_files)
+            ok = proc.returncode == 0 and bool(supervisor["ok"])
+            detail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            if not supervisor["ok"]:
+                detail = f"CR bytes detected in: {supervisor['crlf_found']}\n{detail}".strip()
+            duration_ms = int((time.monotonic() - t0) * 1000)
+            ticket.attempts += 1
+            ticket.status = "passed" if ok else "failed"
+            ticket.last_error = "" if ok else detail[-400:]
+            self.queue.update(ticket)
+            saved = 1500 if ok else 0
+            self.ledger.record_run(
+                ticket_id=ticket.id,
+                tier=ticket.tier,
+                backend="tier0_local",
+                model="deterministic",
+                attempt=ticket.attempts,
+                status=ticket.status,
+                prompt_tokens=0,
+                output_tokens=0,
+                cloud_tokens_saved=saved,
+                duration_ms=duration_ms,
+            )
+            self.ledger.update_latest_plan_status(
+                ticket.id,
+                "passed" if ok else "failed",
+                f"tier0 deterministic check exit={proc.returncode}",
+            )
+            return {
+                "ticket_id": ticket.id,
+                "status": ticket.status,
+                "attempts": ticket.attempts,
+                "route": "tier0_local",
+                "exit_code": proc.returncode,
+                "duration_ms": duration_ms,
+                "cloud_tokens_saved": saved,
+                "supervisor": supervisor,
+                "detail": detail[-400:],
+            }
+
         healthy, health_msg = backend.health_check()
         if not healthy:
             return {
@@ -471,8 +544,20 @@ class ForgeEngine:
                     last_error_kind = "bad_output"
                     continue
 
+                new_content = new_content.replace("\r\n", "\n").replace("\r", "\n")
                 if not new_content.endswith("\n"):
                     new_content += "\n"
+
+                if (
+                    getattr(backend, "name", "") == "local-gateway"
+                    and existed
+                    and new_content == original_text
+                ):
+                    # Local models sometimes echo the current file back. Without this guard
+                    # a weak verify_cmd can pass with zero real work and claim token savings.
+                    last_error = "worker returned the existing file unchanged (no diff)"
+                    last_error_kind = "bad_output"
+                    continue
 
                 diff_lines = difflib.unified_diff(
                     original_text.splitlines(keepends=True),
@@ -484,11 +569,7 @@ class ForgeEngine:
 
                 if apply_changes:
                     primary_path.parent.mkdir(parents=True, exist_ok=True)
-                    primary_path.write_text(
-                        new_content.replace("\r\n", "\n").replace("\r", "\n"),
-                        encoding="utf-8",
-                        newline="\n",
-                    )
+                    primary_path.write_text(new_content, encoding="utf-8", newline="\n")
 
                 try:
                     ok, verify_out = self._run_verify(ticket.verify_cmd)
