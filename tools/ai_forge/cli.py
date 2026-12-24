@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 
 from .backends import DryRunBackend, LocalGatewayBackend, probe_gateway_pair
 from .engine import ForgeEngine
@@ -155,6 +156,13 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--endpoint", default="")
     p_serve.add_argument("--model", default="")
 
+    p_upgrade = sub.add_parser("upgrade", help="Run upgrade pipeline on pending tickets")
+    p_upgrade.add_argument("--ticket-id", help="Specific ticket ID to upgrade")
+    p_upgrade.add_argument("--limit", type=int, default=3, help="Max tickets to upgrade")
+
+    p_heal = sub.add_parser("heal", help="Run health heal cycle")
+    p_heal.add_argument("--once", action="store_true", help="Run one heal cycle and exit")
+
     args = parser.parse_args(argv)
     engine = ForgeEngine(repo_root)
 
@@ -274,6 +282,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  RESULT: {res['status']} via {res['route']} ({res.get('cloud_tokens_saved', 0)} tokens saved)")
         return 0
 
+    if args.cmd == "heal":
+        from .heal import HealEngine
+
+        heal_engine = HealEngine(repo_root)
+
+        if args.once:
+            result = heal_engine.heal_cycle()
+            print(json.dumps(result, indent=2))
+            return 0
+
+        # Continuous healing loop
+        print("Heal watchdog running. Press Ctrl+C to stop.")
+        try:
+            while True:
+                result = heal_engine.heal_cycle()
+                if result["actions"]:
+                    for action in result["actions"]:
+                        print(f"[{result['timestamp']:.0f}] {action['action']}: {action['detail']}")
+                time.sleep(10)
+        except KeyboardInterrupt:
+            print("\nHeal watchdog stopped.")
+            return 0
+
     if args.cmd == "health":
         endpoint, model, _, _ = _resolve_gateway_config(args, repo_root)
         try:
@@ -305,6 +336,35 @@ def main(argv: list[str] | None = None) -> int:
             endpoint=args.endpoint,
             model=args.model,
         )
+
+    if args.cmd == "upgrade":
+        from .upgrade import UpgradeEngine
+
+        upgrade_engine = UpgradeEngine(repo_root)
+
+        if args.ticket_id:
+            # Run a specific ticket
+            result = upgrade_engine.run_upgrade(args.ticket_id)
+            print(json.dumps(result, indent=2))
+            return 0 if result["status"] == "passed" else 1
+
+        # Run pending tickets up to limit
+        pending = engine.queue.next_local_pending(args.limit)
+        if not pending:
+            print("No pending tickets to upgrade.")
+            return 0
+
+        results = []
+        for ticket in pending:
+            result = upgrade_engine.run_upgrade(ticket.id)
+            results.append(result)
+            print(
+                f"{ticket.id}: {result['status']} via {result.get('route', 'N/A')} "
+                f"({result.get('cloud_tokens_saved', 0)} tokens saved)"
+            )
+
+        all_passed = all(r["status"] == "passed" for r in results)
+        return 0 if all_passed else 1
 
     if args.cmd == "run":
         try:
