@@ -1776,34 +1776,41 @@ class TestAiForge(unittest.TestCase):
 
 
 def test_supervisor_efficiency_and_routing(self):
-    \"\"\"Verify supervisor routes tickets efficiently and respects VRAM caps.\"\"\"
+    """Verify supervisor routes tickets efficiently and respects VRAM caps."""
+    import json
+    import tempfile
+    from pathlib import Path
+
     with tempfile.TemporaryDirectory() as td:
-        root = pathlib.Path(td)
+        root = Path(td)
         (root / "tasks").mkdir(parents=True)
         (root / "tasks" / "queue.json").write_text(
-            json.dumps({
-                "schema_version": "1.0",
-                "tickets": [
-                    {
-                        "id": "L-66-T1",
-                        "title": "Simple config edit",
-                        "tier": "tier1_scout",
-                        "target_files": ["os/systemd/ai-os-thermal-guard.service"],
-                        "goal": "Update timer interval",
-                        "verify_cmd": "python -c exit(0)",
-                    },
-                    {
-                        "id": "L-66-T2",
-                        "title": "Complex Rust change",
-                        "tier": "tier2_builder",
-                        "target_files": ["crates/ai-osd-core/src/intent.rs"],
-                        "goal": "Add taint rule",
-                        "verify_cmd": "cargo test -p ai-osd-core intent::tests",
-                    },
-                ]
-            }, encoding="utf-8"),
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "tickets": [
+                        {
+                            "id": "L-66-T1",
+                            "title": "Simple config edit",
+                            "tier": "tier1_scout",
+                            "target_files": ["os/systemd/ai-os-thermal-guard.service"],
+                            "goal": "Update timer interval",
+                            "verify_cmd": "python -c exit(0)",
+                        },
+                        {
+                            "id": "L-66-T2",
+                            "title": "Complex Rust change",
+                            "tier": "tier2_builder",
+                            "target_files": ["crates/ai-osd-core/src/intent.rs"],
+                            "goal": "Add taint rule",
+                            "verify_cmd": "cargo test -p ai-osd-core intent::tests",
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
         )
-        root = pathlib.Path(td)
+        root = Path(td)
         engine = ForgeEngine(root)
         pair = _get_gateway_pair(timeout_s=0.3)
         route_stats = engine.ledger.learning_summary().get("route_stats")
@@ -1820,6 +1827,7 @@ def test_supervisor_efficiency_and_routing(self):
             elif ticket.id == "L-66-T2":
                 self.assertEqual(rec["route"], "gpu_gateway")
                 self.assertGreater(rec["vram_mb"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
