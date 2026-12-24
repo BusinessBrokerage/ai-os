@@ -118,6 +118,9 @@ class PrebootGateTests(unittest.TestCase):
             self.assertIn("qt6-qtshadertools",content)
             self.assertIn("--features ai-osd/linux-baremetal",content)
             self.assertIn("-DGGML_STATIC=ON",content)
+            self.assertIn("-DGGML_CUDA_NCCL=OFF",content)
+            self.assertIn("for bin in llama-server llama-bench",content)
+            self.assertIn("not found|libnccl",content)
             self.assertRegex(content,r"ARG LLAMA_CPP_REF=[0-9a-f]{40}")
             for token in ("dnf5 install -y greenboot", "systemctl enable greenboot-healthcheck.service", "os/greenboot/20-ai-os-health.sh", "/etc/greenboot/check/required.d/20-ai-os-health.sh", "os/prompts/boot-system-prompt.txt", "os/presets/goals.schema.json", "/var/lib/ai-os/skills/candidates 0750 root root"):
                 self.assertIn(token,content)

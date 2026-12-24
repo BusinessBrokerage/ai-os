@@ -1638,11 +1638,26 @@
       "target_files": [
         ".github/workflows/ci-candidate.yml"
       ],
-      "goal": "External deterministic GitHub Actions runner only. Compile Rust Linux features, run fixture tests and build OCI in cache-only mode. No image publication, no physical installation, no approval or promotion. Require actual workflow job conclusion before marking passed.",
+      "goal": "External deterministic GitHub Actions runner only. Compile Rust Linux features, run fixture tests and build OCI in cache-only mode. No image publication, no physical installation, no approval or promotion. Require actual workflow job conclusion before marking passed. Active GitHub candidate run (pushed c060128): https://github.com/BusinessBrokerage/ai-os/actions/runs/51481062870. Await final build conclusion.",
       "constraints": [],
       "verify_cmd": "python -c \"raise SystemExit('BLOCKED: require exact candidate workflow build receipt')\"",
-      "status": "pending",
+      "status": "failed",
       "attempts": 0,
+      "max_attempts": 2,
+      "last_error": "GitHub run 51481062870: Linux compilation/tests and preboot fixtures PASSED; OCI build failed in final ldd gate: libnccl.so.2 => not found. No image published."
+    },
+    {
+      "id": "L-103",
+      "title": "Google review: remove unneeded NCCL from single-GPU candidate",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/tests/test_preboot_gates.py"
+      ],
+      "goal": "GitHub run 51481062870 failed due to libnccl.so.2 missing. Google AI Mode and pinned upstream CMake agree to disable GGML_CUDA_NCCL for single GPU. Verify both builder templates keep explicit OFF and ldd rejects missing libraries/NCCL for both binaries. Real rebuild still required.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_preboot_gates.py -v",
+      "status": "passed",
+      "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
     }

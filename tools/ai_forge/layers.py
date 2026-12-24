@@ -158,6 +158,7 @@ def render_containerfile(
                 f'      -DCMAKE_CUDA_ARCHITECTURES="{cuda_arch}" \\',
                 "      -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \\",
                 "      -DGGML_STATIC=ON \\",
+                "      -DGGML_CUDA_NCCL=OFF \\",
                 "      -DGGML_AVX512=ON \\",
                 "      -DGGML_AVX512_VNNI=ON \\",
                 "      -DGGML_FLASH_ATTN=ON \\",
@@ -200,7 +201,7 @@ def render_containerfile(
             [
                 "COPY --from=llama-builder /llama.cpp/build/bin/llama-server /usr/bin/llama-server",
                 "COPY --from=llama-builder /llama.cpp/build/bin/llama-bench /usr/bin/llama-bench",
-                "RUN set -eu; ldd /usr/bin/llama-server > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Fq 'not found' /tmp/ai-os-llama-ldd; then exit 1; fi; /usr/bin/llama-server --version",
+                "RUN set -eu; for bin in llama-server llama-bench; do ldd /usr/bin/$bin > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Eq 'not found|libnccl' /tmp/ai-os-llama-ldd; then exit 1; fi; done; /usr/bin/llama-server --version",
             ]
         )
 
