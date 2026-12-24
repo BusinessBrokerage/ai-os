@@ -268,6 +268,7 @@
     const h = data.host;
     const ramGb = Math.round(h.ram_mb / 1024);
     const vramGb = (h.vram_mb / 1024).toFixed(1).replace(/\.0$/, '');
+    const vramUsedPct = Math.min(100, Math.round((vramGb / 6) * 100));
     document.getElementById('top-hw-pill').textContent = `${ramGb} GB RAM • ${vramGb} GB GPU`;
     document.getElementById('top-hw-pill').className = 'pill info';
     document.querySelector('.pc-title').textContent = `Your PC: ${ramGb} GB RAM • ${h.cpu_threads} threads • ${vramGb} GB GPU (${h.gpu_name})`;
@@ -275,6 +276,20 @@
       `${ramGb >= 16 ? '✓' : '•'} ${ramGb >= 16 ? 'Ready for AI-OS' : 'Use Battery OS preset'}`,
       '0 MB GPU while designing',
     ].map((t) => `<span class="chip ok">${esc(t)}</span>`).join('');
+
+    // GPU VRAM banner
+    const gpuTitle = document.getElementById('gpu-title');
+    const gpuSub = document.getElementById('gpu-sub');
+    const gpuChips = document.getElementById('gpu-chips');
+    if (gpuTitle) gpuTitle.textContent = `GPU Memory: ${vramGb} GB / 6 GB`;
+    if (gpuSub) gpuSub.textContent = `${vramUsedPct}% of VRAM cap • ${vramGb >= 5 ? 'Near cap' : vramGb >= 4 ? 'High usage' : 'Within safe range'}`;
+    if (gpuChips) {
+      gpuChips.innerHTML = [
+        `${vramGb >= 5 ? '⚠' : '✓'} ${vramGb >= 5 ? 'Above safe cap' : 'Within VRAM cap'}`,
+        `${h.gpu_name || 'RTX 3060'} • sm_86`,
+        '6 GB GDDR6 • nvidia-open',
+      ].map((t) => `<span class="chip ${vramGb >= 5 ? 'bad' : 'ok'}">${esc(t)}</span>`).join('');
+    }
 
     document.getElementById('toolchain-chips').innerHTML = Object.entries(h.tools || {})
       .map(([name, ok]) => `<span class="chip ${ok ? 'ok' : ''}">${ok ? '✓' : '○'} ${esc(name)}</span>`).join('');
