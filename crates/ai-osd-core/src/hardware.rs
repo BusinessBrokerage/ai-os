@@ -237,8 +237,8 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
         out.push_str("min-p = 0.05\n\n");
     } else {
         out.push_str("[deep-architect]\n");
-        out.push_str("# v2.4 calibrated: IQ3_XS avoids PCIe spill & 2-bit syntax collapse on 6 GB VRAM\n");
-        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-9B-IQ3_XS.gguf\n");
+        out.push_str("# v2.4 calibrated: UD-IQ3_XXS avoids PCIe spill & 2-bit syntax collapse on 6 GB VRAM\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-9B-UD-IQ3_XXS.gguf\n");
         out.push_str("n-gpu-layers = 99\n");
         out.push_str("ctx-size = 8192\n");
         out.push_str("cache-type-k = q4_0\n");
@@ -264,7 +264,7 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
     out.push_str("[vision-copilot]\n");
     out.push_str("# v2.4 calibrated: fits 4,800 MB external cap (replaces un-offloaded Gemma 4 E4B)\n");
     out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
-    out.push_str("mmproj = /var/lib/ai-os/models/mmproj-Qwen3.5-4B-F16.gguf\n");
+    out.push_str("mmproj = /var/lib/ai-os/models/mmproj-F16.gguf\n");
     out.push_str("n-gpu-layers = 99\n");
     out.push_str("ctx-size = 8192\n");
     out.push_str("cache-type-k = q8_0\n");
@@ -275,7 +275,7 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
 
     if profile.allow_30b_moe {
         out.push_str("\n[moe-research]\n");
-        out.push_str("model = /var/lib/ai-os/models/Qwen3-Coder-30B-A3B-IQ3_XXS.gguf\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3-Coder-30B-A3B-Instruct-UD-IQ3_XXS.gguf\n");
         out.push_str("n-gpu-layers = 99\n");
         out.push_str("override-tensor = ffn_(up|down)_exps=CPU\n");
         out.push_str("ctx-size = 16384\n");
@@ -771,7 +771,7 @@ mod tests {
             on_ac_power: true,
         });
         let gpu_ini = render_gpu_preset_ini(&profile);
-        assert!(gpu_ini.contains("Qwen3.5-9B-IQ3_XS.gguf"));
+        assert!(gpu_ini.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
         assert!(!gpu_ini.contains("[moe-research]"));
         assert!(!gpu_ini.contains("gemma-4-E4B"));
     }
