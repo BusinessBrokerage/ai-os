@@ -1,8 +1,1 @@
-feat: add L-126 through L-130 autonomy engine implementation
-
-- L-126: Studio dashboard QML panel (hud/ai-os-studio.qml)
-- L-127: ai-forge upgrade command (tools/ai_forge/upgrade.py)
-- L-128: ai-forge heal command + watchdog (tools/ai_forge/heal.py)
-- L-129: Router Expert (tools/ai_forge/router.py)
-- L-130: Judge Expert approval gate (tools/ai_forge/judge.py)
-- CLI: added supervise, upgrade, heal subcommands
+cleanup: remove temporary commit_msg.txt
