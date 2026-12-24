@@ -22,6 +22,9 @@ _GPU_PORTS = (12349, 8080)
 _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_CACHE: dict[tuple[object, ...], tuple[float, tuple[bool, str, bool, str]]] = {}
 _PROBE_CACHE_TTL_S = 30.0
+# Cache for backend.generate() signature inspection to avoid repeated reflection
+_BACKEND_SIG_CACHE: dict[type, tuple[set[str], bool]] = {}
+_BACKEND_SIG_CACHE_LOCK = threading.Lock()
 
 
 def is_gpu_lease_active() -> bool:

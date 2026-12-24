@@ -7,6 +7,7 @@ import inspect
 import pathlib
 import re
 import subprocess
+import threading
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -73,6 +74,9 @@ def _infer_route(backend: Any) -> str:
 
 ORACLE_RETRY_TEMPS: tuple[float, ...] = (0.25, 0.55, 0.80)
 _CORRUPT_OUTPUT_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]")
+# Cache for backend.generate() signature inspection to avoid repeated reflection
+_BACKEND_SIG_CACHE: dict[type, tuple[set[str], bool]] = {}
+_BACKEND_SIG_CACHE_LOCK = threading.Lock()
 
 
 def max_output_tokens_for_target(original_text: str = "", existed: bool = False) -> int:
@@ -107,16 +111,13 @@ def validate_output_content(new_content: str) -> str:
     return ""
 
 
-def _call_backend_generate(
-    backend: Any,
-    prompt: str,
-    current_file_content: str | None,
-    *,
-    temperature: float = 0.15,
-    min_p: float = 0.05,
-    max_tokens: int | None = None,
-) -> Any:
-    """Calls backend.generate with only the keyword arguments its signature supports."""
+def _cached_backend_sig(backend: Any) -> tuple[set[str], bool]:
+    """Cache inspect.signature() results per backend class to avoid repeated reflection."""
+    backend_cls = type(backend)
+    with _BACKEND_SIG_CACHE_LOCK:
+        cached = _BACKEND_SIG_CACHE.get(backend_cls)
+        if cached is not None:
+            return cached
     supported: set[str] = set()
     accepts_var_kw = False
     try:
@@ -127,6 +128,23 @@ def _call_backend_generate(
                 supported.add(name)
     except (TypeError, ValueError):
         pass
+    result = (supported, accepts_var_kw)
+    with _BACKEND_SIG_CACHE_LOCK:
+        _BACKEND_SIG_CACHE[backend_cls] = result
+    return result
+
+
+def _call_backend_generate(
+    backend: Any,
+    prompt: str,
+    current_file_content: str | None,
+    *,
+    temperature: float = 0.15,
+    min_p: float = 0.05,
+    max_tokens: int | None = None,
+) -> Any:
+    """Calls backend.generate with only the keyword arguments its signature supports."""
+    supported, accepts_var_kw = _cached_backend_sig(backend)
     kwargs: dict[str, Any] = {}
     if max_tokens is not None and ("max_tokens" in supported or accepts_var_kw):
         kwargs["max_tokens"] = int(max_tokens)

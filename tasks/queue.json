@@ -1962,10 +1962,10 @@
         "Must pass JSON schema validation."
       ],
       "verify_cmd": "python -c \"import pathlib, json; r=pathlib.Path('/var/lib/ai-os/projects/registry.json').read_text(); d=json.loads(r); assert 'projects' in d\"",
-      "status": "pending",
-      "attempts": 0,
+      "status": "failed",
+      "attempts": 1,
       "max_attempts": 2,
-      "last_error": ""
+      "last_error": "         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\G_mou\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\pathlib.py\", line 1013, in open\n    return io.open(self, mode, buffering, encoding, errors, newline)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nFileNotFoundError: [Errno 2] No such file or directory: '\\\\var\\\\lib\\\\ai-os\\\\projects\\\\registry.json'"
     },
     {
       "id": "L-124",
@@ -1983,10 +1983,10 @@
         "Must pass python -m unittest discover -s tools/ai_forge/tests -v."
       ],
       "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_research.py",
-      "status": "pending",
-      "attempts": 0,
+      "status": "escalated",
+      "attempts": 2,
       "max_attempts": 2,
-      "last_error": ""
+      "last_error": "local retry budget exceeded: ~12810/12000 tokens, 44844/90000 ms"
     },
     {
       "id": "L-125",
@@ -2004,10 +2004,10 @@
         "Must pass systemd-analyze verify."
       ],
       "verify_cmd": "systemd-analyze verify os/systemd/ai-os-thermal-guard.timer",
-      "status": "pending",
-      "attempts": 0,
+      "status": "escalated",
+      "attempts": 2,
       "max_attempts": 2,
-      "last_error": ""
+      "last_error": "'systemd-analyze' is not recognized as an internal or external command,\noperable program or batch file."
     },
     {
       "id": "L-126",

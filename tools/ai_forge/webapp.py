@@ -333,6 +333,19 @@ _CI_TTL_SECONDS = 45.0
 _CI_ETAG_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
 _CI_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _GH_RATE_LIMITED_UNTIL = 0.0
+# Cache ForgeEngine instance to avoid recreating on every request
+_ENGINE_CACHE: dict[pathlib.Path, ForgeEngine] = {}
+_ENGINE_CACHE_LOCK = threading.Lock()
+
+
+def _get_engine(root: pathlib.Path) -> ForgeEngine:
+    """Cache ForgeEngine instance per repo_root to avoid recreating on every request."""
+    with _ENGINE_CACHE_LOCK:
+        engine = _ENGINE_CACHE.get(root)
+        if engine is None:
+            engine = ForgeEngine(root)
+            _ENGINE_CACHE[root] = engine
+        return engine
 
 
 def _gh_cli_get_json(api_path: str, timeout: float = 10.0) -> dict[str, Any] | None:
@@ -1260,7 +1273,7 @@ def create_server(
         dry_mode: str,
         cfg: dict[str, str],
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        run_engine = ForgeEngine(root)
+        run_engine = _get_engine(root)
         pair = _get_gateway_pair(timeout_s=0.3)
         route_stats = run_engine.ledger.learning_summary().get("route_stats")
         total = len(pending_tickets)
@@ -1654,7 +1667,7 @@ def create_server(
         skip_ci: bool,
         cfg: dict[str, str],
     ) -> dict[str, Any]:
-        ap_engine = ForgeEngine(root)
+        ap_engine = _get_engine(root)
         t_start = time.time()
         _sprint_set(
             running=True,
@@ -2090,7 +2103,7 @@ def create_server(
                 return
 
             if path == "/api/state":
-                engine = ForgeEngine(root)
+                engine = _get_engine(root)
                 radar = ResearchRadar(root)
                 host_info = detect_host_capabilities()
                 cfg = self._current_settings()
@@ -2138,7 +2151,7 @@ def create_server(
                 return
 
             if path == "/api/overview":
-                engine = ForgeEngine(root)
+                engine = _get_engine(root)
                 radar = ResearchRadar(root)
                 host_info = detect_host_capabilities()
                 cfg = self._current_settings()
@@ -2185,7 +2198,7 @@ def create_server(
                 return
 
             if path == "/api/learning":
-                engine = ForgeEngine(root)
+                engine = _get_engine(root)
                 pair = _get_gateway_pair(timeout_s=0.3)
                 self._send_json(200, _apply_online_ucb1(engine.get_learning_state(), pair))
                 return
@@ -2352,7 +2365,7 @@ def create_server(
                 return
 
             path = urlparse(self.path).path
-            engine = ForgeEngine(root)
+            engine = _get_engine(root)
             try:
                 if path == "/api/ci-trigger":
                     self._send_json(200, _trigger_ci_build(root))
