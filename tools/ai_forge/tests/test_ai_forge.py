@@ -333,7 +333,59 @@ class TestAiForge(unittest.TestCase):
 
         self.assertGreaterEqual(len(opt_ids), 100)
         self.assertEqual(len(opt_ids), len(set(opt_ids)), "OPT-### IDs must be unique")
-        self.assertEqual(dims, {"production", "capability-showcase", "exploratory"})
+        self.assertEqual(
+            dims,
+            {"production", "capability-showcase", "exploratory", "planned"},
+            f"Unexpected dimensions in OPTIMIZATION_CATALOG.md: {sorted(dims)}",
+        )
+
+    def test_optimization_catalog_voice_planned(self) -> None:
+        """Only the voice-related OPT tickets (059, 065, 066, 067, 072) may use 'planned'.
+        All other OPT IDs must remain production/capability-showcase/exploratory."""
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        catalog = repo_root / "docs" / "OPTIMIZATION_CATALOG.md"
+        self.assertTrue(catalog.exists(), "docs/OPTIMIZATION_CATALOG.md must exist")
+        text = catalog.read_text(encoding="utf-8")
+
+        voice_ticket_ids = {"059", "065", "066", "067", "072"}
+        voice_dims: dict[str, str] = {}
+        all_dims: dict[str, str] = {}
+
+        for ln in text.splitlines():
+            m = re.match(r"^\|\s*`(OPT-\d{3})`\s*\|", ln.strip())
+            if not m:
+                continue
+            opt_id = m.group(1)[len("OPT-"):]
+            cells = [c.strip().strip("`") for c in re.split(r"(?<!\\)\|", ln.strip().strip("|"))]
+            if len(cells) < 6:
+                continue
+            dim = cells[5]
+            all_dims[opt_id] = dim
+            if opt_id in voice_ticket_ids:
+                voice_ticket_ids.remove(opt_id)
+                voice_dims[opt_id] = dim
+
+        # All voice OPT IDs must be present
+        self.assertFalse(
+            voice_ticket_ids,
+            f"Missing voice tickets from catalog: {sorted(voice_ticket_ids)}",
+        )
+
+        # Only voice OPTs may use 'planned'
+        planned_opt_ids = [oid for oid, d in all_dims.items() if d == "planned"]
+        self.assertEqual(
+            set(planned_opt_ids),
+            {"059", "065", "066", "067", "072"},
+            f"Only voice OPT IDs may use 'planned', but found: {sorted(planned_opt_ids)}",
+        )
+
+        # Each voice OPT must have 'planned' dimension
+        for oid in ("059", "065", "066", "067", "072"):
+            self.assertEqual(
+                voice_dims[oid],
+                "planned",
+                f"Voice ticket {oid} must have dimension 'planned', got {voice_dims[oid]!r}",
+            )
 
     def test_offline_ui_elements_and_neural_telemetry_transitions(self) -> None:
         import urllib.error
