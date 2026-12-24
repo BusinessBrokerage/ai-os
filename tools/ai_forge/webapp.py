@@ -3581,6 +3581,177 @@ def create_server(
                     )
                     return
 
+                if path == "/api/github/trigger":
+                    """Trigger a GitHub Actions workflow_dispatch."""
+                    workflow_id = str(body.get("workflow_id", "ci-candidate.yml"))
+                    ref = str(body.get("ref", "sprint/20261224-030012"))
+                    inputs = body.get("inputs", {}) or {}
+                    gh_bin = _find_gh_bin()
+                    if not gh_bin:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": "gh CLI not available"},
+                        )
+                        return
+                    try:
+                        res = subprocess.run(
+                            [
+                                gh_bin,
+                                "workflow",
+                                "run",
+                                workflow_id,
+                                "--repo",
+                                "BusinessBrokerage/ai-os",
+                                "--ref",
+                                ref,
+                                "--field",
+                                "ref=" + ref,
+                            ]
+                            + sum(
+                                [
+                                    ["--field", f"{k}={v}"]
+                                    for k, v in inputs.items()
+                                ],
+                                [],
+                            ),
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=15,
+                            check=False,
+                        )
+                        if res.returncode != 0:
+                            self._send_json(
+                                400,
+                                {
+                                    "ok": False,
+                                    "error": (res.stderr or res.stdout or "workflow dispatch failed").strip(),
+                                },
+                            )
+                            return
+                        out = res.stdout.strip()
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "workflow": workflow_id,
+                                "ref": ref,
+                                "detail": out or "workflow dispatched",
+                            },
+                        )
+                    except (subprocess.TimeoutExpired, OSError) as exc:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": str(exc)},
+                        )
+                    return
+
+                if path == "/api/github/runs":
+                    """List recent GitHub Actions workflow runs."""
+                    gh_bin = _find_gh_bin()
+                    if not gh_bin:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": "gh CLI not available"},
+                        )
+                        return
+                    try:
+                        res = subprocess.run(
+                            [
+                                gh_bin,
+                                "run",
+                                "list",
+                                "--repo",
+                                "BusinessBrokerage/ai-os",
+                                "--limit",
+                                "10",
+                                "--json",
+                                "status,conclusion,workflow_name,head_branch,head_sha,created_at,url",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=15,
+                            check=False,
+                        )
+                        if res.returncode != 0:
+                            self._send_json(
+                                400,
+                                {"ok": False, "error": (res.stderr or res.stdout).strip()},
+                            )
+                            return
+                        try:
+                            runs = json.loads(res.stdout or "[]")
+                        except json.JSONDecodeError:
+                            runs = []
+                        self._send_json(200, {"ok": True, "runs": runs})
+                    except (subprocess.TimeoutExpired, OSError) as exc:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": str(exc)},
+                        )
+                    return
+
+                if path == "/api/github/ready":
+                    """List tickets that are ready for GitHub (passed local checks, not yet pushed)."""
+                    cache_key = f"/api/github/ready:{root}"
+                    cached = _get_cached_response(cache_key)
+                    if cached is not None:
+                        self._send_json(200, cached)
+                        return
+                    engine = _get_engine(root)
+                    tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                    ready = []
+                    for t in tickets:
+                        status = t.get("status", "")
+                        tier = t.get("tier", "")
+                        target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
+                        # Ready if: passed local (status=passed) OR tier0_audit passed OR
+                        # tier2_builder passed but not yet reflected in CI
+                        if status == "passed":
+                            ready.append(
+                                {
+                                    "id": t.get("id", ""),
+                                    "title": t.get("title", ""),
+                                    "tier": tier,
+                                    "target_file": target,
+                                    "status": "ready_for_github",
+                                    "reason": "passed local verification - ready for GitHub Actions",
+                                }
+                            )
+                        elif status == "failed" and tier == "tier3_cloud":
+                            ready.append(
+                                {
+                                    "id": t.get("id", ""),
+                                    "title": t.get("title", ""),
+                                    "tier": tier,
+                                    "target_file": target,
+                                    "status": "needs_cloud_ci",
+                                    "reason": "tier3_cloud - requires GitHub Actions runner",
+                                }
+                            )
+                        elif status == "escalated":
+                            ready.append(
+                                {
+                                    "id": t.get("id", ""),
+                                    "title": t.get("title", ""),
+                                    "tier": tier,
+                                    "target_file": target,
+                                    "status": "blocked_human_review",
+                                    "reason": "escalated - requires independent human review",
+                                }
+                            )
+                    payload = {
+                        "ready": ready,
+                        "ready_count": len(ready),
+                        "ready_for_github_count": sum(1 for r in ready if r["status"] == "ready_for_github"),
+                    }
+                    _set_cached_response(cache_key, payload)
+                    self._send_json(200, payload)
+                    return
+
                 self._send_json(404, {"ok": False, "error": "not found"})
             except (KeyError, ValueError, RuntimeError) as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})

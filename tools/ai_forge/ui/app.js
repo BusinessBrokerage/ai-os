@@ -224,6 +224,8 @@
     if (currentStep === 4) {
       loadCiStatus();
       loadTasks();
+      loadGitHubReady();
+      loadGitHubRuns();
       pollSprintLive();
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1215,6 +1217,81 @@
     ev.currentTarget.textContent = ciPollEnabled ? 'Auto: ON (60s)' : 'Auto: OFF';
     ev.currentTarget.setAttribute('aria-pressed', String(ciPollEnabled));
     startCiPolling();
+  });
+
+  /* --- GitHub Actions Trigger - Push Ready Tickets to CI --- */
+  async function loadGitHubReady() {
+    try {
+      const data = await api('/api/github/ready');
+      const count = data.ready_count || 0;
+      const readyCount = data.ready_for_github_count || 0;
+      document.getElementById('github-ready-count').textContent = readyCount;
+
+      const list = document.getElementById('github-ready-list');
+      if (!ready.length) {
+        list.innerHTML = '<div class="empty-state"><div>No tickets ready for GitHub Actions.</div></div>';
+        return;
+      }
+      list.innerHTML = data.ready.map(t => `
+        <div class="radar-row">
+          <div class="radar-main">
+            <div class="radar-title">${esc(t.id)}: ${esc(t.title)}</div>
+            <div class="radar-sub">${esc(t.tier)} • ${esc(t.target_file)}</div>
+          </div>
+          <span class="pill ${t.status === 'ready_for_github' ? 'ok' : t.status === 'needs_cloud_ci' ? 'warn' : 'bad'}">${esc(t.status.replace(/_/g, ' ').toUpperCase())}</span>
+        </div>
+      `).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  async function loadGitHubRuns() {
+    try {
+      const data = await api('/api/github/runs');
+      const list = document.getElementById('github-runs-content');
+      if (!data.ok || !data.runs || !data.runs.length) {
+        list.textContent = 'No recent workflow runs.';
+        return;
+      }
+      list.innerHTML = data.runs.map(r => {
+        const statusCls = r.status === 'completed' ? (r.conclusion === 'success' ? 'ok' : r.conclusion === 'failure' ? 'bad' : 'warn') : 'info';
+        return `
+          <div class="radar-row">
+            <div class="radar-main">
+              <div class="radar-title">${esc(r.workflow_name || 'workflow')}</div>
+              <div class="radar-sub">${esc(r.head_branch || '')} • ${esc(r.head_sha || '').substring(0, 7)}</div>
+            </div>
+            <span class="pill ${statusCls}">${esc(r.status || '')} ${r.conclusion ? '(' + esc(r.conclusion) + ')' : ''}</span>
+          </div>
+        `;
+      }).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  document.getElementById('btn-github-trigger').addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const res = await api('/api/github/trigger', {
+        workflow_id: 'ci-candidate.yml',
+        ref: 'sprint/20261224-030012',
+        inputs: {},
+      });
+      toast(res.ok ? 'Triggered GitHub Actions workflow!' : (res.error || 'Failed to trigger'));
+      if (res.ok) {
+        setTimeout(loadGitHubRuns, 2000);
+        setTimeout(loadCiStatus, 3500);
+      }
+    } finally {
+      ev.target.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-github-refresh').addEventListener('click', async () => {
+    await loadGitHubReady();
+    await loadGitHubRuns();
   });
 
   /* --- Step 4: Local SSE Jobs & Auto-Pilot --- */
@@ -2652,6 +2729,8 @@
   loadLayers();
   applyProVisibility();
   loadCiStatus();
+  loadGitHubReady();
+  loadGitHubRuns();
   startCiPolling();
   pollState();
   startStatePolling();

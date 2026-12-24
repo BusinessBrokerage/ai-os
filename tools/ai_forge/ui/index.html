@@ -385,6 +385,32 @@
           </div>
         </div>
 
+        <!-- GitHub Actions Trigger - Push Ready Tickets to CI -->
+        <div class="card card-focal" id="github-actions-card">
+          <div class="row-between">
+            <div>
+              <h3>GitHub Actions - Push to CI</h3>
+              <p class="hint" id="github-meta">Tickets ready for GitHub Actions: <span id="github-ready-count">0</span></p>
+            </div>
+            <div class="inline-group">
+              <span class="pill" id="github-status-pill">Idle</span>
+              <button type="button" id="btn-github-trigger" class="btn-primary">Push Ready Tickets to GitHub Actions</button>
+              <button type="button" id="btn-github-refresh" class="btn-soft">Refresh Runs</button>
+            </div>
+          </div>
+          <!-- Ready tickets list -->
+          <div id="github-ready-list" class="mt">
+            <div class="empty-state">
+              <div>Loading ready tickets…</div>
+            </div>
+          </div>
+          <!-- Recent workflow runs -->
+          <div id="github-runs-list" class="mt">
+            <div class="sub-label">Recent Workflow Runs</div>
+            <div id="github-runs-content">Loading…</div>
+          </div>
+        </div>
+
         <!-- Focal Live Cloud CI Card -->
         <div class="card card-focal" id="ci-monitor-card">
           <div class="row-between">
