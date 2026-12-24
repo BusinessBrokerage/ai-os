@@ -2,18 +2,18 @@
 # Derived from Universal Blue bazzite-nvidia-open (mainline kernel + nvidia-open + Steam/Proton + Flatpak + scx_lavd).
 # ZERO out-of-tree kernel forks (cache_ext / gpu_ext excluded from v2.4 production).
 
-# --- Stage 1: Build pure-Rust AI-OS engine binaries ---
+# --- Stage 1: Build Linux candidate AI-OS engine binaries ---
 FROM docker.io/library/rust:1.85-bookworm AS rust-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --workspace --locked && \
+RUN cargo build --release --workspace --locked --features ai-osd/linux-baremetal && \
     strip target/release/ai-osd target/release/ai-osd-pilot target/release/ai-hw-probe target/release/ai-ctl
 
 # --- Stage 2: Build pinned llama.cpp (CUDA sm_86 + AVX-512 VNNI + Flash Attention) ---
 # Pin LLAMA_CPP_REF to a verified commit SHA before production CI builds.
 FROM docker.io/nvidia/cuda:12.8.0-devel-ubuntu24.04 AS llama-builder
-ARG LLAMA_CPP_REF=master
+ARG LLAMA_CPP_REF=1d113fe07aaf9ab8cd2348b386df10c6df711374
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN (git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git /llama.cpp || \
      (git init /llama.cpp && git -C /llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git && \
@@ -24,6 +24,8 @@ RUN (git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org
       -DGGML_NATIVE=OFF \
       -DGGML_CUDA=ON \
       -DCMAKE_CUDA_ARCHITECTURES=86 \
+      -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \
+      -DGGML_STATIC=ON \
       -DGGML_AVX512=ON \
       -DGGML_AVX512_VNNI=ON \
       -DGGML_FLASH_ATTN=ON \
@@ -45,7 +47,7 @@ RUN dnf5 install -y --skip-unavailable \
       python3 \
       jq \
       curl && \
-    dnf5 install -y greenboot && \
+    dnf5 install -y greenboot qt6-qtshadertools && \
     dnf5 clean all && \
     rm -rf /var/cache/libdnf5 /tmp/*
 
@@ -93,12 +95,8 @@ COPY os/presets/cpu-cocktails.json /usr/share/ai-os/cpu-cocktails.json
 COPY os/lora/adapters.manifest.json /usr/share/ai-os/lora-adapters.manifest.json
 COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf
 COPY os/pipewire/ai-os-voice-duck.conf /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
-RUN QSB_BIN="$(command -v qsb-qt6 || command -v qsb || true)"; \
-    if [ -n "$QSB_BIN" ]; then \
-      "$QSB_BIN" --glsl "330,300 es" \
-        -o /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb \
-        /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag; \
-    fi
+COPY os/scripts/ai-os-bake-shader.sh /usr/bin/ai-os-bake-shader
+RUN bash /usr/bin/ai-os-bake-shader /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb
 RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-ghostpill-action /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot /usr/bin/ai-os-voice-ctl /usr/bin/ai-os-zram-check /usr/bin/ai-os-gpu-yield-test /usr/bin/ai-os-first-boot-check
 
 # Mutable state directories on bootc (NEVER /opt/ai-os/)
@@ -109,4 +107,6 @@ RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root
 RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.timer
 
 # Validate bootc filesystem and container structure at build time
+RUN set -eu; ldd /usr/bin/llama-server > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Fq 'not found' /tmp/ai-os-llama-ldd; then exit 1; fi; /usr/bin/llama-server --version
+RUN /usr/lib/greenboot/check/required.d/20-ai-os-health.sh --dry-run | jq -e '.ok == true and .dry_run == true'
 RUN bootc container lint

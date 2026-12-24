@@ -77,6 +77,27 @@ class PrebootGateTests(unittest.TestCase):
             self.assertEqual(r.returncode,1)
             self.assertFalse(json.loads(r.stdout)["first_boot_ok"])
 
+    def test_shader_baker_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)
+            src=(ROOT/"os/scripts/ai-os-bake-shader.sh").read_text()
+            src=src.replace("/usr/lib64/qt6/bin/qsb","./missing-qsb")
+            src=src.replace("command -v qsb-qt6 || command -v qsb || true","[[ -x ./fake-qsb ]] && printf ./fake-qsb || true")
+            (p/"bake.sh").write_bytes(src.encode())
+            (p/"shader.frag").write_text("fixture")
+            (p/"shader.qsb").write_text("prior output")
+            r=self.shell("bake.sh",("shader.frag","shader.qsb"),cwd=p)
+            self.assertNotEqual(r.returncode,0)
+            (p/"fake-qsb").write_bytes(b"#!/bin/bash\nexit 0\n")
+            (p/"fake-qsb").chmod(0o755)
+            r=self.shell("bake.sh",("shader.frag","shader.qsb"),cwd=p)
+            self.assertNotEqual(r.returncode,0)
+            self.assertEqual((p/"shader.qsb").read_text(),"prior output")
+            (p/"fake-qsb").write_bytes(b'#!/bin/bash\n[[ "$1" == "--glsl" && "$3" == "-o" ]] || exit 3\nprintf fixture > "$4"\n')
+            r=self.shell("bake.sh",("shader.frag","shader.qsb"),cwd=p)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual((p/"shader.qsb").read_text(),"fixture")
+
     def test_schema_requires_every_field(self):
         schema=json.loads((ROOT/"os/presets/goals.schema.json").read_text())
         self.assertEqual(schema["$schema"],"https://json-schema.org/draft/2020-12/schema")
@@ -93,7 +114,11 @@ class PrebootGateTests(unittest.TestCase):
         generated=render_containerfile("default",ProfileManager(ROOT).load_layers("default"))
         for content in (static,generated):
             self.assertNotIn("--spirv",content)
-            self.assertIn('--glsl "330,300 es"',content)
+            self.assertIn("os/scripts/ai-os-bake-shader.sh",content)
+            self.assertIn("qt6-qtshadertools",content)
+            self.assertIn("--features ai-osd/linux-baremetal",content)
+            self.assertIn("-DGGML_STATIC=ON",content)
+            self.assertRegex(content,r"ARG LLAMA_CPP_REF=[0-9a-f]{40}")
             for token in ("dnf5 install -y greenboot", "systemctl enable greenboot-healthcheck.service", "os/greenboot/20-ai-os-health.sh", "/etc/greenboot/check/required.d/20-ai-os-health.sh", "os/prompts/boot-system-prompt.txt", "os/presets/goals.schema.json", "/var/lib/ai-os/skills/candidates 0750 root root"):
                 self.assertIn(token,content)
         ci=(ROOT/".github/workflows/ci-bootc.yml").read_text()

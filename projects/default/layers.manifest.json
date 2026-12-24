@@ -31,7 +31,7 @@
       "name": "llama.cpp Router Mode (CUDA sm_86 + AVX-512)",
       "category": "inference",
       "repo_url": "https://github.com/ggml-org/llama.cpp.git",
-      "ref": "master",
+      "ref": "1d113fe07aaf9ab8cd2348b386df10c6df711374",
       "enabled": true,
       "build_cmd": "cmake -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DGGML_AVX512=ON -DGGML_AVX512_VNNI=ON -DGGML_FLASH_ATTN=ON",
       "compatibility_notes": "Bare-metal inference engine powering :8080 GPU router and :8081 CPU router.",

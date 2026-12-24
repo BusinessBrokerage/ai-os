@@ -1581,10 +1581,10 @@
       "goal": "Review L-88 to L-90 as defensive Linux code. Do not activate hooks or grant approval. Require actual Linux BPF verifier, isolated scope and Landlock test, and trusted renderer peer/gesture evidence. No stable deployment.",
       "constraints": [],
       "verify_cmd": "python -c \"raise SystemExit('BLOCKED: independent Linux security evidence required')\"",
-      "status": "pending",
+      "status": "escalated",
       "attempts": 0,
       "max_attempts": 2,
-      "last_error": ""
+      "last_error": "ticket is explicitly marked tier3_cloud (requires cloud escalation)"
     },
     {
       "id": "L-99",
@@ -1596,6 +1596,51 @@
       "goal": "Require isolated candidate Linux build, real QSB, model-free boot, failed-upgrade rollback and state preservation in disposable VM. Prove persistent goal runtime and approvals before promotion. Do not install to physical disk or publish stable.",
       "constraints": [],
       "verify_cmd": "python -c \"raise SystemExit('BLOCKED: actual candidate image and isolated VM rollback evidence required')\"",
+      "status": "escalated",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": "ticket is explicitly marked tier3_cloud (requires cloud escalation)"
+    },
+    {
+      "id": "L-100",
+      "title": "Google review: fail-closed Qt shader baker",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/scripts/ai-os-bake-shader.sh"
+      ],
+      "goal": "Create a standalone offline bash script, strict Unix LF, taking two required arguments SOURCE.frag and OUTPUT.qsb. set -euo pipefail. Resolve executable qsb in /usr/lib64/qt6/bin/qsb or /usr/lib64/qt6/bin/qsb-qt6 first, then command -v qsb-qt6 or qsb. If missing, print diagnostic to stderr and exit nonzero. Invoke \"$qsb\" --glsl \"330,300 es\" -o \"$2\" \"$1\" (SPIR-V default; no --spirv). Fail if output is not nonempty. No host configuration, no downloads, no other files.",
+      "constraints": [],
+      "verify_cmd": "python -c \"import pathlib; p=pathlib.Path('os/scripts/ai-os-bake-shader.sh'); b=p.read_bytes(); assert b'\\r' not in b; s=b.decode(); assert '--glsl' in s and '--spirv' not in s and '/usr/lib64/qt6/bin/qsb' in s and '-s' in s\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-101",
+      "title": "Google review: verify build hardening and pinned engine wiring",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/tests/test_preboot_gates.py"
+      ],
+      "goal": "Google AI Mode review handoff, deterministic verification of fail-closed shader output, exact llama.cpp pin, static CUDA flag, Linux Cargo feature and Greenboot parity. No deployment.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_preboot_gates.py -v",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-102",
+      "title": "Google review: run isolated Linux candidate OCI CI",
+      "tier": "tier3_cloud",
+      "target_files": [
+        ".github/workflows/ci-candidate.yml"
+      ],
+      "goal": "External deterministic GitHub Actions runner only. Compile Rust Linux features, run fixture tests and build OCI in cache-only mode. No image publication, no physical installation, no approval or promotion. Require actual workflow job conclusion before marking passed.",
+      "constraints": [],
+      "verify_cmd": "python -c \"raise SystemExit('BLOCKED: require exact candidate workflow build receipt')\"",
       "status": "pending",
       "attempts": 0,
       "max_attempts": 2,

@@ -1,0 +1,45 @@
+name: AI-OS Isolated Candidate OCI Build
+on:
+  push:
+    branches: ['sprint/**']
+    paths:
+      - 'os/**'
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'hud/**'
+      - '.github/workflows/ci-candidate.yml'
+      - 'tools/ai_forge/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aios-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: startsWith(github.ref, 'refs/heads/sprint/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile real Linux feature paths
+        run: cargo check --workspace --locked --features ai-osd/linux-baremetal
+      - name: Test Linux feature paths without host enforcement
+        run: cargo test --workspace --locked --features ai-osd/linux-baremetal
+      - name: Build-only preboot fixture gates
+        run: python3 -m unittest discover -s tools/ai_forge/tests -p test_preboot_gates.py -v
+      - name: Reclaim runner space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+      - uses: docker/setup-buildx-action@v3
+      - name: Build candidate OCI without publishing or loading host image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./os/Containerfile
+          push: false
+          outputs: type=cacheonly
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
