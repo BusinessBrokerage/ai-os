@@ -1495,9 +1495,269 @@ class TestAiForge(unittest.TestCase):
             res = engine.run_ticket("T-NOOP", backend)
             self.assertEqual(res["status"], "escalated")
             self.assertEqual(res["error_kind"], "bad_output")
-            self.assertEqual(backend.calls, 4)  # attempt 1 (1 temp) + attempt 2 (3 oracle temps)
+            self.assertEqual(backend.calls, 2)  # attempt 1 + one bounded retry after bad_output
             self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL = 1\n")
             self.assertTrue(pathlib.Path(res["escalation_pack"]).exists())
+
+
+    def test_local_gateway_request_cap_finish_reason_and_probe_cache(self) -> None:
+        captured: list[dict] = []
+        health_hits = {"n": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                health_hits["n"] += 1
+                body = b'{"status":"ok"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("Content-Length", 0))
+                payload = json.loads(self.rfile.read(n).decode("utf-8"))
+                captured.append(payload)
+                finish = "length" if int(payload.get("max_tokens", 0)) == 123 else "stop"
+                body = json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"content": "```text\nOK\n```"}, "finish_reason": finish}
+                        ],
+                        "usage": {"prompt_tokens": 9, "completion_tokens": 3},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            endpoint = f"http://127.0.0.1:{port}/v1/chat/completions"
+            gw = LocalGatewayBackend(endpoint=endpoint, model="m", max_tokens=2048)
+            res = gw.generate("hello", temperature=0.2, min_p=0.03)
+            self.assertTrue(res.ok)
+            self.assertEqual(res.finish_reason, "stop")
+            self.assertEqual(captured[-1]["max_tokens"], 2048)
+            self.assertEqual(captured[-1]["temperature"], 0.2)
+            self.assertEqual(captured[-1]["min_p"], 0.03)
+
+            res2 = gw.generate("hello", max_tokens=123)
+            self.assertEqual(res2.finish_reason, "length")
+            self.assertEqual(captured[-1]["max_tokens"], 123)
+            with self.assertRaises(ValueError):
+                gw.generate("hello", max_tokens=0)
+
+            # Repeated auto-routing probes reuse the short cache; force bypasses it.
+            first = probe_gateway_pair(
+                gpu_endpoint=endpoint, gpu_model="m", cpu_endpoint=endpoint, cpu_model="c",
+                timeout_s=1.0, cache_ttl_s=60.0,
+            )
+            self.assertTrue(first["gpu"]["healthy"])
+            hits_after_first = health_hits["n"]
+            self.assertGreaterEqual(hits_after_first, 2)
+            second = probe_gateway_pair(
+                gpu_endpoint=endpoint, gpu_model="m", cpu_endpoint=endpoint, cpu_model="c",
+                timeout_s=1.0, cache_ttl_s=60.0,
+            )
+            self.assertTrue(second["gpu"]["healthy"])
+            self.assertEqual(health_hits["n"], hits_after_first)
+            probe_gateway_pair(
+                gpu_endpoint=endpoint, gpu_model="m", cpu_endpoint=endpoint, cpu_model="c",
+                timeout_s=1.0, cache_ttl_s=60.0, force=True,
+            )
+            self.assertGreater(health_hits["n"], hits_after_first)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_retry_governor_stops_on_backend_error_and_rejects_corrupt_output(self) -> None:
+        class BackendErrorOnce:
+            name = "local-gateway"
+            model = "qwen3.5-4b-mtp@q4_k_m"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def health_check(self) -> tuple[bool, str]:
+                return True, "ok"
+
+            def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
+                self.calls += 1
+                return WorkerResult(False, "", self.model, 10, 0, "HTTP 409 model mismatch")
+
+        class CorruptOutputBackend:
+            name = "local-gateway"
+            model = "qwen3.5-4b-mtp@q4_k_m"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def health_check(self) -> tuple[bool, str]:
+                return True, "ok"
+
+            def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
+                self.calls += 1
+                return WorkerResult(True, "```text\nBROKEN \ufffd OUTPUT\n```", self.model, 20, 10)
+
+        class TruncatedBackend(CorruptOutputBackend):
+            def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
+                self.calls += 1
+                return WorkerResult(
+                    True, "```text\nNEW CONTENT\n```", self.model, 20, 10, "", "length"
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            target = root / "safe.txt"
+            target.write_text("ORIGINAL\n", encoding="utf-8")
+            engine = self._make_engine(root)
+            for tid, title in (("T-ERR", "Backend error"), ("T-COR", "Corrupt"), ("T-LEN", "Truncated")):
+                engine.queue.add(
+                    TaskTicket(
+                        id=tid,
+                        title=title,
+                        tier="tier2_builder",
+                        target_files=["safe.txt"],
+                        goal="Replace ORIGINAL",
+                        verify_cmd="python -c \"exit(0)\"",
+                    )
+                )
+
+            be = BackendErrorOnce()
+            r_err = engine.run_ticket("T-ERR", be)
+            self.assertEqual(r_err["status"], "escalated")
+            self.assertEqual(r_err["error_kind"], "backend_error")
+            self.assertEqual(r_err["reason"], "backend_error")
+            self.assertEqual(be.calls, 1)
+            self.assertEqual(r_err["attempts"], 1)
+
+            corrupt = CorruptOutputBackend()
+            r_cor = engine.run_ticket("T-COR", corrupt)
+            self.assertEqual(r_cor["status"], "escalated")
+            self.assertEqual(r_cor["error_kind"], "bad_output")
+            self.assertEqual(corrupt.calls, 2)  # one primary + one bounded structural retry
+            self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL\n")
+
+            trunc = TruncatedBackend()
+            r_len = engine.run_ticket("T-LEN", trunc)
+            self.assertEqual(r_len["status"], "escalated")
+            self.assertEqual(r_len["error_kind"], "bad_output")
+            self.assertEqual(trunc.calls, 2)
+            self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL\n")
+
+    def test_retry_budget_stops_expensive_oracle_sweep_and_caps_output(self) -> None:
+        from ai_forge.engine import max_output_tokens_for_target, validate_output_content
+
+        self.assertEqual(max_output_tokens_for_target("", False), 2048)
+        self.assertEqual(max_output_tokens_for_target("x" * 400, True), 512)
+        self.assertEqual(max_output_tokens_for_target("x" * 20_000, True), 4096)
+        self.assertIn("replacement", validate_output_content("bad \ufffd"))
+        self.assertIn("control", validate_output_content("bad\x00"))
+
+        class ExpensiveRetryBackend:
+            name = "mock-oracle"
+            model = "expensive-local"
+
+            def __init__(self) -> None:
+                self.calls = 0
+                self.max_tokens_seen: list[int] = []
+
+            def health_check(self) -> tuple[bool, str]:
+                return True, "ok"
+
+            def generate(
+                self,
+                prompt: str,
+                current_file_content: str | None = None,
+                *,
+                temperature: float = 0.15,
+                min_p: float = 0.05,
+                max_tokens: int | None = None,
+            ) -> WorkerResult:
+                del prompt, current_file_content, temperature, min_p
+                self.calls += 1
+                if max_tokens is not None:
+                    self.max_tokens_seen.append(max_tokens)
+                return WorkerResult(
+                    True, f"```text\nEDIT_{self.calls}\n```", self.model, 6000, 1500
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            target = root / "safe.txt"
+            target.write_text("ORIGINAL\n", encoding="utf-8")
+            engine = self._make_engine(root)
+            engine.queue.add(
+                TaskTicket(
+                    id="T-EXP",
+                    title="Expensive retries",
+                    tier="tier2_builder",
+                    target_files=["safe.txt"],
+                    goal="Replace ORIGINAL",
+                    verify_cmd="python -c \"import sys; sys.exit(1)\"",
+                )
+            )
+            backend = ExpensiveRetryBackend()
+            res = engine.run_ticket("T-EXP", backend)
+            self.assertEqual(res["status"], "escalated")
+            self.assertEqual(res["error_kind"], "budget_exceeded")
+            self.assertEqual(res["reason"], "local_budget_exceeded")
+            self.assertEqual(res["attempts"], 2)
+            self.assertEqual(backend.calls, 2)  # oracle sweep stopped after first expensive retry
+            self.assertTrue(all(512 <= cap <= 4096 for cap in backend.max_tokens_seen))
+            self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL\n")
+
+    def test_learning_summary_tracks_recent_route_health_and_local_waste(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Ledger(pathlib.Path(td) / "ledger.db")
+            for i in range(5):
+                ledger.record_learning_signal(
+                    ticket_id=f"P-{i}", route="gpu_gateway", model="m", tier="tier2_builder",
+                    outcome="passed", reward=1.0, prompt_tokens=100, output_tokens=50,
+                    duration_ms=1000,
+                )
+            for i in range(20):
+                ledger.record_learning_signal(
+                    ticket_id=f"F-{i}", route="gpu_gateway", model="m", tier="tier2_builder",
+                    outcome="escalated", reward=-0.4, prompt_tokens=100, output_tokens=50,
+                    duration_ms=2000, error_kind="verify_failed",
+                )
+            ls = ledger.learning_summary()
+            stats = ls["route_stats"]["gpu_gateway"]
+            self.assertEqual(stats["runs"], 25)
+            self.assertEqual(stats["passes"], 5)
+            self.assertAlmostEqual(stats["pass_rate"], 0.2, places=4)
+            self.assertEqual(stats["recent_runs"], 20)
+            self.assertEqual(stats["recent_pass_rate"], 0.0)
+            self.assertAlmostEqual(stats["recent_avg_reward"], -0.4, places=4)
+            self.assertEqual(ls["recent_route_stats"]["gpu_gateway"]["runs"], 20)
+            self.assertEqual(ls["recent_route_stats"]["gpu_gateway"]["pass_rate"], 0.0)
+            eff = ls["efficiency"]
+            self.assertEqual(eff["productive_local_tokens"], 5 * 150)
+            self.assertEqual(eff["wasted_local_tokens"], 20 * 150)
+            self.assertAlmostEqual(eff["local_token_waste_pct"], 80.0, places=2)
+
+            # Recent degradation shifts a tier2 builder to the healthy CPU fallback.
+            rec = recommend_route_for_ticket(
+                {
+                    "tier": "tier2_builder",
+                    "target_files": ["a.txt"],
+                    "verify_cmd": "echo ok",
+                },
+                gpu_healthy=True,
+                cpu_healthy=True,
+                route_stats=ls["route_stats"],
+            )
+            self.assertEqual(rec["route"], "cpu_router")
 
 
 if __name__ == "__main__":

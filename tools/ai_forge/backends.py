@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -17,6 +19,9 @@ _FENCE_RE = re.compile(r"```[a-zA-Z0-9_+-]*\r?\n(.*?)\r?\n```", re.DOTALL)
 _OUTER_FENCE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*)\n\1$", re.DOTALL)
 _GPU_LEASE_LOCK = threading.Lock()
 _GPU_PORTS = (12349, 8080)
+_PROBE_CACHE_LOCK = threading.Lock()
+_PROBE_CACHE: dict[tuple[object, ...], tuple[float, tuple[bool, str, bool, str]]] = {}
+_PROBE_CACHE_TTL_S = 30.0
 
 
 def is_gpu_lease_active() -> bool:
@@ -32,6 +37,7 @@ class WorkerResult:
     prompt_tokens: int = 0
     output_tokens: int = 0
     error: str = ""
+    finish_reason: str = ""
 
 
 def extract_file_content(raw_text: str) -> str | None:
@@ -77,8 +83,9 @@ class DryRunBackend:
         *,
         temperature: float = 0.15,
         min_p: float = 0.05,
+        max_tokens: int | None = None,
     ) -> WorkerResult:
-        del temperature, min_p
+        del temperature, min_p, max_tokens
         p_tok = estimate_tokens(prompt)
         if self.simulate_mode == "offline":
             return WorkerResult(False, "", self.model, p_tok, 0, "simulated backend offline")
@@ -112,11 +119,14 @@ class LocalGatewayBackend:
         allow_remote: bool = False,
         role: str = "gpu",
         reasoning_effort: str = "none",
+        max_tokens: int = 5120,
     ) -> None:
         if role not in ("gpu", "cpu"):
             raise ValueError(f"unsupported gateway role: {role!r}")
         if reasoning_effort not in ("", "none", "low", "medium", "high"):
             raise ValueError(f"unsupported reasoning_effort: {reasoning_effort!r}")
+        if max_tokens < 1:
+            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
         validate_endpoint(endpoint, allow_remote=allow_remote)
         port = urlparse(endpoint).port
         if role == "cpu" and port in _GPU_PORTS:
@@ -128,6 +138,7 @@ class LocalGatewayBackend:
         self.model = model
         self.timeout_s = timeout_s
         self.reasoning_effort = reasoning_effort
+        self.max_tokens = max_tokens
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _base_url(self) -> str:
@@ -197,11 +208,14 @@ class LocalGatewayBackend:
         *,
         temperature: float = 0.15,
         min_p: float = 0.05,
+        max_tokens: int | None = None,
     ) -> WorkerResult:
+        cap = int(self.max_tokens if max_tokens is None else max_tokens)
         payload: dict[str, Any] = {
             "model": self.model,
             "temperature": float(temperature),
             "min_p": float(min_p),
+            "max_tokens": cap,
             "messages": [
                 {
                     "role": "system",
@@ -232,14 +246,16 @@ class LocalGatewayBackend:
 
         choices = body.get("choices") or []
         content = ""
+        finish_reason = ""
         if choices and isinstance(choices[0], dict):
             msg = choices[0].get("message") or {}
-            content = str(msg.get("content", ""))
+            content = str(msg.get("content") or "")
+            finish_reason = str(choices[0].get("finish_reason") or "")
 
         usage = body.get("usage") or {}
         p_tok = int(usage.get("prompt_tokens") or estimate_tokens(prompt))
         o_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
-        return WorkerResult(True, content, self.model, p_tok, o_tok)
+        return WorkerResult(True, content, self.model, p_tok, o_tok, "", finish_reason)
 
     def generate(
         self,
@@ -248,13 +264,20 @@ class LocalGatewayBackend:
         *,
         temperature: float = 0.15,
         min_p: float = 0.05,
+        max_tokens: int | None = None,
     ) -> WorkerResult:
         del current_file_content  # prompt already carries bounded file context
+        if max_tokens is not None and max_tokens < 1:
+            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
         port = urlparse(self.endpoint).port
         if self.role != "cpu" or port in _GPU_PORTS:
             with _GPU_LEASE_LOCK:
-                return self._do_generate(prompt, temperature=temperature, min_p=min_p)
-        return self._do_generate(prompt, temperature=temperature, min_p=min_p)
+                return self._do_generate(
+                    prompt, temperature=temperature, min_p=min_p, max_tokens=max_tokens
+                )
+        return self._do_generate(
+            prompt, temperature=temperature, min_p=min_p, max_tokens=max_tokens
+        )
 
 
 def probe_gateway_pair(
@@ -265,22 +288,69 @@ def probe_gateway_pair(
     timeout_s: float = 0.3,
     *,
     timeout: float | None = None,
+    cache_ttl_s: float = _PROBE_CACHE_TTL_S,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Probes GPU (:12349/:8080) and CPU (:8081) endpoints cleanly without ever touching :1234."""
+    """Probes GPU (:12349/:8080) and CPU (:8081) concurrently without ever touching :1234.
+
+    Results are cached briefly so `--route auto` and batches do not pay the offline CPU
+    timeout on every ticket. Pass `force=True` after a backend failure to invalidate.
+    """
     eff_timeout = timeout if timeout is not None else timeout_s
+    key = (
+        gpu_endpoint,
+        gpu_model,
+        cpu_endpoint,
+        cpu_model,
+        round(float(eff_timeout), 3),
+    )
+    now = time.monotonic()
+    if not force and cache_ttl_s > 0:
+        with _PROBE_CACHE_LOCK:
+            cached = _PROBE_CACHE.get(key)
+            if cached is not None and (now - cached[0]) < cache_ttl_s:
+                gpu_ok, gpu_detail, cpu_ok, cpu_detail = cached[1]
+                return _probe_result(
+                    gpu_endpoint, gpu_model, cpu_endpoint, cpu_model,
+                    gpu_ok, gpu_detail, cpu_ok, cpu_detail,
+                )
 
-    try:
-        gpu_gw = LocalGatewayBackend(endpoint=gpu_endpoint, model=gpu_model, role="gpu")
-        gpu_ok, gpu_detail = gpu_gw.health_check(timeout_s=eff_timeout)
-    except ValueError as exc:
-        gpu_ok, gpu_detail = False, str(exc)
+    def _probe(endpoint: str, model: str, role: str) -> tuple[bool, str]:
+        try:
+            gw = LocalGatewayBackend(endpoint=endpoint, model=model, role=role)
+            return gw.health_check(timeout_s=eff_timeout)
+        except ValueError as exc:
+            return False, str(exc)
 
-    try:
-        cpu_gw = LocalGatewayBackend(endpoint=cpu_endpoint, model=cpu_model, role="cpu")
-        cpu_ok, cpu_detail = cpu_gw.health_check(timeout_s=eff_timeout)
-    except ValueError as exc:
-        cpu_ok, cpu_detail = False, str(exc)
+    # Offline CPU timeouts must not add serial latency to every --route auto call.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        gpu_future = pool.submit(_probe, gpu_endpoint, gpu_model, "gpu")
+        cpu_future = pool.submit(_probe, cpu_endpoint, cpu_model, "cpu")
+        gpu_ok, gpu_detail = gpu_future.result()
+        cpu_ok, cpu_detail = cpu_future.result()
 
+    if cache_ttl_s > 0:
+        with _PROBE_CACHE_LOCK:
+            _PROBE_CACHE[key] = (
+                time.monotonic(),
+                (gpu_ok, gpu_detail, cpu_ok, cpu_detail),
+            )
+    return _probe_result(
+        gpu_endpoint, gpu_model, cpu_endpoint, cpu_model,
+        gpu_ok, gpu_detail, cpu_ok, cpu_detail,
+    )
+
+
+def _probe_result(
+    gpu_endpoint: str,
+    gpu_model: str,
+    cpu_endpoint: str,
+    cpu_model: str,
+    gpu_ok: bool,
+    gpu_detail: str,
+    cpu_ok: bool,
+    cpu_detail: str,
+) -> dict[str, Any]:
     return {
         "gpu": {
             "healthy": gpu_ok,

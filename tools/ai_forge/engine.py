@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import difflib
+import inspect
 import pathlib
+import re
 import subprocess
 import time
 from typing import Any
@@ -14,8 +16,12 @@ from .escalation import build_escalation_pack
 from .ledger import Ledger
 from .policy import (
     DEFAULT_BASELINE_CLOUD_TOKENS,
+    LOCAL_MAX_OUTPUT_TOKENS,
+    LOCAL_TICKET_TOKEN_BUDGET,
+    LOCAL_TICKET_WALL_BUDGET_MS,
     MAX_BATCH_SIZE,
     MAX_LOCAL_ATTEMPTS,
+    PREVIOUS_ERROR_MAX_CHARS,
     estimate_tokens,
     normalize_rel_path,
     prompt_limit_for_tier,
@@ -62,6 +68,39 @@ def _infer_route(backend: Any) -> str:
 
 
 ORACLE_RETRY_TEMPS: tuple[float, ...] = (0.25, 0.55, 0.80)
+_CORRUPT_OUTPUT_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]")
+
+
+def max_output_tokens_for_target(original_text: str = "", existed: bool = False) -> int:
+    """Bounds local generation to roughly twice the current target size (never 5k blindly)."""
+    if not existed or not original_text.strip():
+        return min(2048, LOCAL_MAX_OUTPUT_TOKENS)
+    src_tokens = estimate_tokens(original_text)
+    return max(512, min(LOCAL_MAX_OUTPUT_TOKENS, int(src_tokens * 2.0) + 256))
+
+
+def _compact_previous_error(previous_error: str) -> str:
+    """Keeps retry feedback short and stable so prompt growth stays bounded."""
+    clean = "".join(ch for ch in (previous_error or "") if ch in "\n\t" or ord(ch) >= 32)
+    clean = clean.replace("\ufffd", " ").strip()
+    lines = clean.splitlines()[-12:]
+    tail = "\n".join(lines)
+    if len(tail) > PREVIOUS_ERROR_MAX_CHARS:
+        tail = tail[-PREVIOUS_ERROR_MAX_CHARS:]
+    return tail.strip()
+
+
+def validate_output_content(new_content: str) -> str:
+    """Deterministic quality gate applied before writing or verifying local output."""
+    if not new_content.strip():
+        return "worker output was empty"
+    match = _CORRUPT_OUTPUT_RE.search(new_content)
+    if match:
+        ch = match.group(0)
+        if ch == "\ufffd":
+            return "worker output contains Unicode replacement characters (encoding corruption)"
+        return f"worker output contains control character U+{ord(ch):04X}"
+    return ""
 
 
 def _call_backend_generate(
@@ -71,17 +110,31 @@ def _call_backend_generate(
     *,
     temperature: float = 0.15,
     min_p: float = 0.05,
+    max_tokens: int | None = None,
 ) -> Any:
-    """Calls backend.generate with temperature/min_p when supported (backwards-compatible)."""
+    """Calls backend.generate with only the keyword arguments its signature supports."""
+    supported: set[str] = set()
+    accepts_var_kw = False
     try:
-        return backend.generate(
-            prompt,
-            current_file_content=current_file_content,
-            temperature=temperature,
-            min_p=min_p,
-        )
-    except TypeError:
-        return backend.generate(prompt, current_file_content=current_file_content)
+        for name, param in inspect.signature(backend.generate).parameters.items():
+            if param.kind == inspect.Parameter.VAR_KEYWORD:
+                accepts_var_kw = True
+            elif name in ("temperature", "min_p", "max_tokens"):
+                supported.add(name)
+    except (TypeError, ValueError):
+        pass
+    kwargs: dict[str, Any] = {}
+    if max_tokens is not None and ("max_tokens" in supported or accepts_var_kw):
+        kwargs["max_tokens"] = int(max_tokens)
+    if "temperature" in supported or accepts_var_kw:
+        kwargs["temperature"] = temperature
+    if "min_p" in supported or accepts_var_kw:
+        kwargs["min_p"] = min_p
+    return backend.generate(
+        prompt,
+        current_file_content=current_file_content,
+        **kwargs,
+    )
 
 
 def _derive_adapted_hints(learning_summary: dict[str, Any]) -> list[str]:
@@ -155,6 +208,7 @@ class ForgeEngine:
         )
 
         constraints = "\n".join(f"- {c}" for c in ticket.constraints) or "- Keep minimal and idiomatic."
+        compact_error = _compact_previous_error(previous_error)
         parts = [
             f"TASK: {ticket.id} — {ticket.title}",
             f"TARGET_FILE: {primary_rel}",
@@ -166,14 +220,13 @@ class ForgeEngine:
             parts.append(f"INVARIANTS:\n{llms_snippet}")
         if current_content:
             parts.append(f"CURRENT_FILE:\n```\n{current_content}\n```")
-        if previous_error.strip():
-            err_tail = "\n".join(previous_error.strip().splitlines()[-30:])
-            parts.append(f"PREVIOUS_FAILURE:\n```\n{err_tail}\n```")
+        if compact_error:
+            parts.append(f"PREVIOUS_FAILURE:\n```\n{compact_error}\n```")
 
         limit = prompt_limit_for_tier(ticket.tier)
         hint_line = ""
-        if previous_error.strip():
-            if "fenced code block" in previous_error.lower():
+        if compact_error:
+            if "fenced code block" in compact_error.lower():
                 hint_line = "ADAPTIVE_HINT: Wrap the entire updated file in exactly one ```...``` fenced code block."
             else:
                 hint_line = "ADAPTIVE_HINT: Address the verification failure above with minimal targeted changes."
@@ -468,8 +521,10 @@ class ForgeEngine:
         total_prompt_tokens = 0
         total_output_tokens = 0
         total_duration_ms = 0
+        output_cap = max_output_tokens_for_target(original_text, existed)
+        stop_retries = False
 
-        while ticket.attempts < max_tries:
+        while ticket.attempts < max_tries and not stop_retries:
             t0 = time.monotonic()
             ticket.attempts += 1
             try:
@@ -511,16 +566,48 @@ class ForgeEngine:
                     "error_kind": "budget_exceeded",
                 }
 
-            use_oracle = ticket.attempts >= 2 and getattr(backend, "name", "") != "dry-run"
-            candidate_temps: tuple[float, ...] = ORACLE_RETRY_TEMPS if use_oracle else (0.15,)
+            backend_name = getattr(backend, "name", "")
+            prior_kind = last_error_kind
+            if ticket.attempts < 2 or backend_name == "dry-run":
+                candidate_temps: tuple[float, ...] = (0.15,)
+            elif prior_kind == "verify_failed":
+                candidate_temps = ORACLE_RETRY_TEMPS
+            elif prior_kind == "bad_output":
+                # Structural/no-op output rarely benefits from a full multi-temperature sweep.
+                candidate_temps = (ORACLE_RETRY_TEMPS[0],)
+            else:
+                candidate_temps = (0.15,)
+
             oracle_candidates_tried = 0
             last_res_model = getattr(backend, "model", "unknown")
             last_res_p_tok = 0
             last_res_o_tok = 0
             passed_candidate = False
             hit_backend_error = False
+            hit_local_budget = False
 
             for cand_temp in candidate_temps:
+                elapsed_total_ms = total_duration_ms + int((time.monotonic() - t0) * 1000)
+                projected_tokens = (
+                    total_prompt_tokens
+                    + total_output_tokens
+                    + last_res_p_tok
+                    + last_res_o_tok
+                    + estimate_tokens(prompt)
+                )
+                if (
+                    projected_tokens > LOCAL_TICKET_TOKEN_BUDGET
+                    or elapsed_total_ms > LOCAL_TICKET_WALL_BUDGET_MS
+                ):
+                    last_error = (
+                        f"local retry budget exceeded: ~{projected_tokens}/"
+                        f"{LOCAL_TICKET_TOKEN_BUDGET} tokens, "
+                        f"{elapsed_total_ms}/{LOCAL_TICKET_WALL_BUDGET_MS} ms"
+                    )
+                    last_error_kind = "budget_exceeded"
+                    hit_local_budget = True
+                    break
+
                 oracle_candidates_tried += 1
                 res = _call_backend_generate(
                     backend,
@@ -528,6 +615,7 @@ class ForgeEngine:
                     original_text if existed else None,
                     temperature=cand_temp,
                     min_p=0.05,
+                    max_tokens=output_cap,
                 )
                 last_res_model = res.model
                 last_res_p_tok += res.prompt_tokens
@@ -537,16 +625,26 @@ class ForgeEngine:
                     last_error_kind = "backend_error"
                     hit_backend_error = True
                     break
+                if getattr(res, "finish_reason", "") == "length":
+                    last_error = f"worker output hit max_tokens={output_cap} limit (truncated)"
+                    last_error_kind = "bad_output"
+                    break
 
                 new_content = extract_file_content(res.content)
                 if new_content is None:
                     last_error = "worker output did not contain a valid fenced code block"
                     last_error_kind = "bad_output"
-                    continue
+                    break
 
                 new_content = new_content.replace("\r\n", "\n").replace("\r", "\n")
                 if not new_content.endswith("\n"):
                     new_content += "\n"
+
+                quality_error = validate_output_content(new_content)
+                if quality_error:
+                    last_error = quality_error
+                    last_error_kind = "bad_output"
+                    break
 
                 if (
                     getattr(backend, "name", "") == "local-gateway"
@@ -557,7 +655,7 @@ class ForgeEngine:
                     # a weak verify_cmd can pass with zero real work and claim token savings.
                     last_error = "worker returned the existing file unchanged (no diff)"
                     last_error_kind = "bad_output"
-                    continue
+                    break
 
                 diff_lines = difflib.unified_diff(
                     original_text.splitlines(keepends=True),
@@ -650,10 +748,16 @@ class ForgeEngine:
                 cloud_tokens_saved=0,
                 duration_ms=duration_ms,
             )
-            if hit_backend_error:
-                continue
+            if hit_backend_error or hit_local_budget:
+                stop_retries = True
+                break
 
-        # Max local attempts exhausted -> escalate cleanly with <= 1,500-token pack.
+        # Max local attempts exhausted (or bounded by retry budget) -> escalate cleanly.
+        escalation_reason = "max_local_attempts_exhausted"
+        if last_error_kind == "backend_error":
+            escalation_reason = "backend_error"
+        elif last_error_kind == "budget_exceeded":
+            escalation_reason = "local_budget_exceeded"
         ticket.status = "escalated"
         self.queue.update(ticket)
         esc_path = build_escalation_pack(
@@ -662,7 +766,7 @@ class ForgeEngine:
             last_diff,
             last_error,
             self.escalations_dir,
-            reason="max_local_attempts_exhausted",
+            reason=escalation_reason,
         )
         self.ledger.record_run(
             ticket_id=ticket.id,
@@ -698,7 +802,7 @@ class ForgeEngine:
             "status": "escalated",
             "attempts": ticket.attempts,
             "escalation_pack": str(esc_path),
-            "reason": "max_local_attempts_exhausted",
+            "reason": escalation_reason,
             "route": route,
             "error_kind": final_error_kind,
             "reward": final_reward,

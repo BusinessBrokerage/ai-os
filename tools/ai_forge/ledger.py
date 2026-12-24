@@ -27,19 +27,31 @@ def compute_efficiency_metrics(
     cloud_tokens_saved: int,
     local_tokens: int,
     escalated_count: int,
+    wasted_local_tokens: int = 0,
+    productive_local_tokens: int = 0,
 ) -> dict[str, Any]:
-    """Token-savings efficiency and local leverage ratio metrics."""
+    """Token-savings efficiency, local leverage, and local waste metrics."""
     saved = max(0, int(cloud_tokens_saved))
     local = max(0, int(local_tokens))
     esc = max(0, int(escalated_count))
+    wasted = max(0, int(wasted_local_tokens))
+    productive = max(0, int(productive_local_tokens))
     savings_efficiency_pct = round((saved / max(1, saved + esc * 2500)) * 100.0, 2)
     local_leverage_ratio = round(saved / max(1, local), 4)
+    local_total = wasted + productive
+    local_token_waste_pct = (
+        round((wasted / local_total) * 100.0, 2) if local_total > 0 else 0.0
+    )
     return {
         "cloud_tokens_saved": saved,
         "local_tokens": local,
         "escalated_count": esc,
         "savings_efficiency_pct": savings_efficiency_pct,
         "local_leverage_ratio": local_leverage_ratio,
+        "wasted_local_tokens": wasted,
+        "productive_local_tokens": productive,
+        "local_token_waste_pct": local_token_waste_pct,
+        "net_saved_tokens_estimate": max(0, saved - wasted),
     }
 
 
@@ -275,7 +287,7 @@ class Ledger:
         with self._connect() as conn:
             sig_rows = conn.execute(
                 """
-                SELECT route, outcome, reward, duration_ms, error_kind
+                SELECT route, outcome, reward, duration_ms, error_kind, prompt_tokens, output_tokens
                 FROM learning_signals
                 ORDER BY id ASC
                 """
@@ -310,10 +322,22 @@ class Ledger:
             )
 
         run_summary = self.summary()
+        wasted_local_tokens = 0
+        productive_local_tokens = 0
+        for route, outcome, _reward, _dur, _err, p_tok, o_tok in sig_rows:
+            if route not in ("gpu_gateway", "cpu_router"):
+                continue
+            tokens = int(p_tok or 0) + int(o_tok or 0)
+            if outcome == "passed":
+                productive_local_tokens += tokens
+            else:
+                wasted_local_tokens += tokens
         efficiency = compute_efficiency_metrics(
             run_summary["total_cloud_tokens_saved"],
             run_summary["total_local_tokens"],
             run_summary["escalated"],
+            wasted_local_tokens,
+            productive_local_tokens,
         )
 
         total_signals = len(sig_rows)
@@ -333,6 +357,7 @@ class Ledger:
                 "efficiency": efficiency,
                 "formulas": dict(_MATH_FORMULAS),
                 "route_stats": {},
+                "recent_route_stats": {},
                 "failure_taxonomy": {},
                 "adapted_hints": [],
                 "recent_episodes": recent_episodes,
@@ -343,11 +368,14 @@ class Ledger:
         alpha = 0.3
         ema_reward = float(sig_rows[0][2])
         route_acc: dict[str, dict[str, Any]] = {}
+        route_history: dict[str, list[tuple[str, float, int, int]]] = {}
         failure_taxonomy: dict[str, int] = {}
 
-        for idx, (route, outcome, reward_val, duration_ms, error_kind) in enumerate(sig_rows):
+        for idx, row in enumerate(sig_rows):
+            route, outcome, reward_val, duration_ms, error_kind, p_tok, o_tok = row
             reward = float(reward_val)
             dur = int(duration_ms or 0)
+            tokens = int(p_tok or 0) + int(o_tok or 0)
             total_reward += reward
             if idx > 0:
                 ema_reward = alpha * reward + (1.0 - alpha) * ema_reward
@@ -356,26 +384,66 @@ class Ledger:
 
             bucket = route_acc.setdefault(
                 route,
-                {"runs": 0, "passes": 0, "total_duration_ms": 0, "total_reward": 0.0},
+                {
+                    "runs": 0,
+                    "passes": 0,
+                    "total_duration_ms": 0,
+                    "total_reward": 0.0,
+                    "total_tokens": 0,
+                },
             )
             bucket["runs"] += 1
             if outcome == "passed":
                 bucket["passes"] += 1
             bucket["total_duration_ms"] += dur
             bucket["total_reward"] += reward
+            bucket["total_tokens"] += tokens
+            route_history.setdefault(route, []).append((str(outcome), reward, dur, tokens))
 
             if error_kind:
                 failure_taxonomy[error_kind] = failure_taxonomy.get(error_kind, 0) + 1
 
+        recent_window = 20
         route_stats: dict[str, dict[str, Any]] = {}
+        recent_route_stats: dict[str, dict[str, Any]] = {}
         for r_name, b in route_acc.items():
             runs = b["runs"]
+            history = route_history.get(r_name, [])
+            recent = history[-recent_window:]
+            recent_runs = len(recent)
+            recent_passes = sum(1 for item in recent if item[0] == "passed")
+            recent_avg_reward = (
+                round(sum(item[1] for item in recent) / recent_runs, 4) if recent_runs else 0.0
+            )
+            recent_pass_rate = (
+                round(recent_passes / recent_runs, 4) if recent_runs else 0.0
+            )
             route_stats[r_name] = {
                 "runs": runs,
                 "passes": b["passes"],
                 "pass_rate": round(b["passes"] / runs, 4),
                 "avg_duration_ms": round(b["total_duration_ms"] / runs, 1),
                 "avg_reward": round(b["total_reward"] / runs, 4),
+                "avg_local_tokens": round(b["total_tokens"] / runs, 1),
+                "recent_runs": recent_runs,
+                "recent_pass_rate": recent_pass_rate,
+                "recent_avg_reward": recent_avg_reward,
+            }
+            recent_route_stats[r_name] = {
+                "runs": recent_runs,
+                "passes": recent_passes,
+                "pass_rate": recent_pass_rate,
+                "avg_duration_ms": (
+                    round(sum(item[2] for item in recent) / recent_runs, 1)
+                    if recent_runs
+                    else 0.0
+                ),
+                "avg_reward": recent_avg_reward,
+                "avg_local_tokens": (
+                    round(sum(item[3] for item in recent) / recent_runs, 1)
+                    if recent_runs
+                    else 0.0
+                ),
             }
 
         local_candidates = [r for r in ("gpu_gateway", "cpu_router") if r in route_stats]
@@ -414,6 +482,7 @@ class Ledger:
             "efficiency": efficiency,
             "formulas": dict(_MATH_FORMULAS),
             "route_stats": route_stats,
+            "recent_route_stats": recent_route_stats,
             "failure_taxonomy": failure_taxonomy,
             "adapted_hints": [],
             "recent_episodes": recent_episodes,

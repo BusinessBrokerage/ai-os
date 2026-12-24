@@ -1758,6 +1758,7 @@ def create_server(
             cpu_endpoint=cur_cpu_ep,
             cpu_model=cur_cpu_model,
             timeout_s=timeout_s,
+            force=force,
         )
         with health_lock:
             if health_cache["generation"] == gen:

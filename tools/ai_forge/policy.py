@@ -16,6 +16,12 @@ ESCALATION_MAX_CHARS = ESCALATION_MAX_TOKENS * 4
 
 DEFAULT_BASELINE_CLOUD_TOKENS = 6_500
 
+# Local retry governor: one primary attempt, then bounded verification/oracle recovery.
+LOCAL_TICKET_TOKEN_BUDGET = 12_000
+LOCAL_TICKET_WALL_BUDGET_MS = 90_000
+LOCAL_MAX_OUTPUT_TOKENS = 4_096
+PREVIOUS_ERROR_MAX_CHARS = 600
+
 PROTECTED_PREFIXES = (
     "crates/ai-osd-core/src/intent.rs",
     "docs/adr/",
@@ -113,7 +119,11 @@ def _route_confidence(route: str, stats: dict[str, Any] | None, base: float) -> 
     runs = int(entry.get("runs", 0) or 0)
     if runs <= 0:
         return base
-    pass_rate = float(entry.get("pass_rate", 0.0) or 0.0)
+    recent_runs = int(entry.get("recent_runs", 0) or 0)
+    if recent_runs >= 3 and "recent_pass_rate" in entry:
+        pass_rate = float(entry.get("recent_pass_rate", 0.0) or 0.0)
+    else:
+        pass_rate = float(entry.get("pass_rate", 0.0) or 0.0)
     return round(max(0.25, min(0.98, 0.5 * base + 0.5 * pass_rate)), 4)
 
 
@@ -124,6 +134,12 @@ def _is_degraded(route: str, stats: dict[str, Any] | None) -> bool:
     runs = int(entry.get("runs", 0) or 0)
     pass_rate = float(entry.get("pass_rate", 1.0) or 0.0)
     avg_reward = float(entry.get("avg_reward", 0.0) or 0.0)
+    recent_runs = int(entry.get("recent_runs", 0) or 0)
+    # Prefer recent history once enough signals exist so stale wins do not mask regressions.
+    if recent_runs >= 3:
+        runs = recent_runs
+        pass_rate = float(entry.get("recent_pass_rate", pass_rate) or 0.0)
+        avg_reward = float(entry.get("recent_avg_reward", avg_reward) or 0.0)
     return runs >= 3 and (pass_rate < 0.25 or avg_reward < -0.3)
 
 

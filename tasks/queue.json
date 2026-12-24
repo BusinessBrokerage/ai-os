@@ -1870,6 +1870,21 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-118",
+      "title": "Document upgraded local engine supervision and retry governor",
+      "tier": "tier2_builder",
+      "target_files": [
+        "docs/operations/local-engine-upgrades.md"
+      ],
+      "goal": "Create docs/operations/local-engine-upgrades.md (UTF-8, Unix LF) as a short operator reference for the upgraded ai-forge engine (max 55 lines). Include these exact facts and strings: (1) LocalGatewayBackend sends reasoning_effort none by default; scoped generation uses proportional max_tokens between 512 and 4096 (2048 for new files); finish_reason length is rejected as bad_output. (2) Retry governor: attempt 1 uses one generation at temperature 0.15; bad_output gets at most one retry; verify_failed may try oracle temperatures 0.25, 0.55, 0.80; backend_error stops immediately; per-ticket budget is 12,000 local tokens and 90,000 ms; previous failure feedback is compacted to 600 chars. (3) Quality gate rejects U+FFFD, control characters, empty output, missing code fence, unchanged local file output, and truncated output; failed verification rolls back the target file before retrying. (4) Gateway auto-probe is concurrent and cached for 30 seconds; --route auto reuses cached health. (5) Ledger reports recent_route_stats over the last 20 signals, wasted_local_tokens, productive_local_tokens, local_token_waste_pct, and net_saved_tokens_estimate; recent degradation shifts routing to a healthy fallback. (6) Example commands: `python tools/ai-forge.py health`, `python tools/ai-forge.py run L-118 --backend local --route auto`, and `python tools/ai-forge.py report`. Use clean Markdown headings and short bullet lists. Do not invent unrelated features.",
+      "constraints": [],
+      "verify_cmd": "python -c \"import pathlib; p=pathlib.Path('docs/operations/local-engine-upgrades.md'); b=p.read_bytes(); s=b.decode('utf-8'); lines=s.splitlines(); assert '\\r' not in s; assert '\\ufffd' not in s; assert len(s)>500; assert 12<=len(lines)<=60; needles=['reasoning_effort','none','max_tokens','512','4096','2048','finish_reason','bad_output','0.25','0.55','0.80','backend_error','12,000','90,000','600','U+FFFD','30','recent_route_stats','wasted_local_tokens','productive_local_tokens','local_token_waste_pct','net_saved_tokens_estimate','python tools/ai-forge.py health','python tools/ai-forge.py report']; missing=[n for n in needles if n not in s]; assert not missing, missing; print('OK')\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }
