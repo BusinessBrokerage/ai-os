@@ -1,7 +1,11 @@
+pub mod a2ui_protocol;
 pub mod hardware;
 pub mod intent;
+pub mod locomotion;
+pub mod logic_engine;
 pub mod memory;
 pub mod protocol;
 pub mod sandbox;
+pub mod scene;
 pub mod security;
 pub mod varlink_events;

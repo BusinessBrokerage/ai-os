@@ -201,12 +201,16 @@ jobs:
           PY
 
               echo "=== 3. Shell Scripts Syntax & JSON Output ==="
-              for s in ai-os-boot-verify ai-os-ebpf-check ai-os-thermal-guard ai-os-checkpoint ai-os-status ai-os-taint-badge ai-os-gaming-yield ai-os-fetch-models ai-os-lora-swap ai-os-kv-slot; do
+              for s in ai-os-boot-verify ai-os-ebpf-check ai-os-thermal-guard ai-os-checkpoint ai-os-status ai-os-taint-badge ai-os-gaming-yield ai-os-fetch-models ai-os-lora-swap ai-os-kv-slot ai-os-voice-ctl ai-os-zram-check ai-os-gpu-yield-test ai-os-first-boot-check; do
                 test -x "/usr/bin/${s}"
                 bash -n "/usr/bin/${s}"
               done
               /usr/bin/ai-os-lora-swap --dry-run swap 0 1.0 | jq . >/dev/null
               /usr/bin/ai-os-kv-slot --dry-run clone base.bin session.bin | jq . >/dev/null
+              /usr/bin/ai-os-voice-ctl --dry-run status | jq . >/dev/null
+              /usr/bin/ai-os-zram-check | jq . >/dev/null
+              /usr/bin/ai-os-gpu-yield-test --dry-run | jq . >/dev/null
+              /usr/bin/ai-os-first-boot-check --dry-run | jq . >/dev/null
               test -x /usr/bin/ai-os-ghostpill
               /usr/bin/ai-os-ghostpill --demo | jq . >/dev/null
               test -x /usr/bin/ai-os-ghostpill-action
@@ -226,6 +230,11 @@ jobs:
               test -f /usr/share/ai-os/lora-adapters.manifest.json
               test -f /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
               test -f /usr/lib/bootc/kargs.d/20-ai-os.toml
+              test -f /usr/lib/sysctl.d/99-ai-os-vm.conf
+              test -f /usr/lib/systemd/zram-generator.conf.d/99-ai-os-zram.conf
+              test -f /usr/share/ai-os/cpu-cocktails.json
+              test -f /usr/share/ai-os/hud/MorphogenicShell.qml
+              test -f /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag
               grep -q "kv-cache" /usr/lib/tmpfiles.d/ai-os.conf
               grep -q "loras" /usr/lib/tmpfiles.d/ai-os.conf
               grep -q "snapshots" /usr/lib/tmpfiles.d/ai-os.conf

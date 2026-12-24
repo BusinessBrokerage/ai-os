@@ -1189,6 +1189,125 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-75",
+      "title": "Add CPU n-gram speculation to ai-cpu-router.service",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-cpu-router.service"
+      ],
+      "goal": "Add --spec-type ngram-simple --spec-draft-n-max 2 to ExecStart in os/systemd/ai-cpu-router.service while preserving --mlock --cache-reuse 256 -ctk q8_0 -ctv q8_0, Slice=ai-core.slice, every existing hardening directive, and zero hardcoded CPUAffinity=. Strict Unix LF.",
+      "constraints": [
+        "Return the complete updated systemd service unit inside one fenced code block. Do not drop existing lines. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/systemd/ai-cpu-router.service').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert '--spec-type ngram-simple' in s and '--spec-draft-n-max 2' in s and '--mlock' in s and 'ai-core.slice' in s and 'CPUAffinity=' not in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-76",
+      "title": "Add ADR-004 for Morphogenic A2UI v1.0 HUD",
+      "tier": "tier2_builder",
+      "target_files": [
+        "docs/adr/004-morphogenic-a2ui-hud.md"
+      ],
+      "goal": "Write a short, clear ADR-004 markdown file (under 60 lines) covering: (1) A2UI v1.0 decoupled surface/state model with AllowedCallers::RendererOnly returning INVALID_FUNCTION_CALL on agent calls, (2) Quickshell Wayland nested Region click-through mask + 4px-inset BackgroundEffect.blurRegion, (3) Qt 6 shader bake using qsb-qt6/qsb from GLSL 440 to .frag.qsb, and (4) 0 MB dGPU VRAM via Intel iGPU rendering plus gamingYieldActive unmap halting FrameAnimation. Strict Unix LF.",
+      "constraints": [
+        "Return the complete concise markdown ADR inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('docs/adr/004-morphogenic-a2ui-hud.md').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'RendererOnly' in s and 'BackgroundEffect.blurRegion' in s and 'qsb' in s and 'gamingYieldActive' in s\"",
+      "status": "escalated",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": "protected path requires Tier 3 cloud review: docs/adr/004-morphogenic-a2ui-hud.md"
+    },
+    {
+      "id": "L-77",
+      "title": "Add offline voice helper os/scripts/ai-os-voice-ctl.sh",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/scripts/ai-os-voice-ctl.sh"
+      ],
+      "goal": "Create a clean offline bash script starting with #!/usr/bin/env bash and set -euo pipefail supporting [--dry-run] <status|stt|tts> for Moonshine-v2-Streaming STT and Kitten-TTS-2-Mini TTS via sherpa-onnx (0 MB GPU VRAM). Print one compact JSON line containing ok, engine, stt, tts, action, vram_mb (0), and dry_run. Zero network URLs, strict Unix LF.",
+      "constraints": [
+        "Return the complete bash script inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/scripts/ai-os-voice-ctl.sh').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'sherpa-onnx' in s and 'moonshine-v2' in s and 'kitten-tts-2-mini' in s and '--dry-run' in s and 'http://' not in s and 'https://' not in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-78",
+      "title": "Add zram and MGLRU health check os/scripts/ai-os-zram-check.sh",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/scripts/ai-os-zram-check.sh"
+      ],
+      "goal": "Create a clean offline bash script starting with #!/usr/bin/env bash and set -euo pipefail that reads /sys/kernel/mm/lru_gen/enabled (MGLRU), /proc/sys/vm/swappiness, /proc/sys/vm/page-cluster, and /sys/block/zram0/comp_algorithm (using safe fallback 'unknown' if any file does not exist) and prints one compact JSON line with keys ok, mglru, swappiness, page_cluster, and zram_algo. Zero network URLs, strict Unix LF.",
+      "constraints": [
+        "Return the complete bash script inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/scripts/ai-os-zram-check.sh').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'lru_gen' in s and 'swappiness' in s and 'zram0' in s and 'http://' not in s and 'https://' not in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-79",
+      "title": "Add <300ms gaming VRAM yield verifier os/scripts/ai-os-gpu-yield-test.sh",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/scripts/ai-os-gpu-yield-test.sh"
+      ],
+      "goal": "Create a clean bash script starting with #!/usr/bin/env bash and set -euo pipefail supporting --dry-run (prints compact JSON {\"ok\":true,\"dry_run\":true,\"ai_vram_mb\":0,\"target_ms\":300} and exits 0). In live mode time a curl POST to http://127.0.0.1:8080/models/unload (--max-time 0.5) using date +%s%3N, compute latency_ms, and print one compact JSON line with ok, dry_run, latency_ms, and target_ms (300). Strict Unix LF.",
+      "constraints": [
+        "Return the complete bash script inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/scripts/ai-os-gpu-yield-test.sh').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert '--dry-run' in s and 'models/unload' in s and 'target_ms' in s and '300' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-80",
+      "title": "Add Day-1 readiness aggregator os/scripts/ai-os-first-boot-check.sh",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/scripts/ai-os-first-boot-check.sh"
+      ],
+      "goal": "Create a clean offline bash script starting with #!/usr/bin/env bash and set -euo pipefail supporting --dry-run or live mode. Check executable/presence of /usr/bin/ai-os-boot-verify, /usr/bin/ai-os-ebpf-check, /usr/bin/ai-os-zram-check, and Unix socket /run/ai-os/ai-osd.sock (recording pass/missing without crashing if absent) and print one compact JSON summary line with ok and checks object. Zero network URLs, strict Unix LF.",
+      "constraints": [
+        "Return the complete bash script inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/scripts/ai-os-first-boot-check.sh').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'ai-os-boot-verify' in s and 'ai-os-ebpf-check' in s and 'ai-os-zram-check' in s and 'ai-osd.sock' in s and '--dry-run' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-81",
+      "title": "Add Late-2026 CPU cocktail presets os/presets/cpu-cocktails.json",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/presets/cpu-cocktails.json"
+      ],
+      "goal": "Create a valid JSON manifest os/presets/cpu-cocktails.json with schema_version \"1.0\" and presets array defining 3 CPU-only (0 MB GPU VRAM) orchestration cocktails: (1) id \"ultra-lean\" (~1400 MB RAM: FunctionGemma-270M, LFM2-350M, BitNet-b1.58-2B-4T, EmbeddingGemma-300M), (2) id \"balanced-production\" (~3200 MB RAM: FunctionGemma-270M, LFM3-1.7B, Qwen3-1.7B, Harrier-OSS-V1-270M, Moonshine-v2, Kitten-TTS-2-Mini), and (3) id \"heavy-offline-cpu\" (~5400 MB RAM: FunctionGemma-270M, Granite-4.2-3B, Gemma-4-E2B, EmbeddingGemma-2). Each preset includes id, name, est_ram_mb, gpu_vram_mb (0), best_for, and models array. Strict Unix LF.",
+      "constraints": [
+        "Return the complete valid JSON file inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import json, pathlib; b=pathlib.Path('os/presets/cpu-cocktails.json').read_bytes(); assert b'\\r' not in b; d=json.loads(b.decode()); ids=[p['id'] for p in d['presets']]; assert ids==['ultra-lean','balanced-production','heavy-offline-cpu'] and all(p['gpu_vram_mb']==0 for p in d['presets'])\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }
