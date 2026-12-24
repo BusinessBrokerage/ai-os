@@ -942,6 +942,253 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-60",
+      "title": "Add pure-std streaming GBNF/JSON parser crates/ai-osd-core/src/scene.rs",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-osd-core/src/scene.rs"
+      ],
+      "goal": "Create a pure Rust std-only module crates/ai-osd-core/src/scene.rs defining pub struct SceneStreamParser with new() and push_chunk(&mut self, chunk: &str) -> Vec<String>. Track balanced curly braces, string quotes, and backslash escapes across partial chunks so complete top-level JSON objects are emitted cleanly as Strings. Include #[cfg(test)] mod tests covering split chunks, escaped quotes inside strings, and multiple objects in one chunk.",
+      "constraints": [
+        "Return the complete Rust file inside one fenced code block. Pure std only, zero external crates, strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('crates/ai-osd-core/src/scene.rs').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'struct SceneStreamParser' in s and 'fn push_chunk' in s and '#[cfg(test)]' in s\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-61",
+      "title": "Add A2UI v1.0 protocol & RendererOnly gate crates/ai-osd-core/src/a2ui_protocol.rs",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-osd-core/src/a2ui_protocol.rs"
+      ],
+      "goal": "Create a pure Rust std-only module crates/ai-osd-core/src/a2ui_protocol.rs implementing A2UI v1.0 primitives: pub enum AllowedCallers { RendererOnly, AgentOnly, RendererOrAgent } with Default = RendererOnly, pub enum CallerKind { RendererHumanGesture, AgentLlm }, pub struct SurfaceState using BTreeMap<String, String> with create_surface, update_data_model, resolve_binding(&self, path: &str) -> Option<&str>, and delete_surface, plus pub fn verify_invocation(allowed: AllowedCallers, caller: CallerKind, taint_mask: u8) -> Result<(), &'static str> returning Err(\"INVALID_FUNCTION_CALL\") if an agent invokes RendererOnly or if taint_mask != 0 and caller is AgentLlm. Include #[cfg(test)] mod tests.",
+      "constraints": [
+        "Return the complete Rust file inside one fenced code block. Pure std only, zero external crates, strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('crates/ai-osd-core/src/a2ui_protocol.rs').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'enum AllowedCallers' in s and 'INVALID_FUNCTION_CALL' in s and 'struct SurfaceState' in s and '#[cfg(test)]' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-62",
+      "title": "Add Spring2D 60Hz locomotion & WPM shyness crates/ai-osd-core/src/locomotion.rs",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-osd-core/src/locomotion.rs"
+      ],
+      "goal": "Create a pure Rust std-only module crates/ai-osd-core/src/locomotion.rs defining pub const SHYNESS_WPM_THRESHOLD: f32 = 45.0, pub struct Spring2D { pub x: f32, pub y: f32, pub vx: f32, pub vy: f32, pub omega: f32 }, with critically damped step(&mut self, target_x: f32, target_y: f32, dt: f32), and pub fn choose_target_with_shyness(base_x: f32, base_y: f32, screen_w: f32, wpm: f32) -> (f32, f32) which retreats to the screen periphery when wpm > SHYNESS_WPM_THRESHOLD. Include #[cfg(test)] mod tests proving convergence and >45 WPM retreat.",
+      "constraints": [
+        "Return the complete Rust file inside one fenced code block. Pure std only, zero external crates, strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('crates/ai-osd-core/src/locomotion.rs').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'struct Spring2D' in s and 'SHYNESS_WPM_THRESHOLD' in s and 'fn choose_target_with_shyness' in s and '#[cfg(test)]' in s\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-63",
+      "title": "Add 6-tier 60Hz deterministic arbiter crates/ai-osd-core/src/logic_engine.rs",
+      "tier": "tier2_builder",
+      "target_files": [
+        "crates/ai-osd-core/src/logic_engine.rs"
+      ],
+      "goal": "Create a pure Rust std-only module crates/ai-osd-core/src/logic_engine.rs defining pub enum HudMode { GamingYield, CamelApproval, TypingShyness, CompilerReflex, Roaming, Perch }, pub struct HudInputs { pub game_vram_mb: u32, pub taint_mask: u8, pub typing_wpm: f32, pub has_verified_reflex: bool, pub target_active: bool }, pub struct HudDecision { pub mode: HudMode, pub gaming_yield_active: bool, pub animations_enabled: bool }, and pub fn arbitrate_hud(inputs: &HudInputs) -> HudDecision enforcing strict priority: GamingYield (game_vram_mb > 150 -> gaming_yield_active=true, animations_enabled=false) > CamelApproval (taint_mask != 0) > TypingShyness (typing_wpm > 45.0) > CompilerReflex > Roaming > Perch. Include #[cfg(test)] mod tests covering every tier and priority override.",
+      "constraints": [
+        "Return the complete Rust file inside one fenced code block. Pure std only, zero external crates, strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('crates/ai-osd-core/src/logic_engine.rs').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'enum HudMode' in s and 'fn arbitrate_hud' in s and 'gaming_yield_active' in s and '#[cfg(test)]' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-64",
+      "title": "Add Quickshell Wayland HUD overlay hud/MorphogenicShell.qml",
+      "tier": "tier2_builder",
+      "target_files": [
+        "hud/MorphogenicShell.qml"
+      ],
+      "goal": "Create hud/MorphogenicShell.qml using Quickshell, Quickshell.Wayland, and QtQuick. Define a PanelWindow with property bool gamingYieldActive: false, property int taintMask: 0, visible: !gamingYieldActive, BackgroundEffect.blurRegion using a Region with 4px inset on the membrane card, nested Region click-through mask targeting interactive controls only, a ShaderEffect loading shaders/morphogenic_membrane.frag.qsb, and FrameAnimation { running: !root.gamingYieldActive }. Zero external URLs, strict Unix LF.",
+      "constraints": [
+        "Return the complete QML file inside one fenced code block. Zero http/https URLs. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('hud/MorphogenicShell.qml').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'PanelWindow' in s and 'BackgroundEffect.blurRegion' in s and 'gamingYieldActive' in s and 'morphogenic_membrane.frag.qsb' in s and 'FrameAnimation' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-65",
+      "title": "Add Qt6 SPIR-V ferrofluid shader hud/shaders/morphogenic_membrane.frag",
+      "tier": "tier2_builder",
+      "target_files": [
+        "hud/shaders/morphogenic_membrane.frag"
+      ],
+      "goal": "Create a Qt 6 Vulkan-flavored GLSL #version 440 fragment shader at hud/shaders/morphogenic_membrane.frag with layout(location = 0) in vec2 qt_TexCoord0; layout(location = 0) out vec4 fragColor; and layout(std140, binding = 0) uniform buf { mat4 qt_Matrix; float qt_Opacity; float uTime; float uTaintMask; vec2 uResolution; };. Implement a 3D Fresnel ferrofluid SDF with hexagonal magnetic spikes and chromatic RGB split driven by uTaintMask, multiplying final alpha/color by qt_Opacity. Strict Unix LF.",
+      "constraints": [
+        "Return the complete GLSL fragment shader inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('hud/shaders/morphogenic_membrane.frag').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert '#version 440' in s and 'uTaintMask' in s and 'qt_Opacity' in s and 'fragColor' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-66",
+      "title": "Add ADR-004 for Morphogenic A2UI v1.0 HUD docs/adr/004-morphogenic-a2ui-hud.md",
+      "tier": "tier2_builder",
+      "target_files": [
+        "docs/adr/004-morphogenic-a2ui-hud.md"
+      ],
+      "goal": "Create a concise Architecture Decision Record docs/adr/004-morphogenic-a2ui-hud.md documenting: (1) A2UI v1.0 decoupled surface/state model with AllowedCallers::RendererOnly default returning INVALID_FUNCTION_CALL on agent calls, (2) Quickshell Wayland nested Region click-through mask + 4px-inset BackgroundEffect.blurRegion (ext-background-effect-v1), (3) Qt 6 shader bake using qsb-qt6/qsb from GLSL #version 440 to .frag.qsb, and (4) 0 MB dGPU VRAM via Intel iGPU rendering plus gamingYieldActive unmap halting FrameAnimation. Strict Unix LF.",
+      "constraints": [
+        "Return the complete Markdown ADR inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('docs/adr/004-morphogenic-a2ui-hud.md').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert 'RendererOnly' in s and 'BackgroundEffect.blurRegion' in s and 'qsb' in s and 'gamingYieldActive' in s\"",
+      "status": "escalated",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": "protected path requires Tier 3 cloud review: docs/adr/004-morphogenic-a2ui-hud.md"
+    },
+    {
+      "id": "L-67",
+      "title": "Audit bootc Containerfile COPY sources and Unix LF",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/tests/test_layers.py"
+      ],
+      "goal": "Read-only Tier 0 check: verify every COPY source in os/Containerfile exists and all os/scripts/*.sh and os/nftables/*.nft use strict Unix LF.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-68",
+      "title": "Audit layers.py parity with os/Containerfile",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/layers.py"
+      ],
+      "goal": "Read-only Tier 0 check: verify render_containerfile keeps thermal guard, checkpoint, air-gap nftables, PipeWire AEC, and kv-cache in sync.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-69",
+      "title": "Audit IntentGate secret-read exfiltration block",
+      "tier": "tier0_audit",
+      "target_files": [
+        "crates/ai-osd-core/src/intent.rs"
+      ],
+      "goal": "Read-only Tier 0 check: verify TAINT_SECRET_READ blocks network_connect with DenySecretExfiltration.",
+      "constraints": [],
+      "verify_cmd": "cargo test -p ai-osd-core intent::tests",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-70",
+      "title": "Audit PSI & thermal policy thresholds",
+      "tier": "tier0_audit",
+      "target_files": [
+        "crates/ai-osd-core/src/hardware.rs"
+      ],
+      "goal": "Read-only Tier 0 check: verify PSI eviction thresholds and thermal/battery D3cold governor policy pass all unit tests.",
+      "constraints": [],
+      "verify_cmd": "cargo test -p ai-osd-core hardware::tests",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-71",
+      "title": "Add 16GB RAM + zram sysctl tuning os/sysctl/99-ai-os-vm.conf",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/sysctl/99-ai-os-vm.conf"
+      ],
+      "goal": "Create a declarative Linux sysctl config file os/sysctl/99-ai-os-vm.conf for 16 GB RAM + zstd zram with exact settings: vm.swappiness = 100, vm.page-cluster = 0, vm.watermark_boost_factor = 0, vm.watermark_scale_factor = 50, vm.vfs_cache_pressure = 50. Include concise header comment. Strict Unix LF.",
+      "constraints": [
+        "Return the complete sysctl config file inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/sysctl/99-ai-os-vm.conf').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert all(k in s for k in ('vm.swappiness = 100', 'vm.page-cluster = 0', 'vm.watermark_boost_factor = 0', 'vm.watermark_scale_factor = 50', 'vm.vfs_cache_pressure = 50'))\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-72",
+      "title": "Add zstd zram-generator drop-in os/systemd/99-ai-os-zram.conf",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/99-ai-os-zram.conf"
+      ],
+      "goal": "Create a declarative systemd zram-generator drop-in os/systemd/99-ai-os-zram.conf with section [zram0], zram-size = ram, and compression-algorithm = zstd. Include a short comment noting it targets /usr/lib/systemd/zram-generator.conf.d/. Strict Unix LF.",
+      "constraints": [
+        "Return the complete INI config file inside one fenced code block. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/systemd/99-ai-os-zram.conf').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert '[zram0]' in s and 'zram-size = ram' in s and 'compression-algorithm = zstd' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-73",
+      "title": "Tune ai-gpu-router.service with cache-reuse 512 and batch caps",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-gpu-router.service"
+      ],
+      "goal": "Add --cache-reuse 512 -b 512 -ub 512 to ExecStart in os/systemd/ai-gpu-router.service while preserving --models-max 1, --slot-save-path /var/lib/ai-os/kv-cache, Slice=ai-core.slice, and every existing hardening directive. Strict Unix LF.",
+      "constraints": [
+        "Return the complete updated systemd service unit inside one fenced code block. Do not drop existing lines. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/systemd/ai-gpu-router.service').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert '--cache-reuse 512' in s and '-b 512' in s and '-ub 512' in s and '--models-max 1' in s and '/var/lib/ai-os/kv-cache' in s and 'ai-core.slice' in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-74",
+      "title": "Tune ai-cpu-router.service with mlock, cache-reuse 256, and q8_0 KV",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-cpu-router.service"
+      ],
+      "goal": "Add --mlock --cache-reuse 256 -ctk q8_0 -ctv q8_0 to ExecStart in os/systemd/ai-cpu-router.service while preserving Slice=ai-core.slice, 0 MB GPU VRAM behavior, and every existing hardening directive. Never hardcode CPUAffinity=. Strict Unix LF.",
+      "constraints": [
+        "Return the complete updated systemd service unit inside one fenced code block. Do not drop existing lines. Strict Unix LF."
+      ],
+      "verify_cmd": "python -c \"import pathlib; b=pathlib.Path('os/systemd/ai-cpu-router.service').read_bytes(); assert b'\\r' not in b; s=b.decode(); assert '--mlock' in s and '--cache-reuse 256' in s and '-ctk q8_0' in s and '-ctv q8_0' in s and 'ai-core.slice' in s and 'CPUAffinity=' not in s\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }
