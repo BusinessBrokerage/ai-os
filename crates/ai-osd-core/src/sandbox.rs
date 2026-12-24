@@ -26,13 +26,17 @@ pub fn confine_ephemeral_worker(spec: &WorkerSandboxSpec<'_>) -> Result<(), Stri
     }
     sched_setaffinity(Pid::from_raw(0), &cpu_set).map_err(|e| format!("affinity err: {e}"))?;
 
-    // 2. Landlock ABI V5 filesystem confinement (< 2 ms)
+    // 2. Landlock ABI V5 filesystem and network confinement (< 2 ms)
     let abi = ABI::V5;
     let ro_access = AccessFs::from_read(abi);
     let rw_access = AccessFs::from_all(abi);
+    let net_access = landlock::AccessNet::from_all(abi);
+
     let mut ruleset = Ruleset::default()
         .handle_access(rw_access)
         .map_err(|e| format!("landlock handle_access: {e}"))?
+        .handle_access(net_access)
+        .map_err(|e| format!("landlock handle_access net: {e}"))?
         .create()
         .map_err(|e| format!("landlock create: {e}"))?;
 
