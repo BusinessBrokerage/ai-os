@@ -4,15 +4,27 @@ on:
   push:
     branches: [main, master]
     tags: ["v*"]
+    paths:
+      - "os/**"
+      - "crates/**"
+      - "Cargo.*"
+      - "benchmarks/**"
+      - "tools/ai_forge/**"
+      - ".github/workflows/ci-bootc.yml"
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "tools/ai_forge/**"
   pull_request:
+    paths:
+      - "os/**"
+      - "crates/**"
+      - "Cargo.*"
+      - "benchmarks/**"
+      - "tools/ai_forge/**"
+      - ".github/workflows/ci-bootc.yml"
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "tools/ai_forge/**"
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:
