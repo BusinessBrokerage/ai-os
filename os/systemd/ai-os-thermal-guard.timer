@@ -3,7 +3,7 @@ Description=AI OS Thermal Guard Timer
 
 [Timer]
 OnBootSec=30s
-OnUnitActiveSec=15s
+OnUnitActiveSec=10s
 Unit=ai-os-thermal-guard.service
 
 [Install]

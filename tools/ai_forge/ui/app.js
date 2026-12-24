@@ -128,12 +128,50 @@
     const m = String(url || '').match(/:(\d+)(?:\/|$)/);
     return m ? m[1] : String(fallback);
   };
+  // Client-side API cache with short TTL for frequently-polled endpoints
+  const API_CACHE_TTL_MS = 2000;
+  const apiResponseCache = new Map(); // key -> { expiry, data }
+  const inFlightRequests = new Map(); // key -> promise
+
+  function apiCacheKey(url, body) {
+    return body !== undefined ? `${url}:${JSON.stringify(body)}` : url;
+  }
+
   async function api(url, body) {
+    const key = apiCacheKey(url, body);
+
+    // Return cached response if fresh
+    const cached = apiResponseCache.get(key);
+    if (cached && Date.now() < cached.expiry) {
+      return cached.data;
+    }
+
+    // Deduplicate in-flight requests
+    const inFlight = inFlightRequests.get(key);
+    if (inFlight) {
+      return inFlight;
+    }
+
     const opts = body !== undefined
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
       : {};
-    const res = await fetch(url, opts);
-    return res.json();
+
+    const promise = (async () => {
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      // Cache successful GET responses only
+      if (body === undefined && res.ok) {
+        apiResponseCache.set(key, { expiry: Date.now() + API_CACHE_TTL_MS, data });
+      }
+      return data;
+    })();
+
+    inFlightRequests.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      inFlightRequests.delete(key);
+    }
   }
 
   let toastTimer = null;
@@ -251,6 +289,73 @@
     if (data.models_runtime) renderModelsRuntime(data.models_runtime);
     if (data.learning) renderLearningPanel(data.learning);
   }
+
+  /* --- Ticket Pipeline Metrics --- */
+  async function loadTicketStats() {
+    try {
+      const data = await api('/api/ticket-stats');
+      const kpis = [
+        { key: 'passed', label: 'Passed', cls: 'passed' },
+        { key: 'pending', label: 'Pending', cls: 'pending' },
+        { key: 'running', label: 'Running', cls: 'running' },
+        { key: 'failed', label: 'Failed', cls: 'failed' },
+        { key: 'escalated', label: 'Blocked', cls: 'escalated' },
+      ];
+      document.getElementById('ticket-kpis').innerHTML = kpis.map((k) => `
+        <div class="ticket-kpi ${k.cls}">
+          <div class="lbl">${esc(k.label)}</div>
+          <div class="val">${esc(data[k.key] ?? 0)}</div>
+        </div>
+      `).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  /* --- Varlink RPC Status --- */
+  async function loadVarlinkStatus() {
+    try {
+      const data = await api('/api/varlink-status');
+      const container = document.getElementById('varlink-pills');
+      if (!container || !data.endpoints) return;
+      container.innerHTML = data.endpoints.map((e) => `
+        <span class="varlink-pill ${e.status === 'active' ? 'active' : ''}">
+          <span class="dot"></span>
+          ${esc(e.name)}
+        </span>
+      `).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  /* --- Guided Onboarding --- */
+  async function checkOnboarding() {
+    try {
+      const data = await api('/api/onboarding-state');
+      const backdrop = document.getElementById('onboarding-backdrop');
+      if (!backdrop) return;
+      if (data.onboarded) {
+        backdrop.classList.add('hidden');
+      } else {
+        backdrop.classList.remove('hidden');
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  document.getElementById('btn-onboarding-start').addEventListener('click', async () => {
+    await api('/api/onboarding-complete', { method: 'POST' });
+    document.getElementById('onboarding-backdrop').classList.add('hidden');
+    toast('Welcome to Mission Control!');
+  });
+
+  document.getElementById('btn-onboarding-skip').addEventListener('click', async () => {
+    await api('/api/onboarding-complete', { method: 'POST' });
+    document.getElementById('onboarding-backdrop').classList.add('hidden');
+    toast('Onboarding skipped. You can reopen via Ctrl+K → guide.');
+  });
 
   document.getElementById('profile-select').addEventListener('change', (ev) => {
     activeProfile = ev.target.value;
@@ -2255,6 +2360,11 @@
     });
   }
 
+  // Neural animation frame rate limiter: cap at ~30fps when active, ~15fps when idle
+  let lastNeuralFrameTs = 0;
+  const NEURAL_ACTIVE_INTERVAL_MS = 33;   // ~30fps when there is activity
+  const NEURAL_IDLE_INTERVAL_MS = 66;     // ~15fps when idle
+
   function neuralStep(ts) {
     if (document.hidden || neuralPaused || (reducedMotionQuery && reducedMotionQuery.matches)) {
       rafId = null;
@@ -2264,7 +2374,14 @@
     const dt = Math.min(0.1, Math.max(0, (ts - lastAnimTs) / 1000));
     lastAnimTs = ts;
     animPhase += dt;
-    drawNeuralMesh();
+    // Frame rate limiting: skip drawing if not enough time has elapsed
+    const tel = getTelemetryOrDefault();
+    const isActive = tel && tel.mode === 'active';
+    const minInterval = isActive ? NEURAL_ACTIVE_INTERVAL_MS : NEURAL_IDLE_INTERVAL_MS;
+    if (ts - lastNeuralFrameTs >= minInterval) {
+      drawNeuralMesh();
+      lastNeuralFrameTs = ts;
+    }
     rafId = requestAnimationFrame(neuralStep);
   }
 
@@ -2419,17 +2536,19 @@
     if (!document.hidden) {
       statePollTimer = setInterval(() => {
         if (!document.hidden) pollState();
-      }, 3000);
+      }, 5000);
     }
   }
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearInterval(statePollTimer);
+      clearInterval(ciPollTimer);
       syncNeuralAnimation();
     } else {
       pollState();
       startStatePolling();
+      startCiPolling();
       syncNeuralAnimation();
     }
   });
@@ -2528,11 +2647,14 @@
   }
 
   loadOverview();
+  loadTicketStats();
+  loadVarlinkStatus();
   loadLayers();
   applyProVisibility();
   loadCiStatus();
   startCiPolling();
   pollState();
   startStatePolling();
+  checkOnboarding();
   syncNeuralAnimation();
 })();

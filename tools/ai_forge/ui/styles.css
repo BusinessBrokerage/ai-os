@@ -1650,6 +1650,144 @@ tr.row-running td {
   font-variant-numeric: tabular-nums;
 }
 
+/* --- Ticket Pipeline Metric Cards --- */
+.ticket-kpi {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(9, 14, 26, 0.65);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+.ticket-kpi .lbl {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 4px;
+}
+.ticket-kpi .val {
+  font-size: 22px;
+  font-weight: 700;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.ticket-kpi.passed .val { color: var(--emerald); }
+.ticket-kpi.pending .val { color: var(--cyan); }
+.ticket-kpi.running .val { color: var(--amber); }
+.ticket-kpi.failed .val { color: var(--rose); }
+.ticket-kpi.escalated .val { color: #818cf8; }
+
+/* --- Varlink RPC Endpoint Pills --- */
+.varlink-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(148, 163, 184, 0.08);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.varlink-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.varlink-pill.active .dot { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+.varlink-pill.active { border-color: rgba(52, 211, 153, 0.34); color: var(--emerald); }
+
+/* --- Guided Onboarding Overlay --- */
+.onboarding-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.onboarding-card {
+  width: min(460px, 92vw);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 28px 24px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(18px);
+}
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.onboarding-head .orb {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, #7dd3fc, #0ea5e9 45%, #064e3b 100%);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.45);
+}
+.onboarding-title {
+  font-weight: 700;
+  font-size: 20px;
+  color: var(--text);
+  margin: 0;
+}
+.onboarding-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin: 2px 0 0;
+}
+.onboarding-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.onboarding-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.step-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--cyan);
+  color: #062133;
+  font-weight: 700;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.step-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--text);
+  margin: 0 0 2px;
+}
+.step-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 0;
+}
+.onboarding-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* --- Topbar Pills --- */
+.topbar-status .pill.info { border-color: rgba(56, 189, 248, 0.34); color: var(--cyan); background: var(--cyan-soft); }
+
 /* --- Responsive --- */
 @media (max-width: 900px) {
   .preset-grid, .action-grid, .two-col, .two-col-equal, .neural-body, .settings-grid {

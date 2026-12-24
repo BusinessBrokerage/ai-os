@@ -43,7 +43,7 @@ class UpgradeEngine:
 
         print(f"[UPGRADE] Ticket {ticket.id} passed")
 
-        # Step 2: Run local CI gate
+        # Step 2: Run local CI gate (tier0/tier2 verification)
         ci_ok = self._run_local_ci()
         if not ci_ok:
             print("[UPGRADE] Local CI gate failed - rolling back changes")
@@ -57,10 +57,11 @@ class UpgradeEngine:
 
         print("[UPGRADE] Local CI gate passed")
 
-        # Step 3: Stage to sysext for hot-reload
+        # Step 3: Stage to sysext for hot-reload + vm-sync
         sysext_ok = self._stage_sysext()
         if not sysext_ok:
-            print("[UPGRADE] sysext staging failed")
+            print("[UPGRADE] sysext staging failed - rolling back changes")
+            self._rollback_ticket(ticket)
             return {
                 "ticket_id": ticket.id,
                 "status": "failed",
@@ -70,6 +71,20 @@ class UpgradeEngine:
 
         print("[UPGRADE] sysext staged successfully")
 
+        # Step 4: Run vm-sync for hot-reload consistency (~20-30s)
+        sync_ok = self._run_vm_sync()
+        if not sync_ok:
+            print("[UPGRADE] vm-sync failed - rolling back changes")
+            self._rollback_ticket(ticket)
+            return {
+                "ticket_id": ticket.id,
+                "status": "failed",
+                "reason": "vm-sync failed",
+                "route": result["route"],
+            }
+
+        print("[UPGRADE] vm-sync completed successfully")
+
         return {
             "ticket_id": ticket.id,
             "status": "passed",
@@ -78,7 +93,7 @@ class UpgradeEngine:
         }
 
     def _run_local_ci(self) -> bool:
-        """Run local CI gate (0 cloud tokens)."""
+        """Run local CI gate (tier0/tier2 verification via unittest)."""
         try:
             proc = subprocess.run(
                 ["python", "-m", "unittest", "discover", "-s", "tools/ai_forge/tests"],
@@ -118,8 +133,35 @@ class UpgradeEngine:
         except (OSError, KeyError):
             return False
 
+    def _run_vm_sync(self) -> bool:
+        """Run vm-sync for hot-reload consistency."""
+        try:
+            proc = subprocess.run(
+                ["python", "-m", "just", "vm-sync"],
+                cwd=self.repo_root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            return proc.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+
     def _rollback_ticket(self, ticket) -> None:
-        """Rollback changes made by a failed ticket."""
-        ticket.status = "escalated"
-        ticket.last_error = "rollback: CI gate failed"
+        """Rollback changes made by a failed ticket using git stash pop."""
+        # Attempt to restore state via git stash pop if available
+        try:
+            subprocess.run(
+                ["git", "stash", "pop"],
+                cwd=self.repo_root,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        except Exception:
+            pass  # Ignore errors during rollback attempt
+
+        ticket.status = "rolled_back"
+        ticket.last_error = f"rollback: {ticket.last_error or 'unknown'}"
         self.engine.queue.update(ticket)

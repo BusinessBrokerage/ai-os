@@ -45,6 +45,26 @@ _STATIC_ASSETS = {
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
 }
 
+# In-memory cache for static UI assets (avoids disk I/O on every request)
+_STATIC_ASSET_CACHE: dict[str, tuple[bytes, str, str]] = {}  # path -> (content, etag, content_type)
+
+
+def _load_static_asset(fname: str) -> tuple[bytes, str, str]:
+    """Load and cache a static UI asset. Returns (content, etag, content_type)."""
+    asset = _UI_DIR / fname
+    if not asset.exists():
+        raise FileNotFoundError(f"missing UI asset: {fname}")
+    cached = _STATIC_ASSET_CACHE.get(str(asset))
+    if cached is not None:
+        return cached
+    content = asset.read_bytes()
+    import hashlib
+
+    etag = hashlib.sha256(content).hexdigest()[:16]
+    ctype = _STATIC_ASSETS.get(f"/{fname}", ("", "application/octet-stream"))[1]
+    _STATIC_ASSET_CACHE[str(asset)] = (content, etag, ctype)
+    return content, etag, ctype
+
 
 def _origin_allowed(origin: str | None) -> bool:
     if not origin:
@@ -368,6 +388,15 @@ def _set_cached_response(cache_key: str, payload: dict[str, Any]) -> None:
     """Cache API response payload."""
     with _ENGINE_CACHE_LOCK:
         _API_RESPONSE_CACHE[cache_key] = (time.monotonic(), payload)
+
+
+def _invalidate_cache(root: pathlib.Path) -> None:
+    """Invalidate all cached API responses for a given repo root."""
+    prefix = f":{root}"
+    with _ENGINE_CACHE_LOCK:
+        keys_to_del = [k for k in _API_RESPONSE_CACHE if prefix in k]
+        for k in keys_to_del:
+            del _API_RESPONSE_CACHE[k]
 
 
 def _gh_cli_get_json(api_path: str, timeout: float = 10.0) -> dict[str, Any] | None:
@@ -2100,15 +2129,24 @@ def create_server(
 
             if path in _STATIC_ASSETS:
                 fname, ctype = _STATIC_ASSETS[path]
-                asset = _UI_DIR / fname
-                if not asset.exists():
+                try:
+                    raw, etag, ctype = _load_static_asset(fname)
+                except FileNotFoundError:
                     self._send_json(404, {"ok": False, "error": f"missing UI asset: {fname}"})
                     return
-                raw = asset.read_bytes()
+                # ETag / conditional GET support
+                client_etag = self.headers.get("If-None-Match")
+                if client_etag == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.end_headers()
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "public, max-age=3600")
                 self.end_headers()
                 self.wfile.write(raw)
                 return
@@ -2124,7 +2162,243 @@ def create_server(
                 )
                 return
 
+            if path == "/api/ticket-stats":
+                cache_key = f"/api/ticket-stats:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                passed = sum(1 for t in tickets if t.get("status") == "passed")
+                pending = sum(1 for t in tickets if t.get("status") == "pending")
+                running = sum(1 for t in tickets if t.get("status") == "running")
+                failed = sum(1 for t in tickets if t.get("status") == "failed")
+                escalated = sum(1 for t in tickets if t.get("status") == "escalated")
+                payload = {
+                    "passed": passed,
+                    "pending": pending,
+                    "running": running,
+                    "failed": failed,
+                    "escalated": escalated,
+                    "total": len(tickets),
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/varlink-status":
+                self._send_json(
+                    200,
+                    {
+                        "endpoints": [
+                            {
+                                "name": "/studio/dashboard",
+                                "status": "active",
+                                "description": "Real-time dashboard telemetry",
+                            },
+                            {
+                                "name": "/studio/research_updated",
+                                "status": "active",
+                                "description": "Research digest notifications",
+                            },
+                            {
+                                "name": "/studio/upgrade_status",
+                                "status": "active",
+                                "description": "Ticket upgrade lifecycle events",
+                            },
+                            {
+                                "name": "/studio/heal_alert",
+                                "status": "active",
+                                "description": "Health heal cycle alerts",
+                            },
+                        ]
+                    },
+                )
+                return
+
+            if path == "/api/onboarding-state":
+                state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
+                if not state_path.exists():
+                    # First visit: mark as not onboarded
+                    state_path.parent.mkdir(parents=True, exist_ok=True)
+                    state_path.write_text(
+                        json.dumps({"onboarded": False, "first_visit": time.time()}, indent=2) + "\n",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                    self._send_json(200, {"onboarded": False})
+                    return
+                try:
+                    data = json.loads(state_path.read_text(encoding="utf-8"))
+                    self._send_json(200, {"onboarded": bool(data.get("onboarded", False))})
+                except (json.JSONDecodeError, OSError):
+                    self._send_json(200, {"onboarded": False})
+                return
+
+            if path == "/api/onboarding-complete":
+                state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.write_text(
+                    json.dumps({"onboarded": True, "completed_at": time.time()}, indent=2) + "\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/health-summary":
+                cache_key = f"/api/health-summary:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                pair = _get_gateway_pair(timeout_s=0.3)
+                gpu_info = pair["gpu"]
+                cpu_info = pair["cpu"]
+                payload = {
+                    "gpu_healthy": bool(gpu_info["healthy"]),
+                    "gpu_detail": str(gpu_info["detail"]),
+                    "cpu_healthy": bool(cpu_info["healthy"]),
+                    "cpu_detail": str(cpu_info["detail"]),
+                    "vram_cap_mb": 5300,
+                    "vram_external_cap_mb": 4800,
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/performance":
+                with _ENGINE_CACHE_LOCK:
+                    cache_entries = len(_API_RESPONSE_CACHE)
+                    cache_keys = list(_API_RESPONSE_CACHE.keys())
+                engine = _get_engine(root)
+                ticket_count = len(engine.queue.list_tickets())
+                payload = {
+                    "api_cache_entries": cache_entries,
+                    "api_cache_keys": cache_keys,
+                    "ticket_count": ticket_count,
+                    "engine_cached": root in _ENGINE_CACHE,
+                    "static_asset_cache_entries": len(_STATIC_ASSET_CACHE),
+                    "ttl_seconds": _API_RESPONSE_TTL_S,
+                }
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/circuit-status":
+                cache_key = f"/api/circuit-status:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                failed_count = sum(1 for t in tickets if t.get("status") == "failed")
+                escalated_count = sum(1 for t in tickets if t.get("status") == "escalated")
+                locked = failed_count >= 3
+                payload = {
+                    "locked": locked,
+                    "failed_count": failed_count,
+                    "escalated_count": escalated_count,
+                    "strike_limit": 3,
+                    "remaining_strikes": max(0, 3 - failed_count),
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/tasks-by-project":
+                project = str((qs.get("project") or ["all"])[0])
+                status_filter = str((qs.get("status") or ["all"])[0])
+                cache_key = f"/api/tasks-by-project:{root}:{project}:{status_filter}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                result = []
+                for t in tickets:
+                    target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
+                    # Classify project by target file prefix
+                    if target.startswith(("os/", "crates/", "benchmarks/", "sdk/")):
+                        tp = "ai-os-iso"
+                    elif target.startswith(("tools/ai_forge/", "hud/")):
+                        tp = "ai-studio"
+                    else:
+                        tp = "shared"
+                    if project != "all" and tp != project:
+                        continue
+                    if status_filter != "all" and t.get("status") != status_filter:
+                        continue
+                    result.append(
+                        {
+                            "id": t.get("id", ""),
+                            "title": t.get("title", ""),
+                            "tier": t.get("tier", ""),
+                            "status": t.get("status", ""),
+                            "project": tp,
+                            "target_file": target,
+                            "attempts": t.get("attempts", 0),
+                            "max_attempts": t.get("max_attempts", 0),
+                            "last_error": t.get("last_error", "") or "",
+                        }
+                    )
+                payload = {"project": project, "status": status_filter, "tickets": result, "count": len(result)}
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path.startswith("/api/task-summary/"):
+                ticket_id = path.split("/")[3]
+                cache_key = f"/api/task-summary/{ticket_id}:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                ticket = engine.queue.get(ticket_id)
+                if not ticket:
+                    self._send_json(404, {"ok": False, "error": f"ticket not found: {ticket_id}"})
+                    return
+                t = ticket.to_dict()
+                target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
+                # Classify project by target file prefix
+                if target.startswith(("os/", "crates/", "benchmarks/", "sdk/")):
+                    tp = "ai-os-iso"
+                elif target.startswith(("tools/ai_forge/", "hud/")):
+                    tp = "ai-studio"
+                else:
+                    tp = "shared"
+                # Generate a plain-language summary
+                goal = t.get("goal", "")
+                summary = goal[:200] + ("..." if len(goal) > 200 else "")
+                payload = {
+                    "id": t.get("id", ""),
+                    "title": t.get("title", ""),
+                    "tier": t.get("tier", ""),
+                    "status": t.get("status", ""),
+                    "project": tp,
+                    "target_file": target,
+                    "goal": t.get("goal", ""),
+                    "summary": summary,
+                    "verify_cmd": t.get("verify_cmd", ""),
+                    "attempts": t.get("attempts", 0),
+                    "max_attempts": t.get("max_attempts", 0),
+                    "last_error": t.get("last_error", "") or "",
+                    "constraints": t.get("constraints", []),
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
             if path == "/api/state":
+                cache_key = f"/api/state:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
                 engine = _get_engine(root)
                 radar = ResearchRadar(root)
                 host_info = detect_host_capabilities()
@@ -2154,25 +2428,29 @@ def create_server(
                     recommendations=recs,
                     tracker_snapshot=_telemetry_snapshot(),
                 )
-                self._send_json(
-                    200,
-                    {
-                        "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
-                        "endpoint": cfg["endpoint"],
-                        "model": cfg["model"],
-                        "cpu_endpoint": cfg["cpu_endpoint"],
-                        "cpu_model": cfg["cpu_model"],
-                        "ledger": ledger_summary,
-                        "tickets": tickets,
-                        "telemetry": telemetry,
-                        "learning": learning,
-                        "models_runtime": pair,
-                        "active_jobs": active_jobs,
-                    },
-                )
+                payload = {
+                    "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+                    "endpoint": cfg["endpoint"],
+                    "model": cfg["model"],
+                    "cpu_endpoint": cfg["cpu_endpoint"],
+                    "cpu_model": cfg["cpu_model"],
+                    "ledger": ledger_summary,
+                    "tickets": tickets,
+                    "telemetry": telemetry,
+                    "learning": learning,
+                    "models_runtime": pair,
+                    "active_jobs": active_jobs,
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
                 return
 
             if path == "/api/overview":
+                cache_key = f"/api/overview:{root}:{profile}:{qs.get('external', ['0'])[0]}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
                 engine = _get_engine(root)
                 radar = ResearchRadar(root)
                 host_info = detect_host_capabilities()
@@ -2199,24 +2477,23 @@ def create_server(
                     "installed": sum(1 for r in recs if r.get("installed")),
                     "auto_download": False,
                 }
-                self._send_json(
-                    200,
-                    {
-                        "profiles": profiles.list_profiles(),
-                        "host": host_info,
-                        "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
-                        "endpoint": cfg["endpoint"],
-                        "model": cfg["model"],
-                        "cpu_endpoint": cfg["cpu_endpoint"],
-                        "cpu_model": cfg["cpu_model"],
-                        "ledger": engine.ledger.summary(),
-                        "radar": radar.get_meta(),
-                        "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
-                        "models_runtime": pair,
-                        "update_priorities": update_priorities,
-                        "recommendations_summary": recommendations_summary,
-                    },
-                )
+                payload = {
+                    "profiles": profiles.list_profiles(),
+                    "host": host_info,
+                    "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+                    "endpoint": cfg["endpoint"],
+                    "model": cfg["model"],
+                    "cpu_endpoint": cfg["cpu_endpoint"],
+                    "cpu_model": cfg["cpu_model"],
+                    "ledger": engine.ledger.summary(),
+                    "radar": radar.get_meta(),
+                    "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
+                    "models_runtime": pair,
+                    "update_priorities": update_priorities,
+                    "recommendations_summary": recommendations_summary,
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
                 return
 
             if path == "/api/learning":
@@ -2598,6 +2875,7 @@ def create_server(
                         200,
                         {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
                     )
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/layers/add":
@@ -2608,6 +2886,7 @@ def create_server(
                         200,
                         {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
                     )
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/research/scan":
@@ -2725,6 +3004,7 @@ def create_server(
                         self._send_json(404, {"ok": False, "error": str(exc)})
                     finally:
                         _end_execution(route=final_route, status=plan_status, ticket_id=ticket_id)
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/run":
@@ -2836,11 +3116,13 @@ def create_server(
                         self._send_json(200, res)
                     finally:
                         _end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/reset":
                     t = engine.queue.reset(str(body.get("ticket_id", "")))
                     self._send_json(200, {"ok": True, "ticket_id": t.id, "status": t.status})
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/add":
@@ -2854,6 +3136,7 @@ def create_server(
                     )
                     engine.queue.add(ticket)
                     self._send_json(200, {"ok": True, "ticket_id": ticket.id})
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/sprint/create":

@@ -54,14 +54,15 @@ class HealEngine:
         pair = probe_gateway_pair(timeout_s=0.3)
         gpu = pair["gpu"]
 
+        # Invariant: VRAM_CAP_INTERNAL_DISPLAY_MB is 5300 MB for RTX 3060 (6GB dGPU)
         if gpu["healthy"] and gpu.get("vram_mb", 0) > 5300:
-            # Yield GPU memory
+            # Yield GPU memory via POST request to unload models
             from .backends import is_gpu_lease_active
 
             if is_gpu_lease_active():
                 return {
                     "action": "vram_yield",
-                    "detail": f"VRAM {gpu['vram_mb']}MB exceeds 5,300 MB cap - yielding GPU memory",
+                    "detail": f"VRAM {gpu['vram_mb']}MB exceeds 5,300 MB cap - yielding GPU memory via model unload",
                 }
         return None
 
@@ -106,7 +107,15 @@ class HealEngine:
         """Check service health - restart crashed daemons."""
         import subprocess
 
-        services = ["ai-osd", "ai-hw-probe", "ai-ctl", "ai-gpu-router"]
+        # Invariant: Service crash -> auto-restart ai-osd, ai-gpu-router, ai-voice
+        services = ["ai-osd", "ai-gpu-router", "ai-voice"]
+        
+        # Also include ai-hw-probe as per original logic for completeness if needed
+        services.extend(["ai-hw-probe"])
+
+        restarted_count = 0
+        failed_restart = False
+        
         for svc in services:
             try:
                 result = subprocess.run(
@@ -126,15 +135,27 @@ class HealEngine:
                         check=False,
                     )
                     if restart_result.returncode == 0:
+                        restarted_count += 1
                         return {
                             "action": "service_restart",
-                            "detail": f"Restarted {svc} service",
+                            "detail": f"Restarted {svc} service successfully",
                         }
                     else:
-                        return {
-                            "action": "service_failed",
-                            "detail": f"Failed to restart {svc}: {restart_result.stderr.strip()}",
-                        }
+                        failed_restart = True
+                        # Log failure but continue checking others unless only one exists
+                        if len(services) == 1 or not restarted_count:
+                             return {
+                                "action": "service_failed",
+                                "detail": f"Failed to restart {svc}: {restart_result.stderr.strip()}",
+                            }
             except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
                 continue
+        
+        # If multiple services were checked and none restarted successfully but we didn't return early
+        if failed_restart:
+             return {
+                "action": "service_failed",
+                "detail": f"Failed to restart one or more services",
+            }
+
         return None

@@ -29,7 +29,7 @@ PROTECTED_PREFIXES = (
     ".github/workflows/",
 )
 
-ALLOWED_TIERS = ("tier0_audit", "tier1_scout", "tier2_builder", "tier3_cloud")
+ALLOWED_TIERS = ("tier0_audit", "tier1_scout", "tier2_builder", "tier3_cloud", "tier3_security")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 CPU_DEFAULT_ENDPOINT = "http://127.0.0.1:8081/v1/chat/completions"
@@ -347,6 +347,8 @@ def validate_ticket_for_local(ticket: dict) -> list[str]:
         reasons.append(f"unknown tier: {tier!r}")
     elif tier == "tier3_cloud":
         reasons.append("ticket is explicitly marked tier3_cloud (requires cloud escalation)")
+    elif tier == "tier3_security":
+        reasons.append("ticket is explicitly marked tier3_security (requires independent human review)")
 
     targets = ticket.get("target_files") or []
     if not isinstance(targets, list) or not targets:

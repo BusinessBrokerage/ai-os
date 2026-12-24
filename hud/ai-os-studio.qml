@@ -1,204 +1,783 @@
-// AI-OS v2.5 Studio Dashboard QML Panel
-// Real-time dashboard with expert/health/project pills and command palette
+// AI-OS v2.5 Studio Dashboard — Guided, Smart UX
+// Real-time dashboard with expert/health/project pills, guided onboarding,
+// ticket pipeline, one-click actions, and Varlink RPC status.
+// Varlink RPC: /studio/dashboard, /studio/research_updated, /studio/upgrade_status, /studio/heal_alert
 
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
 Rectangle {
-    width: 400
-    height: 600
+    id: root
+    width: 720
+    height: 900
     color: "#0f172a" // Slate-900
 
+    // ── Application State ──────────────────────────────────────────────
+    property string currentView: "dashboard"   // dashboard | onboarding | tickets | health | settings
     property string currentExpert: "Router"
     property string currentExpertColor: "#3b82f6" // Blue-500
     property string healthStatus: "healthy"
     property string healthColor: "#22c55e" // Green-500
+    property string healthSubtitle: "All systems nominal"
     property string currentProject: "ai-os"
     property string projectSource: "local" // local, fresh-online, stale, none
+    property int pendingTickets: 4
+    property int runningTickets: 1
+    property int passedTickets: 126
+    property int failedTickets: 1
+    property int blockedTickets: 3
+    property int vramUsedMB: 4400
+    property int vramCapMB: 5300
+    property int localTokens: 312000
+    property bool onboarded: false
 
-    // Header
+    // Varlink RPC endpoints (dispatched by ai-osd, no business logic in HUD)
+    property string varlinkDashboard: "/studio/dashboard"
+    property string varlinkResearchUpdated: "/studio/research_updated"
+    property string varlinkUpgradeStatus: "/studio/upgrade_status"
+    property string varlinkHealAlert: "/studio/heal_alert"
+
+    // ── Palette ────────────────────────────────────────────────────────
+    readonly property string bg: "#0f172a"
+    readonly property string surface: "#1e293b"
+    readonly property string border: "#334155"
+    readonly property string textPrimary: "#f8fafc"
+    readonly property string textSecondary: "#94a3b8"
+    readonly property string accent: "#3b82f6"
+    readonly property string success: "#22c55e"
+    readonly property string warning: "#f59e0b"
+    readonly property string danger: "#ef4444"
+    readonly property string muted: "#64748b"
+
+    // ── Header ─────────────────────────────────────────────────────────
     Rectangle {
+        id: header
         width: parent.width
-        height: 60
-        color: "#1e293b" // Slate-800
+        height: 72
+        color: surface
+        border.color: border
+        border.width: 1
 
-        Text {
-            text: "AI-OS Studio"
-            color: "white"
-            font.bold: true
-            font.pixelSize: 18
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
+        Row {
+            anchors.fill: parent
             anchors.leftMargin: 16
-        }
-
-        Button {
-            text: "Ctrl+K"
-            anchors.right: parent.right
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-        }
-    }
+            spacing: 12
 
-    // Expert Pill
-    Rectangle {
-        width: parent.width
-        height: 40
-        color: "#1e293b"
-        anchors.top: 60
+            Rectangle {
+                width: 40
+                height: 40
+                color: accent
+                radius: 10
 
-        Rectangle {
-            width: 120
-            height: 28
-            color: currentExpertColor
-            radius: 14
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.leftMargin: 16
+                Text {
+                    text: "AI"
+                    color: "white"
+                    font.bold: true
+                    font.pixelSize: 20
+                    anchors.centerIn: parent
+                }
+            }
 
-            Text {
-                text: "Expert: " + currentExpert
-                color: "white"
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                Text {
+                    text: "AI-OS Studio"
+                    color: textPrimary
+                    font.bold: true
+                    font.pixelSize: 18
+                }
+
+                Text {
+                    text: "Local-first AI OS build orchestrator"
+                    color: textSecondary
+                    font.pixelSize: 11
+                }
+            }
+
+            Rectangle {
+                width: 1
+                height: 24
+                color: border
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            // Quick status row
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+
+                StatusChip {
+                    label: "GPU"
+                    value: "RTX 3060"
+                    color: "#3b82f6"
+                }
+
+                StatusChip {
+                    label: "VRAM"
+                    value: root.vramUsedMB + " / " + root.vramCapMB + " MB"
+                    color: root.vramUsedMB > root.vramCapMB * 0.8 ? warning : success
+                }
+
+                StatusChip {
+                    label: "Tokens"
+                    value: Math.floor(root.localTokens / 1000) + "k local"
+                    color: accent
+                }
+            }
+
+            Item { width: 0; height: 0; Layout.fillWidth: true }
+
+            Button {
+                text: "⌘K"
+                width: 44
+                height: 32
+                color: surface
+                border.color: border
+                color: textPrimary
                 font.pixelSize: 12
-                anchors.centerIn: parent
+                onClicked: root.currentView = "dashboard"
             }
         }
-
-        Text {
-            text: "VRAM: 4,400 / 5,300 MB"
-            color: "#94a3b8" // Slate-400
-            font.pixelSize: 12
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: 140
-            anchors.leftMargin: 16
-        }
     }
 
-    // Health Pill
+    // ── Guided Onboarding Overlay ──────────────────────────────────────
     Rectangle {
-        width: parent.width
-        height: 40
-        color: "#1e293b"
-        anchors.top: 100
+        id: onboardingOverlay
+        visible: !root.onboarded
+        color: "#000000cc"
+        anchors.fill: parent
+        z: 100
 
         Rectangle {
-            width: 120
-            height: 28
-            color: healthColor
-            radius: 14
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.leftMargin: 16
-
-            Text {
-                text: "Health: " + healthStatus
-                color: "white"
-                font.pixelSize: 12
-                anchors.centerIn: parent
-            }
-        }
-
-        Text {
-            text: "Local tokens: 312,000"
-            color: "#94a3b8"
-            font.pixelSize: 12
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: 140
-            anchors.leftMargin: 16
-        }
-    }
-
-    // Project Pill
-    Rectangle {
-        width: parent.width
-        height: 40
-        color: "#1e293b"
-        anchors.top: 140
-
-        Rectangle {
-            width: 120
-            height: 28
-            color: projectSource === "local" ? "#22c55e" : projectSource === "fresh-online" ? "#3b82f6" : projectSource === "stale" ? "#f59e0b" : "#64748b"
-            radius: 14
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.leftMargin: 16
-
-            Text {
-                text: "Project: " + currentProject
-                color: "white"
-                font.pixelSize: 12
-                anchors.centerIn: parent
-            }
-        }
-
-        Text {
-            text: "Source: " + projectSource
-            color: "#94a3b8"
-            font.pixelSize: 12
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: 140
-            anchors.leftMargin: 16
-        }
-    }
-
-    // Command Palette Bar
-    Rectangle {
-        width: parent.width
-        height: 50
-        color: "#0f172a"
-        anchors.bottom: parent.bottom
-
-        TextField {
-            width: parent.width - 32
-            height: 36
+            width: 420
+            height: 520
+            color: surface
+            border.color: border
+            border.width: 1
+            radius: 12
             anchors.centerIn: parent
-            placeholderText: "Enter command (e.g., 'run L-123', 'check health', 'run sprint')..."
-            color: "white"
-            font.pixelSize: 14
+
+            Column {
+                anchors.centerIn: parent
+                spacing: 20
+
+                Text {
+                    text: "Welcome to AI-OS Studio"
+                    color: textPrimary
+                    font.bold: true
+                    font.pixelSize: 24
+                }
+
+                Text {
+                    text: "Build and monitor your AI-OS ISO with guided steps."
+                    color: textSecondary
+                    font.pixelSize: 14
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    width: 360
+                }
+
+                Column {
+                    spacing: 12
+                    width: 360
+
+                    OnboardingStep {
+                        number: 1
+                        title: "Check health"
+                        description: "Run 'ai-forge health' to verify local gateway and OS scripts."
+                    }
+
+                    OnboardingStep {
+                        number: 2
+                        title: "Review tickets"
+                        description: "See pending, failed, and blocked tickets from tasks/queue.json."
+                    }
+
+                    OnboardingStep {
+                        number: 3
+                        title: "Run an upgrade"
+                        description: "Select a ticket and apply it with local CI verification."
+                    }
+                }
+
+                Button {
+                    text: "Get Started"
+                    width: 200
+                    height: 40
+                    color: accent
+                    color: "white"
+                    font.bold: true
+                    onClicked: root.onboarded = true
+                }
+            }
         }
     }
 
-    // Activity Feed
-    ListView {
-        width: parent.width
-        height: parent.height - 240
-        anchors.top: 180
-        anchors.bottom: 230
+    // ── Main Content (Stacked Views) ───────────────────────────────────
+    StackView {
+        id: contentStack
+        anchors.top: header.bottom
+        anchors.bottom: root.bottom
         anchors.left: parent.left
         anchors.right: parent.right
+        initialItem: dashboardView
+    }
 
-        model: [
-            { text: "✓ L-01 passed via tier0_local (0 AI tokens)", time: "10:00:01" },
-            { text: "✓ L-02 passed via tier0_local (0 AI tokens)", time: "10:00:05" },
-            { text: "⚠ L-66 failed via gpu_gateway (verify_failed)", time: "10:02:15" },
-            { text: "▶ L-126 running via cpu_router", time: "10:05:30" },
-            { text: "⏳ L-127 queued", time: "10:05:31" }
-        ]
+    // ── Dashboard View ─────────────────────────────────────────────────
+    Rectangle {
+        id: dashboardView
+        color: "transparent"
 
-        delegate: Rectangle {
-            width: parent.width
-            height: 30
-            color: index % 2 === 0 ? "#1e293b" : "#0f172a"
+        Column {
+            anchors.fill: parent
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            anchors.topMargin: 16
+            spacing: 16
+
+            // ── Pill Row (Expert / Health / Project) ───────────────────
+            Row {
+                spacing: 12
+
+                SmartPill {
+                    title: "Active Expert"
+                    value: root.currentExpert
+                    color: root.currentExpertColor
+                    icon: "🧠"
+                    subtitle: "Routes intent to domain experts"
+                }
+
+                SmartPill {
+                    title: "System Health"
+                    value: root.healthStatus
+                    color: root.healthColor
+                    icon: "❤️"
+                    subtitle: root.healthSubtitle
+                }
+
+                SmartPill {
+                    title: "Project Source"
+                    value: root.currentProject
+                    color: root.projectSource === "local" ? success :
+                           root.projectSource === "fresh-online" ? accent :
+                           root.projectSource === "stale" ? warning : root.muted
+                    icon: "📦"
+                    subtitle: root.projectSource.toUpperCase()
+                }
+            }
+
+            // ── VRAM Gauge ─────────────────────────────────────────────
+            Rectangle {
+                width: parent.width
+                height: 96
+                color: surface
+                border.color: border
+                border.width: 1
+                radius: 10
+
+                Column {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 8
+
+                    Row {
+                        Text {
+                            text: "GPU VRAM Usage"
+                            color: textPrimary
+                            font.bold: true
+                            font.pixelSize: 14
+                        }
+                        Item { width: 0; height: 0; Layout.fillWidth: true }
+                        Text {
+                            text: root.vramUsedMB + " / " + root.vramCapMB + " MB"
+                            color: textSecondary
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 8
+                        color: "#334155"
+                        radius: 4
+
+                        Rectangle {
+                            width: (root.vramUsedMB / root.vramCapMB) * parent.width
+                            height: parent.height
+                            color: root.vramUsedMB > root.vramCapMB * 0.8 ? warning : success
+                            radius: 4
+                            Behavior on width { NumberAnimation { duration: 500 } }
+                        }
+                    }
+
+                    Row {
+                        Text {
+                            text: "Cap: " + root.vramCapMB + " MB internal · 4,800 MB external"
+                            color: textSecondary
+                            font.pixelSize: 11
+                        }
+                        Item { width: 0; height: 0; Layout.fillWidth: true }
+                        Text {
+                            text: (root.vramUsedMB / root.vramCapMB * 100).toFixed(0) + "% used"
+                            color: root.vramUsedMB > root.vramCapMB * 0.8 ? warning : success
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
+                    }
+                }
+            }
+
+            // ── Ticket Pipeline ────────────────────────────────────────
+            SectionHeader {
+                text: "Ticket Pipeline"
+                subtitle: root.passedTickets + " passed · " + root.pendingTickets + " pending · " +
+                          root.runningTickets + " running · " + root.failedTickets + " failed · " +
+                          root.blockedTickets + " blocked"
+            }
 
             Row {
-                anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
+                spacing: 12
 
-                Text {
-                    text: model.time
-                    color: "#64748b" // Slate-500
-                    font.pixelSize: 11
-                    width: 60
+                MetricCard {
+                    label: "Passed"
+                    value: root.passedTickets
+                    color: success
+                    icon: "✓"
                 }
 
-                Text {
-                    text: model.text
-                    color: model.text.startsWith("✓") ? "#22c55e" : model.text.startsWith("⚠") ? "#f59e0b" : model.text.startsWith("▶") ? "#3b82f6" : "#94a3b8"
-                    font.pixelSize: 12
+                MetricCard {
+                    label: "Pending"
+                    value: root.pendingTickets
+                    color: accent
+                    icon: "⏳"
                 }
+
+                MetricCard {
+                    label: "Running"
+                    value: root.runningTickets
+                    color: warning
+                    icon: "▶"
+                }
+
+                MetricCard {
+                    label: "Failed"
+                    value: root.failedTickets
+                    color: danger
+                    icon: "⚠"
+                }
+
+                MetricCard {
+                    label: "Blocked"
+                    value: root.blockedTickets
+                    color: "#6366f1"
+                    icon: "🔒"
+                }
+            }
+
+            // ── Quick Actions ──────────────────────────────────────────
+            SectionHeader {
+                text: "Quick Actions"
+                subtitle: "One-click commands for common operations"
+            }
+
+            Row {
+                spacing: 12
+
+                ActionButton {
+                    label: "Health Check"
+                    subtitle: "Verify gateway & OS scripts"
+                    icon: "🏥"
+                    onActivated: console.log("Running health check...")
+                }
+
+                ActionButton {
+                    label: "Run Tickets"
+                    subtitle: "Upgrade pending tickets"
+                    icon: "🚀"
+                    onActivated: console.log("Running ticket upgrades...")
+                }
+
+                ActionButton {
+                    label: "Research"
+                    subtitle: "Offline-first project analysis"
+                    icon: "🔍"
+                    onActivated: console.log("Opening research command...")
+                }
+
+                ActionButton {
+                    label: "Heal"
+                    subtitle: "Auto-remediate failures"
+                    icon: "🩹"
+                    onActivated: console.log("Running heal cycle...")
+                }
+            }
+
+            // ── Varlink RPC Status ─────────────────────────────────────
+            SectionHeader {
+                text: "Varlink RPC Endpoints"
+                subtitle: "Dispatched by ai-osd — HUD contains no business logic"
+            }
+
+            Row {
+                spacing: 12
+
+                RpcEndpoint {
+                    name: "/studio/dashboard"
+                    status: "active"
+                }
+
+                RpcEndpoint {
+                    name: "/studio/research_updated"
+                    status: "active"
+                }
+
+                RpcEndpoint {
+                    name: "/studio/upgrade_status"
+                    status: "active"
+                }
+
+                RpcEndpoint {
+                    name: "/studio/heal_alert"
+                    status: "active"
+                }
+            }
+
+            Item { Layout.fillHeight: true }
+        }
+    }
+
+    // ── Footer / Command Bar ───────────────────────────────────────────
+    Rectangle {
+        id: commandBar
+        width: parent.width
+        height: 64
+        color: surface
+        border.color: border
+        border.width: 1
+        anchors.bottom: parent.bottom
+
+        Row {
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 12
+
+            TextField {
+                id: commandInput
+                width: 0
+                height: 36
+                Layout.fillWidth: true
+                placeholderText: "Enter command (e.g., 'run L-123', 'check health', 'guide')..."
+                color: textPrimary
+                font.pixelSize: 13
+                background: Rectangle { color: bg; border.color: border; border.width: 1; radius: 8 }
+                padding: 8
+            }
+
+            Button {
+                text: "Run"
+                width: 72
+                height: 36
+                color: accent
+                color: "white"
+                font.bold: true
+                radius: 8
+                onClicked: {
+                    if (commandInput.text.length > 0) {
+                        console.log("Executing: " + commandInput.text)
+                        commandInput.text = ""
+                    }
+                }
+            }
+
+            Button {
+                text: "Guide"
+                width: 72
+                height: 36
+                color: surface
+                border.color: border
+                color: textPrimary
+                font.bold: true
+                radius: 8
+                onClicked: root.currentView = "onboarding"
+            }
+        }
+    }
+}
+
+// ── Reusable Components ────────────────────────────────────────────────
+
+component StatusChip {
+    property string label: ""
+    property string value: ""
+    property string color: "#64748b"
+
+    Row {
+        spacing: 4
+        Text {
+            text: label
+            color: "#64748b"
+            font.pixelSize: 10
+            font.bold: true
+        }
+        Text {
+            text: value
+            color: color
+            font.pixelSize: 11
+            font.bold: true
+        }
+    }
+}
+
+component SmartPill {
+    property string title: ""
+    property string value: ""
+    property string color: "#64748b"
+    property string icon: "●"
+    property string subtitle: ""
+
+    Rectangle {
+        width: parent.width / 3 - 8
+        height: 112
+        color: surface
+        border.color: border
+        border.width: 1
+        radius: 12
+
+        Column {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            anchors.topMargin: 12
+            anchors.bottomMargin: 12
+            spacing: 8
+
+            Row {
+                spacing: 6
+                Text {
+                    text: icon
+                    font.pixelSize: 20
+                }
+                Item { width: 0; height: 0; Layout.fillWidth: true }
+            }
+
+            Text {
+                text: title
+                color: "#64748b"
+                font.pixelSize: 11
+                font.bold: true
+            }
+
+            Text {
+                text: value
+                color: color
+                font.pixelSize: 16
+                font.bold: true
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                text: subtitle
+                color: "#94a3b8"
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+}
+
+component SectionHeader {
+    property string text: ""
+    property string subtitle: ""
+
+    Row {
+        spacing: 8
+
+        Rectangle {
+            width: 4
+            height: 16
+            color: "#3b82f6"
+            radius: 2
+        }
+
+        Column {
+            spacing: 2
+            Text {
+                text: headerText
+                color: "#f8fafc"
+                font.bold: true
+                font.pixelSize: 14
+            }
+            Text {
+                text: headerSubtitle
+                color: "#94a3b8"
+                font.pixelSize: 11
+            }
+        }
+
+        property string headerText: SectionHeader.text
+        property string headerSubtitle: SectionHeader.subtitle
+    }
+}
+
+component MetricCard {
+    property string label: ""
+    property int value: 0
+    property string color: "#64748b"
+    property string icon: "●"
+
+    Rectangle {
+        width: parent.width / 5 - 10
+        height: 80
+        color: surface
+        border.color: border
+        border.width: 1
+        radius: 10
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 4
+
+            Row {
+                spacing: 6
+                Text {
+                    text: icon
+                    font.pixelSize: 18
+                }
+                Item { width: 0; height: 0; Layout.fillWidth: true }
+            }
+
+            Text {
+                text: String(value)
+                color: color
+                font.bold: true
+                font.pixelSize: 24
+            }
+
+            Text {
+                text: label
+                color: "#94a3b8"
+                font.pixelSize: 11
+            }
+        }
+    }
+}
+
+component ActionButton {
+    property string label: ""
+    property string subtitle: ""
+    property string icon: "●"
+    signal onActivated
+
+    Rectangle {
+        width: parent.width / 4 - 15
+        height: 88
+        color: surface
+        border.color: border
+        border.width: 1
+        radius: 10
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: button.onActivated()
+        }
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 6
+
+            Text {
+                text: icon
+                font.pixelSize: 24
+            }
+
+            Text {
+                text: label
+                color: "#f8fafc"
+                font.bold: true
+                font.pixelSize: 13
+            }
+
+            Text {
+                text: subtitle
+                color: "#94a3b8"
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                width: parent.width - 24
+            }
+        }
+    }
+}
+
+component RpcEndpoint {
+    property string name: ""
+    property string status: "active" // active | inactive | error
+
+    Rectangle {
+        width: parent.width / 4 - 10
+        height: 56
+        color: surface
+        border.color: border
+        border.width: 1
+        radius: 8
+
+        Row {
+            anchors.centerIn: parent
+            spacing: 8
+
+            Rectangle {
+                width: 8
+                height: 8
+                color: status === "active" ? "#22c55e" : "#ef4444"
+                radius: 4
+            }
+
+            Text {
+                text: name
+                color: "#f8fafc"
+                font.pixelSize: 11
+                font.bold: true
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+}
+
+component OnboardingStep {
+    property int number: 0
+    property string title: ""
+    property string description: ""
+
+    Row {
+        spacing: 12
+
+        Text {
+            text: String(number)
+            color: "#3b82f6"
+            font.bold: true
+            font.pixelSize: 16
+            width: 24
+        }
+
+        Column {
+            spacing: 2
+            Text {
+                text: title
+                color: "#f8fafc"
+                font.bold: true
+                font.pixelSize: 13
+            }
+            Text {
+                text: description
+                color: "#94a3b8"
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
             }
         }
     }

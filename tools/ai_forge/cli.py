@@ -163,6 +163,21 @@ def main(argv: list[str] | None = None) -> int:
     p_heal = sub.add_parser("heal", help="Run health heal cycle")
     p_heal.add_argument("--once", action="store_true", help="Run one heal cycle and exit")
 
+    p_research = sub.add_parser("research", help="Research a GitHub project (offline-first, Tier 3 escalation fallback)")
+    p_research.add_argument("github_url", help="GitHub repository URL to research")
+    p_research.add_argument("--force", action="store_true", help="Force refresh, ignore cache")
+
+    p_guide = sub.add_parser("guide", help="Run guided interactive onboarding tour")
+
+    p_judge = sub.add_parser("judge", help="Judge Expert approval gate (Tier 3 security)")
+    p_judge.add_argument("judge_cmd", choices=("status", "evaluate", "strike", "reset"))
+    p_judge.add_argument("--ticket-id", default="", help="Ticket ID for evaluation/strike/reset")
+    p_judge.add_argument("--intent-verb", default="", help="Intent verb for evaluation")
+    p_judge.add_argument("--taint-mask", type=int, default=0, help="Taint mask (0 = clean)")
+    p_judge.add_argument("--mutating", action="store_true", help="Intent is mutating")
+    p_judge.add_argument("--human-approved", action="store_true", help="Human has approved")
+    p_judge.add_argument("--debug", action="store_true", help="Debug: show internal strike state")
+
     args = parser.parse_args(argv)
     engine = ForgeEngine(repo_root)
 
@@ -304,6 +319,21 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print("\nHeal watchdog stopped.")
             return 0
+
+    if args.cmd == "research":
+        from .research import cli_research
+
+        return cli_research(args)
+
+    if args.cmd == "guide":
+        from .guide import cli_guide
+
+        return cli_guide(args)
+
+    if args.cmd == "judge":
+        from .judge import cli_judge
+
+        return cli_judge(args)
 
     if args.cmd == "health":
         endpoint, model, _, _ = _resolve_gateway_config(args, repo_root)
