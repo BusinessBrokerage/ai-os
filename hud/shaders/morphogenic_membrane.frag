@@ -29,7 +29,7 @@ void main() {
     float taint = clamp(ubuf.uTaintMask, 0.0, 3.0) / 3.0;
     float r = length(uv);
     float sdf = r - (0.62 + hexSpikes(uv, t, taint));
-    float alpha = smoothstep(0.08, -0.04, sdf);
+    float alpha = 1.0 - smoothstep(-0.04, 0.08, sdf);
 
     // Fresnel rim lighting over dark ferrofluid core.
     float nz = sqrt(max(0.0, 1.0 - min(1.0, r * r)));

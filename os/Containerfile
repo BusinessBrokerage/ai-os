@@ -45,6 +45,7 @@ RUN dnf5 install -y --skip-unavailable \
       python3 \
       jq \
       curl && \
+    dnf5 install -y greenboot && \
     dnf5 clean all && \
     rm -rf /var/cache/libdnf5 /tmp/*
 
@@ -77,6 +78,10 @@ COPY os/scripts/ai-os-voice-ctl.sh /usr/bin/ai-os-voice-ctl
 COPY os/scripts/ai-os-zram-check.sh /usr/bin/ai-os-zram-check
 COPY os/scripts/ai-os-gpu-yield-test.sh /usr/bin/ai-os-gpu-yield-test
 COPY os/scripts/ai-os-first-boot-check.sh /usr/bin/ai-os-first-boot-check
+COPY os/greenboot/20-ai-os-health.sh /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
+COPY os/prompts/boot-system-prompt.txt /usr/share/ai-os/boot-system-prompt.txt
+COPY os/presets/goals.schema.json /usr/share/ai-os/goals.schema.json
+RUN chmod 0755 /usr/lib/greenboot/check/required.d/20-ai-os-health.sh && install -d /etc/greenboot/check/required.d && ln -sfn /usr/lib/greenboot/check/required.d/20-ai-os-health.sh /etc/greenboot/check/required.d/20-ai-os-health.sh
 COPY hud/ai-os-status.sh /usr/bin/ai-os-status
 COPY hud/ai-os-taint-badge.sh /usr/bin/ai-os-taint-badge
 COPY hud/ai-os-ghostpill.py /usr/bin/ai-os-ghostpill
@@ -90,18 +95,18 @@ COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf
 COPY os/pipewire/ai-os-voice-duck.conf /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
 RUN QSB_BIN="$(command -v qsb-qt6 || command -v qsb || true)"; \
     if [ -n "$QSB_BIN" ]; then \
-      "$QSB_BIN" --glsl "330,300 es" --spirv \
+      "$QSB_BIN" --glsl "330,300 es" \
         -o /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb \
         /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag; \
     fi
 RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-ghostpill-action /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot /usr/bin/ai-os-voice-ctl /usr/bin/ai-os-zram-check /usr/bin/ai-os-gpu-yield-test /usr/bin/ai-os-first-boot-check
 
 # Mutable state directories on bootc (NEVER /opt/ai-os/)
-RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root root -\nh /var/lib/ai-os/models - - - - +C\nd /var/lib/ai-os/loras 0755 root root -\nd /var/lib/ai-os/skills 0755 root root -\nd /var/lib/ai-os/memory 0700 root root -\nd /var/lib/ai-os/kv-cache 0755 root root -\nd /var/lib/ai-os/snapshots 0750 root root -\n" \
+RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root root -\nh /var/lib/ai-os/models - - - - +C\nd /var/lib/ai-os/loras 0755 root root -\nd /var/lib/ai-os/skills 0755 root root -\nd /var/lib/ai-os/skills/candidates 0750 root root -\nd /var/lib/ai-os/memory 0700 root root -\nd /var/lib/ai-os/kv-cache 0755 root root -\nd /var/lib/ai-os/snapshots 0750 root root -\n" \
     > /usr/lib/tmpfiles.d/ai-os.conf
 
 # Enable core AI-OS services (routers start asynchronously after graphical.target)
-RUN systemctl enable ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.timer
+RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.timer
 
 # Validate bootc filesystem and container structure at build time
 RUN bootc container lint

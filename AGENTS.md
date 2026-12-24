@@ -50,3 +50,9 @@ When escalating to Tier 3, **never paste whole files or raw build logs**. Send a
 - **Windows:** `powershell -ExecutionPolicy Bypass -File .\scripts\local-ci.ps1`
 - **Linux / dev VM:** `./scripts/local-ci.sh`
 - **Fast OS iteration (Linux VM):** `just sysext-stage` then `just vm-sync` (~20–30 s hot-reload, zero reboots).
+
+## v2.5.1 Release Evidence (L-97 onward)
+- Local ticket string checks and dry runs are only preliminary evidence. Run the preboot fixture suite, complete local CI, and verify Linux-specific enforcement and actual OCI/VM boot before shipping.
+- Build errors must be fixed from actual CI logs; do not hide missing Greenboot/QSB or manufacture a successful live receipt.
+- A prompt or JSON schema is not an implemented goal scheduler. A model must neither approve its own promotion nor represent an unverified peer gesture as approval.
+- Linux rollback, BPF/LSM, Landlock, and renderer attestation require independent release review and an isolated test environment; no automatic stable deployment.

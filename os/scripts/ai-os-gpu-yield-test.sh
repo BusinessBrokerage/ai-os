@@ -1,36 +1,21 @@
 #!/usr/bin/env bash
+# Run only on a Linux test host when the operator explicitly wants a GPU yield.
 set -euo pipefail
-
-DRY_RUN=false
-TARGET_MS=300
-
-# Parse arguments
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --dry-run)
-            DRY_RUN=true
-            shift
-            ;;
-        *)
-            echo "Unknown option: $1" >&2
-            exit 1
-            ;;
-    esac
-done
-
-# Dry run mode - print compact JSON and exit
-if [[ "$DRY_RUN" == true ]]; then
-    printf '{"ok":true,"dry_run":true,"ai_vram_mb":0,"target_ms":300}\n'
-    exit 0
+case "$*" in
+  --dry-run) printf '{"ok":true,"dry_run":true,"ai_vram_mb":null,"latency_ms":null,"target_ms":300}\n'; exit 0 ;;
+  "") ;;
+  *) exit 2 ;;
+esac
+target_ms=300
+start="$(date +%s%3N)"
+yield_ok=false
+if /usr/bin/ai-os-gaming-yield unload >/dev/null 2>&1; then yield_ok=true; fi
+vram=null
+if rows="$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null)"; then
+    if measured="$(awk -F, 'BEGIN { n=0; bad=0 } /llama-server/ { gsub(/[[:space:]]/,"",$2); if ($2 !~ /^[0-9]+$/) bad=1; else n+=$2 } END { if (bad) exit 1; print n }' <<< "$rows")"; then vram="$measured"; fi
 fi
-
-# Live mode - time the curl POST to unload AI models
-START_TIME=$(date +%s%3N)
-curl --max-time 0.5 -X POST http://127.0.0.1:8080/models/unload > /dev/null 2>&1 || true
-END_TIME=$(date +%s%3N)
-
-# Calculate latency in milliseconds (integer division for clean output)
-LATENCY_MS=$(( (END_TIME - START_TIME) ))
-
-# Print compact JSON result with target_ms=300
-printf '{"ok":true,"dry_run":false,"ai_vram_mb":0,"latency_ms":%d,"target_ms":300}\n' "$LATENCY_MS"
+elapsed=$(( $(date +%s%3N) - start ))
+ok=false
+if [[ "$yield_ok" == true && "$vram" == 0 && "$elapsed" -ge 0 && "$elapsed" -le "$target_ms" ]]; then ok=true; fi
+printf '{"ok":%s,"dry_run":false,"ai_vram_mb":%s,"latency_ms":%d,"target_ms":%d}\n' "$ok" "$vram" "$elapsed" "$target_ms"
+[[ "$ok" == true ]]

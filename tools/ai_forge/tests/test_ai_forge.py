@@ -852,6 +852,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_discovery_and_upgrade.py",
                 "tests/test_layers.py",
                 "tests/test_model_manager.py",
+                "tests/test_preboot_gates.py",
                 "tests/test_research_radar.py",
             ]
         )
