@@ -1681,9 +1681,10 @@
             </div>
           </td>
           <td class="inline-group">
-            <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}">Run</button>
-            <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}">Plan</button>
-            <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}">Reset</button>
+            <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}" title="Run this ticket through the local AI pipeline with verification">Run Ticket</button>
+            <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}" title="Show execution plan without running">Plan Steps</button>
+            <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}" title="Reset this ticket to pending status">Reset Ticket</button>
+            <button type="button" class="btn-soft translate-json-btn" data-tid="${esc(t.id)}" title="Translate last JSON result to plain English">🔤 Translate</button>
           </td>
         </tr>`;
         }).join('')
@@ -2084,7 +2085,154 @@
         res = await api('/api/reset', { ticket_id: id });
       }
       document.getElementById('task-console').textContent = JSON.stringify(res, null, 2);
+      renderJsonTranslator(res, id);
       await pollState();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  /* --- JSON Terminal Translator --- */
+  let lastJsonResponse = null;
+  let lastJsonTicketId = null;
+
+  function translateJsonToPlainEnglish(res) {
+    if (!res || typeof res !== 'object') {
+      return '<div class="hint">No JSON data to translate.</div>';
+    }
+
+    const status = res.status || 'unknown';
+    const ticketId = res.ticket_id || lastJsonTicketId || 'unknown';
+    const reason = res.reason || '';
+    const route = res.route || '';
+    const cloudTokensSaved = res.cloud_tokens_saved || 0;
+    const localTokensUsed = res.local_tokens_used || 0;
+    const verifyCmd = res.verify_cmd || '';
+    const rollback = res.rollback || false;
+
+    let html = '';
+
+    // Status translation
+    let statusMsg = '';
+    let statusCls = 'info';
+    switch (status) {
+      case 'passed':
+        statusMsg = '✅ <strong>Success:</strong> The ticket completed successfully.';
+        statusCls = 'ok';
+        break;
+      case 'failed':
+        statusMsg = '❌ <strong>Failed:</strong> The ticket did not pass verification.';
+        statusCls = 'bad';
+        break;
+      case 'running':
+        statusMsg = '⏳ <strong>Running:</strong> The ticket is currently executing.';
+        statusCls = 'warn';
+        break;
+      case 'pending':
+        statusMsg = '⏸️ <strong>Pending:</strong> The ticket is waiting to run.';
+        statusCls = 'info';
+        break;
+      case 'escalated':
+        statusMsg = '🔒 <strong>Escalated:</strong> The ticket requires human review before it can run.';
+        statusCls = 'bad';
+        break;
+      case 'rolled_back':
+        statusMsg = '🔄 <strong>Rolled Back:</strong> Changes were undone after a failure.';
+        statusCls = 'warn';
+        break;
+      case 'backend_offline':
+        statusMsg = '🚫 <strong>Backend Offline:</strong> The AI model server is not available.';
+        statusCls = 'bad';
+        break;
+      default:
+        statusMsg = `ℹ️ <strong>Status:</strong> ${esc(status)}`;
+    }
+    html += `<div class="result-status ${statusCls}">${statusMsg}</div>`;
+
+    // Ticket info
+    if (ticketId) {
+      html += `<div class="result-ticket"><strong>Ticket ID:</strong> ${esc(ticketId)}</div>`;
+    }
+
+    // Reason
+    if (reason) {
+      html += `<div class="result-reason"><strong>Why:</strong> ${esc(reason)}</div>`;
+    }
+
+    // Route
+    if (route) {
+      let routeDesc = '';
+      switch (route) {
+        case 'gpu_gateway': routeDesc = 'GPU model (uses VRAM)'; break;
+        case 'cpu_router': routeDesc = 'CPU model (0 MB VRAM)'; break;
+        case 'dry_run': routeDesc = 'Dry run (no actual changes)'; break;
+        case 'tier3_cloud': routeDesc = 'Cloud model (requires human approval)'; break;
+        default: routeDesc = esc(route);
+      }
+      html += `<div class="result-route"><strong>Route:</strong> ${routeDesc}</div>`;
+    }
+
+    // Token info
+    if (cloudTokensSaved > 0) {
+      html += `<div class="result-tokens"><strong>Cloud tokens saved:</strong> ${cloudTokensSaved.toLocaleString()}</div>`;
+    }
+    if (localTokensUsed > 0) {
+      html += `<div class="result-tokens"><strong>Local tokens used:</strong> ${localTokensUsed.toLocaleString()}</div>`;
+    }
+
+    // Verify command
+    if (verifyCmd) {
+      html += `<div class="result-verify"><strong>Verification command:</strong> <code>${esc(verifyCmd)}</code></div>`;
+    }
+
+    // Rollback notice
+    if (rollback) {
+      html += `<div class="result-rollback"><strong>Rollback:</strong> Changes were automatically undone.</div>`;
+    }
+
+    // Raw JSON note
+    html += `<div class="result-note"><em>See the raw JSON above for full technical details.</em></div>`;
+
+    return html;
+  }
+
+  function renderJsonTranslator(res, ticketId) {
+    const output = document.getElementById('json-translator-output');
+    if (!output) return;
+    if (!res) {
+      output.innerHTML = '<div class="hint">No JSON response to translate yet. Run a ticket first.</div>';
+      return;
+    }
+    lastJsonResponse = res;
+    lastJsonTicketId = ticketId || null;
+    output.innerHTML = translateJsonToPlainEnglish(res);
+  }
+
+  // Translate Last Result button
+  document.getElementById('btn-translate-last').addEventListener('click', () => {
+    renderJsonTranslator(lastJsonResponse, lastJsonTicketId);
+  });
+
+  // Clear button
+  document.getElementById('btn-translate-clear').addEventListener('click', () => {
+    const output = document.getElementById('json-translator-output');
+    if (output) output.innerHTML = '<div class="hint">Cleared. Run a ticket to generate JSON.</div>';
+    lastJsonResponse = null;
+    lastJsonTicketId = null;
+  });
+
+  /* --- Per-task Translate JSON button --- */
+  document.getElementById('ticket-rows').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button.translate-json-btn');
+    if (!btn) return;
+    btn.disabled = true;
+    const tid = btn.dataset.tid;
+    try {
+      const res = await api('/api/task-summary/' + tid);
+      document.getElementById('task-console').textContent = JSON.stringify(res, null, 2);
+      renderJsonTranslator(res, tid);
+    } catch (_) {
+      document.getElementById('task-console').textContent = 'Failed to load task summary.';
     } finally {
       btn.disabled = false;
     }
