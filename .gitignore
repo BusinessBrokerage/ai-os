@@ -27,6 +27,7 @@ tools/ai_forge/state/
 tools/ai_forge/escalations/
 models/
 projects/*/repos/
+projects/*/backups/
 projects/*/dist/
 build/
 /run/
