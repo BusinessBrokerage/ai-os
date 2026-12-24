@@ -44,5 +44,10 @@ void main() {
     col.r += split;
     col.b -= split;
 
-    fragColor = vec4(col, alpha * (0.72 + 0.28 * fresnel)) * ubuf.qt_Opacity;
+    // Clamp color to [0,1] range for premultiplied alpha compatibility.
+    col = clamp(col, vec3(0.0), vec3(1.0));
+
+    // Qt 6 QRHI premultiplied alpha calculation with opacity blending.
+    float finalAlpha = clamp(alpha * (0.72 + 0.28 * fresnel) * ubuf.qt_Opacity, 0.0, 1.0);
+    fragColor = vec4(col * finalAlpha, finalAlpha);
 }
