@@ -1945,6 +1945,176 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-123",
+      "title": "Add project registry JSON format",
+      "tier": "tier0_audit",
+      "target_files": [
+        "/var/lib/ai-os/projects/registry.json"
+      ],
+      "goal": "Create registry.json with format: {projects: {<id>: {github_url, last_researched, health_score, applicable_tickets, vram_profile, source}}}. Populate with existing project(s) from tasks/queue.json cross-reference.",
+      "constraints": [
+        "Pure JSON, deterministic schema.",
+        "Stored at /var/lib/ai-os/projects/registry.json (mutable state root, never /opt/ai-os/).",
+        "Cross-reference existing tickets from tasks/queue.json to populate applicable_tickets.",
+        "status field: local / fresh_online / stale / none.",
+        "Must pass JSON schema validation."
+      ],
+      "verify_cmd": "python -c \"import pathlib, json; r=pathlib.Path('/var/lib/ai-os/projects/registry.json').read_text(); d=json.loads(r); assert 'projects' in d\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-124",
+      "title": "Add ai-forge research command with offline-first distillation",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/cli.py"
+      ],
+      "goal": "Add ai-forge research <github_url> command that: (a) extracts project ID, (b) checks registry.json for cached state, (c) if cached <=7 days old -> load and return, (d) if older or new -> run offline analysis (cargo check, python unittest, shellcheck, ai-hw-probe VRAM profile), (e) if incomplete -> build <=1,500-token Tier 3 pack with llms.txt invariants + summary + URL + one question, send to cloud model, store distilled result in state.json, update registry.json.",
+      "constraints": [
+        "Steps a-d: Pure Python 3.12 stdlib only, zero network calls.",
+        "Step e: Tier 3 escalation with <=1,500-token pack.",
+        "Always store result in /var/lib/ai-os/projects/<id>/state.json.",
+        "Update registry.json with source: local/fresh-online/stale.",
+        "Must pass python -m unittest discover -s tools/ai_forge/tests -v."
+      ],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_research.py",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-125",
+      "title": "Add VRAM watchdog systemd timer (10s)",
+      "tier": "tier2_builder",
+      "target_files": [
+        "os/systemd/ai-os-thermal-guard.timer"
+      ],
+      "goal": "Add a systemd timer unit that triggers ai-os-thermal-guard.service every 10 seconds to monitor VRAM usage and auto-yield GPU memory if it exceeds the 5,300 MB internal cap.",
+      "constraints": [
+        "Pure systemd unit file, no code changes needed.",
+        "OnUnitActiveSec=10s, OnBootSec=30s.",
+        "Triggers ai-os-thermal-guard.service which calls ai-hw-probe to read VRAM.",
+        "If VRAM > 5,300 MB internal, call POST /models/unload to yield GPU memory.",
+        "Must pass systemd-analyze verify."
+      ],
+      "verify_cmd": "systemd-analyze verify os/systemd/ai-os-thermal-guard.timer",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-126",
+      "title": "Add Studio dashboard QML panel",
+      "tier": "tier2_builder",
+      "target_files": [
+        "hud/ai-os-studio.qml"
+      ],
+      "goal": "Create a Wayland HUD dashboard QML panel with three pills (expert/health/project) and a bottom prompt bar for natural-language intent input, connected via Varlink RPC to ai-osd.",
+      "constraints": [
+        "Pure QML, no business logic in HUD.",
+        "Three pills: Expert pill (current active expert + VRAM usage), Health pill (green/yellow/red based on health_score), Project pill (selected project name + research source badge).",
+        "Bottom prompt bar: natural-language intent input -> routed by Router Expert.",
+        "Varlink RPC calls: /studio/dashboard, /studio/research_updated, /studio/upgrade_status, /studio/heal_alert.",
+        "Must pass QML syntax validation."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('hud/ai-os-studio.qml').read_text(); assert 'pill' in s.lower() and 'varlink' in s.lower()\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-127",
+      "title": "Add ai-forge upgrade command",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/upgrade.py"
+      ],
+      "goal": "Add ai-forge upgrade command that: reads project state.json, runs tier0/tier2 verification via local-ci, applies selected tickets, runs sysext-stage + vm-sync for hot-reload, rolls back on failure with git stash pop.",
+      "constraints": [
+        "Pure Python 3.12 stdlib only.",
+        "No cloud LLM calls for upgrade logic.",
+        "Checkpoint before changes, rollback on verification failure.",
+        "Uses just sysext-stage + just vm-sync for ~20-30s hot-reload.",
+        "Must pass python -m unittest discover -s tools/ai_forge/tests -v."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/upgrade.py').read_text(); assert 'upgrade' in s.lower() and 'rollback' in s.lower()\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-128",
+      "title": "Add ai-forge heal command + watchdog",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/heal.py"
+      ],
+      "goal": "Add ai-forge heal command with watchdog: VRAM yield if >5,300 MB internal, taint strike lock on TAINT_SECRET_READ (3 strikes -> human reset), ticket retry for failed tickets, service restart for crashed daemons.",
+      "constraints": [
+        "Pure Python 3.12 stdlib only.",
+        "VRAM check every 10s via ai-hw-probe.",
+        "Taint violation -> RequireHumanApproval -> 3-strike lock.",
+        "Failed tickets (3 consecutive) -> lock autonomous execution.",
+        "Service crash -> auto-restart ai-osd, ai-gpu-router, ai-voice.",
+        "Must pass python -m unittest discover -s tools/ai_forge/tests -v."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/heal.py').read_text(); assert 'heal' in s.lower() and 'vram' in s.lower()\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-129",
+      "title": "Add Router Expert to ai-forge",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/router.py"
+      ],
+      "goal": "Add Router Expert that auto-classifies intent (hardware/memory/taint/hud/ops/research/upgrade/heal), dispatches to domain expert, selects next pending ticket from queue, and manages model residency (router resident, experts swapped in/out via llama-server model unload/load).",
+      "constraints": [
+        "Pure Python 3.12 stdlib only.",
+        "Router model: Qwen3.5-0.8B Q8_0 (always resident, ~1 GB VRAM).",
+        "Domain experts loaded on demand via GPU lease + model swap.",
+        "Strictly 1 GPU model at a time.",
+        "Must pass python -m unittest discover -s tools/ai_forge/tests -v."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/router.py').read_text(); assert 'router' in s.lower() and 'classify' in s.lower()\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-130",
+      "title": "Add Judge Expert approval gate",
+      "tier": "tier3_security",
+      "target_files": [
+        "tools/ai_forge/judge.py"
+      ],
+      "goal": "Add Judge Expert that serves as final approval gate: RequireHumanApproval vs auto-approve decisions, enforces 3-strike lock on escalated failures, gates all mutating intents (TAINTED_EXTERNAL -> RequireHumanApproval).",
+      "constraints": [
+        "Tier 3 security gate - independent human review required.",
+        "No cloud model self-approval of its own output.",
+        "Judge model: Qwen3.5-4B Q4_K_M (reasoning capable).",
+        "3-strike lock: 3 consecutive failures -> lock until human reset.",
+        "All mutating intents with TAINTED_EXTERNAL -> RequireHumanApproval.",
+        "Requires Tier 3 cloud escalation with <=1,500-token pack."
+      ],
+      "verify_cmd": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/judge.py').read_text(); assert 'judge' in s.lower() and 'approve' in s.lower()\"",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }
