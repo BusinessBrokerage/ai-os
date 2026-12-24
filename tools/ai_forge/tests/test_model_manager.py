@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from ai_forge.model_manager import ModelManager, classify_fit  # noqa: E402
+from ai_forge.model_manager import ModelManager, classify_fit, is_pinned_sha256  # noqa: E402
 
 
 class TestModelManager(unittest.TestCase):
@@ -114,6 +114,15 @@ class TestModelManager(unittest.TestCase):
                 self.assertTrue(rec["download_url"].startswith("https://"))
                 self.assertTrue(rec["hf_repo"])
                 self.assertTrue(rec["sha256_status"])
+                self.assertIn("sha256_pinned", rec)
+                self.assertFalse(rec["sha256_pinned"])  # Stage 0 manifest pins are placeholders
+                self.assertEqual(rec["sha256_status"], "PENDING_STAGE0_PIN")
+
+            catalog = mm.list_catalog(vram_mb=6144, ram_mb=16384)
+            self.assertTrue(catalog)
+            for item in catalog:
+                self.assertIn("sha256_pinned", item)
+                self.assertFalse(item["sha256_pinned"])
 
             # External dGPU monitor (4,800 MB cap) pushes 9B-IQ3_XS over cap while 4B Q8_0 still fits
             external_recs = mm.recommend_upgrades(
@@ -155,6 +164,38 @@ class TestModelManager(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_sha256_pinned_flag_detects_real_manifest_pins(self) -> None:
+        import json
+
+        self.assertFalse(is_pinned_sha256(""))
+        self.assertFalse(is_pinned_sha256("PENDING_STAGE0_PIN"))
+        self.assertFalse(is_pinned_sha256("not-a-sha"))
+        self.assertTrue(is_pinned_sha256("a" * 64))
+        self.assertTrue(is_pinned_sha256("0123456789ABCDEF" * 4))
+
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        manifest = json.loads(
+            (repo_root / "benchmarks" / "models.manifest.json").read_text(encoding="utf-8")
+        )
+        manifest["scenarios"][0]["sha256"] = "b" * 64
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "benchmarks").mkdir(parents=True)
+            (root / "benchmarks" / "models.manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            mm = ModelManager(root, models_dir=root / "models")
+            catalog = mm.list_catalog(vram_mb=6144, ram_mb=16384)
+            pinned = [i for i in catalog if i["id"] == manifest["scenarios"][0]["id"]]
+            shared = [i for i in catalog if i["model_file"] == manifest["scenarios"][0]["model_file"]]
+            self.assertEqual(len(pinned), 1)
+            self.assertTrue(pinned[0]["sha256_pinned"])
+            self.assertEqual(pinned[0]["expected_sha256"], "b" * 64)
+            # Shared model files keep independent catalog status until both entries are pinned.
+            others = [i for i in shared if i["id"] != pinned[0]["id"]]
+            self.assertTrue(others)
+            self.assertTrue(all(not i["sha256_pinned"] for i in others))
 
     def test_16gb_usable_ram_carveout_does_not_gate_16gb_models(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[3]

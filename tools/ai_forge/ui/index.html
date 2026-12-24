@@ -443,7 +443,7 @@
           <div class="row-between">
             <div>
               <h3>Learning &amp; Planning Engine (<code>R3</code>)</h3>
-              <p class="hint">Adaptive SQLite reward/EMA tracker, failure taxonomy, and 5-step execution planner across GPU (<code>:12349</code>) &amp; CPU (<code>:8081</code>).</p>
+              <p class="hint">Adaptive SQLite reward/EMA tracker, failure taxonomy, 5-step execution planner, and retry-budget telemetry across GPU (<code>:12349</code>) &amp; CPU (<code>:8081</code>).</p>
             </div>
             <div class="inline-group">
               <span id="learn-pref-pill" class="pill info">Preferred Route: gpu_gateway</span>
@@ -452,6 +452,10 @@
           </div>
           <div class="kpi-strip mt" id="learning-kpis"></div>
           <div class="formula-grid mt" id="learning-formulas"></div>
+          <div class="subpanel mt" id="learning-efficiency-panel">
+            <div class="sub-label">Local Token Leverage &amp; Recent Route Health (last 20 signals)</div>
+            <div class="formula-grid mt-xs" id="learning-efficiency"></div>
+          </div>
           <div class="two-col-equal mt">
             <div class="subpanel">
               <div class="sub-label">Failure Taxonomy &amp; Adapted Hints</div>

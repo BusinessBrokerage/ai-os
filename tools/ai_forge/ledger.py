@@ -59,6 +59,8 @@ _MATH_FORMULAS: dict[str, str] = {
     "ema": "EMA_t = α · r_t + (1 - α) · EMA_{t-1}  (α = 0.30)",
     "ucb1": "UCB1(a) = μ_a + c · sqrt(ln(N + 1) / (n_a + 1))  (c = 0.60)",
     "efficiency": "Eff = cloud_saved / max(1, cloud_saved + escalated · 2500) × 100%",
+    "waste": "Waste% = wasted_local / max(1, wasted_local + productive_local) × 100%",
+    "net_saved": "NetSaved = max(0, cloud_saved - wasted_local)",
     "vram_margin": "Margin = vram_cap_mb - peak_vram_mb  (5,300 internal / 4,800 external)",
 }
 

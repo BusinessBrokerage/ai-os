@@ -42,6 +42,15 @@ def classify_fit(
     return "OVER_VRAM_CAP"
 
 
+PENDING_SHA256 = "PENDING_STAGE0_PIN"
+
+
+def is_pinned_sha256(value: object) -> bool:
+    """Returns True only when the manifest carries a real 64-hex SHA256 pin."""
+    text = str(value or "").strip()
+    return len(text) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in text)
+
+
 def _safe_filename(filename: str) -> str:
     clean = pathlib.Path(filename).name
     if not clean or clean in (".", "..") or clean != filename.strip():
@@ -72,6 +81,7 @@ class ModelManager:
             fname = str(s.get("model_file", ""))
             local_path = self.models_dir / fname if fname else None
             exists = bool(local_path and local_path.exists())
+            raw_sha = str(s.get("sha256", PENDING_SHA256))
             items.append(
                 {
                     "id": s.get("id", fname),
@@ -80,7 +90,8 @@ class ModelManager:
                     "device": s.get("device", "gpu"),
                     "min_host_ram_mb": int(s.get("min_host_ram_mb", 8192)),
                     "target_tok_s": float(s.get("target_tok_s", 0.0)),
-                    "expected_sha256": str(s.get("sha256", "PENDING_STAGE0_PIN")),
+                    "expected_sha256": raw_sha,
+                    "sha256_pinned": is_pinned_sha256(raw_sha),
                     "fit": classify_fit(s, vram_mb=vram_mb, ram_mb=ram_mb, external_monitor=external_monitor),
                     "installed": exists,
                     "size_bytes": local_path.stat().st_size if (local_path and exists) else 0,
@@ -91,6 +102,7 @@ class ModelManager:
             fname = str(aux.get("model_file", ""))
             local_path = self.models_dir / fname if fname else None
             exists = bool(local_path and local_path.exists())
+            raw_aux_sha = str(aux.get("sha256", PENDING_SHA256))
             items.append(
                 {
                     "id": aux.get("id", fname),
@@ -99,7 +111,8 @@ class ModelManager:
                     "device": aux.get("device", "cpu"),
                     "min_host_ram_mb": 8192,
                     "target_tok_s": 0.0,
-                    "expected_sha256": str(aux.get("sha256", "PENDING_STAGE0_PIN")),
+                    "expected_sha256": raw_aux_sha,
+                    "sha256_pinned": is_pinned_sha256(raw_aux_sha),
                     "fit": "FITS_CPU_ONLY",
                     "installed": exists,
                     "size_bytes": local_path.stat().st_size if (local_path and exists) else 0,
@@ -522,6 +535,7 @@ class ModelManager:
                 (self.models_dir / str(companion_file)).exists() if companion_file else True
             )
 
+            raw_sha = sha_map.get(model_file, PENDING_SHA256)
             recommendations.append(
                 {
                     "id": s["id"],
@@ -539,7 +553,8 @@ class ModelManager:
                     "hf_repo": hf_repo,
                     "download_url": download_url,
                     "download_command": download_command,
-                    "sha256_status": sha_map.get(model_file, "PENDING_STAGE0_PIN"),
+                    "sha256_status": raw_sha,
+                    "sha256_pinned": is_pinned_sha256(raw_sha),
                     "installed": bool(model_exists and companion_exists),
                     "auto_download": False,
                     "tagline": str(s.get("tagline", "")),

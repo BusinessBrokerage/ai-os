@@ -93,6 +93,32 @@
   const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const SHA_PLACEHOLDER = 'PENDING_STAGE0_PIN';
+  function shaMeta(raw, pinnedFlag) {
+    const value = String(raw || '').trim();
+    if (pinnedFlag === false || !value || value.toUpperCase() === SHA_PLACEHOLDER) {
+      return { text: 'Computed at download', cls: '', short: '', pinned: false };
+    }
+    if (/^[a-fA-F0-9]{64}$/.test(value)) {
+      return { text: 'Pinned', cls: 'ok', short: `${value.slice(0, 12)}…`, pinned: true };
+    }
+    return { text: 'Recorded', cls: 'info', short: value.slice(0, 24), pinned: true };
+  }
+  function friendlyStepStatus(status) {
+    const map = {
+      ready: ['Ready', 'ok'],
+      pending: ['Planned', 'info'],
+      blocked: ['Blocked', 'bad'],
+      escalate: ['Escalate', 'warn'],
+      skip_to_cloud: ['Cloud handoff', 'warn'],
+      skip: ['Skipped', 'info'],
+      offline: ['Offline', 'bad'],
+      done: ['Done', 'ok'],
+      passed: ['Passed', 'ok'],
+    };
+    const hit = map[status];
+    return hit ? { label: hit[0], cls: hit[1] } : { label: String(status || 'Unknown'), cls: 'info' };
+  }
   const stripScheme = (url) => {
     const s = String(url || '');
     const idx = s.indexOf('://');
@@ -449,6 +475,8 @@
       const companionHtml = r.companion_file
         ? `<div class="hint">Companion: <code>${esc(r.companion_file)}</code></div>`
         : '';
+      const sha = shaMeta(r.sha256_status, r.sha256_pinned);
+      const shaHtml = `<span>SHA256: <span class="pill ${sha.cls}">${esc(sha.text)}</span>${sha.short ? ` <code>${esc(sha.short)}</code>` : ''}</span>`;
       const taglineHtml = r.tagline
         ? `<div class="hint" style="margin:6px 0 4px;color:var(--text,#e2e8f0);">${esc(r.tagline)}</div>`
         : '';
@@ -479,7 +507,7 @@
             <span>•</span>
             <span>RAM: <strong>${Number(r.est_ram_mb || 0).toLocaleString()} MB</strong></span>
             <span>•</span>
-            <span>SHA256: <code>${esc(r.sha256_status || 'PENDING_STAGE0_PIN')}</code></span>
+            ${shaHtml}
           </div>
           <p class="layer-desc">${esc(r.fit_reason || '')}</p>
           <div class="rec-cmd" title="Manual CLI command">${esc(r.download_command || '')}</div>
@@ -548,7 +576,15 @@
     if (!btn) return;
     const res = await api('/api/models/verify', { filename: btn.dataset.verify, sha256: btn.dataset.sha });
     document.getElementById('model-console').textContent = JSON.stringify(res, null, 2);
-    toast(res.ok ? `Verified: ${res.status}` : `Verification failed: ${res.status}`);
+    const verifyLabels = {
+      VERIFIED: 'Verified ✓',
+      UNPINNED: 'Recorded (not pre-pinned)',
+      DOWNLOADED_UNPINNED: 'Computed on download',
+      MISSING: 'Missing',
+      MISMATCH: 'Mismatch',
+    };
+    const label = verifyLabels[res.status] || res.status;
+    toast(res.ok ? `${res.file || 'Model'}: ${label}` : `Verification failed: ${label}`);
   });
 
   const recsGridEl = document.getElementById('upgrade-recs-grid');
@@ -562,7 +598,8 @@
       if (!form) return;
       form.elements.filename.value = rec.model_file || '';
       form.elements.url.value = rec.download_url || '';
-      form.elements.sha256.value = (rec.sha256_status && rec.sha256_status !== 'PENDING_STAGE0_PIN') ? rec.sha256_status : '';
+      const sha = shaMeta(rec.sha256_status, rec.sha256_pinned);
+      form.elements.sha256.value = sha.pinned ? String(rec.sha256_status || '').trim() : '';
       const drawer = document.getElementById('download-model-drawer');
       if (drawer) drawer.open = true;
       const consoleEl = document.getElementById('model-console');
@@ -570,7 +607,7 @@
         const lines = [
           `Staged recommendation: ${rec.name} (${rec.fit})`,
           `File: ${rec.model_file}`,
-          `SHA256 Status: ${rec.sha256_status || 'PENDING_STAGE0_PIN'}`,
+          `SHA256: ${sha.text}${sha.short ? ` (${sha.short})` : ''}`,
         ];
         if (rec.companion_file) {
           lines.push(`Companion File Required for Vision: ${rec.companion_file}`);
@@ -1174,14 +1211,12 @@
     const confPct = Math.round(Number(plan.confidence || 0) * 100);
     const policyCls = plan.policy_status === 'LOCAL_SAFE' ? 'ok' : 'warn';
     const stepsHtml = (plan.steps || []).map((st) => {
-      const sCls = st.status === 'blocked' || st.status === 'offline'
-        ? 'bad'
-        : (st.status === 'escalate' || st.status === 'skip_to_cloud' ? 'warn' : (st.status === 'ready' ? 'ok' : 'info'));
+      const status = friendlyStepStatus(st.status);
       return `
         <div class="plan-step">
           <div class="row-between">
             <span class="plan-step-num">Step ${esc(st.step)}</span>
-            <span class="pill ${sCls}">${esc(st.status)}</span>
+            <span class="pill ${status.cls}">${esc(status.label)}</span>
           </div>
           <strong>${esc(st.name)}</strong>
           <div class="hint">${esc(st.detail)}</div>
@@ -1240,6 +1275,54 @@
         ['Savings Efficiency', eff.savings_efficiency_pct !== undefined ? `${Number(eff.savings_efficiency_pct).toFixed(1)}%` : '-', fm.efficiency || ''],
         ['Leverage Ratio', eff.local_leverage_ratio !== undefined ? `${Number(eff.local_leverage_ratio).toFixed(2)}x` : '-', fm.ema || ''],
       ].map(([l, v, sub]) => `<div class="formula-card"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div><div class="hint">${esc(sub)}</div></div>`).join('');
+    }
+
+    const efficiencyEl = document.getElementById('learning-efficiency');
+    if (efficiencyEl) {
+      const eff = learning.efficiency || {};
+      const fmtInt = (n) => Number(n || 0).toLocaleString();
+      const fmtPct = (v) => `${(Number(v || 0) * 100).toFixed(0)}%`;
+      const fmtSec = (ms) => `${(Number(ms || 0) / 1000).toFixed(1)}s`;
+      const recent = learning.recent_route_stats || {};
+      const routeLabels = {
+        gpu_gateway: 'Recent GPU Gateway',
+        cpu_router: 'Recent CPU Router',
+        tier3_cloud: 'Recent Cloud Route',
+        dry_run: 'Recent Dry Run',
+      };
+      const cards = [
+        [
+          'Wasted Local Tokens',
+          fmtInt(eff.wasted_local_tokens),
+          `${Number(eff.local_token_waste_pct || 0).toFixed(1)}% of local execution tokens`,
+        ],
+        [
+          'Productive Local Tokens',
+          fmtInt(eff.productive_local_tokens),
+          `Net saved estimate: ${fmtInt(eff.net_saved_tokens_estimate)} tokens`,
+        ],
+      ];
+      const routeOrder = Array.from(new Set([...Object.keys(routeLabels), ...Object.keys(recent)]));
+      routeOrder.forEach((route) => {
+        const r = recent[route];
+        if (!r || !Number(r.runs || 0)) {
+          if (route === 'gpu_gateway' || route === 'cpu_router') {
+            cards.push([routeLabels[route] || route, '—', 'No recent runs in last 20 signals']);
+          }
+          return;
+        }
+        const runs = Number(r.runs || 0);
+        const tokens = Number(r.avg_local_tokens || 0);
+        const meta = `${runs} run${runs === 1 ? '' : 's'} • ${tokens ? `${fmtInt(tokens)} avg tok • ` : ''}${fmtSec(r.avg_duration_ms)} avg • ${Number(r.avg_reward || 0).toFixed(2)} reward`;
+        cards.push([
+          routeLabels[route] || route,
+          `${fmtPct(r.pass_rate)} pass`,
+          meta,
+        ]);
+      });
+      efficiencyEl.innerHTML = cards
+        .map(([l, v, sub]) => `<div class="formula-card"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div><div class="hint">${esc(sub)}</div></div>`)
+        .join('');
     }
 
     const taxEl = document.getElementById('learning-taxonomy');
@@ -1313,11 +1396,14 @@
   let sprintLiveTimer = null;
   let activeTicketId = '';
 
-  function friendlyStatus(status, tid) {
+  function friendlyStatus(status, tid, ticket) {
     if (tid && tid === activeTicketId) return { label: 'Running…', cls: 'info' };
     if (status === 'passed') return { label: 'Done ✓', cls: 'ok' };
     if (status === 'pending') return { label: 'Waiting', cls: 'info' };
-    if (status === 'escalated' || status === 'failed') return { label: 'Needs Review', cls: 'warn' };
+    if (status === 'escalated' || status === 'failed') {
+      if (ticket && ticket.tier === 'tier3_cloud') return { label: 'Blocked External', cls: 'warn' };
+      return { label: 'Needs Review', cls: 'warn' };
+    }
     return { label: status || 'unknown', cls: '' };
   }
 
@@ -1381,7 +1467,7 @@
     if (rowsEl) {
       rowsEl.innerHTML = filtered.length
         ? filtered.map((t) => {
-          const st = friendlyStatus(t.status, t.id);
+          const st = friendlyStatus(t.status, t.id, t);
           const isRunning = t.id === activeTicketId;
           const fileShort = (t.target_files || [])[0] || '-';
           return `

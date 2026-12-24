@@ -350,11 +350,24 @@ class TestAiForge(unittest.TestCase):
         for marker in (
             'id="neural-dashboard-card"',
             'id="learning-engine-card"',
+            'id="learning-efficiency"',
             'id="models-runtime-card"',
             'id="upgrade-recs-card"',
             'id="run-backend-select"',
         ):
             self.assertIn(marker, index_html)
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        for marker in (
+            "function shaMeta(",
+            "Computed at download",
+            "function friendlyStepStatus(",
+            "Recent GPU Gateway",
+            "wasted_local_tokens",
+            "Blocked External",
+        ):
+            self.assertIn(marker, app_js)
+        self.assertNotIn("SHA256: <code>${esc(r.sha256_status", app_js)
+        self.assertNotIn("esc(st.status)", app_js)
         self.assertLess(
             index_html.index('id="neural-dashboard-card"'),
             index_html.index('<nav class="stepper"'),
@@ -1745,6 +1758,8 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(eff["productive_local_tokens"], 5 * 150)
             self.assertEqual(eff["wasted_local_tokens"], 20 * 150)
             self.assertAlmostEqual(eff["local_token_waste_pct"], 80.0, places=2)
+            self.assertIn("waste", ls["formulas"])
+            self.assertIn("net_saved", ls["formulas"])
 
             # Recent degradation shifts a tier2 builder to the healthy CPU fallback.
             rec = recommend_route_for_ticket(
