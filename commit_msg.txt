@@ -1,9 +1,0 @@
-optimize: cache backend signatures, ForgeEngine instances, API responses; parallel batch execution; shared HTTP opener
-
-- engine.py: Cache inspect.signature() results per backend class to avoid repeated reflection on every generate() call
-- engine.py: run_batch_optimized() now runs CPU tasks concurrently via ThreadPoolExecutor while GPU tasks remain serialized (single-resident lease)
-- engine.py: Added _BACKEND_SIG_CACHE and _BACKEND_SIG_CACHE_LOCK for signature caching
-- webapp.py: Added _ENGINE_CACHE to cache ForgeEngine instance per repo_root (avoids recreating on every request)
-- webapp.py: Added _API_RESPONSE_CACHE with 2s TTL for /api/learning endpoint responses
-- backends.py: Added _SHARED_OPENER shared across all LocalGatewayBackend instances for HTTP connection pooling
-- Justfile: Added clippy and check-bins targets
