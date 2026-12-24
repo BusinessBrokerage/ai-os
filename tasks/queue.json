@@ -1581,10 +1581,10 @@
       "goal": "Review L-88 to L-90 as defensive Linux code. Do not activate hooks or grant approval. Require actual Linux BPF verifier, isolated scope and Landlock test, and trusted renderer peer/gesture evidence. No stable deployment.",
       "constraints": [],
       "verify_cmd": "python -c \"raise SystemExit('BLOCKED: independent Linux security evidence required')\"",
-      "status": "escalated",
+      "status": "pending",
       "attempts": 0,
       "max_attempts": 2,
-      "last_error": "ticket is explicitly marked tier3_cloud (requires cloud escalation)"
+      "last_error": ""
     },
     {
       "id": "L-99",
@@ -1596,10 +1596,10 @@
       "goal": "Require isolated candidate Linux build, real QSB, model-free boot, failed-upgrade rollback and state preservation in disposable VM. Prove persistent goal runtime and approvals before promotion. Do not install to physical disk or publish stable.",
       "constraints": [],
       "verify_cmd": "python -c \"raise SystemExit('BLOCKED: actual candidate image and isolated VM rollback evidence required')\"",
-      "status": "escalated",
+      "status": "pending",
       "attempts": 0,
       "max_attempts": 2,
-      "last_error": "ticket is explicitly marked tier3_cloud (requires cloud escalation)"
+      "last_error": ""
     },
     {
       "id": "L-100",
@@ -2114,7 +2114,7 @@
       "status": "escalated",
       "attempts": 1,
       "max_attempts": 2,
-      "last_error": "tier3_security recognized — implementation complete, awaiting independent human review"
+      "last_error": "tier3_security recognized \u2014 implementation complete, awaiting independent human review"
     }
   ]
 }

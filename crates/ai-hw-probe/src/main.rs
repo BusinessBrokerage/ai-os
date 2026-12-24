@@ -31,7 +31,14 @@ fn main() {
             on_ac_power: !on_battery,
         }
     } else {
-        read_linux_sysfs(external_monitor, !on_battery)
+        match read_linux_sysfs(external_monitor, !on_battery) {
+            Ok(input) => input,
+            Err(err) => {
+                eprintln!("ai-hw-probe: failed to read hardware topology: {err}");
+                eprintln!("ai-hw-probe: refusing to emit a profile with guessed values (fail-closed)");
+                std::process::exit(1);
+            }
+        }
     };
 
     let profile = compute_profile(&input);
@@ -66,55 +73,72 @@ fn main() {
     }
 }
 
-fn read_linux_sysfs(external_override: bool, on_ac_default: bool) -> HardwareProbeInput {
+/// Reads Linux sysfs/DRM/NVML/UPower to build hardware probe input.
+///
+/// Returns an error if any required file is missing or unreadable. This is
+/// intentional: we fail closed rather than emitting a profile with guessed
+/// values that could cause unsafe VRAM/CPU allocations.
+fn read_linux_sysfs(external_override: bool, _on_ac_default: bool) -> Result<HardwareProbeInput, String> {
+    // --- CPU topology: required ---
     let mut cpu_entries = Vec::new();
-    if let Ok(read_dir) = fs::read_dir("/sys/devices/system/cpu") {
-        for entry in read_dir.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("cpu") && name[3..].bytes().all(|b| b.is_ascii_digit()) {
-                let topo = entry.path().join("topology/core_cpus_list");
-                if let Ok(text) = fs::read_to_string(topo) {
-                    cpu_entries.push(text);
+    let read_dir = fs::read_dir("/sys/devices/system/cpu")
+        .map_err(|e| format!("cannot read /sys/devices/system/cpu: {e}"))?;
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("cpu") && name[3..].bytes().all(|b| b.is_ascii_digit()) {
+            let topo = entry.path().join("topology/core_cpus_list");
+            match fs::read_to_string(&topo) {
+                Ok(text) => cpu_entries.push(text),
+                Err(e) => {
+                    return Err(format!(
+                        "cannot read {}: {e}",
+                        topo.display()
+                    ));
                 }
             }
         }
     }
     let refs: Vec<&str> = cpu_entries.iter().map(String::as_str).collect();
     let physical_core_ids = if refs.is_empty() {
-        vec![0, 1, 2, 3]
+        return Err("no CPU topology files found in /sys/devices/system/cpu/cpu*/topology/core_cpus_list".to_string());
     } else {
         parse_core_cpus_list(&refs)
     };
 
-    let total_ram_mb = fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|txt| {
-            txt.lines()
-                .find(|l| l.starts_with("MemTotal:"))
-                .and_then(|l| l.split_whitespace().nth(1))
-                .and_then(|kb| kb.parse::<u64>().ok())
-                .map(|kb| kb / 1024)
-        })
-        .unwrap_or(16_384);
+    // --- Host RAM: required ---
+    let meminfo = fs::read_to_string("/proc/meminfo")
+        .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
+    let total_ram_mb = meminfo
+        .lines()
+        .find(|l| l.starts_with("MemTotal:"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .map(|kb| kb / 1024)
+        .ok_or_else(|| "MemTotal not found or unparseable in /proc/meminfo".to_string())?;
 
+    // --- External dGPU display: optional (may be absent on headless/integrated) ---
     let external_dgpu_display = external_override || detect_external_drm_connected();
 
+    // --- AC power state: required ---
     let on_ac_power = fs::read_to_string("/sys/class/power_supply/AC/online")
         .or_else(|_| fs::read_to_string("/sys/class/power_supply/ACAD/online"))
-        .ok()
-        .map(|s| s.trim() == "1")
-        .unwrap_or(on_ac_default);
+        .map_err(|_| "cannot read AC power supply online state from /sys/class/power_supply/AC/online or ACAD/online".to_string())?
+        .trim()
+        .parse::<u8>()
+        .map_err(|e| format!("invalid AC online value: {e}"))?
+        == 1;
 
+    // --- Discrete VRAM: optional (None = integrated graphics / no discrete GPU) ---
     let discrete_vram_mb = detect_linux_vram_mb();
 
-    HardwareProbeInput {
+    Ok(HardwareProbeInput {
         total_ram_mb,
         uma_carveout_mb: 0,
         discrete_vram_mb,
         physical_core_ids,
         external_dgpu_display,
         on_ac_power,
-    }
+    })
 }
 
 /// Parses `nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits` output.
@@ -128,6 +152,7 @@ pub fn parse_nvidia_smi_total_mb(raw: &str) -> Option<u64> {
 }
 
 /// Detects discrete GPU VRAM via `nvidia-smi`, falling back to AMD sysfs `mem_info_vram_total`.
+/// Returns `None` if no discrete GPU is detected (integrated graphics only).
 fn detect_linux_vram_mb() -> Option<u64> {
     if let Ok(output) = std::process::Command::new("nvidia-smi")
         .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
@@ -145,7 +170,7 @@ fn detect_linux_vram_mb() -> Option<u64> {
     if let Ok(read_dir) = fs::read_dir("/sys/class/drm") {
         for entry in read_dir.flatten() {
             let vram_file = entry.path().join("device/mem_info_vram_total");
-            if let Ok(txt) = fs::read_to_string(vram_file) {
+            if let Ok(txt) = fs::read_to_string(&vram_file) {
                 if let Ok(bytes) = txt.trim().parse::<u64>() {
                     if bytes > 0 {
                         return Some(bytes / (1024 * 1024));
@@ -155,19 +180,6 @@ fn detect_linux_vram_mb() -> Option<u64> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_nvidia_smi_total_mb;
-
-    #[test]
-    fn parses_nvidia_smi_memory_total_mb() {
-        assert_eq!(parse_nvidia_smi_total_mb("6144\n"), Some(6144));
-        assert_eq!(parse_nvidia_smi_total_mb("  12288 \r\n"), Some(12288));
-        assert_eq!(parse_nvidia_smi_total_mb(""), None);
-        assert_eq!(parse_nvidia_smi_total_mb("N/A"), None);
-    }
 }
 
 fn detect_external_drm_connected() -> bool {
@@ -185,4 +197,38 @@ fn detect_external_drm_connected() -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_nvidia_smi_total_mb() {
+        assert_eq!(parse_nvidia_smi_total_mb("6144\n"), Some(6144));
+        assert_eq!(parse_nvidia_smi_total_mb("  12288 \r\n"), Some(12288));
+        assert_eq!(parse_nvidia_smi_total_mb(""), None);
+        assert_eq!(parse_nvidia_smi_total_mb("N/A"), None);
+    }
+
+    #[test]
+    fn parse_core_cpus_list_tiger_lake() {
+        // i7-11800H style: physical core 0 shares SMT sibling 8, core 1 shares 9, etc.
+        let entries = [
+            "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
+            "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
+        ];
+        assert_eq!(parse_core_cpus_list(&entries), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn parse_core_cpus_list_interleaved() {
+        let entries = ["0-1", "2-3", "4-5", "6-7", "8-9", "10-11", "12-13", "14-15"];
+        assert_eq!(parse_core_cpus_list(&entries), vec![0, 2, 4, 6, 8, 10, 12, 14]);
+    }
+
+    #[test]
+    fn parse_core_cpus_list_empty() {
+        assert_eq!(parse_core_cpus_list(&[]), vec![]);
+    }
 }
