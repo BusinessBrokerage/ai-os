@@ -23,6 +23,13 @@ class TaskTicket:
     attempts: int = 0
     max_attempts: int = MAX_LOCAL_ATTEMPTS
     last_error: str = ""
+    # Smart routing metadata
+    complexity: str = ""            # simple | moderate | complex | critical
+    task_type: str = ""             # coding | audit | analysis | config | build
+    model_preference: str = ""      # preferred model_id or route
+    vram_req_mb: int = 0            # VRAM requirement hint
+    estimated_tokens: int = 0       # pre-computed token estimate
+    route_hint: str = ""            # gpu_gateway | cpu_router | tier0_local | tier3_cloud
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -41,6 +48,12 @@ class TaskTicket:
             attempts=int(data.get("attempts", 0)),
             max_attempts=int(data.get("max_attempts", MAX_LOCAL_ATTEMPTS)),
             last_error=str(data.get("last_error", "")),
+            complexity=str(data.get("complexity", "")),
+            task_type=str(data.get("task_type", "")),
+            model_preference=str(data.get("model_preference", "")),
+            vram_req_mb=int(data.get("vram_req_mb", 0)),
+            estimated_tokens=int(data.get("estimated_tokens", 0)),
+            route_hint=str(data.get("route_hint", "")),
         )
 
 

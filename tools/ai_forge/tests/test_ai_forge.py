@@ -1775,5 +1775,51 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(rec["route"], "cpu_router")
 
 
+def test_supervisor_efficiency_and_routing(self):
+    \"\"\"Verify supervisor routes tickets efficiently and respects VRAM caps.\"\"\"
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / "tasks").mkdir(parents=True)
+        (root / "tasks" / "queue.json").write_text(
+            json.dumps({
+                "schema_version": "1.0",
+                "tickets": [
+                    {
+                        "id": "L-66-T1",
+                        "title": "Simple config edit",
+                        "tier": "tier1_scout",
+                        "target_files": ["os/systemd/ai-os-thermal-guard.service"],
+                        "goal": "Update timer interval",
+                        "verify_cmd": "python -c exit(0)",
+                    },
+                    {
+                        "id": "L-66-T2",
+                        "title": "Complex Rust change",
+                        "tier": "tier2_builder",
+                        "target_files": ["crates/ai-osd-core/src/intent.rs"],
+                        "goal": "Add taint rule",
+                        "verify_cmd": "cargo test -p ai-osd-core intent::tests",
+                    },
+                ]
+            }, encoding="utf-8"),
+        )
+        root = pathlib.Path(td)
+        engine = ForgeEngine(root)
+        pair = _get_gateway_pair(timeout_s=0.3)
+        route_stats = engine.ledger.learning_summary().get("route_stats")
+        for ticket in engine.queue.next_local_pending(2):
+            rec = recommend_route_for_ticket(
+                ticket.to_dict(),
+                gpu_healthy=bool(pair["gpu"]["healthy"]),
+                cpu_healthy=bool(pair["cpu"]["healthy"]),
+                route_stats=route_stats,
+            )
+            if ticket.id == "L-66-T1":
+                self.assertEqual(rec["route"], "cpu_router")
+                self.assertEqual(rec["vram_mb"], 0)
+            elif ticket.id == "L-66-T2":
+                self.assertEqual(rec["route"], "gpu_gateway")
+                self.assertGreater(rec["vram_mb"], 0)
+
 if __name__ == "__main__":
     unittest.main()

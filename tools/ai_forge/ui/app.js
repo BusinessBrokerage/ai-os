@@ -1245,7 +1245,7 @@
 
   let recentEpisodesCache = [];
 
-  function renderLearningPanel(learning) {
+  function renderLearningPanel(learning, ledger = null) {
     if (!learning) return;
     const prefEl = document.getElementById('learn-pref-pill');
     if (prefEl) prefEl.textContent = `Preferred Route: ${learning.preferred_route || 'gpu_gateway'}`;
@@ -1253,11 +1253,25 @@
     const kpisEl = document.getElementById('learning-kpis');
     if (kpisEl) {
       const fprPct = `${Math.round(Number(learning.first_pass_rate || 0) * 100)}%`;
+      // Ledger KPIs
+      const totalRuns = ledger ? ledger.total_runs : 0;
+      const passed = ledger ? ledger.passed : 0;
+      const failed = ledger ? ledger.failed : 0;
+      const escalated = ledger ? ledger.escalated : 0;
+      const localTokens = ledger ? ledger.total_local_tokens : 0;
+      const cloudSaved = ledger ? ledger.total_cloud_tokens_saved : 0;
       kpisEl.innerHTML = [
         ['Total Signals', learning.total_signals ?? 0],
         ['First-Pass Rate', fprPct],
         ['EMA Reward', Number(learning.ema_reward || 0).toFixed(2)],
         ['Avg Reward', Number(learning.avg_reward || 0).toFixed(2)],
+        // New ledger KPIs
+        ['Total Runs', totalRuns],
+        ['Passed ✓', passed],
+        ['Failed ✗', failed],
+        ['Escalated ⚠', escalated],
+        ['Local Tokens', localTokens],
+        ['Cloud Saved', cloudSaved],
       ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
     }
 
@@ -1476,7 +1490,14 @@
           <td><span class="pill ${st.cls}">${esc(st.label)}</span></td>
           <td class="tnum">${t.attempts}/${t.max_attempts}</td>
           <td><code>${esc(fileShort)}</code></td>
-          <td>${esc(t.title)}</td>
+          <td>
+            ${esc(t.title)}
+            <div class="hint mt-xs" style="font-size:10px;color:var(--muted,#94a3b8);">
+              ${t.complexity ? `<span class="pill info hint-xs">${esc(t.complexity)}</span>` : ''}
+              ${t.route_hint ? `<span class="pill info hint-xs">${esc(t.route_hint)}</span>` : ''}
+              ${t.model_preference ? `<span class="pill info hint-xs">${esc(t.model_preference)}</span>` : ''}
+            </div>
+          </td>
           <td class="inline-group">
             <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}">Run</button>
             <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}">Plan</button>
@@ -2380,7 +2401,7 @@
     }
     renderTelemetryUI(s);
     if (s.models_runtime) renderModelsRuntime(s.models_runtime);
-    if (s.learning) renderLearningPanel(s.learning);
+    if (s.learning) renderLearningPanel(s.learning, s.ledger || {});
     renderTasksFromState(s);
   }
 

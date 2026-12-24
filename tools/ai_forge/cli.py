@@ -141,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("report", help="Show SQLite run & cloud token-savings report")
 
+    p_supervise = sub.add_parser("supervise", help="Run expert router supervisor on pending tickets")
+    p_supervise.add_argument("--limit", type=int, default=3, help="Max tickets to process")
+    p_supervise.add_argument("--dry-run", action="store_true", help="Classify only, do not execute")
+
     p_health = sub.add_parser("health", help="Check local gateway health (/health or /v1/models)")
     p_health.add_argument("--endpoint", default="")
     p_health.add_argument("--model", default="")
@@ -216,6 +220,58 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "report":
         print(json.dumps(engine.ledger.summary(), indent=2))
+        return 0
+
+    if args.cmd == "supervise":
+        # Supervisor loop: classify tickets and run via per-task model assignment
+        from .policy import score_task_complexity, classify_task_type, recommend_route_for_ticket
+        from .engine import ForgeEngine
+        root = pathlib.Path(__file__).resolve().parents[2]
+        engine = ForgeEngine(root)
+        pair = __import__('__main__').__dict__.get('_get_gateway_pair', lambda: {'gpu': {'healthy': True}, 'cpu': {'healthy': True}})()
+        try:
+            pair = __import__('__main__').__dict__['_get_gateway_pair'](timeout_s=0.3)
+        except NameError:
+            pair = {'gpu': {'healthy': True}, 'cpu': {'healthy': True}}
+        route_stats = engine.ledger.learning_summary().get("route_stats")
+        vram_cap_mb = 5300  # internal VRAM cap per AGENTS.md
+        pending = engine.queue.next_local_pending(args.limit if hasattr(args, 'limit') else 3)
+        if not pending:
+            print("No pending tickets.")
+            return 0
+        for ticket in pending:
+            complexity, est_tokens = score_task_complexity(ticket.to_dict())
+            task_type = classify_task_type(ticket.to_dict())
+            rec = recommend_route_for_ticket(
+                ticket.to_dict(),
+                gpu_healthy=bool(pair["gpu"]["healthy"]),
+                cpu_healthy=bool(pair["cpu"]["healthy"]),
+                route_stats=route_stats,
+                vram_cap_mb=vram_cap_mb,
+            )
+            if not rec.get("available", True):
+                print(f"SKIP {ticket.id}: {rec['reason']}")
+                continue
+            # Attach metadata
+            ticket.complexity = complexity
+            ticket.task_type = task_type
+            ticket.model_preference = rec.get("model_id", "")
+            ticket.vram_req_mb = rec.get("vram_mb", 0)
+            ticket.estimated_tokens = est_tokens
+            ticket.route_hint = rec.get("route", "")
+            engine.queue.update(ticket)
+            print(f"EXPERT {ticket.id}: {task_type}/{complexity} -> {rec['route']} ({rec['model_id']}, {rec['vram_mb']}MB VRAM)")
+            if args.dry_run:
+                continue
+            from .backends import LocalGatewayBackend
+            backend = LocalGatewayBackend(
+                endpoint=rec["endpoint"],
+                model=rec["model_id"],
+                role="cpu" if rec["route"] == "cpu_router" else "gpu",
+                reasoning_effort="none",
+            )
+            res = engine.run_ticket_optimized(ticket.id, rec, apply_changes=True, backend=backend)
+            print(f"  RESULT: {res['status']} via {res['route']} ({res.get('cloud_tokens_saved', 0)} tokens saved)")
         return 0
 
     if args.cmd == "health":

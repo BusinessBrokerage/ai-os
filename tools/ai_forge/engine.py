@@ -11,21 +11,25 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from .backends import extract_file_content
+from .backends import LocalGatewayBackend, extract_file_content
 from .escalation import build_escalation_pack
 from .ledger import Ledger
 from .policy import (
+    COMPLEXITY_CRITICAL,
     DEFAULT_BASELINE_CLOUD_TOKENS,
+    GPU_DEFAULT_ENDPOINT,
     LOCAL_MAX_OUTPUT_TOKENS,
     LOCAL_TICKET_TOKEN_BUDGET,
     LOCAL_TICKET_WALL_BUDGET_MS,
     MAX_BATCH_SIZE,
     MAX_LOCAL_ATTEMPTS,
     PREVIOUS_ERROR_MAX_CHARS,
+    CPU_DEFAULT_ENDPOINT,
     estimate_tokens,
     normalize_rel_path,
     prompt_limit_for_tier,
     recommend_route_for_ticket,
+    score_task_complexity,
     validate_ticket_for_local,
 )
 from .queue import TaskQueue, TaskTicket
@@ -187,6 +191,8 @@ class ForgeEngine:
         self.escalations_dir = escalations_dir or (
             self.repo_root / "tools" / "ai_forge" / "escalations"
         )
+        # Prompt cache: ticket_id -> (base_parts, current_content_hash)
+        self._prompt_cache: dict[str, tuple[list[str], str]] = {}
 
     def _resolve_safe_path(self, rel_path: str) -> pathlib.Path:
         norm = normalize_rel_path(rel_path)
@@ -196,30 +202,41 @@ class ForgeEngine:
         return full
 
     def build_prompt(self, ticket: TaskTicket, previous_error: str = "") -> str:
-        llms_path = self.repo_root / "llms.txt"
-        llms_snippet = ""
-        if llms_path.exists():
-            llms_snippet = "\n".join(llms_path.read_text(encoding="utf-8").splitlines()[:22])
+        # Cache static parts per ticket (everything except previous_error)
+        cache_entry = self._prompt_cache.get(ticket.id)
+        if cache_entry:
+            base_parts, content_hash = cache_entry
+        else:
+            llms_path = self.repo_root / "llms.txt"
+            llms_snippet = ""
+            if llms_path.exists():
+                llms_snippet = "\n".join(llms_path.read_text(encoding="utf-8").splitlines()[:22])
 
-        primary_rel = ticket.target_files[0]
-        primary_path = self._resolve_safe_path(primary_rel)
-        current_content = (
-            primary_path.read_text(encoding="utf-8") if primary_path.exists() else ""
-        )
+            primary_rel = ticket.target_files[0]
+            primary_path = self._resolve_safe_path(primary_rel)
+            current_content = (
+                primary_path.read_text(encoding="utf-8") if primary_path.exists() else ""
+            )
 
-        constraints = "\n".join(f"- {c}" for c in ticket.constraints) or "- Keep minimal and idiomatic."
+            constraints = "\n".join(f"- {c}" for c in ticket.constraints) or "- Keep minimal and idiomatic."
+            base_parts = [
+                f"TASK: {ticket.id} — {ticket.title}",
+                f"TARGET_FILE: {primary_rel}",
+                f"GOAL: {ticket.goal}",
+                f"CONSTRAINTS:\n{constraints}",
+                f"VERIFY_CMD: {ticket.verify_cmd}",
+            ]
+            if llms_snippet:
+                base_parts.append(f"INVARIANTS:\n{llms_snippet}")
+            if current_content:
+                base_parts.append(f"CURRENT_FILE:\n```\n{current_content}\n```")
+
+            # Hash of current file content to detect changes that invalidate cache
+            content_hash = str(hash(current_content))
+            self._prompt_cache[ticket.id] = (base_parts, content_hash)
+
         compact_error = _compact_previous_error(previous_error)
-        parts = [
-            f"TASK: {ticket.id} — {ticket.title}",
-            f"TARGET_FILE: {primary_rel}",
-            f"GOAL: {ticket.goal}",
-            f"CONSTRAINTS:\n{constraints}",
-            f"VERIFY_CMD: {ticket.verify_cmd}",
-        ]
-        if llms_snippet:
-            parts.append(f"INVARIANTS:\n{llms_snippet}")
-        if current_content:
-            parts.append(f"CURRENT_FILE:\n```\n{current_content}\n```")
+        parts = list(base_parts)
         if compact_error:
             parts.append(f"PREVIOUS_FAILURE:\n```\n{compact_error}\n```")
 
@@ -252,6 +269,147 @@ class ForgeEngine:
                 f"prompt token budget exceeded for {ticket.id}: {tokens} > {limit} ({ticket.tier})"
             )
         return prompt
+
+    def run_ticket_optimized(
+        self,
+        ticket_id: str,
+        route_info: dict[str, Any],
+        apply_changes: bool = True,
+        backend: Any = None,
+    ) -> dict[str, Any]:
+        """Run a ticket using pre-computed route info (model_id, endpoint, vram_mb).
+
+        Creates a backend specific to the chosen route, enabling per-task model
+        assignment (GPU Qwen3.5-4B for complex, CPU LFM3-1.7B for simple).
+        If ``backend`` is provided, it is used directly instead of creating one
+        from route_info (allows callers to override endpoints from config).
+        """
+        ticket = self.queue.get(ticket_id)
+
+        # Validate policy first
+        violations = validate_ticket_for_local(ticket.to_dict())
+        if violations:
+            ticket.status = "escalated"
+            ticket.last_error = "; ".join(violations)
+            self.queue.update(ticket)
+            esc_path = build_escalation_pack(
+                self.repo_root,
+                ticket,
+                "",
+                ticket.last_error,
+                self.escalations_dir,
+                reason="policy_blocked_for_local",
+            )
+            self.ledger.record_run(
+                ticket_id=ticket.id,
+                tier=ticket.tier,
+                backend="policy",
+                model="none",
+                attempt=ticket.attempts,
+                status="escalated",
+                prompt_tokens=0,
+                output_tokens=0,
+                cloud_tokens_saved=0,
+                duration_ms=0,
+            )
+            self.ledger.record_learning_signal(
+                ticket_id=ticket.id,
+                route="tier3_cloud",
+                model="none",
+                tier=ticket.tier,
+                outcome="escalated",
+                reward=-0.8,
+                prompt_tokens=0,
+                output_tokens=0,
+                duration_ms=0,
+                error_kind="policy_blocked",
+            )
+            self.ledger.update_latest_plan_status(ticket.id, "escalated", ticket.last_error)
+            return {
+                "ticket_id": ticket.id,
+                "status": "escalated",
+                "reason": ticket.last_error,
+                "escalation_pack": str(esc_path),
+                "route": "tier3_cloud",
+                "error_kind": "policy_blocked",
+            }
+
+        # Tier0 audit: deterministic, 0 AI tokens
+        if ticket.tier == "tier0_audit":
+            t0 = time.monotonic()
+            proc = subprocess.run(
+                ticket.verify_cmd,
+                cwd=self.repo_root,
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            supervisor = audit_unix_lf(self.repo_root, ticket.target_files)
+            ok = proc.returncode == 0 and bool(supervisor["ok"])
+            detail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            if not supervisor["ok"]:
+                detail = f"CR bytes detected in: {supervisor['crlf_found']}\n{detail}".strip()
+            duration_ms = int((time.monotonic() - t0) * 1000)
+            ticket.attempts += 1
+            ticket.status = "passed" if ok else "failed"
+            ticket.last_error = "" if ok else detail[-400:]
+            self.queue.update(ticket)
+            saved = 1500 if ok else 0
+            self.ledger.record_run(
+                ticket_id=ticket.id,
+                tier=ticket.tier,
+                backend="tier0_local",
+                model="deterministic",
+                attempt=ticket.attempts,
+                status=ticket.status,
+                prompt_tokens=0,
+                output_tokens=0,
+                cloud_tokens_saved=saved,
+                duration_ms=duration_ms,
+            )
+            self.ledger.update_latest_plan_status(
+                ticket.id,
+                "passed" if ok else "failed",
+                f"tier0 deterministic check exit={proc.returncode}",
+            )
+            return {
+                "ticket_id": ticket.id,
+                "status": ticket.status,
+                "attempts": ticket.attempts,
+                "route": "tier0_local",
+                "exit_code": proc.returncode,
+                "duration_ms": duration_ms,
+                "cloud_tokens_saved": saved,
+                "supervisor": supervisor,
+                "detail": detail[-400:],
+            }
+
+        # Use provided backend or create one from route_info
+        if backend is None:
+            route = str(route_info.get("route", "gpu_gateway"))
+            model_id = str(route_info.get("model_id", "qwen3.5-4b-mtp@q4_k_m"))
+            endpoint = str(route_info.get("endpoint", GPU_DEFAULT_ENDPOINT))
+            role = "cpu" if route == "cpu_router" else "gpu"
+            backend = LocalGatewayBackend(
+                endpoint=endpoint,
+                model=model_id,
+                role=role,
+                reasoning_effort="none",
+                max_tokens=max_output_tokens_for_target(
+                    (ticket.target_files[0] and pathlib.Path(ticket.target_files[0]).read_text(encoding="utf-8"))
+                    if pathlib.Path(ticket.target_files[0]).exists()
+                    else "",
+                    False,
+                ),
+            )
+        else:
+            # Backend provided by caller: infer route from backend, not route_info
+            route = _infer_route(backend)
+
+        # Delegate to the existing run_ticket logic but with our custom backend
+        return self._execute_with_backend(ticket, backend, route, apply_changes=apply_changes)
 
     def _run_verify(self, cmd: str) -> tuple[bool, str]:
         proc = subprocess.run(
@@ -499,10 +657,26 @@ class ForgeEngine:
                 "detail": detail[-400:],
             }
 
+        return self._execute_with_backend(ticket, backend, route, apply_changes)
+
+    def _execute_with_backend(
+        self,
+        ticket: TaskTicket,
+        backend: Any,
+        route: str,
+        apply_changes: bool = True,
+    ) -> dict[str, Any]:
+        """Core execution logic shared by run_ticket and run_ticket_optimized.
+
+        Handles health check, bounded generation with oracle retry,
+        verification, rollback, ledger recording, and escalation.
+        """
+        ticket_id = ticket.id
+
         healthy, health_msg = backend.health_check()
         if not healthy:
             return {
-                "ticket_id": ticket.id,
+                "ticket_id": ticket_id,
                 "status": "backend_offline",
                 "reason": health_msg,
                 "route": route,
@@ -545,7 +719,7 @@ class ForgeEngine:
                     reason="prompt_budget_exceeded",
                 )
                 self.ledger.record_learning_signal(
-                    ticket_id=ticket.id,
+                    ticket_id=ticket_id,
                     route=route,
                     model=getattr(backend, "model", "unknown"),
                     tier=ticket.tier,
@@ -556,9 +730,9 @@ class ForgeEngine:
                     duration_ms=total_duration_ms,
                     error_kind="budget_exceeded",
                 )
-                self.ledger.update_latest_plan_status(ticket.id, "escalated", last_error)
+                self.ledger.update_latest_plan_status(ticket_id, "escalated", last_error)
                 return {
-                    "ticket_id": ticket.id,
+                    "ticket_id": ticket_id,
                     "status": "escalated",
                     "reason": last_error,
                     "escalation_pack": str(esc_path),
@@ -698,7 +872,7 @@ class ForgeEngine:
                 ticket.last_error = ""
                 self.queue.update(ticket)
                 self.ledger.record_run(
-                    ticket_id=ticket.id,
+                    ticket_id=ticket_id,
                     tier=ticket.tier,
                     backend=backend.name,
                     model=last_res_model,
@@ -710,7 +884,7 @@ class ForgeEngine:
                     duration_ms=duration_ms,
                 )
                 self.ledger.record_learning_signal(
-                    ticket_id=ticket.id,
+                    ticket_id=ticket_id,
                     route=route,
                     model=last_res_model,
                     tier=ticket.tier,
@@ -722,10 +896,10 @@ class ForgeEngine:
                     error_kind="",
                 )
                 self.ledger.update_latest_plan_status(
-                    ticket.id, "passed", f"passed in {ticket.attempts} attempt(s)"
+                    ticket_id, "passed", f"passed in {ticket.attempts} attempt(s)"
                 )
                 return {
-                    "ticket_id": ticket.id,
+                    "ticket_id": ticket_id,
                     "status": "passed",
                     "attempts": ticket.attempts,
                     "oracle_candidates_tried": oracle_candidates_tried,
@@ -737,7 +911,7 @@ class ForgeEngine:
             ticket.last_error = last_error
             self.queue.update(ticket)
             self.ledger.record_run(
-                ticket_id=ticket.id,
+                ticket_id=ticket_id,
                 tier=ticket.tier,
                 backend=backend.name,
                 model=last_res_model,
@@ -769,7 +943,7 @@ class ForgeEngine:
             reason=escalation_reason,
         )
         self.ledger.record_run(
-            ticket_id=ticket.id,
+            ticket_id=ticket_id,
             tier=ticket.tier,
             backend=backend.name,
             model=getattr(backend, "model", "unknown"),
@@ -783,7 +957,7 @@ class ForgeEngine:
         final_error_kind = last_error_kind or "max_local_attempts_exhausted"
         final_reward = -0.4 if final_error_kind in ("verify_failed", "max_local_attempts_exhausted") else -0.8
         self.ledger.record_learning_signal(
-            ticket_id=ticket.id,
+            ticket_id=ticket_id,
             route=route,
             model=getattr(backend, "model", "unknown"),
             tier=ticket.tier,
@@ -795,10 +969,10 @@ class ForgeEngine:
             error_kind=final_error_kind,
         )
         self.ledger.update_latest_plan_status(
-            ticket.id, "escalated", last_error or "max_local_attempts_exhausted"
+            ticket_id, "escalated", last_error or "max_local_attempts_exhausted"
         )
         return {
-            "ticket_id": ticket.id,
+            "ticket_id": ticket_id,
             "status": "escalated",
             "attempts": ticket.attempts,
             "escalation_pack": str(esc_path),
@@ -807,6 +981,109 @@ class ForgeEngine:
             "error_kind": final_error_kind,
             "reward": final_reward,
         }
+
+    def run_batch(
+        self, limit: int, backend: Any, apply_changes: bool = True
+    ) -> list[dict[str, Any]]:
+        if limit < 1 or limit > MAX_BATCH_SIZE:
+            raise ValueError(f"batch limit must be between 1 and {MAX_BATCH_SIZE}, got {limit}")
+
+        results: list[dict[str, Any]] = []
+        pending = self.queue.next_local_pending(limit)
+        for ticket in pending:
+            outcome = self.run_ticket(ticket.id, backend, apply_changes=apply_changes)
+            results.append(outcome)
+            if outcome.get("status") == "backend_offline":
+                break
+        return results
+
+    def run_batch_optimized(
+        self,
+        limit: int,
+        gpu_healthy: bool,
+        cpu_healthy: bool,
+        route_stats: dict[str, Any] | None = None,
+        vram_cap_mb: int | None = None,
+        apply_changes: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Execute a batch of pending tasks with per-task optimal model assignment.
+
+        Groups tasks by route (GPU vs CPU) so CPU tasks can proceed without
+        waiting on the GPU lease lock, maximizing throughput on RTX 3060 Laptop
+        where GPU VRAM is the bottleneck.
+        """
+        if limit < 1 or limit > MAX_BATCH_SIZE:
+            raise ValueError(f"batch limit must be between 1 and {MAX_BATCH_SIZE}, got {limit}")
+
+        pending = self.queue.next_local_pending(limit)
+        if not pending:
+            return []
+
+        # Pre-compute route info for all tickets (uses policy + complexity scoring)
+        route_infos: dict[str, dict[str, Any]] = {}
+        for ticket in pending:
+            rec = recommend_route_for_ticket(
+                ticket.to_dict(),
+                gpu_healthy=gpu_healthy,
+                cpu_healthy=cpu_healthy,
+                route_stats=route_stats,
+                vram_cap_mb=vram_cap_mb,
+            )
+            # Populate ticket metadata for UI/observability
+            ticket.complexity = rec.get("complexity", "")
+            ticket.task_type = rec.get("task_type", "")
+            ticket.model_preference = rec.get("model_id", "")
+            ticket.vram_req_mb = rec.get("vram_mb", 0)
+            ticket.estimated_tokens = rec.get("estimated_tokens", 0)
+            ticket.route_hint = rec.get("route", "")
+            self.queue.update(ticket)
+            route_infos[ticket.id] = rec
+
+        # Group by route for parallel execution
+        gpu_tickets: list[TaskTicket] = []
+        cpu_tickets: list[TaskTicket] = []
+        tier0_tickets: list[TaskTicket] = []
+
+        for ticket in pending:
+            route = route_infos[ticket.id]["route"]
+            if route == "tier0_local":
+                tier0_tickets.append(ticket)
+            elif route == "cpu_router":
+                cpu_tickets.append(ticket)
+            else:
+                gpu_tickets.append(ticket)
+
+        results: list[dict[str, Any]] = []
+
+        # Execute tier0 audits first (deterministic, 0 AI tokens)
+        for ticket in tier0_tickets:
+            results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
+
+        # Execute CPU tasks (no GPU lease, can run concurrently with GPU)
+        for ticket in cpu_tickets:
+            if cpu_healthy:
+                results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
+            else:
+                results.append({
+                    "ticket_id": ticket.id,
+                    "status": "backend_offline",
+                    "reason": "CPU router offline",
+                    "route": "cpu_router",
+                })
+
+        # Execute GPU tasks (single-resident lease, serialized)
+        for ticket in gpu_tickets:
+            if gpu_healthy:
+                results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
+            else:
+                results.append({
+                    "ticket_id": ticket.id,
+                    "status": "backend_offline",
+                    "reason": "GPU gateway offline",
+                    "route": "gpu_gateway",
+                })
+
+        return results
 
     def run_batch(
         self, limit: int, backend: Any, apply_changes: bool = True

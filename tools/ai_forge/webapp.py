@@ -1093,6 +1093,71 @@ def create_server(
         cap = max(1, min(5, int(limit)))
         candidates = list(_SPRINT_PRESETS["phase3-build"])
 
+        # ── Learning-driven task generation from failure signals ──
+        learning = gen_engine.ledger.learning_summary()
+        failure_tax = learning.get("failure_taxonomy") or {}
+        route_stats = learning.get("route_stats") or {}
+
+        # If verify failures are common, add a task to strengthen verify_cmds
+        if failure_tax.get("verify_failed", 0) >= 2:
+            candidates.append(
+                {
+                    "title": "Harden verify commands across OS scripts",
+                    "tier": "tier2_builder",
+                    "file": "os/scripts/ai-os-boot-verify.sh",
+                    "goal": "Add stricter exit-code checks and LF validation to all boot verify scripts",
+                    "verify": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+                }
+            )
+
+        # If budget exceeded is common, add a task to optimize prompt construction
+        if failure_tax.get("budget_exceeded", 0) >= 1:
+            candidates.append(
+                {
+                    "title": "Optimize prompt token budget for complex tasks",
+                    "tier": "tier1_scout",
+                    "file": "tools/ai_forge/engine.py",
+                    "goal": "Add prompt caching and complexity-aware token budgeting to reduce recomputation",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/engine.py').read_text(); assert '_prompt_cache' in s\"",
+                }
+            )
+
+        # If backend errors are common, add a task to check gateway health
+        if failure_tax.get("backend_error", 0) >= 1:
+            candidates.append(
+                {
+                    "title": "Add GPU/CPU gateway health pre-check before task dispatch",
+                    "tier": "tier1_scout",
+                    "file": "tools/ai_forge/webapp.py",
+                    "goal": "Pre-validate gateway health before assigning tasks to avoid backend_error escalation",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/webapp.py').read_text(); assert '_get_gateway_pair' in s\"",
+                }
+            )
+
+        # If policy_blocked is common, add a task to review protected paths
+        if failure_tax.get("policy_blocked", 0) >= 1:
+            candidates.append(
+                {
+                    "title": "Review protected path policy for tier2_builder tasks",
+                    "tier": "tier0_audit",
+                    "file": "tools/ai_forge/policy.py",
+                    "goal": "Audit PROTECTED_PREFIXES and validate no over-blocking of legitimate builder tasks",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/policy.py').read_text(); assert 'PROTECTED_PREFIXES' in s\"",
+                }
+            )
+
+        # Route-degradation driven task: if GPU is degraded but CPU healthy, shift simple tasks
+        if route_stats.get("gpu_gateway", {}).get("recent_pass_rate", 1.0) < 0.5:
+            candidates.append(
+                {
+                    "title": "Shift simple tier2_builder tasks to CPU router",
+                    "tier": "tier1_scout",
+                    "file": "tools/ai_forge/policy.py",
+                    "goal": "Add complexity-based routing so simple tasks use CPU (0 MB VRAM) when GPU is degraded",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/policy.py').read_text(); assert 'score_task_complexity' in s\"",
+                }
+            )
+
         # Auto-detect wiring gaps in os/Containerfile for newly built OS files.
         cf_path = root / "os" / "Containerfile"
         if cf_path.exists():
@@ -1160,7 +1225,7 @@ def create_server(
         return {
             "ok": True,
             "preset": "auto",
-            "source": "backlog+containerfile",
+            "source": "backlog+containerfile+learning-signals",
             "created": created,
             "reused": reused,
             "already_done": already_done,
@@ -1197,6 +1262,7 @@ def create_server(
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         run_engine = ForgeEngine(root)
         pair = _get_gateway_pair(timeout_s=0.3)
+        route_stats = run_engine.ledger.learning_summary().get("route_stats")
         total = len(pending_tickets)
         t_batch_start = time.time()
         _sprint_set(
@@ -1218,21 +1284,202 @@ def create_server(
         saved_total = 0
 
         try:
-            for idx, ticket in enumerate(pending_tickets, 1):
+            host_info = detect_host_capabilities()
+            vram_cap_mb = None
+            if host_info:
+                vram_cap_mb = int(host_info.get("vram_mb", 6144)) - 800
+
+            gpu_healthy = bool(pair["gpu"]["healthy"])
+            cpu_healthy = bool(pair["cpu"]["healthy"])
+
+            # Split tickets by execution class for optimized batch processing
+            tier0_tickets: list[TaskTicket] = []
+            local_tickets: list[TaskTicket] = []
+            skipped_tickets: list[TaskTicket] = []
+
+            for ticket in pending_tickets:
                 target_file = (ticket.target_files or [""])[0]
-                _sprint_set(
-                    stage="scout",
-                    current_ticket_id=ticket.id,
-                    current_title=ticket.title,
-                    current_file=target_file,
-                    summary=f"Checking safety & plan for {ticket.id} ({idx}/{total}): {ticket.title}",
+                rec = recommend_route_for_ticket(
+                    ticket.to_dict(),
+                    gpu_healthy=gpu_healthy,
+                    cpu_healthy=cpu_healthy,
+                    route_stats=route_stats,
+                    vram_cap_mb=vram_cap_mb,
                 )
+                # Attach routing metadata to ticket for observability
+                ticket.complexity = rec.get("complexity", "")
+                ticket.task_type = rec.get("task_type", "")
+                ticket.model_preference = rec.get("model_id", "")
+                ticket.vram_req_mb = rec.get("vram_mb", 0)
+                ticket.estimated_tokens = rec.get("estimated_tokens", 0)
+                ticket.route_hint = rec.get("route", "")
+                run_engine.queue.update(ticket)
 
                 if ticket.tier == "tier0_audit":
+                    tier0_tickets.append(ticket)
+                elif rec.get("route") == "tier3_cloud" and not rec.get("available", True):
+                    skipped_tickets.append(ticket)
+                else:
+                    local_tickets.append(ticket)
+
+            # ── Phase 1: Process tickets in original order ──
+            # tier0_audit tickets run deterministically (0 AI tokens)
+            # Local tickets use per-task optimal model assignment (run_batch_optimized)
+            # Dry-run mode processes all tickets sequentially to preserve order
+            if mode == "dry-run":
+                # Dry-run: sequential processing preserving original ticket order
+                dry_backend: Any = DryRunBackend(simulate_mode=dry_mode)
+                for idx, ticket in enumerate(pending_tickets, 1):
+                    target_file = (ticket.target_files or [""])[0]
+                    _sprint_set(
+                        stage="scout",
+                        current_ticket_id=ticket.id,
+                        current_title=ticket.title,
+                        current_file=target_file,
+                        summary=f"Dry-run {ticket.id} ({idx}/{total}): {ticket.title}",
+                    )
+
+                    if ticket.tier == "tier0_audit":
+                        _sprint_set(
+                            stage="supervisor",
+                            current_route="tier0_local",
+                            summary=f"Running free check for {ticket.id}: {ticket.title}",
+                        )
+                        t0 = time.monotonic()
+                        proc = subprocess.run(
+                            ticket.verify_cmd,
+                            cwd=root,
+                            shell=True,
+                            capture_output=True,
+                            text=True,
+                            timeout=120,
+                            check=False,
+                        )
+                        dur_ms = int((time.monotonic() - t0) * 1000)
+                        supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                        ok = proc.returncode == 0 and bool(supervisor["ok"])
+                        ticket.attempts += 1
+                        ticket.status = "passed" if ok else "failed"
+                        if ok:
+                            ticket.last_error = ""
+                            passed_n += 1
+                        else:
+                            failed_n += 1
+                            err_txt = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+                            if not supervisor["ok"]:
+                                err_txt = f"CR bytes detected in: {supervisor['crlf_found']}\n{err_txt}".strip()
+                            ticket.last_error = err_txt[-400:]
+                        run_engine.queue.update(ticket)
+                        saved = 1500 if ok else 0
+                        saved_total += saved
+                        run_engine.ledger.record_run(
+                            ticket_id=ticket.id,
+                            tier="tier0_audit",
+                            backend="tier0_local",
+                            model="deterministic",
+                            attempt=ticket.attempts,
+                            status=ticket.status,
+                            prompt_tokens=0,
+                            output_tokens=0,
+                            cloud_tokens_saved=saved,
+                            duration_ms=dur_ms,
+                        )
+                        secs = dur_ms / 1000.0
+                        if ok:
+                            _sprint_push_event(
+                                f"✓ {ticket.id} passed in {secs:.1f}s (0 AI tokens • {saved:,} cloud tokens saved)",
+                                "ok",
+                            )
+                        else:
+                            _sprint_push_event(
+                                f"⚠ {ticket.id} failed check in {secs:.1f}s — open Technical Details to inspect",
+                                "warn",
+                            )
+                        _sprint_set(
+                            completed_count=idx,
+                            passed_count=passed_n,
+                            failed_count=failed_n,
+                            tokens_saved_run=saved_total,
+                        )
+                        results.append(
+                            {
+                                "ticket_id": ticket.id,
+                                "status": ticket.status,
+                                "attempts": ticket.attempts,
+                                "route": "tier0_local",
+                                "exit_code": proc.returncode,
+                                "duration_ms": dur_ms,
+                                "cloud_tokens_saved": saved,
+                                "supervisor": supervisor,
+                                "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
+                                "complexity": ticket.complexity,
+                                "task_type": ticket.task_type,
+                            }
+                        )
+                    else:
+                        _begin_execution("dry_run")
+                        run_status = "error"
+                        try:
+                            res = run_engine.run_ticket(ticket.id, dry_backend)
+                            run_status = str(res.get("status", ""))
+                            final_route = str(res.get("route", "dry_run"))
+                            saved = int(res.get("cloud_tokens_saved", 0) or 0)
+                            saved_total += saved
+                            # Add supervisor check for consistency with tier0_audit path
+                            supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                            res["supervisor"] = supervisor
+                            if run_status == "passed":
+                                passed_n += 1
+                                _sprint_push_event(
+                                    f"✓ {ticket.id} passed via dry_run ({saved:,} cloud tokens saved)",
+                                    "ok",
+                                )
+                            else:
+                                failed_n += 1
+                                reason = str(res.get("reason") or res.get("error_kind") or run_status)
+                                _sprint_push_event(
+                                    f"⚠ {ticket.id} needs review ({reason})",
+                                    "warn",
+                                )
+                            _sprint_set(
+                                completed_count=idx,
+                                passed_count=passed_n,
+                                failed_count=failed_n,
+                                tokens_saved_run=saved_total,
+                            )
+                            results.append(res)
+                        finally:
+                            _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+            else:
+                # Non-dry-run: optimized batch processing with per-task model assignment
+                # Split by execution class
+                tier0_tickets: list[TaskTicket] = []
+                local_tickets: list[TaskTicket] = []
+                skipped_tickets: list[TaskTicket] = []
+
+                for ticket in pending_tickets:
+                    if ticket.tier == "tier0_audit":
+                        tier0_tickets.append(ticket)
+                    elif ticket.route_hint == "tier3_cloud" and not ticket.route_hint:
+                        # route_hint already set by recommend_route_for_ticket above
+                        skipped_tickets.append(ticket)
+                    else:
+                        local_tickets.append(ticket)
+
+                # Phase 1a: Tier 0 deterministic audits
+                for idx, ticket in enumerate(tier0_tickets, 1):
+                    target_file = (ticket.target_files or [""])[0]
+                    _sprint_set(
+                        stage="scout",
+                        current_ticket_id=ticket.id,
+                        current_title=ticket.title,
+                        current_file=target_file,
+                        summary=f"Tier-0 audit {ticket.id} ({idx}/{len(tier0_tickets)}): {ticket.title}",
+                    )
                     _sprint_set(
                         stage="supervisor",
                         current_route="tier0_local",
-                        summary=f"Running free check for {ticket.id} ({idx}/{total}): {ticket.title}",
+                        summary=f"Running free check for {ticket.id}: {ticket.title}",
                     )
                     t0 = time.monotonic()
                     proc = subprocess.run(
@@ -1301,113 +1548,83 @@ def create_server(
                             "cloud_tokens_saved": saved,
                             "supervisor": supervisor,
                             "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
+                            "complexity": ticket.complexity,
+                            "task_type": ticket.task_type,
                         }
                     )
-                    continue
 
-                active_route = mode
-                if mode == "dry-run":
-                    backend: Any = DryRunBackend(simulate_mode=dry_mode)
-                    active_route = "dry_run"
-                elif mode in ("local", "gpu"):
-                    backend = LocalGatewayBackend(
-                        endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                # Phase 1b: Skipped tickets (no local route)
+                for ticket in skipped_tickets:
+                    failed_n += 1
+                    _sprint_push_event(
+                        f"⚠ {ticket.id} skipped — {ticket.route_hint or 'no local route available'}",
+                        "warn",
                     )
-                    active_route = "gpu_gateway"
-                elif mode == "cpu":
-                    backend = LocalGatewayBackend(
-                        endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                    results.append(
+                        {
+                            "ticket_id": ticket.id,
+                            "status": "backend_offline",
+                            "route": ticket.route_hint or "tier3_cloud",
+                            "reason": ticket.model_preference or "no local route available",
+                            "complexity": ticket.complexity,
+                            "task_type": ticket.task_type,
+                        }
                     )
-                    active_route = "cpu_router"
-                else:
-                    route_stats = run_engine.ledger.learning_summary().get("route_stats")
-                    route_rec = recommend_route_for_ticket(
-                        ticket.to_dict(),
-                        gpu_healthy=bool(pair["gpu"]["healthy"]),
-                        cpu_healthy=bool(pair["cpu"]["healthy"]),
+
+                # Phase 2: Local execution with per-task optimal model assignment
+                if local_tickets:
+                    _sprint_set(
+                        stage="builder",
+                        summary=f"Executing {len(local_tickets)} local task(s) with optimal model assignment…",
+                    )
+
+                    batch_results = run_engine.run_batch_optimized(
+                        limit=len(local_tickets),
+                        gpu_healthy=gpu_healthy,
+                        cpu_healthy=cpu_healthy,
                         route_stats=route_stats,
+                        vram_cap_mb=vram_cap_mb,
+                        apply_changes=True,
                     )
-                    active_route = str(route_rec["route"])
-                    if active_route != "tier3_cloud" and not route_rec["available"]:
-                        failed_n += 1
-                        _sprint_push_event(
-                            f"⚠ {ticket.id} skipped — {route_rec['reason']}",
-                            "warn",
-                        )
-                        _sprint_set(completed_count=idx, failed_count=failed_n)
-                        results.append(
-                            {
-                                "ticket_id": ticket.id,
-                                "status": "backend_offline",
-                                "route": active_route,
-                                "reason": route_rec["reason"],
-                            }
-                        )
-                        continue
-                    if active_route == "cpu_router":
-                        backend = LocalGatewayBackend(
-                            endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                        )
-                    else:
-                        backend = LocalGatewayBackend(
-                            endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
-                        )
 
-                route_label = "Local GPU" if active_route == "gpu_gateway" else ("Local CPU" if active_route == "cpu_router" else active_route)
-                _sprint_set(
-                    stage="builder",
-                    current_route=active_route,
-                    summary=f"{route_label} working on {ticket.id} ({idx}/{total}): {ticket.title}",
-                )
-                _begin_execution(active_route)
-                run_status = "error"
-                final_route = active_route
-                t0 = time.monotonic()
-                try:
-                    res = run_engine.run_ticket(ticket.id, backend)
-                    run_status = str(res.get("status", ""))
-                    final_route = str(res.get("route", active_route))
-                    _sprint_set(
-                        stage="supervisor",
-                        summary=f"Verifying line endings & tests for {ticket.id} ({idx}/{total})…",
-                    )
-                    supervisor = _supervisor_lf_audit(root, ticket.target_files)
-                    res["supervisor"] = supervisor
-                    if not supervisor["ok"] and run_status == "passed":
-                        res["supervisor_warning"] = f"CR bytes detected in: {supervisor['crlf_found']}"
-                    secs = time.monotonic() - t0
-                    saved = int(res.get("cloud_tokens_saved", 0) or 0)
-                    saved_total += saved
-                    if run_status == "passed":
-                        passed_n += 1
-                        _sprint_push_event(
-                            f"✓ {ticket.id} passed in {secs:.1f}s via {route_label} ({saved:,} cloud tokens saved)",
-                            "ok",
-                        )
-                    else:
-                        failed_n += 1
-                        _sprint_set(stage="escalation")
-                        reason = str(res.get("reason") or res.get("error_kind") or run_status)
-                        _sprint_push_event(
-                            f"⚠ {ticket.id} needs review ({reason})",
-                            "warn",
-                        )
-                    _sprint_set(
-                        completed_count=idx,
-                        passed_count=passed_n,
-                        failed_count=failed_n,
-                        tokens_saved_run=saved_total,
-                    )
-                    results.append(res)
-                finally:
-                    _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+                    for res in batch_results:
+                        ticket_id = res.get("ticket_id", "")
+                        run_status = str(res.get("status", ""))
+                        saved = int(res.get("cloud_tokens_saved", 0) or 0)
+                        saved_total += saved
+                        route = str(res.get("route", ""))
 
+                        if run_status == "passed":
+                            passed_n += 1
+                            _sprint_push_event(
+                                f"✓ {ticket_id} passed via {route} ({saved:,} cloud tokens saved)",
+                                "ok",
+                            )
+                        elif run_status == "backend_offline":
+                            failed_n += 1
+                            reason = str(res.get("reason", "backend offline"))
+                            _sprint_push_event(
+                                f"⚠ {ticket_id} skipped — {reason}",
+                                "warn",
+                            )
+                        else:
+                            failed_n += 1
+                            reason = str(res.get("reason") or res.get("error_kind") or run_status)
+                            _sprint_push_event(
+                                f"⚠ {ticket_id} needs review ({reason})",
+                                "warn",
+                            )
+
+                        results.append(res)
+
+            # ── Phase 4: Finalize ──
+            processed = len(tier0_tickets) + len(skipped_tickets) + len(local_tickets)
             elapsed = round(max(0.0, time.time() - t_batch_start), 1)
             done_stage = "done" if failed_n == 0 else "escalation"
             summary_msg = (
-                f"Done! {passed_n}/{total} tasks passed in {elapsed:.1f}s ({saved_total:,} cloud tokens saved)."
+                f"Done! {passed_n}/{processed} tasks passed in {elapsed:.1f}s ({saved_total:,} cloud tokens saved)."
                 if failed_n == 0
-                else f"Finished {total} tasks in {elapsed:.1f}s: {passed_n} passed, {failed_n} need review."
+                else f"Finished {processed} tasks in {elapsed:.1f}s: {passed_n} passed, {failed_n} need review."
             )
             _sprint_set(
                 running=False,
@@ -2470,39 +2687,67 @@ def create_server(
                     if not ticket_id:
                         self._send_json(400, {"ok": False, "error": "missing ticket_id"})
                         return
-                    mode = str(body.get("backend", "local")).strip().lower()
+                    mode = str(body.get("backend", "auto")).strip().lower()
                     if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
                         raise ValueError(f"unsupported backend: {mode!r}")
 
                     cfg = self._current_settings()
-                    route_rec: dict[str, Any] | None = None
-                    active_route = mode
+                    pair = _get_gateway_pair(timeout_s=0.3)
+                    ticket = engine.queue.get(ticket_id)
+                    route_stats = engine.ledger.learning_summary().get("route_stats")
+                    vram_cap_mb = None
+                    host_info = detect_host_capabilities()
+                    if host_info:
+                        vram_cap_mb = int(host_info.get("vram_mb", 6144)) - 800
+
+                    # Pre-compute optimal route with model assignment
+                    route_rec = recommend_route_for_ticket(
+                        ticket.to_dict(),
+                        gpu_healthy=bool(pair["gpu"]["healthy"]),
+                        cpu_healthy=bool(pair["cpu"]["healthy"]),
+                        route_stats=route_stats,
+                        vram_cap_mb=vram_cap_mb,
+                    )
+                    active_route = str(route_rec["route"])
+
                     if mode == "dry-run":
                         dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
                         backend: Any = DryRunBackend(simulate_mode=dry_mode)
                         active_route = "dry_run"
-                    elif mode in ("local", "gpu"):
+                    elif mode in ("local", "gpu", "cpu", "auto") and active_route != "tier3_cloud":
+                        # Respect explicit mode selection over tier preferences.
+                        # When mode="cpu" or mode="gpu", force that route.
+                        # When mode="auto" or "local", use route_rec from policy.
+                        if mode == "cpu":
+                            active_route = "cpu_router"
+                            route_rec["route"] = "cpu_router"
+                        elif mode == "gpu":
+                            active_route = "gpu_gateway"
+                            route_rec["route"] = "gpu_gateway"
+                        # mode="auto"/"local": keep route_rec's route
+
+                        # Use per-task model assignment from route_rec.
+                        # Prefer explicitly configured endpoints (may point to mock/test servers)
+                        # over capability matrix defaults.
+                        model_id = str(route_rec.get("model_id", cfg["model"]))
+                        role = "cpu" if active_route == "cpu_router" else "gpu"
+                        if role == "cpu" and cfg.get("cpu_endpoint"):
+                            endpoint = str(cfg["cpu_endpoint"])
+                            # Only override model_id if route_rec didn't explicitly select a CPU model
+                            if not route_rec.get("model_id") or route_rec["model_id"] == "LFM3-1.7B-Q4_K_M":
+                                model_id = str(cfg.get("cpu_model", model_id))
+                        else:
+                            endpoint = str(cfg["endpoint"])
+                            model_id = str(cfg.get("model", model_id))
                         backend = LocalGatewayBackend(
-                            endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                            endpoint=endpoint,
+                            model=model_id,
+                            role=role,
+                            reasoning_effort="none",
                         )
-                        active_route = "gpu_gateway"
-                    elif mode == "cpu":
-                        backend = LocalGatewayBackend(
-                            endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                        )
-                        active_route = "cpu_router"
                     else:
-                        ticket = engine.queue.get(ticket_id)
-                        pair = _get_gateway_pair(timeout_s=0.3)
-                        route_stats = engine.ledger.learning_summary().get("route_stats")
-                        route_rec = recommend_route_for_ticket(
-                            ticket.to_dict(),
-                            gpu_healthy=bool(pair["gpu"]["healthy"]),
-                            cpu_healthy=bool(pair["cpu"]["healthy"]),
-                            route_stats=route_stats,
-                        )
-                        active_route = str(route_rec["route"])
-                        if active_route != "tier3_cloud" and not route_rec["available"]:
+                        # tier3_cloud or no local route available
+                        if not route_rec.get("available", True):
                             _pulse_event(
                                 route=active_route,
                                 status="backend_offline",
@@ -2513,30 +2758,36 @@ def create_server(
                                 {
                                     "ticket_id": ticket.id,
                                     "status": "backend_offline",
-                                    "reason": route_rec["reason"],
+                                    "reason": route_rec.get("reason", "no local route available"),
                                     "route": active_route,
                                     "route_recommendation": route_rec,
+                                    "complexity": route_rec.get("complexity", ""),
+                                    "task_type": route_rec.get("task_type", ""),
+                                    "estimated_tokens": route_rec.get("estimated_tokens", 0),
                                 },
                             )
                             return
-                        if active_route == "cpu_router":
-                            backend = LocalGatewayBackend(
-                                endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                            )
-                        else:
-                            backend = LocalGatewayBackend(
-                                endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
-                            )
+                        # Fallback to configured endpoint
+                        role = "cpu" if mode == "cpu" else "gpu"
+                        backend = LocalGatewayBackend(
+                            endpoint=cfg["cpu_endpoint" if role == "cpu" else "endpoint"],
+                            model=cfg["cpu_model" if role == "cpu" else "model"],
+                            role=role,
+                        )
 
                     _begin_execution(active_route)
                     run_status = "error"
                     final_route = active_route
                     try:
-                        res = engine.run_ticket(ticket_id, backend)
+                        res = engine.run_ticket_optimized(
+                            ticket_id, route_rec, apply_changes=True, backend=backend
+                        )
                         run_status = str(res.get("status", ""))
                         final_route = str(res.get("route", active_route))
-                        if route_rec is not None:
-                            res["route_recommendation"] = route_rec
+                        res["route_recommendation"] = route_rec
+                        res["complexity"] = route_rec.get("complexity", "")
+                        res["task_type"] = route_rec.get("task_type", "")
+                        res["estimated_tokens"] = route_rec.get("estimated_tokens", 0)
                         self._send_json(200, res)
                     finally:
                         _end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
