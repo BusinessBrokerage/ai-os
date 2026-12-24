@@ -1,4 +1,4 @@
-import json
+﻿import json
 import os
 import pathlib
 import re
@@ -380,6 +380,50 @@ class TestAiForge(unittest.TestCase):
         )
 
         # Each voice OPT must have 'planned' dimension
+        for oid in ("059", "065", "066", "067", "072"):
+            self.assertEqual(
+                voice_dims[oid],
+                "planned",
+                f"Voice ticket {oid} must have dimension 'planned', got {voice_dims[oid]!r}",
+            )
+
+    def test_containerfile_systemd_unit_parity(self) -> None:
+        """ai-hw-probe.service must be in Containerfile COPY list (it's referenced in
+        systemctl enable); ai-voice.service must NOT (no /usr/bin/ai-voice binary)."""
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        containerfile = repo_root / "os" / "Containerfile"
+        self.assertTrue(containerfile.exists(), "os/Containerfile must exist")
+        text = containerfile.read_text(encoding="utf-8")
+
+        # Find COPY lines that reference systemd service files
+        copy_lines = [
+            ln for ln in text.splitlines()
+            if ln.strip().startswith("COPY") and ".service" in ln
+        ]
+        self.assertTrue(copy_lines, "Containerfile must have COPY lines for .service files")
+
+        all_service_names = set()
+        for ln in copy_lines:
+            for part in ln.split():
+                part = part.strip()
+                if part.endswith(".service"):
+                    all_service_names.add(part.split("/")[-1])
+
+        # ai-hw-probe.service must be present (referenced in systemctl enable)
+        self.assertIn(
+            "ai-hw-probe.service",
+            all_service_names,
+            "ai-hw-probe.service must be in Containerfile COPY list (referenced in systemctl enable)",
+        )
+
+        # ai-voice.service must NOT be present (no /usr/bin/ai-voice binary exists yet)
+        self.assertNotIn(
+            "ai-voice.service",
+            all_service_names,
+            "ai-voice.service must NOT be in Containerfile COPY list (no /usr/bin/ai-voice binary)",
+        )
+
+    def test_offline_ui_elements_and_neural_telemetry_transitions(self) -> None:
         for oid in ("059", "065", "066", "067", "072"):
             self.assertEqual(
                 voice_dims[oid],
@@ -1249,7 +1293,7 @@ class TestAiForge(unittest.TestCase):
                 self.temps.append(temperature)
                 self.min_ps.append(min_p)
                 # Candidate 1 (attempt 1) fails; candidate 2 (attempt 2, T=0.25) fails;
-                # candidate 3 (attempt 2, T=0.55) passes — candidate 4 (T=0.80) must NOT run.
+                # candidate 3 (attempt 2, T=0.55) passes â€” candidate 4 (T=0.80) must NOT run.
                 if len(self.temps) <= 2:
                     return WorkerResult(True, "```text\nBAD\n```", self.model, 100, 10)
                 return WorkerResult(True, "```text\nGOOD_ORACLE\n```", self.model, 100, 10)
