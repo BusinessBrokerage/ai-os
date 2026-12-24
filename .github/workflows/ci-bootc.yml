@@ -11,9 +11,6 @@ on:
       - "benchmarks/**"
       - "tools/ai_forge/**"
       - ".github/workflows/ci-bootc.yml"
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   pull_request:
     paths:
       - "os/**"
@@ -22,9 +19,6 @@ on:
       - "benchmarks/**"
       - "tools/ai_forge/**"
       - ".github/workflows/ci-bootc.yml"
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:

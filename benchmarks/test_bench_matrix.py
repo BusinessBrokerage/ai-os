@@ -182,15 +182,23 @@ class TestBenchMatrix(unittest.TestCase):
             # /proc/meminfo not available (e.g., Windows)
             pass
 
-    def test_sample_temp_c_returns_none_or_float(self) -> None:
+    def test_sample_temp_c_returns_float_or_raises(self) -> None:
         # nvidia-smi may or may not be available
-        result = bench_matrix.sample_temp_c()
-        self.assertIsInstance(result, (float, type(None)))
+        try:
+            result = bench_matrix.sample_temp_c()
+            self.assertIsInstance(result, float)
+        except bench_matrix.MeasurementError:
+            # nvidia-smi not available on this machine
+            pass
 
-    def test_sample_power_w_returns_none_or_float(self) -> None:
+    def test_sample_power_w_returns_float_or_raises(self) -> None:
         # nvidia-smi may or may not be available
-        result = bench_matrix.sample_power_w()
-        self.assertIsInstance(result, (float, type(None)))
+        try:
+            result = bench_matrix.sample_power_w()
+            self.assertIsInstance(result, float)
+        except bench_matrix.MeasurementError:
+            # nvidia-smi not available on this machine
+            pass
 
     def test_sample_during_inference_missing_binary(self) -> None:
         with self.assertRaises(bench_matrix.MeasurementError):
@@ -212,6 +220,27 @@ class TestBenchMatrix(unittest.TestCase):
             result = bench_matrix.sample_all()
             self.assertIsInstance(result.vram_mb, int)
             self.assertGreaterEqual(result.vram_mb, 0)
+
+    def test_sample_vram_mb_missing_nvidia_smi(self) -> None:
+        # Mock nvidia-smi to return unparseable output
+        original = bench_matrix.subprocess.run
+        def mock_run(*args, **kwargs):
+            class FakeResult:
+                returncode = 1
+                stdout = ""
+                stderr = "nvidia-smi: command not found"
+            return FakeResult()
+        bench_matrix.subprocess.run = mock_run
+        try:
+            with self.assertRaises(bench_matrix.MeasurementError):
+                bench_matrix.sample_vram_mb()
+        finally:
+            bench_matrix.subprocess.run = original
+
+    def test_sample_during_inference_missing_binary(self) -> None:
+        # Sample during inference with a non-existent binary
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.sample_during_inference(["nonexistent-binary-xyz", "-p", "512"])
 
 
 class TestBootcAndContainerfile(unittest.TestCase):

@@ -64,7 +64,7 @@ COPY --from=llama-builder /llama.cpp/build/bin/llama-bench /usr/bin/llama-bench
 COPY os/bootc/20-ai-os-kargs.toml /usr/lib/bootc/kargs.d/20-ai-os.toml
 
 # Install systemd units, udev rules, scripts, and HUD defaults
-COPY os/systemd/*.slice os/systemd/*.service os/systemd/*.timer /usr/lib/systemd/system/
+COPY os/systemd/*.slice os/systemd/ai-osd.service os/systemd/ai-cpu-router.service os/systemd/ai-gpu-router.service os/systemd/ai-os-airgap.service os/systemd/ai-os-thermal-guard.service os/systemd/ai-os-ghostpill.service os/systemd/*.timer /usr/lib/systemd/system/
 COPY os/systemd/99-ai-os-zram.conf /usr/lib/systemd/zram-generator.conf.d/99-ai-os-zram.conf
 COPY os/sysctl/99-ai-os-vm.conf /usr/lib/sysctl.d/99-ai-os-vm.conf
 COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rules

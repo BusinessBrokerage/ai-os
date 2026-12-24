@@ -4,6 +4,8 @@ After=ai-hw-probe.service pipewire.service
 Wants=ai-hw-probe.service
 # Voice failure must never crash the Wayland desktop.
 FailureAction=none
+StartLimitBurst=3
+StartLimitIntervalSec=60
 
 [Service]
 Type=simple
@@ -12,8 +14,6 @@ Slice=ai-core.slice
 ExecStart=/usr/bin/ai-voice --host 127.0.0.1 --port 8082
 Restart=on-failure
 RestartSec=3
-StartLimitBurst=3
-StartLimitIntervalSec=60
 OOMPolicy=continue
 MemoryHigh=768M
 MemoryMax=1G

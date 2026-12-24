@@ -288,8 +288,13 @@ def sample_host_ram_mb() -> int:
     return max(0, total - avail)
 
 
-def sample_temp_c() -> float | None:
-    """Sample GPU temperature via nvidia-smi. Returns None if unavailable (not an error)."""
+def sample_temp_c() -> float:
+    """Sample GPU temperature via nvidia-smi.
+
+    Raises MeasurementError if nvidia-smi is missing, fails, or returns
+    unparseable output. Temperature is a required measurement; it must never
+    silently degrade to None.
+    """
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
@@ -298,23 +303,30 @@ def sample_temp_c() -> float | None:
             check=False,
             timeout=10,
         )
-        if proc.returncode != 0:
-            return None
-        for line in proc.stdout.splitlines():
-            token = line.strip().split(",")[0].strip()
-            if not token:
-                continue
-            try:
-                return float(token)
-            except ValueError:
-                continue
-        return None
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
+    except FileNotFoundError:
+        raise MeasurementError("nvidia-smi not found on PATH")
+    except subprocess.TimeoutExpired:
+        raise MeasurementError("nvidia-smi timed out")
+    if proc.returncode != 0:
+        raise MeasurementError(f"nvidia-smi failed with code {proc.returncode}: {proc.stderr.strip()}")
+    for line in proc.stdout.splitlines():
+        token = line.strip().split(",")[0].strip()
+        if not token:
+            continue
+        try:
+            return float(token)
+        except ValueError:
+            continue
+    raise MeasurementError("nvidia-smi output contained no parseable temperature value")
 
 
-def sample_power_w() -> float | None:
-    """Sample GPU power draw via nvidia-smi. Returns None if unavailable."""
+def sample_power_w() -> float:
+    """Sample GPU power draw via nvidia-smi.
+
+    Raises MeasurementError if nvidia-smi is missing, fails, or returns
+    unparseable output. Power is a required measurement; it must never
+    silently degrade to None.
+    """
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits"],
@@ -323,26 +335,29 @@ def sample_power_w() -> float | None:
             check=False,
             timeout=10,
         )
-        if proc.returncode != 0:
-            return None
-        for line in proc.stdout.splitlines():
-            token = line.strip().split(",")[0].strip()
-            if not token:
-                continue
-            try:
-                return float(token)
-            except ValueError:
-                continue
-        return None
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
+    except FileNotFoundError:
+        raise MeasurementError("nvidia-smi not found on PATH")
+    except subprocess.TimeoutExpired:
+        raise MeasurementError("nvidia-smi timed out")
+    if proc.returncode != 0:
+        raise MeasurementError(f"nvidia-smi failed with code {proc.returncode}: {proc.stderr.strip()}")
+    for line in proc.stdout.splitlines():
+        token = line.strip().split(",")[0].strip()
+        if not token:
+            continue
+        try:
+            return float(token)
+        except ValueError:
+            continue
+    raise MeasurementError("nvidia-smi output contained no parseable power value")
 
 
 def sample_all() -> TelemetrySample:
     """Sample all telemetry metrics at once.
 
-    Raises MeasurementError if required samples (VRAM, RSS, host RAM) cannot be obtained.
-    Temperature and power are best-effort (None if unavailable).
+    Raises MeasurementError if any required sample (VRAM, RSS, host RAM,
+    temperature, power) cannot be obtained. All five metrics are required;
+    none may silently degrade to None.
     """
     vram = sample_vram_mb()
     rss = sample_host_ram_mb()

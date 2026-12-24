@@ -33,7 +33,8 @@ ladder in `AGENTS.md`.
 | Local CI gate | `scripts/local-ci.ps1`, `scripts/local-ci.sh` | Zero-token pre-commit gate |
 | Task orchestrator | `tools/ai-forge.py` + `tools/ai_forge/` | `list`, `check-policy`, `run`, `batch`, `report` |
 | Task queue | `tasks/queue.json` | 65+ tickets (L-01…L-65), all marked `passed` |
-| Systemd units | `os/systemd/` | ai-voice, thermal-guard, air-gap, ghostpill |
+| Systemd units | `os/systemd/` | ai-osd, ai-cpu-router, ai-gpu-router, ai-os-airgap, ai-os-thermal-guard, ai-os-ghostpill |
+| Voice (ai-voice.service) | `os/systemd/ai-voice.service` | Planned — daemon binary not yet built; excluded from Containerfile until real daemon exists |
 | Benchmarks | `benchmarks/bench_matrix.py`, `benchmarks/models.manifest.json` | Stage 0 VRAM/RAM/tok/s/D3cold Go/No-Go |
 | HUD skeleton | `hud/MorphogenicShell.qml`, `hud/ai-os-ghostpill.py`, `hud/ai-os-status.sh` | Quickshell + Varlink RPC |
 | Justfile recipes | `Justfile` | `check`, `test`, `test-bench`, `test-forge`, `sysext-stage`, `vm-sync`, `bootc-build`, `iso-build` |
