@@ -3,21 +3,21 @@
 - **Upstream:** `sched-ext/scx`
 - **Pinned Ref:** `main` → **Latest:** `v1.1.5`
 - **Distilled By Local Model:** `qwen3.5-4b-mtp@q4_k_m`
-- **Generated (UTC):** 2026-12-23T14:28:54Z
+- **Generated (UTC):** 2026-12-23T16:53:40Z
 
 ```markdown
 ### Upstream Status
-`sched-ext/scx` main branch at v1.1.5 candidate; includes TUI/CLI and Rust scheduler framework integration.
+`sched-ext/scx` pinned at `main`, targeting v1.1.5 (Oct 2026 release cycle).
 
 ### Maintenance Pulse
-Active maintenance on PELT accounting, load-balancing caps, and memory safety (stray page freeing).
+Fixes PELT decay accounting (`scx_p2dq`) and load-balancing caps (`scx_lavd`); adds Rust framework integration; TUI/CLI improvements.
 
 ### Physics Budget Impact
-Optimized cpufreq updates per PELT period; reduced domain overhead via share-based balancing limits.
+Improved memory safety prevents arena leaks; refined scheduling metrics enhance latency prediction without increasing CPU overhead.
 
 ### Failure Mode & Rollback
-`scx_mavd` requires kernel v7.4+; Rust framework adds new dependency surface, rollback available via upstream tags.
+`scx_mavd` requires kernel v7.4+ compatibility; rollback via previous scx version or revert config if load-balancing anomalies occur.
 
 ### Verdict
-ADOPT - Critical stability fixes and tooling improvements outweigh experimental risks for current workload profiles.
+ADOPT
 ```

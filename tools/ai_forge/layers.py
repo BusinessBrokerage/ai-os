@@ -348,6 +348,8 @@ class ProfileManager:
         clean_ref = new_ref.strip()
         if not clean_ref or any(c in clean_ref for c in (" ", ";", "&", "|", "\n")):
             raise ValueError(f"unsafe git ref: {new_ref!r}")
+        if layer_id == "inference-llamacpp" and not re.fullmatch(r"[0-9a-f]{40}", clean_ref):
+            raise ValueError("llama.cpp must use a reviewed immutable 40-character commit SHA; tag updates require candidate validation")
         layers = self.load_layers(profile)
         for layer in layers:
             if layer.id == layer_id:

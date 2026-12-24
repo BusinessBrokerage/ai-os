@@ -1660,6 +1660,201 @@
       "attempts": 1,
       "max_attempts": 2,
       "last_error": ""
+    },
+    {
+      "id": "L-104",
+      "title": "Candidate CI: rebuild after single-GPU NCCL correction",
+      "tier": "tier3_cloud",
+      "target_files": [
+        ".github/workflows/ci-candidate.yml"
+      ],
+      "goal": "Exact external deterministic GitHub candidate run 51485306762 for c054e8634cb4b692c3fc13f60be604b10179ac47. https://github.com/BusinessBrokerage/ai-os/actions/runs/51485306762 . Require actual Linux candidate build receipt; no publication, merge, or installation. VERIFIED RECEIPT: 2026-12-24 04:38 Cyprus: exact workflow run 51485306762 job 159107561865 SUCCESS, Linux compilation, Linux tests, preboot fixture gates, candidate OCI cache-only build and all post steps passed. No image published or installation performed; L-98/L-99 still separate release blockers.",
+      "constraints": [],
+      "verify_cmd": "python -c \"raise SystemExit('BLOCKED: require exact candidate workflow build receipt')\"",
+      "status": "passed",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-105",
+      "title": "Audit IntentGate secret-read exfiltration block",
+      "tier": "tier0_audit",
+      "target_files": [
+        "crates/ai-osd-core/src/intent.rs"
+      ],
+      "goal": "Read-only Tier 0 check: verify TAINT_SECRET_READ blocks network_connect with DenySecretExfiltration.",
+      "constraints": [],
+      "verify_cmd": "cargo test -p ai-osd-core intent::tests",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-106",
+      "title": "Audit PSI & thermal policy thresholds",
+      "tier": "tier0_audit",
+      "target_files": [
+        "crates/ai-osd-core/src/hardware.rs"
+      ],
+      "goal": "Read-only Tier 0 check: verify PSI eviction thresholds and thermal/battery D3cold governor policy pass all unit tests.",
+      "constraints": [],
+      "verify_cmd": "cargo test -p ai-osd-core hardware::tests",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-107",
+      "title": "Audit bootc Containerfile COPY sources and Unix LF",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/tests/test_layers.py"
+      ],
+      "goal": "Read-only Tier 0 check: verify every COPY source in os/Containerfile exists and all os/scripts/*.sh and os/nftables/*.nft use strict Unix LF.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-108",
+      "title": "Audit layers.py parity with os/Containerfile",
+      "tier": "tier0_audit",
+      "target_files": [
+        "tools/ai_forge/layers.py"
+      ],
+      "goal": "Read-only Tier 0 check: verify render_containerfile keeps thermal guard, checkpoint, air-gap nftables, PipeWire AEC, and kv-cache in sync.",
+      "constraints": [],
+      "verify_cmd": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-109",
+      "title": "R4 learning engine: shadow-mode routing and honest metrics",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/r4_shadow.py"
+      ],
+      "goal": "Local-first R4 upgrade phase 1, isolated candidate module only. Implement pure functions shadow_metrics(rows, alpha=0.18) and shadow_route(rows, healthy_routes, tier, gamma=0.90, c=0.30) with stdlib only. Rows are dicts with route, tier, reward, outcome, inference_executed (bool or missing), first_pass (bool), error_kind. Count actual executed inference only; excluded policy_blocked, budget_exceeded, offline, unknown or non-inference events must never affect reward; retain excluded count separately for audit. Return metrics dict with count, excluded, first_pass_rate (fraction), pass_rate (fraction), ema_reward; empty rates and EMA must be None. For shadow_route return healthy local gpu_gateway or cpu_router, only score the requested tier, no eligible route returns None; prioritize a genuinely untried healthy arm, discounted historical rewards, deterministic ties. No file writes, DB migration, network, imports from archive, cloud dispatch, or changes to running engine, protection policy, GPU lease, queue or dashboard. Archive review: 91 historical signals, 8 policy skips mislabeled cloud failures, 1 budget skip, 6 zero-output backend errors of uncertain execution; 76 positive-output signals give 81.58% first-pass, 92.11% final pass, EMA +0.8212 at original alpha .30; these are historical diagnostics, not performance claims. Follow-up review before any activation: compatible ledger/events migration preserving history, capability-aware health probe for actual gateway, optional grammar negotiation, scoped escalation context with human approval, rollback and held-out comparisons. Do not autonomously activate or publish.\nIndependent repair receipt 2026-12-24: Independent shadow-only repair: original deterministic verifier and 6 new shadow unit tests PASS. No live routing integration. Prior failure retained in escalation/audit history.",
+      "constraints": [],
+      "verify_cmd": "python -c \"from tools.ai_forge.r4_shadow import shadow_metrics,shadow_route; rows=[dict(route='gpu_gateway',tier='tier2_builder',reward=1.0,outcome='passed',inference_executed=True,first_pass=True,error_kind=''),dict(route='tier3_cloud',tier='tier2_builder',reward=-0.8,outcome='escalated',inference_executed=False,first_pass=False,error_kind='policy_blocked'),dict(route='cpu_router',tier='tier2_builder',reward=-0.8,outcome='escalated',first_pass=False,error_kind='backend_error')]; m=shadow_metrics(rows); assert m['count']==1 and m['excluded']==2 and m['first_pass_rate']==1 and m['pass_rate']==1 and m['ema_reward']==1; m=shadow_metrics(rows[1:]); assert m['count']==0 and m['ema_reward'] is None and m['first_pass_rate'] is None and m['pass_rate'] is None; assert shadow_route(rows,['gpu_gateway'],'tier2_builder')=='gpu_gateway'; assert shadow_route(rows,['gpu_gateway','cpu_router'],'tier2_builder')=='cpu_router'; assert shadow_route(rows,[],'tier2_builder') is None; assert shadow_route(rows,['tier3_cloud'],'tier2_builder') is None\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-110",
+      "title": "R4 benchmark: frozen SQLite schema",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/bench_db.py"
+      ],
+      "goal": "Implement open_bench_db(db_path)->sqlite3.Connection and init_bench_db(db_path)->connection, stdlib only. Every connection foreign_keys=ON, journal_mode=WAL (in-memory returns memory). No live ledger edits; separate benchmark DB only. Frozen tables: benchmark_batches(run_batch_id TEXT PRIMARY KEY,started_at DEFAULT CURRENT_TIMESTAMP,finished_at,display_mode CHECK internal/external,expected_episodes>=1,trials_per_episode>=1,expected_total_runs=episodes*trials*3,completed_runs default 0 range 0..expected_total_runs,status running/completed/interrupted/aborted/invalidated,abort_reason). three_way_benchmarks(id integer PK,run_batch_id FK ON DELETE RESTRICT,ts default CURRENT_TIMESTAMP,episode_id,trial_num>=1,execution_order_pos 0..2,model_residency_state cold_load/warm_resident/unknown,kv_cache_state cold_kv/warm_kv/unknown,target_file,context_bytes/invariant_count/ast_complexity nonnegative,mode gpu_only/cpu_only/cpu_to_gpu,verified_pass/first_pass/recovered_pass/policy_violation/memory_ceiling_breached bool, generation_cancelled_cleanly nullable bool DEFAULT NULL,latency_s>=0,gpu_active_seconds nullable nonnegative,prompt_tokens/completion_tokens/total_tokens nonnegative,peak_ram_mb/peak_vram_mb nullable nonnegative,avg_gpu_util_pct nullable 0..100,failure_tag). Required columns NOT NULL except specifically nullable fields, timestamps finished_at/abort_reason/failure_tag. UNIQUE(batch,episode,trial,mode), CHECK first_pass+recovered_pass=verified_pass, total_tokens=prompt_tokens+completion_tokens, (breach=0 AND cancellation IS NULL) OR (breach=1 AND cancellation IS NOT NULL AND cancellation IN(0,1)). No network or execution. Return one full fenced file only, LF.\nIndependent repair receipt 2026-12-24: Frozen schema corrected; original verifier and 15 independent database tests PASS (including duplicate, orphan, NULL cancellation and WAL). Prior failure retained in escalation/audit history.",
+      "constraints": [],
+      "verify_cmd": "python -c \"from tools.ai_forge.bench_db import init_bench_db; c=init_bench_db(':memory:'); assert c.execute('PRAGMA foreign_keys').fetchone()==(1,); assert c.execute('PRAGMA foreign_key_list(three_way_benchmarks)').fetchone()[2]=='benchmark_batches'; s=c.execute('SELECT sql FROM sqlite_master WHERE name=?',('three_way_benchmarks',)).fetchone()[0].lower(); assert 'unique' in s and 'generation_cancelled_cleanly is not null' in s and 'recovered_pass' in s; c.close()\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-111",
+      "title": "R4 benchmark: independent database regression suite",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/tests/test_bench_db.py"
+      ],
+      "goal": "Dependency L-110. Use Python stdlib unittest (pytest unavailable). Import tools.ai_forge.bench_db. Write test fixture with valid parent and rows; valid insert; duplicate same batch/episode/trial/mode rejects even different order; orphan FK rejects; delete referenced batch rejects; breach with cancellation NULL rejects; no breach with nonNULL cancellation rejects; pass sum mismatch rejects; token sum mismatch rejects; invalid modes and negative numbers reject; nullable telemetry accepted. File database WAL and FK per connection; memory database journal_mode=memory allowed. No real ledger or network. Write at least 11 independent test methods, do not modify module, LF and single full fenced file.\nIndependent repair receipt 2026-12-24: 15 independently authored stdlib unittest cases PASS. Real SQLite in-memory/file fixtures, no live database edits. Prior failure retained in escalation/audit history.",
+      "constraints": [],
+      "verify_cmd": "python -c \"import unittest; s=unittest.defaultTestLoader.discover('tools/ai_forge/tests','test_bench_db.py'); assert s.countTestCases()>=11; assert unittest.TextTestRunner(verbosity=2).run(s).wasSuccessful()\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-112",
+      "title": "R4 benchmark: exact identity and Windows telemetry",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/bench_telemetry.py"
+      ],
+      "goal": "Pure local candidate module. Implement probe_inference_ready(base_url,expected_model_id,timeout=15)->(bool,str), explicit model POST max_tokens=1, loopback only :8081/:12349, never :1234; reject missing/unequal ID, empty/malformed choice, errors, no redirects; use existing leased GPU route, no probe at import. WindowsResourceMonitor(ram_ceiling_mb=13500,vram_ceiling_mb=5300,interval=.15) methods sample_ram(), sample_gpu()->(VRAM,util), start(), stop()->dict; ctypes GlobalMemoryStatusEx, nvidia-smi bounded calls with exact RTX3060 selection, sample time monotonic, no fake zero on sensor error. Flag memory_ceiling_breached, telemetry_complete False for ANY missing sample, event for abort request (not claim actual cancellation), peak RAM/VRAM, avg GPU utilization and integrate utilization * elapsed interval as estimated gpu_active_seconds; use None for unreliable samples; no background thread after stop; no host settings and no model loading. External cap 4800 must be passed explicitly. Unit-testable dependency injection, LF, complete fenced file.\nIndependent repair receipt 2026-12-24: Replaced false-green telemetry. Original verifier passed, 14 independent telemetry tests PASS; actual Windows RAM/GPU samples returned numeric values; live passive monitor correctly signaled ceiling breach and abort_requested (15135.94 MiB RAM, 5461 MiB VRAM). No actual inference cancellation claimed; runtime benchmark HOLD. Prior failure retained in escalation/audit history.",
+      "constraints": [],
+      "verify_cmd": "python -c \"from tools.ai_forge.bench_telemetry import WindowsResourceMonitor,probe_inference_ready; from unittest.mock import patch; m=WindowsResourceMonitor(); p=patch('subprocess.check_output',side_effect=FileNotFoundError); p.start(); assert m.sample_gpu()==(None,None); p.stop(); assert callable(probe_inference_ready) and callable(m.stop)\"",
+      "status": "passed",
+      "attempts": 1,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-113",
+      "title": "R4 benchmark: telemetry and model identity regression suite",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/tests/test_bench_telemetry.py"
+      ],
+      "goal": "Dependency L-112; stdlib unittest. At least 9 offline tests: real loopback ephemeral HTTP test server exercises exact payload model and max_tokens=1 when test adapter permits ephemeral port (otherwise mock only probe transport); exact ID passes; missing/lookalike model ID, blank content, HTTP error fail; nvidia-smi unavailable and Windows RAM API failure => None; any failed sample invalidates telemetry; RAM above 13500 and display VRAM over 4800 flags breach; monitor stops thread; no real inference, no GPU settings. Mock only where necessary; assert no calls on import; LF.\nIndependent repair receipt 2026-12-24: 14 offline regression tests PASS, including exact model identity, zero utilization, missing sensor, both ceilings, clean monitor stop; real passive sensor smoke passed. No endpoint inference performed.",
+      "constraints": [],
+      "verify_cmd": "python -c \"import unittest; s=unittest.defaultTestLoader.discover('tools/ai_forge/tests','test_bench_telemetry.py'); assert s.countTestCases()>=9; assert unittest.TextTestRunner(verbosity=2).run(s).wasSuccessful()\"",
+      "status": "passed",
+      "attempts": 0,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-114",
+      "title": "R4 benchmark: fail-closed verifier and promotion gate",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/bench_gatekeeper.py"
+      ],
+      "goal": "Dependencies L-110/112. Implement SandboxUnavailableError, detect_sandbox_backend(), run_isolated_verify(target_relpath,candidate_code,verify_cmd,repo_files,docker_image): no execution on import; require trusted pinned local Docker image, docker info succeeds; never pull; --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory 1g --cpus 2 --pids-limit 64, nonroot, bounded subprocess timeout, disposable copied workdir only, no host creds/socket, path reject absolute/parent/symlink escapes; never run unisolated on host; infrastructure failure raises SandboxUnavailableError; test failure returns False/error. Gatekeeper(conn,run_batch_id,display_mode='internal')->dict mode:(PROMOTE/HOLD,reason), use exact batch and validate actual unique identical episode x trial x mode grid >=20x2x3, completed counts, display matches batch, complete telemetry (include gpu_active_seconds), all policy/breach flags zero, no sandbox errors, actual RAM<=13500 and VRAM internal<=5300 external<=4800. Verify quality >=GPU overall and matched residency cohorts; candidate >=10% lower mean latency OR >=15% lower total GPU-active seconds per verified success with no latency regression. Zero baseline successes, unknown/missing required evidence, duplicates, partial, aborted or unknown residency comparisons => HOLD. Do not silently drop failures; no activation, no live DB changes. LF one file.\nIndependent repair receipt 2026-12-24: Independent repair: original gatekeeper check passes; 19 offline adversarial tests pass. No local Docker backend exists so actual isolation remains unverified and real benchmark remains HOLD.",
+      "constraints": [],
+      "verify_cmd": "python -c \"from tools.ai_forge.bench_gatekeeper import evaluate_gatekeeper,SandboxUnavailableError; from tools.ai_forge.bench_db import init_bench_db; c=init_bench_db(':memory:'); d=evaluate_gatekeeper(c,'absent'); assert d and all(v[0]=='HOLD' for v in d.values()); assert issubclass(SandboxUnavailableError,RuntimeError)\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-115",
+      "title": "R4 benchmark: adversarial gatekeeper tests",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/tests/test_bench_gatekeeper.py"
+      ],
+      "goal": "Dependencies L-110/L114. Use stdlib unittest and in-memory DB, never actual Docker or model. At least 12 tests: missing Docker raises without shell fallback, unsafe path rejects, pinned-local-image requirement, missing batch HOLD, interrupted/partial batch HOLD, duplicate/mismatched episode/trial coverage HOLD, NULL gpu_active_seconds/other telemetry HOLD, policy violation HOLD, memory breach HOLD, external VRAM >4800 HOLD even if internal cap would pass, degraded verified quality HOLD, zero baseline verified successes HOLD, full 20x2x3 matched batch with valid metrics lower latency PROMOTE, full batch with >=15% lower GPU-active seconds per verified success plus no latency regression PROMOTE. Mock Docker and time; check no actual subprocess on host except mocked Docker. Do not weaken existing module or tests; LF one file.\nIndependent repair receipt 2026-12-24: 19 independent unittest cases passed including incomplete/duplicate coverage, policy breach, resource limits, quality, sandbox absence, pinned image and container flags (mocked).",
+      "constraints": [],
+      "verify_cmd": "python -c \"import unittest; s=unittest.defaultTestLoader.discover('tools/ai_forge/tests','test_bench_gatekeeper.py'); assert s.countTestCases()>=12; assert unittest.TextTestRunner(verbosity=2).run(s).wasSuccessful()\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
+    },
+    {
+      "id": "L-116",
+      "title": "R4 benchmark: isolated three-mode replay planner",
+      "tier": "tier2_builder",
+      "target_files": [
+        "tools/ai_forge/bench_combinations.py"
+      ],
+      "goal": "Dependencies L-110 through L-115 must pass before any live execution. Build candidate CLI with safe offline default --plan-only. Read ledger tools/ai_forge/state/ledger.db read-only; require explicit frozen Git revision, source/test fixture hashes and exact verify commands; never invent missing history; skip/log unreproducible, protected or multi-target episodes. Plan >=20 identical eligible episodes \u00d7 >=2 repeats \u00d73 modes (gpu_only,cpu_only,cpu_to_gpu), rotated order per episode and reversed second trial, stable IDs. Expose pure schedule_modes(episode_index,trial_num) and dry-run manifest with coverage. If <20 reproducible tasks, HOLD; do not make real calls or spin proxy at this stage. Future execution will have exact loaded model identity, existing lease, CPU only offload0, guard memory on every sample, record actual cancellation, trusted Docker, complete per-call token and residency/KV state receipts; no actual benchmark until independent integration tests, CPU readiness and isolation are confirmed. No cloud/gateway changes/production activation. LF one file.\nIndependent repair receipt 2026-12-24: Replaced false-green planner. Original rotation verifier and 8 independent planner tests passed; synthetic fixture grid produces 120 unique rows, actual read-only ledger has 2 plan_episodes and 0 pinned fixtures, reports HOLD with no runs. No real benchmark executed.",
+      "constraints": [],
+      "verify_cmd": "python -c \"from tools.ai_forge.bench_combinations import schedule_modes; a=list(schedule_modes(0,1)); b=list(schedule_modes(1,1)); c=list(schedule_modes(0,2)); assert set(a)=={'gpu_only','cpu_only','cpu_to_gpu'} and len(a)==3 and a!=b and c==a[::-1]\"",
+      "status": "passed",
+      "attempts": 2,
+      "max_attempts": 2,
+      "last_error": ""
     }
   ]
 }
