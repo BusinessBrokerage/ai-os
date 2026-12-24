@@ -9,6 +9,7 @@ import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlparse
 
@@ -1077,11 +1078,18 @@ class ForgeEngine:
         for ticket in tier0_tickets:
             results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
 
-        # Execute CPU tasks (no GPU lease, can run concurrently with GPU)
-        for ticket in cpu_tickets:
-            if cpu_healthy:
-                results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
-            else:
+        # Execute CPU tasks concurrently (no GPU lease, can run in parallel)
+        if cpu_tickets and cpu_healthy:
+            with ThreadPoolExecutor(max_workers=min(len(cpu_tickets), 4)) as cpu_pool:
+                cpu_futures = {
+                    cpu_pool.submit(self.run_ticket_optimized, ticket.id, route_infos[ticket.id], apply_changes=apply_changes): ticket.id
+                    for ticket in cpu_tickets
+                }
+                for future in cpu_futures:
+                    results.append(future.result())
+        elif cpu_tickets:
+            # CPU not healthy, mark all as offline
+            for ticket in cpu_tickets:
                 results.append({
                     "ticket_id": ticket.id,
                     "status": "backend_offline",
@@ -1089,7 +1097,7 @@ class ForgeEngine:
                     "route": "cpu_router",
                 })
 
-        # Execute GPU tasks (single-resident lease, serialized)
+        # Execute GPU tasks serialized (single-resident GPU lease)
         for ticket in gpu_tickets:
             if gpu_healthy:
                 results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))

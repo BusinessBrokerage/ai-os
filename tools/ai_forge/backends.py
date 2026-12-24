@@ -22,9 +22,8 @@ _GPU_PORTS = (12349, 8080)
 _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_CACHE: dict[tuple[object, ...], tuple[float, tuple[bool, str, bool, str]]] = {}
 _PROBE_CACHE_TTL_S = 30.0
-# Cache for backend.generate() signature inspection to avoid repeated reflection
-_BACKEND_SIG_CACHE: dict[type, tuple[set[str], bool]] = {}
-_BACKEND_SIG_CACHE_LOCK = threading.Lock()
+# Shared HTTP opener across all LocalGatewayBackend instances for connection pooling
+_SHARED_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def is_gpu_lease_active() -> bool:
@@ -142,7 +141,7 @@ class LocalGatewayBackend:
         self.timeout_s = timeout_s
         self.reasoning_effort = reasoning_effort
         self.max_tokens = max_tokens
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._opener = _SHARED_OPENER
 
     def _base_url(self) -> str:
         parsed = urlparse(self.endpoint)

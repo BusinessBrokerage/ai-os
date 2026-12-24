@@ -348,6 +348,28 @@ def _get_engine(root: pathlib.Path) -> ForgeEngine:
         return engine
 
 
+# Response cache for frequently accessed API endpoints (short TTL for freshness)
+_API_RESPONSE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_API_RESPONSE_TTL_S = 2.0  # 2-second TTL for API responses
+
+
+def _get_cached_response(cache_key: str) -> dict[str, Any] | None:
+    """Get cached API response if not expired."""
+    with _ENGINE_CACHE_LOCK:
+        cached = _API_RESPONSE_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) < _API_RESPONSE_TTL_S:
+            return cached[1]
+        if cached is not None:
+            del _API_RESPONSE_CACHE[cache_key]
+        return None
+
+
+def _set_cached_response(cache_key: str, payload: dict[str, Any]) -> None:
+    """Cache API response payload."""
+    with _ENGINE_CACHE_LOCK:
+        _API_RESPONSE_CACHE[cache_key] = (time.monotonic(), payload)
+
+
 def _gh_cli_get_json(api_path: str, timeout: float = 10.0) -> dict[str, Any] | None:
     """Fallback to local authenticated `gh api` (never reads or logs tokens) on HTTP 403."""
     plugin_gh = pathlib.Path.home() / ".gemini" / "config" / "plugins" / "github" / "skills" / "github" / "scripts" / "gh.cmd"
@@ -2198,9 +2220,19 @@ def create_server(
                 return
 
             if path == "/api/learning":
+                # Check response cache first (short TTL for freshness)
+                cache_key = f"/api/learning:{str(root)}"
+                cached_resp = _get_cached_response(cache_key)
+                if cached_resp is not None:
+                    self._send_json(200, cached_resp)
+                    return
+
                 engine = _get_engine(root)
                 pair = _get_gateway_pair(timeout_s=0.3)
-                self._send_json(200, _apply_online_ucb1(engine.get_learning_state(), pair))
+                learning_payload = _apply_online_ucb1(engine.get_learning_state(), pair)
+                # Cache the response for short TTL
+                _set_cached_response(cache_key, learning_payload)
+                self._send_json(200, learning_payload)
                 return
 
             if path == "/api/sprint/live":

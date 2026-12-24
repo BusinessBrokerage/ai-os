@@ -13,6 +13,14 @@ local-ci:
 check:
 	cargo check --workspace
 
+# Fast check: only check binaries (faster than full workspace check)
+check-bins:
+	cargo check --bins
+
+# Run clippy for performance and correctness linting
+clippy:
+	cargo clippy --workspace -- -D warnings
+
 # Run Rust unit tests (requires host linker)
 test:
 	cargo test --workspace
