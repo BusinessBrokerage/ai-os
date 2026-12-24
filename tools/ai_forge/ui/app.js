@@ -2762,12 +2762,15 @@
     renderTasksFromState(s);
   }
 
-  async function pollState() {
+  // Fresh-state fetch with cache bypass for live tracking
+  async function pollState(force = false) {
     try {
-      const s = await api('/api/state');
+      const s = await api('/api/state' + (force ? '?_=' + Date.now() : ''));
       applyStateSnapshot(s);
+      return s;
     } catch (_) {
       // ignore transient poll errors when shutting down
+      return null;
     }
   }
 
@@ -2776,7 +2779,7 @@
     if (!document.hidden) {
       statePollTimer = setInterval(() => {
         if (!document.hidden) pollState();
-      }, 5000);
+      }, 2000);
     }
   }
 
@@ -2792,6 +2795,22 @@
       syncNeuralAnimation();
     }
   });
+
+  // Click GPU banner to force-refresh live trackers
+  const gpuBanner = document.getElementById('gpu-banner');
+  if (gpuBanner) {
+    gpuBanner.style.cursor = 'pointer';
+    gpuBanner.title = 'Click to refresh live status';
+    gpuBanner.addEventListener('click', async () => {
+      gpuBanner.classList.add('refreshing');
+      const s = await pollState(true);
+      if (s) {
+        gpuBanner.classList.remove('refreshing');
+        gpuBanner.classList.add('refreshed');
+        setTimeout(() => gpuBanner.classList.remove('refreshed'), 1000);
+      }
+    });
+  }
 
   // Neural controls: filter, pause, canvas hit-testing, and keyboard node pills
   const neuralFilterEl = document.getElementById('neural-filter-pills');
