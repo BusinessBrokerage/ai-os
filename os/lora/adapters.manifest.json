@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "max_lora_vram_mb": 256,
+  "init_without_apply": true,
+  "storage_dir": "/var/lib/ai-os/loras",
+  "adapters": [
+    {"id": 0, "name": "rust-systems", "file": "rust-systems.gguf", "vram_mb": 64, "triggers": ["rust", "cargo", ".rs", "borrow"]},
+    {"id": 1, "name": "linux-ebpf-ops", "file": "linux-ebpf-ops.gguf", "vram_mb": 64, "triggers": ["ebpf", "bpf", "systemd", "kernel", "bootc"]},
+    {"id": 2, "name": "bash-security", "file": "bash-security.gguf", "vram_mb": 48, "triggers": ["bash", "shell", ".sh", "nftables", "seccomp"]},
+    {"id": 3, "name": "sql-analytics", "file": "sql-analytics.gguf", "vram_mb": 48, "triggers": ["sql", "sqlite", ".sql", "fts5"]}
+  ]
+}

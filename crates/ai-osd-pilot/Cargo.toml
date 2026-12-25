@@ -1,0 +1,9 @@
+[package]
+name = "ai-osd-pilot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AI-OS v2.5 3-tier bare-metal GUI automation pilot (AT-SPI2, Hyprland IPC, UI-TARS-2B-SFT)"
+
+[dependencies]
+ai-osd-core = { path = "../ai-osd-core" }
