@@ -31,9 +31,12 @@ jobs:
   test-engine:
     name: Engine & Benchmark Gate Tests (0 AI Tokens)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -77,6 +80,7 @@ jobs:
     needs: test-engine
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     outputs:
       image_ref: ${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}
     permissions:
@@ -86,6 +90,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Free GitHub runner disk space for bootc build
         run: |
@@ -138,12 +144,15 @@ jobs:
     name: Live Pre-Boot Linux Container Smoke Test
     needs: build-bootc
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Free GitHub runner disk space
         run: |
