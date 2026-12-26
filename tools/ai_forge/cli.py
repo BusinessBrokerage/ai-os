@@ -9,7 +9,12 @@ import pathlib
 import sys
 import time
 
-from .backends import DryRunBackend, LocalGatewayBackend, probe_gateway_pair
+from .backends import (
+    DryRunBackend,
+    LocalGatewayBackend,
+    gateway_benchmark,
+    probe_gateway_pair,
+)
 from .engine import ForgeEngine
 from .policy import (
     CPU_DEFAULT_ENDPOINT,
@@ -162,6 +167,20 @@ def main(argv: list[str] | None = None) -> int:
 
     p_heal = sub.add_parser("heal", help="Run health heal cycle")
     p_heal.add_argument("--once", action="store_true", help="Run one heal cycle and exit")
+    p_heal.add_argument(
+        "--interval",
+        type=int,
+        default=10,
+        help="Seconds between watchdog cycles (default 10)",
+    )
+
+    p_gw_bench = sub.add_parser("gateway-benchmark", help="Benchmark local gateway ports (:12349 -> :8080 -> :8081)")
+    p_gw_bench.add_argument("--gpu-endpoint", default="", help="GPU gateway endpoint (default :12349)")
+    p_gw_bench.add_argument("--cpu-endpoint", default="", help="CPU router endpoint (default :8081)")
+
+    p_gw_logs = sub.add_parser("gateway-logs", help="Show gateway JSONL log entries")
+    p_gw_logs.add_argument("--tail", type=int, default=50, help="Number of last entries to show")
+    p_gw_logs.add_argument("--follow", action="store_true", help="Follow new entries")
 
     p_research = sub.add_parser("research", help="Research a GitHub project (offline-first, Tier 3 escalation fallback)")
     p_research.add_argument("github_url", help="GitHub repository URL to research")
@@ -315,9 +334,50 @@ def main(argv: list[str] | None = None) -> int:
                 if result["actions"]:
                     for action in result["actions"]:
                         print(f"[{result['timestamp']:.0f}] {action['action']}: {action['detail']}")
-                time.sleep(10)
+                time.sleep(args.interval)
         except KeyboardInterrupt:
             print("\nHeal watchdog stopped.")
+            return 0
+
+    if args.cmd == "gateway-benchmark":
+        from .backends import gateway_benchmark, CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT
+
+        gpu_ep = args.gpu_endpoint or GPU_DEFAULT_ENDPOINT
+        cpu_ep = args.cpu_endpoint or CPU_DEFAULT_ENDPOINT
+        result = gateway_benchmark(gpu_endpoint=gpu_ep, cpu_endpoint=cpu_ep)
+        print(json.dumps(result, indent=2))
+        # Return 0 if at least one port is healthy
+        ok = any(
+            r and r.get("ok") for r in (result.get("gpu"), result.get("cpu")) if r
+        )
+        return 0 if ok else 1
+
+    if args.cmd == "gateway-logs":
+        log_path = pathlib.Path("tools/ai_forge/state/gateway.log")
+        if not log_path.exists():
+            print("(no gateway log yet)")
+            return 0
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+        if args.follow:
+            print("Following gateway log. Press Ctrl+C to stop.")
+            try:
+                import time as _t
+
+                pos = 0
+                while True:
+                    with open(log_path, "r", encoding="utf-8") as f:
+                        f.seek(pos)
+                        new = f.readlines()
+                        pos = f.tell()
+                    for ln in new:
+                        print(ln.rstrip())
+                    _t.sleep(2)
+            except KeyboardInterrupt:
+                print("\nStopped following.")
+                return 0
+        else:
+            for ln in lines[-args.tail :]:
+                print(ln)
             return 0
 
     if args.cmd == "research":

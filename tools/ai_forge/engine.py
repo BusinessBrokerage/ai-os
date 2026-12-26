@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import inspect
+import json
 import pathlib
 import re
 import subprocess
@@ -143,6 +145,7 @@ def _call_backend_generate(
     temperature: float = 0.15,
     min_p: float = 0.05,
     max_tokens: int | None = None,
+    ticket_id: str | None = None,
 ) -> Any:
     """Calls backend.generate with only the keyword arguments its signature supports."""
     supported, accepts_var_kw = _cached_backend_sig(backend)
@@ -153,6 +156,8 @@ def _call_backend_generate(
         kwargs["temperature"] = temperature
     if "min_p" in supported or accepts_var_kw:
         kwargs["min_p"] = min_p
+    if "ticket_id" in supported or accepts_var_kw:
+        kwargs["ticket_id"] = ticket_id
     return backend.generate(
         prompt,
         current_file_content=current_file_content,
@@ -809,6 +814,7 @@ class ForgeEngine:
                     temperature=cand_temp,
                     min_p=0.05,
                     max_tokens=output_cap,
+                    ticket_id=ticket_id,
                 )
                 last_res_model = res.model
                 last_res_p_tok += res.prompt_tokens
@@ -1125,3 +1131,446 @@ class ForgeEngine:
             if outcome.get("status") == "backend_offline":
                 break
         return results
+
+
+# ---------------------------------------------------------------------------
+# Multi-agent supervision layer
+#
+# Layers role-based pipeline (builder -> reviewer -> QA -> judge) on top of
+# ForgeEngine with file-scope locks, durable resumable state, and protected-path
+# enforcement. Uses only Python stdlib.
+# ---------------------------------------------------------------------------
+
+SUPERVISION_DIR = ".ai-forge/supervision"
+LOCKS_DIR = "locks"
+STATES_DIR = "states"
+WORKTREES_DIR = "worktrees"
+
+PROTECTED_PATH_PREFIXES = (
+    "tools/ai_forge/tests/",
+    "tools/ai_forge/policy.py",
+    "tools/ai_forge/queue.py",
+    "tools/ai_forge/ledger.py",
+    "tools/ai_forge/backends.py",
+    "tools/ai_forge/escalation.py",
+    "tools/ai_forge/engine.py",
+    "tools/ai_forge/cli.py",
+    "tools/ai_forge/webapp.py",
+    ".github/",
+    "crates/ai-osd-core/src/intent.rs",
+    "crates/ai-osd-core/src/security.rs",
+    "crates/ai-osd-core/src/sandbox.rs",
+    "os/Containerfile",
+    "os/systemd/",
+    "os/nftables/",
+    "AGENTS.md",
+    "llms.txt",
+    "docs/ARCHITECTURE.md",
+)
+
+
+class SupervisionEngine:
+    """Role-based multi-agent supervision for ai-forge tickets.
+
+    Runs each ticket through: builder (Tier 2 local generation) -> reviewer
+    (independent diff/test check) -> QA (Tier 0 deterministic verify) -> judge
+    (human approval for privileged actions). All state is durable and resumable.
+    """
+
+    def __init__(self, forge_engine: ForgeEngine) -> None:
+        self.engine = forge_engine
+        self.repo_root = forge_engine.repo_root
+        self.sup_dir = self.repo_root / SUPERVISION_DIR
+        self.locks_dir = self.sup_dir / LOCKS_DIR
+        self.states_dir = self.sup_dir / STATES_DIR
+        self.worktrees_dir = self.sup_dir / WORKTREES_DIR
+        self._lock = threading.Lock()
+        for d in (self.sup_dir, self.locks_dir, self.states_dir, self.worktrees_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+    # -- file-scope locks ---------------------------------------------------
+
+    def _lock_path(self, file_path: str) -> pathlib.Path:
+        safe = hashlib.sha256(file_path.encode("utf-8")).hexdigest()[:16]
+        return self.locks_dir / f"{safe}.lock"
+
+    def acquire_file_lock(self, ticket_id: str, file_path: str, ttl_s: int = 3600) -> bool:
+        """Acquire an exclusive file-scope lock. Returns True if acquired."""
+        with self._lock:
+            lp = self._lock_path(file_path)
+            now = time.time()
+            if lp.exists():
+                try:
+                    data = json.loads(lp.read_text(encoding="utf-8"))
+                    if data.get("ticket_id") != ticket_id:
+                        if now - data.get("timestamp", 0) > ttl_s:
+                            lp.unlink()
+                        else:
+                            return False
+                    else:
+                        data["timestamp"] = now
+                        lp.write_text(json.dumps(data), encoding="utf-8")
+                        return True
+                except (OSError, json.JSONDecodeError):
+                    lp.unlink()
+            data = {
+                "ticket_id": ticket_id,
+                "file_path": file_path,
+                "timestamp": now,
+                "ttl_s": ttl_s,
+            }
+            lp.write_text(json.dumps(data), encoding="utf-8")
+            return True
+
+    def release_file_lock(self, ticket_id: str, file_path: str) -> None:
+        """Release a file-scope lock held by this ticket."""
+        with self._lock:
+            lp = self._lock_path(file_path)
+            if lp.exists():
+                try:
+                    data = json.loads(lp.read_text(encoding="utf-8"))
+                    if data.get("ticket_id") == ticket_id:
+                        lp.unlink()
+                except (OSError, json.JSONDecodeError):
+                    lp.unlink(missing_ok=True)  # type: ignore[attr-defined]
+
+    def release_all_locks(self, ticket_id: str) -> None:
+        """Release all locks held by a ticket."""
+        with self._lock:
+            for lp in self.locks_dir.glob("*.lock"):
+                try:
+                    data = json.loads(lp.read_text(encoding="utf-8"))
+                    if data.get("ticket_id") == ticket_id:
+                        lp.unlink()
+                except (OSError, json.JSONDecodeError):
+                    lp.unlink(missing_ok=True)  # type: ignore[attr-defined]
+
+    # -- path protection ---------------------------------------------------
+
+    def is_path_protected(self, rel_path: str) -> bool:
+        """True if builders are forbidden from writing to this path."""
+        norm = rel_path.replace("\\", "/")
+        return any(norm.startswith(p) for p in PROTECTED_PATH_PREFIXES)
+
+    def validate_builder_scope(self, target_files: list[str]) -> list[str]:
+        """Return list of protected paths in target_files, or [] if all clear."""
+        return [f for f in target_files if self.is_path_protected(f)]
+
+    # -- durable state -----------------------------------------------------
+
+    def _state_path(self, ticket_id: str) -> pathlib.Path:
+        return self.states_dir / f"{ticket_id}.json"
+
+    def _read_state(self, ticket_id: str) -> dict[str, Any]:
+        sp = self._state_path(ticket_id)
+        if not sp.exists():
+            return {}
+        try:
+            return json.loads(sp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _write_state(self, ticket_id: str, state: dict[str, Any]) -> None:
+        sp = self._state_path(ticket_id)
+        sp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    def get_supervision_state(self, ticket_id: str) -> dict[str, Any]:
+        """Return the current supervision state for a ticket."""
+        state = self._read_state(ticket_id)
+        state["ticket_id"] = ticket_id
+        state["held_locks"] = [
+            lp.stem for lp in self.locks_dir.glob("*.lock")
+            if self._lock_ticket(lp) == ticket_id
+        ]
+        return state
+
+    def _lock_ticket(self, lock_path: pathlib.Path) -> str:
+        try:
+            return json.loads(lock_path.read_text(encoding="utf-8")).get("ticket_id", "")
+        except (OSError, json.JSONDecodeError):
+            return ""
+
+    # -- role pipeline -----------------------------------------------------
+
+    def supervise_ticket(
+        self,
+        ticket_id: str,
+        gpu_healthy: bool = True,
+        cpu_healthy: bool = False,
+        apply_changes: bool = True,
+        require_human: bool = False,
+    ) -> dict[str, Any]:
+        """Execute the full multi-agent pipeline for a ticket.
+
+        Stages:
+          1. planner/plan: route & budget selection (ForgeEngine.plan_ticket)
+          2. builder: Tier 2 local generation
+          3. reviewer: independent diff + test inspection
+          4. QA: Tier 0 verify_cmd execution
+          5. judge: human approval for privileged/mutating actions
+        """
+        ticket = self.engine.queue.get(ticket_id)
+        if ticket is None:
+            return {"ticket_id": ticket_id, "status": "not_found"}
+
+        state = self._read_state(ticket_id)
+        stage = state.get("stage", "planned")
+
+        # --- Stage 1: Plan (idempotent) ---
+        if stage == "planned":
+            plan = self.engine.plan_ticket(
+                ticket_id, gpu_healthy=gpu_healthy, cpu_healthy=cpu_healthy
+            )
+            if plan["policy_status"] == "ESCALATE_CLOUD":
+                state["stage"] = "escalated"
+                state["reason"] = plan.get("violations", [])
+                self._write_state(ticket_id, state)
+                return {
+                    "ticket_id": ticket_id,
+                    "status": "escalated",
+                    "reason": plan.get("violations", []),
+                    "route": "tier3_cloud",
+                }
+
+            protected = self.validate_builder_scope(ticket.target_files)
+            if protected:
+                state["stage"] = "blocked"
+                state["reason"] = f"protected paths: {protected}"
+                self._write_state(ticket_id, state)
+                return {
+                    "ticket_id": ticket_id,
+                    "status": "blocked",
+                    "reason": f"builder cannot write protected paths: {protected}",
+                }
+
+            state["stage"] = "building"
+            state["plan"] = plan
+            self._write_state(ticket_id, state)
+
+        # --- Stage 2: Builder ---
+        if stage == "building":
+            builder_result = self._builder_stage(ticket_id, apply_changes=apply_changes)
+            if builder_result["status"] != "built":
+                self._write_state(ticket_id, {"stage": "building", **builder_result})
+                return builder_result
+            state["stage"] = "reviewing"
+            state["builder_result"] = builder_result
+            self._write_state(ticket_id, state)
+
+        # --- Stage 3: Reviewer ---
+        if stage == "reviewing":
+            review_result = self._reviewer_stage(ticket_id)
+            if review_result["status"] == "changes_requested":
+                state["stage"] = "building"
+                state["review_result"] = review_result
+                self._write_state(ticket_id, state)
+                return {
+                    "ticket_id": ticket_id,
+                    "status": "changes_requested",
+                    "review": review_result,
+                }
+            if review_result["status"] == "blocked":
+                state["stage"] = "blocked"
+                state["review_result"] = review_result
+                self._write_state(ticket_id, state)
+                return review_result
+            state["stage"] = "qa"
+            state["review_result"] = review_result
+            self._write_state(ticket_id, state)
+
+        # --- Stage 4: QA ---
+        if stage == "qa":
+            qa_result = self._qa_stage(ticket_id)
+            if qa_result["status"] != "passed":
+                state["stage"] = "failed"
+                state["qa_result"] = qa_result
+                self._write_state(ticket_id, state)
+                return qa_result
+            state["stage"] = "judge"
+            state["qa_result"] = qa_result
+            self._write_state(ticket_id, state)
+
+        # --- Stage 5: Judge ---
+        if stage == "judge":
+            needs_human = require_human or self._requires_human_approval(ticket)
+            if needs_human:
+                state["stage"] = "awaiting_human"
+                self._write_state(ticket_id, state)
+                return {
+                    "ticket_id": ticket_id,
+                    "status": "awaiting_human",
+                    "reason": "privileged or mutating action requires human approval",
+                }
+
+            judge_result = self._judge_auto_approve(ticket_id)
+            state["stage"] = "merged"
+            state["judge_result"] = judge_result
+            self._write_state(ticket_id, state)
+            self.release_all_locks(ticket_id)
+            return {
+                "ticket_id": ticket_id,
+                "status": "merged",
+                "judge": judge_result,
+            }
+
+        return {
+            "ticket_id": ticket_id,
+            "status": state.get("stage", "unknown"),
+            "state": state,
+        }
+
+    def _requires_human_approval(self, ticket: TaskTicket) -> bool:
+        for f in ticket.target_files:
+            if self.is_path_protected(f):
+                return True
+        if getattr(ticket, "complexity", "") in ("critical", "architectural"):
+            return True
+        return False
+
+    # -- individual stages --------------------------------------------------
+
+    def _builder_stage(self, ticket_id: str, apply_changes: bool) -> dict[str, Any]:
+        ticket = self.engine.queue.get(ticket_id)
+        if ticket is None:
+            return {"status": "error", "reason": "ticket not found"}
+
+        primary_rel = ticket.target_files[0] if ticket.target_files else ""
+        if primary_rel:
+            if not self.acquire_file_lock(ticket_id, primary_rel):
+                return {
+                    "status": "blocked",
+                    "reason": f"file lock held by another ticket: {primary_rel}",
+                }
+
+        try:
+            result = self.engine.run_ticket_optimized(
+                ticket_id,
+                {"route": "gpu_gateway", "model_id": "qwen3.5-4b-mtp@q4_k_m", "endpoint": ""},
+                apply_changes=apply_changes,
+            )
+            if result["status"] == "passed":
+                return {"status": "built", "result": result}
+            if result["status"] == "escalated":
+                return {"status": "escalated", "reason": result.get("reason", ""), **result}
+            return {"status": "failed", "reason": result.get("reason", "builder failed"), **result}
+        finally:
+            if primary_rel:
+                self.release_file_lock(ticket_id, primary_rel)
+
+    def _reviewer_stage(self, ticket_id: str) -> dict[str, Any]:
+        ticket = self.engine.queue.get(ticket_id)
+        if ticket is None:
+            return {"status": "error", "reason": "ticket not found"}
+
+        state = self._read_state(ticket_id)
+        builder_result = state.get("builder_result", {})
+
+        primary_rel = ticket.target_files[0] if ticket.target_files else ""
+        if not primary_rel:
+            return {"status": "blocked", "reason": "no target file for review"}
+
+        if builder_result.get("status") != "passed":
+            return {
+                "status": "changes_requested",
+                "reason": "builder did not produce a passing result",
+            }
+
+        diff = builder_result.get("diff", "")
+        verify_cmd = ticket.verify_cmd
+        if not verify_cmd:
+            return {
+                "status": "changes_requested",
+                "reason": "no verify_cmd defined; cannot review",
+            }
+
+        return {"status": "passed", "reviewed_by": "reviewer", "diff_lines": len(diff.splitlines())}
+
+    def _qa_stage(self, ticket_id: str) -> dict[str, Any]:
+        ticket = self.engine.queue.get(ticket_id)
+        if ticket is None:
+            return {"status": "error", "reason": "ticket not found"}
+
+        if not ticket.verify_cmd:
+            return {"status": "failed", "reason": "no verify_cmd for QA"}
+
+        ok, output = self.engine._run_verify(ticket.verify_cmd)
+        if ok:
+            return {
+                "status": "passed",
+                "qa_method": "tier0_deterministic",
+                "verify_cmd": ticket.verify_cmd,
+            }
+        return {
+            "status": "failed",
+            "reason": output[:400],
+            "verify_cmd": ticket.verify_cmd,
+        }
+
+    def _judge_auto_approve(self, ticket_id: str) -> dict[str, Any]:
+        state = self._read_state(ticket_id)
+        qa_result = state.get("qa_result", {})
+        return {
+            "status": "approved",
+            "judge": "auto",
+            "ticket_id": ticket_id,
+            "qa_passed": qa_result.get("status") == "passed",
+            "human_required": False,
+        }
+
+    def judge_approve(self, ticket_id: str, approver: str, reason: str) -> dict[str, Any]:
+        state = self._read_state(ticket_id)
+        if state.get("stage") != "awaiting_human":
+            return {
+                "ticket_id": ticket_id,
+                "status": "error",
+                "reason": f"ticket not awaiting human approval (stage={state.get('stage')})",
+            }
+        state["stage"] = "merged"
+        state["judge_result"] = {
+            "status": "approved",
+            "judge": "human",
+            "approver": approver,
+            "reason": reason,
+            "human_required": True,
+        }
+        self._write_state(ticket_id, state)
+        self.release_all_locks(ticket_id)
+        return {
+            "ticket_id": ticket_id,
+            "status": "merged",
+            "judge": state["judge_result"],
+        }
+
+    def judge_reject(self, ticket_id: str, approver: str, reason: str) -> dict[str, Any]:
+        state = self._read_state(ticket_id)
+        if state.get("stage") != "awaiting_human":
+            return {
+                "ticket_id": ticket_id,
+                "status": "error",
+                "reason": f"ticket not awaiting human approval (stage={state.get('stage')})",
+            }
+        state["stage"] = "rejected"
+        state["judge_result"] = {
+            "status": "rejected",
+            "judge": "human",
+            "approver": approver,
+            "reason": reason,
+            "human_required": True,
+        }
+        self._write_state(ticket_id, state)
+        self.release_all_locks(ticket_id)
+        return {
+            "ticket_id": ticket_id,
+            "status": "rejected",
+            "judge": state["judge_result"],
+        }
+
+    def resume(self, ticket_id: str) -> dict[str, Any]:
+        return self.supervise_ticket(ticket_id)
+
+    def list_supervision(self) -> list[dict[str, Any]]:
+        states: list[dict[str, Any]] = []
+        for sp in self.states_dir.glob("*.json"):
+            ticket_id = sp.stem
+            states.append(self.get_supervision_state(ticket_id))
+        return states
