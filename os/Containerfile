@@ -64,7 +64,7 @@ COPY --from=llama-builder /llama.cpp/build/bin/llama-bench /usr/bin/llama-bench
 COPY os/bootc/20-ai-os-kargs.toml /usr/lib/bootc/kargs.d/20-ai-os.toml
 
 # Install systemd units, udev rules, scripts, and HUD defaults
-COPY os/systemd/*.slice os/systemd/ai-osd.service os/systemd/ai-cpu-router.service os/systemd/ai-gpu-router.service os/systemd/ai-hw-probe.service os/systemd/ai-os-airgap.service os/systemd/ai-os-thermal-guard.service os/systemd/ai-os-ghostpill.service os/systemd/ai-voice.service os/systemd/*.timer /usr/lib/systemd/system/
+COPY os/systemd/*.slice os/systemd/ai-osd.service os/systemd/ai-cpu-router.service os/systemd/ai-gpu-router.service os/systemd/ai-hw-probe.service os/systemd/ai-os-airgap.service os/systemd/ai-os-thermal-guard.service os/systemd/ai-os-ghostpill.service os/systemd/ai-voice.service os/systemd/ai-os-first-boot.service os/systemd/*.timer /usr/lib/systemd/system/
 COPY os/systemd/99-ai-os-zram.conf /usr/lib/systemd/zram-generator.conf.d/99-ai-os-zram.conf
 COPY os/sysctl/99-ai-os-vm.conf /usr/lib/sysctl.d/99-ai-os-vm.conf
 COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rules
@@ -98,14 +98,14 @@ COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf
 COPY os/pipewire/ai-os-voice-duck.conf /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
 COPY os/scripts/ai-os-bake-shader.sh /usr/bin/ai-os-bake-shader
 RUN bash /usr/bin/ai-os-bake-shader /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb
-RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-ghostpill-action /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot /usr/bin/ai-os-voice-ctl /usr/bin/ai-os-zram-check /usr/bin/ai-os-gpu-yield-test /usr/bin/ai-os-first-boot-check
+RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-ghostpill-action /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot /usr/bin/ai-os-voice-ctl /usr/bin/ai-os-zram-check /usr/bin/ai-os-gpu-yield-test /usr/bin/ai-os-first-boot-check /usr/bin/ai-os-first-boot
 
 # Mutable state directories on bootc (NEVER /opt/ai-os/)
 RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root root -\nh /var/lib/ai-os/models - - - - +C\nd /var/lib/ai-os/loras 0755 root root -\nd /var/lib/ai-os/skills 0755 root root -\nd /var/lib/ai-os/skills/candidates 0750 root root -\nd /var/lib/ai-os/memory 0700 root root -\nd /var/lib/ai-os/kv-cache 0755 root root -\nd /var/lib/ai-os/snapshots 0750 root root -\n" \
     > /usr/lib/tmpfiles.d/ai-os.conf
 
 # Enable core AI-OS services (routers start asynchronously after graphical.target)
-RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-voice.service ai-os-thermal-guard.timer
+RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-voice.service ai-os-first-boot.service ai-os-thermal-guard.timer
 
 # Validate bootc filesystem and container structure at build time
 RUN set -eu; for bin in llama-server llama-bench; do ldd /usr/bin/$bin > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Eq 'not found|libnccl' /tmp/ai-os-llama-ldd; then exit 1; fi; done; /usr/bin/llama-server --version

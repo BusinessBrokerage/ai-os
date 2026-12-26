@@ -1,0 +1,30 @@
+[Unit]
+Description=AI-OS v2.4 First Boot Initialization
+Documentation=file:///usr/share/ai-os/docs/first-boot.md
+After=ai-hw-probe.service systemd-sysusers.service
+Before=ai-osd.service ai-cpu-router.service ai-gpu-router.service
+# Run only once: marker file absent means first boot has not completed
+ConditionPathExists=!/var/lib/ai-os/.first-boot-complete
+# Fail-safe: boot continues even if first boot setup fails
+FailureAction=none
+# Do not restart on failure; first boot is a one-time event
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ai-os-first-boot.sh
+# Sandbox: write only to mutable state, never to /usr or /opt
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/lib/ai-os /run/ai-os
+ReadOnlyPaths=/etc
+CapabilityBoundingSet=
+# No network, no devices needed
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
