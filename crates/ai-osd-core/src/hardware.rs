@@ -290,6 +290,7 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
 /// Estimates the worst-case VRAM (MB) for a rendered GPU preset slot, including model weight,
 /// KV-cache at `parallel` slots, and LoRA adapter overhead. Used to enforce the VRAM Spill Cliff
 /// Guard before emitting a preset that could exceed `vram_cap_mb`.
+#[allow(clippy::too_many_arguments)]
 pub fn estimate_preset_vram_mb(
     model_mb: u64,
     kv_ctx_tokens: u64,
@@ -316,6 +317,7 @@ pub fn estimate_preset_vram_mb(
 
 /// Validates that a rendered GPU preset stays within `vram_cap_mb`. Returns `Ok(())` when the
 /// worst-case estimate fits, or `Err` with the estimated MB and cap when it would spill.
+#[allow(clippy::too_many_arguments)]
 pub fn validate_preset_vram(
     profile: &HardwareProfile,
     model_mb: u64,

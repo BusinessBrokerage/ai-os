@@ -1,0 +1,23 @@
+version = 1
+
+test_patterns = [
+  "**/tests/**",
+  "**/*_test.py",
+  "**/test_*.py"
+]
+
+exclude_patterns = [
+  "target/**",
+  "**/__pycache__/**",
+  "**/*.qsb"
+]
+
+[[analyzers]]
+name = "rust"
+enabled = true
+
+[[analyzers]]
+name = "python"
+enabled = true
+  [analyzers.meta]
+  runtime_version = "3.12"

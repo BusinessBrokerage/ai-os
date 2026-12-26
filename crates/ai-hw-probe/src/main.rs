@@ -164,7 +164,7 @@ fn read_linux_sysfs(external_override: bool, _on_ac_default: bool) -> Result<Har
                     let online_file = bat_dir.join("online");
                     let status_file = bat_dir.join("status");
                     if let Ok(val) = fs::read_to_string(&online_file) {
-                        if val.trim().parse::<u8>().map_or(false, |v| v == 1) {
+                        if val.trim().parse::<u8>() == Ok(1) {
                             on_ac_power = Some(true);
                             break;
                         }
