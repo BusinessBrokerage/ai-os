@@ -60,7 +60,7 @@ impl From<i32> for AiosError {
 }
 
 /// Convert a C `aios_priority_t` (1/2/3) into `RequestPriority`.
-fn priority_from_c(value: c_uint) -> Option<RequestPriority> {
+fn priority_from_c(value: c_int) -> Option<RequestPriority> {
     match value {
         1 => Some(RequestPriority::BackgroundIndex),
         2 => Some(RequestPriority::InteractiveUser),
@@ -70,7 +70,7 @@ fn priority_from_c(value: c_uint) -> Option<RequestPriority> {
 }
 
 /// Convert a C `bool` (0 / non-zero) into a `bool`.
-fn bool_from_c(value: c_uint) -> bool {
+fn bool_from_c(value: c_int) -> bool {
     value != 0
 }
 
@@ -150,10 +150,10 @@ fn run_safe<F: FnOnce() -> c_int + std::panic::UnwindSafe>(f: F) -> c_int {
 /// call and `out_buf` has at least `out_buf_size` bytes of writable memory.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
-pub extern "C" fn aios_rpc_call(
+pub unsafe extern "C" fn aios_rpc_call(
     socket_path: *const c_char,
     method: *const c_char,
-    priority: c_uint,
+    priority: c_int,
     params_json: *const c_char,
     out_buf: *mut c_char,
     out_buf_size: c_uint,
@@ -181,10 +181,18 @@ pub extern "C" fn aios_rpc_call(
             None => return AiosError::InvalidPriority as c_int,
         };
 
+        // Sanitize params so embedded newlines cannot split the JSON-RPC frame.
+        let params_clean = params.replace(['\n', '\r'], "");
+
+        // Validate output buffer before any socket I/O.
+        if out_buf.is_null() || out_buf_size == 0 {
+            return AiosError::NullPointer as c_int;
+        }
+
         let req = ai_osd_core::protocol::RpcRequest {
             method: rpc_method,
             priority: req_priority,
-            payload_json: params.to_string(),
+            payload_json: params_clean,
         };
         let frame = format_request_json(&req);
 
@@ -197,6 +205,13 @@ pub extern "C" fn aios_rpc_call(
                 Ok(s) => s,
                 Err(_) => return AiosError::SocketError as c_int,
             };
+            // Bound the socket I/O wait so a hung daemon cannot block forever.
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .ok();
+            stream
+                .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                .ok();
             if stream.write_all(frame.as_bytes()).is_err() {
                 return AiosError::SocketError as c_int;
             }
@@ -244,16 +259,20 @@ pub extern "C" fn aios_rpc_call(
 /// call and `out_buf` has at least `out_buf_size` bytes of writable memory.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
-pub extern "C" fn aios_evaluate_intent(
+pub unsafe extern "C" fn aios_evaluate_intent(
     socket_path: *const c_char,
     verb: *const c_char,
     target: *const c_char,
-    tainted: c_uint,
-    secret_read: c_uint,
+    tainted: c_int,
+    secret_read: c_int,
     out_buf: *mut c_char,
     out_buf_size: c_uint,
 ) -> c_int {
     run_safe(|| {
+        // Validate socket_path is present even though reserved for future use.
+        if socket_path.is_null() {
+            return AiosError::NullPointer as c_int;
+        }
         let _socket_path = unsafe { c_str_to_str(socket_path) };
         let _ = _socket_path; // reserved for future socket-based intent evaluation
         let verb_str = match unsafe { c_str_to_str(verb) } {
@@ -291,7 +310,8 @@ pub extern "C" fn aios_evaluate_intent(
             &payload,
         );
 
-        write_out_buf(out_buf, out_buf_size, &response)
+        write_out_buf(out_buf, out_buf_size, &response);
+        0
     })
 }
 
@@ -405,6 +425,7 @@ mod tests {
 #[cfg(all(test, unix))]
 mod unix_tests {
     use super::*;
+    use std::ffi::CString;
     use std::io::{BufRead, Write};
     use std::os::unix::net::UnixListener;
     use std::thread;
@@ -453,18 +474,29 @@ mod unix_tests {
     fn aios_rpc_call_round_trip_get_status() {
         let socket_path = "/tmp/libaios_test_getstatus.sock";
         let _handle = spawn_mock_daemon(socket_path);
-        thread::sleep(std::time::Duration::from_millis(50));
+
+        // Poll for socket readiness instead of a blind sleep.
+        let mut ready = false;
+        for _ in 0..100 {
+            if std::path::Path::new(socket_path).exists() {
+                ready = true;
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ready, "socket {socket_path} never became ready");
 
         let mut buf = [0u8; 256];
-        let n = aios_rpc_call(
-                socket_path.as_ptr() as *const c_char,
+        let n = unsafe {
+            aios_rpc_call(
+                CString::new(socket_path).unwrap().as_ptr(),
                 c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
                 2,
                 c"{}".as_ptr() as *const c_char,
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        ;
+        };
         assert!(n > 0, "expected positive byte count, got {n}");
         let response = std::str::from_utf8(&buf[..(n as usize - 1)]).unwrap();
         assert!(response.contains("\"ok\":true"));
@@ -475,25 +507,37 @@ mod unix_tests {
     fn aios_rpc_call_rejects_invalid_method() {
         let socket_path = "/tmp/libaios_test_invalid.sock";
         let _handle = spawn_mock_daemon(socket_path);
-        thread::sleep(std::time::Duration::from_millis(50));
+
+        // Poll for socket readiness instead of a blind sleep.
+        let mut ready = false;
+        for _ in 0..100 {
+            if std::path::Path::new(socket_path).exists() {
+                ready = true;
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ready, "socket {socket_path} never became ready");
 
         let mut buf = [0u8; 256];
-        let n = aios_rpc_call(
-                socket_path.as_ptr() as *const c_char,
+        let n = unsafe {
+            aios_rpc_call(
+                CString::new(socket_path).unwrap().as_ptr(),
                 c"org.aios.Engine.NonExistent".as_ptr() as *const c_char,
                 2,
                 c"{}".as_ptr() as *const c_char,
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        ;
+        };
         assert!(n < 0, "expected negative error code, got {n}");
     }
 
     #[test]
     fn aios_rpc_call_rejects_null_pointer() {
         let mut buf = [0u8; 256];
-        let n = aios_rpc_call(
+        let n = unsafe {
+            aios_rpc_call(
                 std::ptr::null(),
                 c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
                 2,
@@ -501,7 +545,7 @@ mod unix_tests {
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        ;
+        };
         assert_eq!(n, AiosError::NullPointer as c_int);
     }
 
@@ -509,18 +553,29 @@ mod unix_tests {
     fn aios_rpc_call_buffer_too_small() {
         let socket_path = "/tmp/libaios_test_small.sock";
         let _handle = spawn_mock_daemon(socket_path);
-        thread::sleep(std::time::Duration::from_millis(50));
+
+        // Poll for socket readiness instead of a blind sleep.
+        let mut ready = false;
+        for _ in 0..100 {
+            if std::path::Path::new(socket_path).exists() {
+                ready = true;
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ready, "socket {socket_path} never became ready");
 
         let mut buf = [0u8; 2];
-        let n = aios_rpc_call(
-                socket_path.as_ptr() as *const c_char,
+        let n = unsafe {
+            aios_rpc_call(
+                CString::new(socket_path).unwrap().as_ptr(),
                 c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
                 2,
                 c"{}".as_ptr() as *const c_char,
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        ;
+        };
         assert!(n < 0, "expected negative error code for small buffer, got {n}");
     }
 }
