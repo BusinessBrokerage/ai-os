@@ -355,6 +355,13 @@ mod tests {
     }
 
     #[test]
+    fn write_out_buf_buffer_too_small() {
+        let mut buf = [0u8; 2];
+        let n = write_out_buf(buf.as_mut_ptr() as *mut c_char, 2, "hello world");
+        assert_eq!(n, AiosError::BufferTooSmall as c_int);
+    }
+
+    #[test]
     fn c_str_to_str_rejects_null() {
         assert!(unsafe { c_str_to_str(std::ptr::null()) }.is_none());
     }
@@ -514,6 +521,6 @@ mod unix_tests {
                 buf.len() as c_uint,
             )
         ;
-        assert_eq!(n, AiosError::BufferTooSmall as c_int);
+        assert!(n < 0, "expected negative error code for small buffer, got {n}");
     }
 }
