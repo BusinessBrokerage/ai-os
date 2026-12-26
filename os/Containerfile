@@ -81,6 +81,7 @@ COPY os/scripts/ai-os-voice-ctl.sh /usr/bin/ai-os-voice-ctl
 COPY os/scripts/ai-os-zram-check.sh /usr/bin/ai-os-zram-check
 COPY os/scripts/ai-os-gpu-yield-test.sh /usr/bin/ai-os-gpu-yield-test
 COPY os/scripts/ai-os-first-boot-check.sh /usr/bin/ai-os-first-boot-check
+COPY os/scripts/ai-os-first-boot.sh /usr/bin/ai-os-first-boot
 COPY os/greenboot/20-ai-os-health.sh /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
 COPY os/prompts/boot-system-prompt.txt /usr/share/ai-os/boot-system-prompt.txt
 COPY os/presets/goals.schema.json /usr/share/ai-os/goals.schema.json
