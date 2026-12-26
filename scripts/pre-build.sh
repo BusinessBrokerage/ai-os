@@ -111,6 +111,10 @@ while IFS= read -r line; do
             if [[ "$src" == /* ]]; then
                 continue
             fi
+            # Skip glob patterns (e.g. os/systemd/*.slice, os/systemd/*.timer)
+            if [[ "$src" == *[\*\?\[]* ]]; then
+                continue
+            fi
             if [[ ! -e "$REPO_ROOT/$src" ]]; then
                 echo "FAIL: COPY source not found: $src" >&2
                 MISSING_COPIES=$((MISSING_COPIES + 1))
