@@ -1,0 +1,20 @@
+language: "en-US"
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: "Check for compile errors, unsafe blocks, cross-platform cfg(unix)/cfg(windows) issues, unwrap/panic risks, and clippy warnings."
+    - path: "**/*.py"
+      instructions: "Check for import errors, type mismatches, exception handling, and deterministic test coverage."
+    - path: "os/Containerfile"
+      instructions: "Verify COPY paths exist in the repository, package names are valid, and build steps are ordered for layer caching."
+    - path: "hud/**/*.qml"
+      instructions: "Check QML imports, shader uniform bindings, and process lifecycle safety."

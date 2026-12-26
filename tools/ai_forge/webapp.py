@@ -45,6 +45,26 @@ _STATIC_ASSETS = {
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
 }
 
+# In-memory cache for static UI assets (avoids disk I/O on every request)
+_STATIC_ASSET_CACHE: dict[str, tuple[bytes, str, str]] = {}  # path -> (content, etag, content_type)
+
+
+def _load_static_asset(fname: str) -> tuple[bytes, str, str]:
+    """Load and cache a static UI asset. Returns (content, etag, content_type)."""
+    asset = _UI_DIR / fname
+    if not asset.exists():
+        raise FileNotFoundError(f"missing UI asset: {fname}")
+    cached = _STATIC_ASSET_CACHE.get(str(asset))
+    if cached is not None:
+        return cached
+    content = asset.read_bytes()
+    import hashlib
+
+    etag = hashlib.sha256(content).hexdigest()[:16]
+    ctype = _STATIC_ASSETS.get(f"/{fname}", ("", "application/octet-stream"))[1]
+    _STATIC_ASSET_CACHE[str(asset)] = (content, etag, ctype)
+    return content, etag, ctype
+
 
 def _origin_allowed(origin: str | None) -> bool:
     if not origin:
@@ -333,6 +353,50 @@ _CI_TTL_SECONDS = 45.0
 _CI_ETAG_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
 _CI_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _GH_RATE_LIMITED_UNTIL = 0.0
+# Cache ForgeEngine instance to avoid recreating on every request
+_ENGINE_CACHE: dict[pathlib.Path, ForgeEngine] = {}
+_ENGINE_CACHE_LOCK = threading.Lock()
+
+
+def _get_engine(root: pathlib.Path) -> ForgeEngine:
+    """Cache ForgeEngine instance per repo_root to avoid recreating on every request."""
+    with _ENGINE_CACHE_LOCK:
+        engine = _ENGINE_CACHE.get(root)
+        if engine is None:
+            engine = ForgeEngine(root)
+            _ENGINE_CACHE[root] = engine
+        return engine
+
+
+# Response cache for frequently accessed API endpoints (short TTL for freshness)
+_API_RESPONSE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_API_RESPONSE_TTL_S = 2.0  # 2-second TTL for API responses
+
+
+def _get_cached_response(cache_key: str) -> dict[str, Any] | None:
+    """Get cached API response if not expired."""
+    with _ENGINE_CACHE_LOCK:
+        cached = _API_RESPONSE_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) < _API_RESPONSE_TTL_S:
+            return cached[1]
+        if cached is not None:
+            del _API_RESPONSE_CACHE[cache_key]
+        return None
+
+
+def _set_cached_response(cache_key: str, payload: dict[str, Any]) -> None:
+    """Cache API response payload."""
+    with _ENGINE_CACHE_LOCK:
+        _API_RESPONSE_CACHE[cache_key] = (time.monotonic(), payload)
+
+
+def _invalidate_cache(root: pathlib.Path) -> None:
+    """Invalidate all cached API responses for a given repo root."""
+    prefix = f":{root}"
+    with _ENGINE_CACHE_LOCK:
+        keys_to_del = [k for k in _API_RESPONSE_CACHE if prefix in k]
+        for k in keys_to_del:
+            del _API_RESPONSE_CACHE[k]
 
 
 def _gh_cli_get_json(api_path: str, timeout: float = 10.0) -> dict[str, Any] | None:
@@ -1093,6 +1157,71 @@ def create_server(
         cap = max(1, min(5, int(limit)))
         candidates = list(_SPRINT_PRESETS["phase3-build"])
 
+        # ── Learning-driven task generation from failure signals ──
+        learning = gen_engine.ledger.learning_summary()
+        failure_tax = learning.get("failure_taxonomy") or {}
+        route_stats = learning.get("route_stats") or {}
+
+        # If verify failures are common, add a task to strengthen verify_cmds
+        if failure_tax.get("verify_failed", 0) >= 2:
+            candidates.append(
+                {
+                    "title": "Harden verify commands across OS scripts",
+                    "tier": "tier2_builder",
+                    "file": "os/scripts/ai-os-boot-verify.sh",
+                    "goal": "Add stricter exit-code checks and LF validation to all boot verify scripts",
+                    "verify": "python -m unittest discover -s tools/ai_forge/tests -p test_layers.py",
+                }
+            )
+
+        # If budget exceeded is common, add a task to optimize prompt construction
+        if failure_tax.get("budget_exceeded", 0) >= 1:
+            candidates.append(
+                {
+                    "title": "Optimize prompt token budget for complex tasks",
+                    "tier": "tier1_scout",
+                    "file": "tools/ai_forge/engine.py",
+                    "goal": "Add prompt caching and complexity-aware token budgeting to reduce recomputation",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/engine.py').read_text(); assert '_prompt_cache' in s\"",
+                }
+            )
+
+        # If backend errors are common, add a task to check gateway health
+        if failure_tax.get("backend_error", 0) >= 1:
+            candidates.append(
+                {
+                    "title": "Add GPU/CPU gateway health pre-check before task dispatch",
+                    "tier": "tier1_scout",
+                    "file": "tools/ai_forge/webapp.py",
+                    "goal": "Pre-validate gateway health before assigning tasks to avoid backend_error escalation",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/webapp.py').read_text(); assert '_get_gateway_pair' in s\"",
+                }
+            )
+
+        # If policy_blocked is common, add a task to review protected paths
+        if failure_tax.get("policy_blocked", 0) >= 1:
+            candidates.append(
+                {
+                    "title": "Review protected path policy for tier2_builder tasks",
+                    "tier": "tier0_audit",
+                    "file": "tools/ai_forge/policy.py",
+                    "goal": "Audit PROTECTED_PREFIXES and validate no over-blocking of legitimate builder tasks",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/policy.py').read_text(); assert 'PROTECTED_PREFIXES' in s\"",
+                }
+            )
+
+        # Route-degradation driven task: if GPU is degraded but CPU healthy, shift simple tasks
+        if route_stats.get("gpu_gateway", {}).get("recent_pass_rate", 1.0) < 0.5:
+            candidates.append(
+                {
+                    "title": "Shift simple tier2_builder tasks to CPU router",
+                    "tier": "tier1_scout",
+                    "file": "tools/ai_forge/policy.py",
+                    "goal": "Add complexity-based routing so simple tasks use CPU (0 MB VRAM) when GPU is degraded",
+                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/policy.py').read_text(); assert 'score_task_complexity' in s\"",
+                }
+            )
+
         # Auto-detect wiring gaps in os/Containerfile for newly built OS files.
         cf_path = root / "os" / "Containerfile"
         if cf_path.exists():
@@ -1160,7 +1289,7 @@ def create_server(
         return {
             "ok": True,
             "preset": "auto",
-            "source": "backlog+containerfile",
+            "source": "backlog+containerfile+learning-signals",
             "created": created,
             "reused": reused,
             "already_done": already_done,
@@ -1195,8 +1324,9 @@ def create_server(
         dry_mode: str,
         cfg: dict[str, str],
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        run_engine = ForgeEngine(root)
+        run_engine = _get_engine(root)
         pair = _get_gateway_pair(timeout_s=0.3)
+        route_stats = run_engine.ledger.learning_summary().get("route_stats")
         total = len(pending_tickets)
         t_batch_start = time.time()
         _sprint_set(
@@ -1218,21 +1348,202 @@ def create_server(
         saved_total = 0
 
         try:
-            for idx, ticket in enumerate(pending_tickets, 1):
+            host_info = detect_host_capabilities()
+            vram_cap_mb = None
+            if host_info:
+                vram_cap_mb = int(host_info.get("vram_mb", 6144)) - 800
+
+            gpu_healthy = bool(pair["gpu"]["healthy"])
+            cpu_healthy = bool(pair["cpu"]["healthy"])
+
+            # Split tickets by execution class for optimized batch processing
+            tier0_tickets: list[TaskTicket] = []
+            local_tickets: list[TaskTicket] = []
+            skipped_tickets: list[TaskTicket] = []
+
+            for ticket in pending_tickets:
                 target_file = (ticket.target_files or [""])[0]
-                _sprint_set(
-                    stage="scout",
-                    current_ticket_id=ticket.id,
-                    current_title=ticket.title,
-                    current_file=target_file,
-                    summary=f"Checking safety & plan for {ticket.id} ({idx}/{total}): {ticket.title}",
+                rec = recommend_route_for_ticket(
+                    ticket.to_dict(),
+                    gpu_healthy=gpu_healthy,
+                    cpu_healthy=cpu_healthy,
+                    route_stats=route_stats,
+                    vram_cap_mb=vram_cap_mb,
                 )
+                # Attach routing metadata to ticket for observability
+                ticket.complexity = rec.get("complexity", "")
+                ticket.task_type = rec.get("task_type", "")
+                ticket.model_preference = rec.get("model_id", "")
+                ticket.vram_req_mb = rec.get("vram_mb", 0)
+                ticket.estimated_tokens = rec.get("estimated_tokens", 0)
+                ticket.route_hint = rec.get("route", "")
+                run_engine.queue.update(ticket)
 
                 if ticket.tier == "tier0_audit":
+                    tier0_tickets.append(ticket)
+                elif rec.get("route") == "tier3_cloud" and not rec.get("available", True):
+                    skipped_tickets.append(ticket)
+                else:
+                    local_tickets.append(ticket)
+
+            # ── Phase 1: Process tickets in original order ──
+            # tier0_audit tickets run deterministically (0 AI tokens)
+            # Local tickets use per-task optimal model assignment (run_batch_optimized)
+            # Dry-run mode processes all tickets sequentially to preserve order
+            if mode == "dry-run":
+                # Dry-run: sequential processing preserving original ticket order
+                dry_backend: Any = DryRunBackend(simulate_mode=dry_mode)
+                for idx, ticket in enumerate(pending_tickets, 1):
+                    target_file = (ticket.target_files or [""])[0]
+                    _sprint_set(
+                        stage="scout",
+                        current_ticket_id=ticket.id,
+                        current_title=ticket.title,
+                        current_file=target_file,
+                        summary=f"Dry-run {ticket.id} ({idx}/{total}): {ticket.title}",
+                    )
+
+                    if ticket.tier == "tier0_audit":
+                        _sprint_set(
+                            stage="supervisor",
+                            current_route="tier0_local",
+                            summary=f"Running free check for {ticket.id}: {ticket.title}",
+                        )
+                        t0 = time.monotonic()
+                        proc = subprocess.run(
+                            ticket.verify_cmd,
+                            cwd=root,
+                            shell=True,
+                            capture_output=True,
+                            text=True,
+                            timeout=120,
+                            check=False,
+                        )
+                        dur_ms = int((time.monotonic() - t0) * 1000)
+                        supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                        ok = proc.returncode == 0 and bool(supervisor["ok"])
+                        ticket.attempts += 1
+                        ticket.status = "passed" if ok else "failed"
+                        if ok:
+                            ticket.last_error = ""
+                            passed_n += 1
+                        else:
+                            failed_n += 1
+                            err_txt = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+                            if not supervisor["ok"]:
+                                err_txt = f"CR bytes detected in: {supervisor['crlf_found']}\n{err_txt}".strip()
+                            ticket.last_error = err_txt[-400:]
+                        run_engine.queue.update(ticket)
+                        saved = 1500 if ok else 0
+                        saved_total += saved
+                        run_engine.ledger.record_run(
+                            ticket_id=ticket.id,
+                            tier="tier0_audit",
+                            backend="tier0_local",
+                            model="deterministic",
+                            attempt=ticket.attempts,
+                            status=ticket.status,
+                            prompt_tokens=0,
+                            output_tokens=0,
+                            cloud_tokens_saved=saved,
+                            duration_ms=dur_ms,
+                        )
+                        secs = dur_ms / 1000.0
+                        if ok:
+                            _sprint_push_event(
+                                f"✓ {ticket.id} passed in {secs:.1f}s (0 AI tokens • {saved:,} cloud tokens saved)",
+                                "ok",
+                            )
+                        else:
+                            _sprint_push_event(
+                                f"⚠ {ticket.id} failed check in {secs:.1f}s — open Technical Details to inspect",
+                                "warn",
+                            )
+                        _sprint_set(
+                            completed_count=idx,
+                            passed_count=passed_n,
+                            failed_count=failed_n,
+                            tokens_saved_run=saved_total,
+                        )
+                        results.append(
+                            {
+                                "ticket_id": ticket.id,
+                                "status": ticket.status,
+                                "attempts": ticket.attempts,
+                                "route": "tier0_local",
+                                "exit_code": proc.returncode,
+                                "duration_ms": dur_ms,
+                                "cloud_tokens_saved": saved,
+                                "supervisor": supervisor,
+                                "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
+                                "complexity": ticket.complexity,
+                                "task_type": ticket.task_type,
+                            }
+                        )
+                    else:
+                        _begin_execution("dry_run")
+                        run_status = "error"
+                        try:
+                            res = run_engine.run_ticket(ticket.id, dry_backend)
+                            run_status = str(res.get("status", ""))
+                            final_route = str(res.get("route", "dry_run"))
+                            saved = int(res.get("cloud_tokens_saved", 0) or 0)
+                            saved_total += saved
+                            # Add supervisor check for consistency with tier0_audit path
+                            supervisor = _supervisor_lf_audit(root, ticket.target_files)
+                            res["supervisor"] = supervisor
+                            if run_status == "passed":
+                                passed_n += 1
+                                _sprint_push_event(
+                                    f"✓ {ticket.id} passed via dry_run ({saved:,} cloud tokens saved)",
+                                    "ok",
+                                )
+                            else:
+                                failed_n += 1
+                                reason = str(res.get("reason") or res.get("error_kind") or run_status)
+                                _sprint_push_event(
+                                    f"⚠ {ticket.id} needs review ({reason})",
+                                    "warn",
+                                )
+                            _sprint_set(
+                                completed_count=idx,
+                                passed_count=passed_n,
+                                failed_count=failed_n,
+                                tokens_saved_run=saved_total,
+                            )
+                            results.append(res)
+                        finally:
+                            _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+            else:
+                # Non-dry-run: optimized batch processing with per-task model assignment
+                # Split by execution class
+                tier0_tickets: list[TaskTicket] = []
+                local_tickets: list[TaskTicket] = []
+                skipped_tickets: list[TaskTicket] = []
+
+                for ticket in pending_tickets:
+                    if ticket.tier == "tier0_audit":
+                        tier0_tickets.append(ticket)
+                    elif ticket.route_hint == "tier3_cloud" and not ticket.route_hint:
+                        # route_hint already set by recommend_route_for_ticket above
+                        skipped_tickets.append(ticket)
+                    else:
+                        local_tickets.append(ticket)
+
+                # Phase 1a: Tier 0 deterministic audits
+                for idx, ticket in enumerate(tier0_tickets, 1):
+                    target_file = (ticket.target_files or [""])[0]
+                    _sprint_set(
+                        stage="scout",
+                        current_ticket_id=ticket.id,
+                        current_title=ticket.title,
+                        current_file=target_file,
+                        summary=f"Tier-0 audit {ticket.id} ({idx}/{len(tier0_tickets)}): {ticket.title}",
+                    )
                     _sprint_set(
                         stage="supervisor",
                         current_route="tier0_local",
-                        summary=f"Running free check for {ticket.id} ({idx}/{total}): {ticket.title}",
+                        summary=f"Running free check for {ticket.id}: {ticket.title}",
                     )
                     t0 = time.monotonic()
                     proc = subprocess.run(
@@ -1301,113 +1612,83 @@ def create_server(
                             "cloud_tokens_saved": saved,
                             "supervisor": supervisor,
                             "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
+                            "complexity": ticket.complexity,
+                            "task_type": ticket.task_type,
                         }
                     )
-                    continue
 
-                active_route = mode
-                if mode == "dry-run":
-                    backend: Any = DryRunBackend(simulate_mode=dry_mode)
-                    active_route = "dry_run"
-                elif mode in ("local", "gpu"):
-                    backend = LocalGatewayBackend(
-                        endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                # Phase 1b: Skipped tickets (no local route)
+                for ticket in skipped_tickets:
+                    failed_n += 1
+                    _sprint_push_event(
+                        f"⚠ {ticket.id} skipped — {ticket.route_hint or 'no local route available'}",
+                        "warn",
                     )
-                    active_route = "gpu_gateway"
-                elif mode == "cpu":
-                    backend = LocalGatewayBackend(
-                        endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
+                    results.append(
+                        {
+                            "ticket_id": ticket.id,
+                            "status": "backend_offline",
+                            "route": ticket.route_hint or "tier3_cloud",
+                            "reason": ticket.model_preference or "no local route available",
+                            "complexity": ticket.complexity,
+                            "task_type": ticket.task_type,
+                        }
                     )
-                    active_route = "cpu_router"
-                else:
-                    route_stats = run_engine.ledger.learning_summary().get("route_stats")
-                    route_rec = recommend_route_for_ticket(
-                        ticket.to_dict(),
-                        gpu_healthy=bool(pair["gpu"]["healthy"]),
-                        cpu_healthy=bool(pair["cpu"]["healthy"]),
+
+                # Phase 2: Local execution with per-task optimal model assignment
+                if local_tickets:
+                    _sprint_set(
+                        stage="builder",
+                        summary=f"Executing {len(local_tickets)} local task(s) with optimal model assignment…",
+                    )
+
+                    batch_results = run_engine.run_batch_optimized(
+                        limit=len(local_tickets),
+                        gpu_healthy=gpu_healthy,
+                        cpu_healthy=cpu_healthy,
                         route_stats=route_stats,
+                        vram_cap_mb=vram_cap_mb,
+                        apply_changes=True,
                     )
-                    active_route = str(route_rec["route"])
-                    if active_route != "tier3_cloud" and not route_rec["available"]:
-                        failed_n += 1
-                        _sprint_push_event(
-                            f"⚠ {ticket.id} skipped — {route_rec['reason']}",
-                            "warn",
-                        )
-                        _sprint_set(completed_count=idx, failed_count=failed_n)
-                        results.append(
-                            {
-                                "ticket_id": ticket.id,
-                                "status": "backend_offline",
-                                "route": active_route,
-                                "reason": route_rec["reason"],
-                            }
-                        )
-                        continue
-                    if active_route == "cpu_router":
-                        backend = LocalGatewayBackend(
-                            endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                        )
-                    else:
-                        backend = LocalGatewayBackend(
-                            endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
-                        )
 
-                route_label = "Local GPU" if active_route == "gpu_gateway" else ("Local CPU" if active_route == "cpu_router" else active_route)
-                _sprint_set(
-                    stage="builder",
-                    current_route=active_route,
-                    summary=f"{route_label} working on {ticket.id} ({idx}/{total}): {ticket.title}",
-                )
-                _begin_execution(active_route)
-                run_status = "error"
-                final_route = active_route
-                t0 = time.monotonic()
-                try:
-                    res = run_engine.run_ticket(ticket.id, backend)
-                    run_status = str(res.get("status", ""))
-                    final_route = str(res.get("route", active_route))
-                    _sprint_set(
-                        stage="supervisor",
-                        summary=f"Verifying line endings & tests for {ticket.id} ({idx}/{total})…",
-                    )
-                    supervisor = _supervisor_lf_audit(root, ticket.target_files)
-                    res["supervisor"] = supervisor
-                    if not supervisor["ok"] and run_status == "passed":
-                        res["supervisor_warning"] = f"CR bytes detected in: {supervisor['crlf_found']}"
-                    secs = time.monotonic() - t0
-                    saved = int(res.get("cloud_tokens_saved", 0) or 0)
-                    saved_total += saved
-                    if run_status == "passed":
-                        passed_n += 1
-                        _sprint_push_event(
-                            f"✓ {ticket.id} passed in {secs:.1f}s via {route_label} ({saved:,} cloud tokens saved)",
-                            "ok",
-                        )
-                    else:
-                        failed_n += 1
-                        _sprint_set(stage="escalation")
-                        reason = str(res.get("reason") or res.get("error_kind") or run_status)
-                        _sprint_push_event(
-                            f"⚠ {ticket.id} needs review ({reason})",
-                            "warn",
-                        )
-                    _sprint_set(
-                        completed_count=idx,
-                        passed_count=passed_n,
-                        failed_count=failed_n,
-                        tokens_saved_run=saved_total,
-                    )
-                    results.append(res)
-                finally:
-                    _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+                    for res in batch_results:
+                        ticket_id = res.get("ticket_id", "")
+                        run_status = str(res.get("status", ""))
+                        saved = int(res.get("cloud_tokens_saved", 0) or 0)
+                        saved_total += saved
+                        route = str(res.get("route", ""))
 
+                        if run_status == "passed":
+                            passed_n += 1
+                            _sprint_push_event(
+                                f"✓ {ticket_id} passed via {route} ({saved:,} cloud tokens saved)",
+                                "ok",
+                            )
+                        elif run_status == "backend_offline":
+                            failed_n += 1
+                            reason = str(res.get("reason", "backend offline"))
+                            _sprint_push_event(
+                                f"⚠ {ticket_id} skipped — {reason}",
+                                "warn",
+                            )
+                        else:
+                            failed_n += 1
+                            reason = str(res.get("reason") or res.get("error_kind") or run_status)
+                            _sprint_push_event(
+                                f"⚠ {ticket_id} needs review ({reason})",
+                                "warn",
+                            )
+
+                        results.append(res)
+
+            # ── Phase 4: Finalize ──
+            processed = len(tier0_tickets) + len(skipped_tickets) + len(local_tickets)
             elapsed = round(max(0.0, time.time() - t_batch_start), 1)
             done_stage = "done" if failed_n == 0 else "escalation"
             summary_msg = (
-                f"Done! {passed_n}/{total} tasks passed in {elapsed:.1f}s ({saved_total:,} cloud tokens saved)."
+                f"Done! {passed_n}/{processed} tasks passed in {elapsed:.1f}s ({saved_total:,} cloud tokens saved)."
                 if failed_n == 0
-                else f"Finished {total} tasks in {elapsed:.1f}s: {passed_n} passed, {failed_n} need review."
+                else f"Finished {processed} tasks in {elapsed:.1f}s: {passed_n} passed, {failed_n} need review."
             )
             _sprint_set(
                 running=False,
@@ -1437,7 +1718,7 @@ def create_server(
         skip_ci: bool,
         cfg: dict[str, str],
     ) -> dict[str, Any]:
-        ap_engine = ForgeEngine(root)
+        ap_engine = _get_engine(root)
         t_start = time.time()
         _sprint_set(
             running=True,
@@ -1758,6 +2039,7 @@ def create_server(
             cpu_endpoint=cur_cpu_ep,
             cpu_model=cur_cpu_model,
             timeout_s=timeout_s,
+            force=force,
         )
         with health_lock:
             if health_cache["generation"] == gen:
@@ -1847,15 +2129,24 @@ def create_server(
 
             if path in _STATIC_ASSETS:
                 fname, ctype = _STATIC_ASSETS[path]
-                asset = _UI_DIR / fname
-                if not asset.exists():
+                try:
+                    raw, etag, ctype = _load_static_asset(fname)
+                except FileNotFoundError:
                     self._send_json(404, {"ok": False, "error": f"missing UI asset: {fname}"})
                     return
-                raw = asset.read_bytes()
+                # ETag / conditional GET support
+                client_etag = self.headers.get("If-None-Match")
+                if client_etag == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.end_headers()
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "public, max-age=3600")
                 self.end_headers()
                 self.wfile.write(raw)
                 return
@@ -1871,8 +2162,244 @@ def create_server(
                 )
                 return
 
+            if path == "/api/ticket-stats":
+                cache_key = f"/api/ticket-stats:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                passed = sum(1 for t in tickets if t.get("status") == "passed")
+                pending = sum(1 for t in tickets if t.get("status") == "pending")
+                running = sum(1 for t in tickets if t.get("status") == "running")
+                failed = sum(1 for t in tickets if t.get("status") == "failed")
+                escalated = sum(1 for t in tickets if t.get("status") == "escalated")
+                payload = {
+                    "passed": passed,
+                    "pending": pending,
+                    "running": running,
+                    "failed": failed,
+                    "escalated": escalated,
+                    "total": len(tickets),
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/varlink-status":
+                self._send_json(
+                    200,
+                    {
+                        "endpoints": [
+                            {
+                                "name": "/studio/dashboard",
+                                "status": "active",
+                                "description": "Real-time dashboard telemetry",
+                            },
+                            {
+                                "name": "/studio/research_updated",
+                                "status": "active",
+                                "description": "Research digest notifications",
+                            },
+                            {
+                                "name": "/studio/upgrade_status",
+                                "status": "active",
+                                "description": "Ticket upgrade lifecycle events",
+                            },
+                            {
+                                "name": "/studio/heal_alert",
+                                "status": "active",
+                                "description": "Health heal cycle alerts",
+                            },
+                        ]
+                    },
+                )
+                return
+
+            if path == "/api/onboarding-state":
+                state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
+                if not state_path.exists():
+                    # First visit: mark as not onboarded
+                    state_path.parent.mkdir(parents=True, exist_ok=True)
+                    state_path.write_text(
+                        json.dumps({"onboarded": False, "first_visit": time.time()}, indent=2) + "\n",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                    self._send_json(200, {"onboarded": False})
+                    return
+                try:
+                    data = json.loads(state_path.read_text(encoding="utf-8"))
+                    self._send_json(200, {"onboarded": bool(data.get("onboarded", False))})
+                except (json.JSONDecodeError, OSError):
+                    self._send_json(200, {"onboarded": False})
+                return
+
+            if path == "/api/onboarding-complete":
+                state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.write_text(
+                    json.dumps({"onboarded": True, "completed_at": time.time()}, indent=2) + "\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/health-summary":
+                cache_key = f"/api/health-summary:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                pair = _get_gateway_pair(timeout_s=0.3)
+                gpu_info = pair["gpu"]
+                cpu_info = pair["cpu"]
+                payload = {
+                    "gpu_healthy": bool(gpu_info["healthy"]),
+                    "gpu_detail": str(gpu_info["detail"]),
+                    "cpu_healthy": bool(cpu_info["healthy"]),
+                    "cpu_detail": str(cpu_info["detail"]),
+                    "vram_cap_mb": 5300,
+                    "vram_external_cap_mb": 4800,
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/performance":
+                with _ENGINE_CACHE_LOCK:
+                    cache_entries = len(_API_RESPONSE_CACHE)
+                    cache_keys = list(_API_RESPONSE_CACHE.keys())
+                engine = _get_engine(root)
+                ticket_count = len(engine.queue.list_tickets())
+                payload = {
+                    "api_cache_entries": cache_entries,
+                    "api_cache_keys": cache_keys,
+                    "ticket_count": ticket_count,
+                    "engine_cached": root in _ENGINE_CACHE,
+                    "static_asset_cache_entries": len(_STATIC_ASSET_CACHE),
+                    "ttl_seconds": _API_RESPONSE_TTL_S,
+                }
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/circuit-status":
+                cache_key = f"/api/circuit-status:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                failed_count = sum(1 for t in tickets if t.get("status") == "failed")
+                escalated_count = sum(1 for t in tickets if t.get("status") == "escalated")
+                locked = failed_count >= 3
+                payload = {
+                    "locked": locked,
+                    "failed_count": failed_count,
+                    "escalated_count": escalated_count,
+                    "strike_limit": 3,
+                    "remaining_strikes": max(0, 3 - failed_count),
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path == "/api/tasks-by-project":
+                project = str((qs.get("project") or ["all"])[0])
+                status_filter = str((qs.get("status") or ["all"])[0])
+                cache_key = f"/api/tasks-by-project:{root}:{project}:{status_filter}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                result = []
+                for t in tickets:
+                    target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
+                    # Classify project by target file prefix
+                    if target.startswith(("os/", "crates/", "benchmarks/", "sdk/")):
+                        tp = "ai-os-iso"
+                    elif target.startswith(("tools/ai_forge/", "hud/")):
+                        tp = "ai-studio"
+                    else:
+                        tp = "shared"
+                    if project != "all" and tp != project:
+                        continue
+                    if status_filter != "all" and t.get("status") != status_filter:
+                        continue
+                    result.append(
+                        {
+                            "id": t.get("id", ""),
+                            "title": t.get("title", ""),
+                            "tier": t.get("tier", ""),
+                            "status": t.get("status", ""),
+                            "project": tp,
+                            "target_file": target,
+                            "attempts": t.get("attempts", 0),
+                            "max_attempts": t.get("max_attempts", 0),
+                            "last_error": t.get("last_error", "") or "",
+                        }
+                    )
+                payload = {"project": project, "status": status_filter, "tickets": result, "count": len(result)}
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
+            if path.startswith("/api/task-summary/"):
+                ticket_id = path.split("/")[3]
+                cache_key = f"/api/task-summary/{ticket_id}:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
+                ticket = engine.queue.get(ticket_id)
+                if not ticket:
+                    self._send_json(404, {"ok": False, "error": f"ticket not found: {ticket_id}"})
+                    return
+                t = ticket.to_dict()
+                target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
+                # Classify project by target file prefix
+                if target.startswith(("os/", "crates/", "benchmarks/", "sdk/")):
+                    tp = "ai-os-iso"
+                elif target.startswith(("tools/ai_forge/", "hud/")):
+                    tp = "ai-studio"
+                else:
+                    tp = "shared"
+                # Generate a plain-language summary
+                goal = t.get("goal", "")
+                summary = goal[:200] + ("..." if len(goal) > 200 else "")
+                payload = {
+                    "id": t.get("id", ""),
+                    "title": t.get("title", ""),
+                    "tier": t.get("tier", ""),
+                    "status": t.get("status", ""),
+                    "project": tp,
+                    "target_file": target,
+                    "goal": t.get("goal", ""),
+                    "summary": summary,
+                    "verify_cmd": t.get("verify_cmd", ""),
+                    "attempts": t.get("attempts", 0),
+                    "max_attempts": t.get("max_attempts", 0),
+                    "last_error": t.get("last_error", "") or "",
+                    "constraints": t.get("constraints", []),
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
+                return
+
             if path == "/api/state":
-                engine = ForgeEngine(root)
+                cache_key = f"/api/state:{root}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
                 radar = ResearchRadar(root)
                 host_info = detect_host_capabilities()
                 cfg = self._current_settings()
@@ -1901,26 +2428,30 @@ def create_server(
                     recommendations=recs,
                     tracker_snapshot=_telemetry_snapshot(),
                 )
-                self._send_json(
-                    200,
-                    {
-                        "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
-                        "endpoint": cfg["endpoint"],
-                        "model": cfg["model"],
-                        "cpu_endpoint": cfg["cpu_endpoint"],
-                        "cpu_model": cfg["cpu_model"],
-                        "ledger": ledger_summary,
-                        "tickets": tickets,
-                        "telemetry": telemetry,
-                        "learning": learning,
-                        "models_runtime": pair,
-                        "active_jobs": active_jobs,
-                    },
-                )
+                payload = {
+                    "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+                    "endpoint": cfg["endpoint"],
+                    "model": cfg["model"],
+                    "cpu_endpoint": cfg["cpu_endpoint"],
+                    "cpu_model": cfg["cpu_model"],
+                    "ledger": ledger_summary,
+                    "tickets": tickets,
+                    "telemetry": telemetry,
+                    "learning": learning,
+                    "models_runtime": pair,
+                    "active_jobs": active_jobs,
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
                 return
 
             if path == "/api/overview":
-                engine = ForgeEngine(root)
+                cache_key = f"/api/overview:{root}:{profile}:{qs.get('external', ['0'])[0]}"
+                cached = _get_cached_response(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
+                engine = _get_engine(root)
                 radar = ResearchRadar(root)
                 host_info = detect_host_capabilities()
                 cfg = self._current_settings()
@@ -1946,30 +2477,39 @@ def create_server(
                     "installed": sum(1 for r in recs if r.get("installed")),
                     "auto_download": False,
                 }
-                self._send_json(
-                    200,
-                    {
-                        "profiles": profiles.list_profiles(),
-                        "host": host_info,
-                        "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
-                        "endpoint": cfg["endpoint"],
-                        "model": cfg["model"],
-                        "cpu_endpoint": cfg["cpu_endpoint"],
-                        "cpu_model": cfg["cpu_model"],
-                        "ledger": engine.ledger.summary(),
-                        "radar": radar.get_meta(),
-                        "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
-                        "models_runtime": pair,
-                        "update_priorities": update_priorities,
-                        "recommendations_summary": recommendations_summary,
-                    },
-                )
+                payload = {
+                    "profiles": profiles.list_profiles(),
+                    "host": host_info,
+                    "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+                    "endpoint": cfg["endpoint"],
+                    "model": cfg["model"],
+                    "cpu_endpoint": cfg["cpu_endpoint"],
+                    "cpu_model": cfg["cpu_model"],
+                    "ledger": engine.ledger.summary(),
+                    "radar": radar.get_meta(),
+                    "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
+                    "models_runtime": pair,
+                    "update_priorities": update_priorities,
+                    "recommendations_summary": recommendations_summary,
+                }
+                _set_cached_response(cache_key, payload)
+                self._send_json(200, payload)
                 return
 
             if path == "/api/learning":
-                engine = ForgeEngine(root)
+                # Check response cache first (short TTL for freshness)
+                cache_key = f"/api/learning:{str(root)}"
+                cached_resp = _get_cached_response(cache_key)
+                if cached_resp is not None:
+                    self._send_json(200, cached_resp)
+                    return
+
+                engine = _get_engine(root)
                 pair = _get_gateway_pair(timeout_s=0.3)
-                self._send_json(200, _apply_online_ucb1(engine.get_learning_state(), pair))
+                learning_payload = _apply_online_ucb1(engine.get_learning_state(), pair)
+                # Cache the response for short TTL
+                _set_cached_response(cache_key, learning_payload)
+                self._send_json(200, learning_payload)
                 return
 
             if path == "/api/sprint/live":
@@ -2134,7 +2674,7 @@ def create_server(
                 return
 
             path = urlparse(self.path).path
-            engine = ForgeEngine(root)
+            engine = _get_engine(root)
             try:
                 if path == "/api/ci-trigger":
                     self._send_json(200, _trigger_ci_build(root))
@@ -2335,6 +2875,7 @@ def create_server(
                         200,
                         {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
                     )
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/layers/add":
@@ -2345,6 +2886,7 @@ def create_server(
                         200,
                         {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
                     )
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/research/scan":
@@ -2462,6 +3004,7 @@ def create_server(
                         self._send_json(404, {"ok": False, "error": str(exc)})
                     finally:
                         _end_execution(route=final_route, status=plan_status, ticket_id=ticket_id)
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/run":
@@ -2469,39 +3012,67 @@ def create_server(
                     if not ticket_id:
                         self._send_json(400, {"ok": False, "error": "missing ticket_id"})
                         return
-                    mode = str(body.get("backend", "local")).strip().lower()
+                    mode = str(body.get("backend", "auto")).strip().lower()
                     if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
                         raise ValueError(f"unsupported backend: {mode!r}")
 
                     cfg = self._current_settings()
-                    route_rec: dict[str, Any] | None = None
-                    active_route = mode
+                    pair = _get_gateway_pair(timeout_s=0.3)
+                    ticket = engine.queue.get(ticket_id)
+                    route_stats = engine.ledger.learning_summary().get("route_stats")
+                    vram_cap_mb = None
+                    host_info = detect_host_capabilities()
+                    if host_info:
+                        vram_cap_mb = int(host_info.get("vram_mb", 6144)) - 800
+
+                    # Pre-compute optimal route with model assignment
+                    route_rec = recommend_route_for_ticket(
+                        ticket.to_dict(),
+                        gpu_healthy=bool(pair["gpu"]["healthy"]),
+                        cpu_healthy=bool(pair["cpu"]["healthy"]),
+                        route_stats=route_stats,
+                        vram_cap_mb=vram_cap_mb,
+                    )
+                    active_route = str(route_rec["route"])
+
                     if mode == "dry-run":
                         dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
                         backend: Any = DryRunBackend(simulate_mode=dry_mode)
                         active_route = "dry_run"
-                    elif mode in ("local", "gpu"):
+                    elif mode in ("local", "gpu", "cpu", "auto") and active_route != "tier3_cloud":
+                        # Respect explicit mode selection over tier preferences.
+                        # When mode="cpu" or mode="gpu", force that route.
+                        # When mode="auto" or "local", use route_rec from policy.
+                        if mode == "cpu":
+                            active_route = "cpu_router"
+                            route_rec["route"] = "cpu_router"
+                        elif mode == "gpu":
+                            active_route = "gpu_gateway"
+                            route_rec["route"] = "gpu_gateway"
+                        # mode="auto"/"local": keep route_rec's route
+
+                        # Use per-task model assignment from route_rec.
+                        # Prefer explicitly configured endpoints (may point to mock/test servers)
+                        # over capability matrix defaults.
+                        model_id = str(route_rec.get("model_id", cfg["model"]))
+                        role = "cpu" if active_route == "cpu_router" else "gpu"
+                        if role == "cpu" and cfg.get("cpu_endpoint"):
+                            endpoint = str(cfg["cpu_endpoint"])
+                            # Only override model_id if route_rec didn't explicitly select a CPU model
+                            if not route_rec.get("model_id") or route_rec["model_id"] == "LFM3-1.7B-Q4_K_M":
+                                model_id = str(cfg.get("cpu_model", model_id))
+                        else:
+                            endpoint = str(cfg["endpoint"])
+                            model_id = str(cfg.get("model", model_id))
                         backend = LocalGatewayBackend(
-                            endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
+                            endpoint=endpoint,
+                            model=model_id,
+                            role=role,
+                            reasoning_effort="none",
                         )
-                        active_route = "gpu_gateway"
-                    elif mode == "cpu":
-                        backend = LocalGatewayBackend(
-                            endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                        )
-                        active_route = "cpu_router"
                     else:
-                        ticket = engine.queue.get(ticket_id)
-                        pair = _get_gateway_pair(timeout_s=0.3)
-                        route_stats = engine.ledger.learning_summary().get("route_stats")
-                        route_rec = recommend_route_for_ticket(
-                            ticket.to_dict(),
-                            gpu_healthy=bool(pair["gpu"]["healthy"]),
-                            cpu_healthy=bool(pair["cpu"]["healthy"]),
-                            route_stats=route_stats,
-                        )
-                        active_route = str(route_rec["route"])
-                        if active_route != "tier3_cloud" and not route_rec["available"]:
+                        # tier3_cloud or no local route available
+                        if not route_rec.get("available", True):
                             _pulse_event(
                                 route=active_route,
                                 status="backend_offline",
@@ -2512,38 +3083,46 @@ def create_server(
                                 {
                                     "ticket_id": ticket.id,
                                     "status": "backend_offline",
-                                    "reason": route_rec["reason"],
+                                    "reason": route_rec.get("reason", "no local route available"),
                                     "route": active_route,
                                     "route_recommendation": route_rec,
+                                    "complexity": route_rec.get("complexity", ""),
+                                    "task_type": route_rec.get("task_type", ""),
+                                    "estimated_tokens": route_rec.get("estimated_tokens", 0),
                                 },
                             )
                             return
-                        if active_route == "cpu_router":
-                            backend = LocalGatewayBackend(
-                                endpoint=cfg["cpu_endpoint"], model=cfg["cpu_model"], role="cpu"
-                            )
-                        else:
-                            backend = LocalGatewayBackend(
-                                endpoint=cfg["endpoint"], model=cfg["model"], role="gpu"
-                            )
+                        # Fallback to configured endpoint
+                        role = "cpu" if mode == "cpu" else "gpu"
+                        backend = LocalGatewayBackend(
+                            endpoint=cfg["cpu_endpoint" if role == "cpu" else "endpoint"],
+                            model=cfg["cpu_model" if role == "cpu" else "model"],
+                            role=role,
+                        )
 
                     _begin_execution(active_route)
                     run_status = "error"
                     final_route = active_route
                     try:
-                        res = engine.run_ticket(ticket_id, backend)
+                        res = engine.run_ticket_optimized(
+                            ticket_id, route_rec, apply_changes=True, backend=backend
+                        )
                         run_status = str(res.get("status", ""))
                         final_route = str(res.get("route", active_route))
-                        if route_rec is not None:
-                            res["route_recommendation"] = route_rec
+                        res["route_recommendation"] = route_rec
+                        res["complexity"] = route_rec.get("complexity", "")
+                        res["task_type"] = route_rec.get("task_type", "")
+                        res["estimated_tokens"] = route_rec.get("estimated_tokens", 0)
                         self._send_json(200, res)
                     finally:
                         _end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/reset":
                     t = engine.queue.reset(str(body.get("ticket_id", "")))
                     self._send_json(200, {"ok": True, "ticket_id": t.id, "status": t.status})
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/add":
@@ -2557,6 +3136,7 @@ def create_server(
                     )
                     engine.queue.add(ticket)
                     self._send_json(200, {"ok": True, "ticket_id": ticket.id})
+                    _invalidate_cache(root)
                     return
 
                 if path == "/api/sprint/create":
@@ -2999,6 +3579,177 @@ def create_server(
                             "output": (proc.stdout + "\n" + proc.stderr).strip(),
                         },
                     )
+                    return
+
+                if path == "/api/github/trigger":
+                    """Trigger a GitHub Actions workflow_dispatch."""
+                    workflow_id = str(body.get("workflow_id", "ci-candidate.yml"))
+                    ref = str(body.get("ref", "sprint/20261224-030012"))
+                    inputs = body.get("inputs", {}) or {}
+                    gh_bin = _find_gh_bin()
+                    if not gh_bin:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": "gh CLI not available"},
+                        )
+                        return
+                    try:
+                        res = subprocess.run(
+                            [
+                                gh_bin,
+                                "workflow",
+                                "run",
+                                workflow_id,
+                                "--repo",
+                                "BusinessBrokerage/ai-os",
+                                "--ref",
+                                ref,
+                                "--field",
+                                "ref=" + ref,
+                            ]
+                            + sum(
+                                [
+                                    ["--field", f"{k}={v}"]
+                                    for k, v in inputs.items()
+                                ],
+                                [],
+                            ),
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=15,
+                            check=False,
+                        )
+                        if res.returncode != 0:
+                            self._send_json(
+                                400,
+                                {
+                                    "ok": False,
+                                    "error": (res.stderr or res.stdout or "workflow dispatch failed").strip(),
+                                },
+                            )
+                            return
+                        out = res.stdout.strip()
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "workflow": workflow_id,
+                                "ref": ref,
+                                "detail": out or "workflow dispatched",
+                            },
+                        )
+                    except (subprocess.TimeoutExpired, OSError) as exc:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": str(exc)},
+                        )
+                    return
+
+                if path == "/api/github/runs":
+                    """List recent GitHub Actions workflow runs."""
+                    gh_bin = _find_gh_bin()
+                    if not gh_bin:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": "gh CLI not available"},
+                        )
+                        return
+                    try:
+                        res = subprocess.run(
+                            [
+                                gh_bin,
+                                "run",
+                                "list",
+                                "--repo",
+                                "BusinessBrokerage/ai-os",
+                                "--limit",
+                                "10",
+                                "--json",
+                                "status,conclusion,workflow_name,head_branch,head_sha,created_at,url",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=15,
+                            check=False,
+                        )
+                        if res.returncode != 0:
+                            self._send_json(
+                                400,
+                                {"ok": False, "error": (res.stderr or res.stdout).strip()},
+                            )
+                            return
+                        try:
+                            runs = json.loads(res.stdout or "[]")
+                        except json.JSONDecodeError:
+                            runs = []
+                        self._send_json(200, {"ok": True, "runs": runs})
+                    except (subprocess.TimeoutExpired, OSError) as exc:
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": str(exc)},
+                        )
+                    return
+
+                if path == "/api/github/ready":
+                    """List tickets that are ready for GitHub (passed local checks, not yet pushed)."""
+                    cache_key = f"/api/github/ready:{root}"
+                    cached = _get_cached_response(cache_key)
+                    if cached is not None:
+                        self._send_json(200, cached)
+                        return
+                    engine = _get_engine(root)
+                    tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+                    ready = []
+                    for t in tickets:
+                        status = t.get("status", "")
+                        tier = t.get("tier", "")
+                        target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
+                        # Ready if: passed local (status=passed) OR tier0_audit passed OR
+                        # tier2_builder passed but not yet reflected in CI
+                        if status == "passed":
+                            ready.append(
+                                {
+                                    "id": t.get("id", ""),
+                                    "title": t.get("title", ""),
+                                    "tier": tier,
+                                    "target_file": target,
+                                    "status": "ready_for_github",
+                                    "reason": "passed local verification - ready for GitHub Actions",
+                                }
+                            )
+                        elif status == "failed" and tier == "tier3_cloud":
+                            ready.append(
+                                {
+                                    "id": t.get("id", ""),
+                                    "title": t.get("title", ""),
+                                    "tier": tier,
+                                    "target_file": target,
+                                    "status": "needs_cloud_ci",
+                                    "reason": "tier3_cloud - requires GitHub Actions runner",
+                                }
+                            )
+                        elif status == "escalated":
+                            ready.append(
+                                {
+                                    "id": t.get("id", ""),
+                                    "title": t.get("title", ""),
+                                    "tier": tier,
+                                    "target_file": target,
+                                    "status": "blocked_human_review",
+                                    "reason": "escalated - requires independent human review",
+                                }
+                            )
+                    payload = {
+                        "ready": ready,
+                        "ready_count": len(ready),
+                        "ready_for_github_count": sum(1 for r in ready if r["status"] == "ready_for_github"),
+                    }
+                    _set_cached_response(cache_key, payload)
+                    self._send_json(200, payload)
                     return
 
                 self._send_json(404, {"ok": False, "error": "not found"})

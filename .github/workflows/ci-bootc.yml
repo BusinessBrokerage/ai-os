@@ -4,15 +4,21 @@ on:
   push:
     branches: [main, master]
     tags: ["v*"]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+    paths:
+      - "os/**"
+      - "crates/**"
+      - "Cargo.*"
+      - "benchmarks/**"
       - "tools/ai_forge/**"
+      - ".github/workflows/ci-bootc.yml"
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+    paths:
+      - "os/**"
+      - "crates/**"
+      - "Cargo.*"
+      - "benchmarks/**"
       - "tools/ai_forge/**"
+      - ".github/workflows/ci-bootc.yml"
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:
@@ -23,11 +29,14 @@ concurrency:
 
 jobs:
   test-engine:
-    name: Engine & Benchmark Gate Tests (0 AI Tokens)
+    name: test-engine
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -45,6 +54,9 @@ jobs:
 
       - name: Check workspace
         run: cargo check --workspace --locked
+
+      - name: Clippy lint (fail on warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust unit tests
         run: cargo test --workspace --locked
@@ -71,6 +83,7 @@ jobs:
     needs: test-engine
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     outputs:
       image_ref: ${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}
     permissions:
@@ -80,6 +93,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Free GitHub runner disk space for bootc build
         run: |
@@ -132,12 +147,15 @@ jobs:
     name: Live Pre-Boot Linux Container Smoke Test
     needs: build-bootc
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Free GitHub runner disk space
         run: |
@@ -208,9 +226,18 @@ jobs:
               /usr/bin/ai-os-lora-swap --dry-run swap 0 1.0 | jq . >/dev/null
               /usr/bin/ai-os-kv-slot --dry-run clone base.bin session.bin | jq . >/dev/null
               /usr/bin/ai-os-voice-ctl --dry-run status | jq . >/dev/null
-              /usr/bin/ai-os-zram-check | jq . >/dev/null
+              /usr/bin/ai-os-zram-check --dry-run | jq -e ".ok == true and .dry_run == true" >/dev/null
               /usr/bin/ai-os-gpu-yield-test --dry-run | jq . >/dev/null
-              /usr/bin/ai-os-first-boot-check --dry-run | jq . >/dev/null
+              /usr/bin/ai-os-first-boot-check --dry-run | jq -e ".ok == true and .dry_run == true" >/dev/null
+              test -x /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
+              test -x /etc/greenboot/check/required.d/20-ai-os-health.sh
+              bash -n /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
+              /usr/lib/greenboot/check/required.d/20-ai-os-health.sh --dry-run | jq -e ".ok == true and .dry_run == true" >/dev/null
+              test -f /usr/share/ai-os/boot-system-prompt.txt
+              jq -e ".additionalProperties == false" /usr/share/ai-os/goals.schema.json >/dev/null
+              rpm -q greenboot
+              systemctl is-enabled greenboot-healthcheck.service
+              grep -q "/var/lib/ai-os/skills/candidates" /usr/lib/tmpfiles.d/ai-os.conf
               test -x /usr/bin/ai-os-ghostpill
               /usr/bin/ai-os-ghostpill --demo | jq . >/dev/null
               test -x /usr/bin/ai-os-ghostpill-action
@@ -235,6 +262,7 @@ jobs:
               test -f /usr/share/ai-os/cpu-cocktails.json
               test -f /usr/share/ai-os/hud/MorphogenicShell.qml
               test -f /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag
+              test -s /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb
               grep -q "kv-cache" /usr/lib/tmpfiles.d/ai-os.conf
               grep -q "loras" /usr/lib/tmpfiles.d/ai-os.conf
               grep -q "snapshots" /usr/lib/tmpfiles.d/ai-os.conf

@@ -42,6 +42,15 @@ def classify_fit(
     return "OVER_VRAM_CAP"
 
 
+PENDING_SHA256 = "PENDING_STAGE0_PIN"
+
+
+def is_pinned_sha256(value: object) -> bool:
+    """Returns True only when the manifest carries a real 64-hex SHA256 pin."""
+    text = str(value or "").strip()
+    return len(text) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in text)
+
+
 def _safe_filename(filename: str) -> str:
     clean = pathlib.Path(filename).name
     if not clean or clean in (".", "..") or clean != filename.strip():
@@ -72,6 +81,7 @@ class ModelManager:
             fname = str(s.get("model_file", ""))
             local_path = self.models_dir / fname if fname else None
             exists = bool(local_path and local_path.exists())
+            raw_sha = str(s.get("sha256", PENDING_SHA256))
             items.append(
                 {
                     "id": s.get("id", fname),
@@ -80,7 +90,8 @@ class ModelManager:
                     "device": s.get("device", "gpu"),
                     "min_host_ram_mb": int(s.get("min_host_ram_mb", 8192)),
                     "target_tok_s": float(s.get("target_tok_s", 0.0)),
-                    "expected_sha256": str(s.get("sha256", "PENDING_STAGE0_PIN")),
+                    "expected_sha256": raw_sha,
+                    "sha256_pinned": is_pinned_sha256(raw_sha),
                     "fit": classify_fit(s, vram_mb=vram_mb, ram_mb=ram_mb, external_monitor=external_monitor),
                     "installed": exists,
                     "size_bytes": local_path.stat().st_size if (local_path and exists) else 0,
@@ -91,6 +102,7 @@ class ModelManager:
             fname = str(aux.get("model_file", ""))
             local_path = self.models_dir / fname if fname else None
             exists = bool(local_path and local_path.exists())
+            raw_aux_sha = str(aux.get("sha256", PENDING_SHA256))
             items.append(
                 {
                     "id": aux.get("id", fname),
@@ -99,7 +111,8 @@ class ModelManager:
                     "device": aux.get("device", "cpu"),
                     "min_host_ram_mb": 8192,
                     "target_tok_s": 0.0,
-                    "expected_sha256": str(aux.get("sha256", "PENDING_STAGE0_PIN")),
+                    "expected_sha256": raw_aux_sha,
+                    "sha256_pinned": is_pinned_sha256(raw_aux_sha),
                     "fit": "FITS_CPU_ONLY",
                     "installed": exists,
                     "size_bytes": local_path.stat().st_size if (local_path and exists) else 0,
@@ -229,6 +242,7 @@ class ModelManager:
                 "target_device": "gpu",
                 "quantization": "Q4_K_M",
                 "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+                "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
                 "companion_file": None,
                 "est_vram_mb": 4400,
                 "est_ram_mb": 2800,
@@ -246,6 +260,7 @@ class ModelManager:
                 "target_device": "gpu",
                 "quantization": "Q8_0",
                 "model_file": "Qwen3.5-4B-Q8_0.gguf",
+                "sha256": "10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1",
                 "companion_file": None,
                 "est_vram_mb": 4750,
                 "est_ram_mb": 4300,
@@ -258,11 +273,12 @@ class ModelManager:
             },
             {
                 "id": "upgrade-gpu-deep-architect",
-                "name": "Qwen3.5-9B (IQ3_XS)",
+                "name": "Qwen3.5-9B (UD-IQ3_XXS)",
                 "role": "deep_architect",
                 "target_device": "gpu",
-                "quantization": "IQ3_XS",
-                "model_file": "Qwen3.5-9B-IQ3_XS.gguf",
+                "quantization": "UD-IQ3_XXS",
+                "model_file": "Qwen3.5-9B-UD-IQ3_XXS.gguf",
+                "sha256": "40d0f32cd3030b04f0784139a589fb63e876cfbf8667d56311b79783c74fd149",
                 "companion_file": None,
                 "est_vram_mb": 4950,
                 "est_ram_mb": 4200,
@@ -280,7 +296,8 @@ class ModelManager:
                 "target_device": "gpu",
                 "quantization": "Q4_K_M+F16",
                 "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
-                "companion_file": "mmproj-Qwen3.5-4B-F16.gguf",
+                "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+                "companion_file": "mmproj-F16.gguf",
                 "est_vram_mb": 4550,
                 "est_ram_mb": 4000,
                 "min_host_ram_mb": 16384,
@@ -292,11 +309,12 @@ class ModelManager:
             },
             {
                 "id": "upgrade-hybrid-moe-research",
-                "name": "Qwen3-Coder-30B-A3B (IQ3_XXS)",
+                "name": "Qwen3-Coder-30B-A3B (UD-IQ3_XXS)",
                 "role": "moe_research_gated",
                 "target_device": "hybrid",
-                "quantization": "IQ3_XXS",
-                "model_file": "Qwen3-Coder-30B-A3B-IQ3_XXS.gguf",
+                "quantization": "UD-IQ3_XXS",
+                "model_file": "Qwen3-Coder-30B-A3B-Instruct-UD-IQ3_XXS.gguf",
+                "sha256": "d6b85d2b6633c55be3751848acc74fab40d28d93b27dabacd96ceabe10962057",
                 "companion_file": None,
                 "est_vram_mb": 4800,
                 "est_ram_mb": 14500,
@@ -314,6 +332,7 @@ class ModelManager:
                 "target_device": "cpu",
                 "quantization": "Q4_K_M",
                 "model_file": "LFM3-1.7B-Q4_K_M.gguf",
+                "sha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
                 "companion_file": None,
                 "est_vram_mb": 0,
                 "est_ram_mb": 1480,
@@ -331,6 +350,7 @@ class ModelManager:
                 "target_device": "cpu",
                 "quantization": "Q8_0",
                 "model_file": "Qwen3.5-0.8B-Q8_0.gguf",
+                "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c",
                 "companion_file": None,
                 "est_vram_mb": 0,
                 "est_ram_mb": 1100,
@@ -348,6 +368,7 @@ class ModelManager:
                 "target_device": "cpu",
                 "quantization": "Q8_0",
                 "model_file": "nomic-embed-text-v1.5.Q8_0.gguf",
+                "sha256": "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7",
                 "companion_file": None,
                 "est_vram_mb": 0,
                 "est_ram_mb": 350,
@@ -360,11 +381,12 @@ class ModelManager:
             },
             {
                 "id": "upgrade-gpu-qwen3-8b-iq4xs",
-                "name": "Qwen3-8B (UD-IQ4_XS)",
+                "name": "Qwen3-8B (IQ4_XS)",
                 "role": "gpu_coding_architect",
                 "target_device": "gpu",
-                "quantization": "UD-IQ4_XS",
-                "model_file": "Qwen3-8B-UD-IQ4_XS.gguf",
+                "quantization": "IQ4_XS",
+                "model_file": "Qwen3-8B-IQ4_XS.gguf",
+                "sha256": "30a433372c4c986754e30cfaa05848ab78896d38d34b6b275b24c409857801cb",
                 "companion_file": None,
                 "est_vram_mb": 5050,
                 "est_ram_mb": 4400,
@@ -382,6 +404,7 @@ class ModelManager:
                 "target_device": "gpu",
                 "quantization": "Q4_K_M",
                 "model_file": "UI-TARS-2B-SFT-Q4_K_M.gguf",
+                "sha256": "6693ceb99282983a3f9d989626a80d99bf33f11244718bf366da3960ff0db676",
                 "companion_file": None,
                 "est_vram_mb": 1120,
                 "est_ram_mb": 1500,
@@ -399,6 +422,7 @@ class ModelManager:
                 "target_device": "cpu",
                 "quantization": "Q4_K_M",
                 "model_file": "Qwen3-1.7B-Q4_K_M.gguf",
+                "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
                 "companion_file": None,
                 "est_vram_mb": 0,
                 "est_ram_mb": 1250,
@@ -416,6 +440,7 @@ class ModelManager:
                 "target_device": "cpu",
                 "quantization": "Q8_0",
                 "model_file": "embeddinggemma-300M-Q8_0.gguf",
+                "sha256": "a0f7b4e13c397a6e1b32c2de75b1f65a14c92ec524d5f674d94a4290a1c4969b",
                 "companion_file": None,
                 "est_vram_mb": 0,
                 "est_ram_mb": 310,
@@ -433,6 +458,7 @@ class ModelManager:
                 "target_device": "cpu",
                 "quantization": "Q8_0",
                 "model_file": "functiongemma-270m-it-Q8_0.gguf",
+                "sha256": "8a17a4eda2b28eaf685a487129fd5295eeff3f722b9c6451dd3d98c18c23a98d",
                 "companion_file": None,
                 "est_vram_mb": 0,
                 "est_ram_mb": 288,
@@ -450,6 +476,7 @@ class ModelManager:
                 "target_device": "cpu",
                 "quantization": "Q4_K_M",
                 "model_file": "LFM2-1.2B-Q4_K_M.gguf",
+                "sha256": "55175400e3f509a9616227afeffd58d87e80b9f628a5d3d54ada884d85221fed",
                 "companion_file": None,
                 "est_vram_mb": 0,
                 "est_ram_mb": 1200,
@@ -522,6 +549,7 @@ class ModelManager:
                 (self.models_dir / str(companion_file)).exists() if companion_file else True
             )
 
+            raw_sha = sha_map.get(model_file, str(s.get("sha256", PENDING_SHA256)))
             recommendations.append(
                 {
                     "id": s["id"],
@@ -539,7 +567,8 @@ class ModelManager:
                     "hf_repo": hf_repo,
                     "download_url": download_url,
                     "download_command": download_command,
-                    "sha256_status": sha_map.get(model_file, "PENDING_STAGE0_PIN"),
+                    "sha256_status": raw_sha,
+                    "sha256_pinned": is_pinned_sha256(raw_sha),
                     "installed": bool(model_exists and companion_exists),
                     "auto_download": False,
                     "tagline": str(s.get("tagline", "")),

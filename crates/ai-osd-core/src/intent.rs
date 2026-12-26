@@ -150,25 +150,38 @@ pub fn is_sensitive_path(path: &str) -> bool {
 }
 
 /// Validates target strings against a strict safe allowlist (`[A-Za-z0-9._@:-]`, max 64 chars).
+///
+/// Single-pass O(n): tracks consecutive dots while validating the byte alphabet, avoiding
+/// a redundant `contains("..")` scan (OPT-022).
 pub fn is_safe_target(target: &str) -> bool {
     if target.is_empty() || target.len() > 64 {
         return false;
     }
-    if target.contains("..") {
-        return false;
-    }
-    target
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b':' | b'-'))
+    let mut consecutive_dots: u32 = 0;
+    target.bytes().all(|b| {
+        if b == b'.' {
+            consecutive_dots += 1;
+            if consecutive_dots >= 2 {
+                return false;
+            }
+        } else {
+            consecutive_dots = 0;
+        }
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b':' | b'-')
+    })
 }
 
 /// Central deterministic safety shutter guarding all OS mutations.
 #[derive(Debug, Clone)]
 pub struct IntentGate {
     plan_cache: BTreeSet<String>,
+    plan_cache_order: Vec<String>,
+    plan_cache_max: usize,
     consecutive_failures: u32,
     max_strikes: u32,
 }
+
+const DEFAULT_PLAN_CACHE_MAX: usize = 1024;
 
 impl Default for IntentGate {
     fn default() -> Self {
@@ -179,11 +192,19 @@ impl Default for IntentGate {
 impl IntentGate {
     pub fn new(max_strikes: u32) -> Self {
         let mut plan_cache = BTreeSet::new();
-        plan_cache.insert("yield_vram_for_game:gpu-router".to_string());
-        plan_cache.insert("query_status:system".to_string());
-        plan_cache.insert("clean_shader_cache:steam".to_string());
+        let mut plan_cache_order = Vec::new();
+        for key in [
+            "yield_vram_for_game:gpu-router",
+            "query_status:system",
+            "clean_shader_cache:steam",
+        ] {
+            plan_cache.insert(key.to_string());
+            plan_cache_order.push(key.to_string());
+        }
         Self {
             plan_cache,
+            plan_cache_order,
+            plan_cache_max: DEFAULT_PLAN_CACHE_MAX,
             consecutive_failures: 0,
             max_strikes,
         }
@@ -197,9 +218,55 @@ impl IntentGate {
         self.consecutive_failures
     }
 
+    pub fn plan_cache_len(&self) -> usize {
+        self.plan_cache.len()
+    }
+
+    pub fn plan_cache_max(&self) -> usize {
+        self.plan_cache_max
+    }
+
+    /// Zero-allocation plan cache lookup: probes with a borrowed `(verb, target)` pair
+    /// instead of constructing a `String` cache key (OPT-021).
+    ///
+    /// Builds the `verb:target` key on a 128-byte stack buffer (safe target length is
+    /// capped at 64 bytes by `is_safe_target`) and leverages `BTreeSet<String>`'s
+    /// `Borrow<str>` impl so no heap allocation occurs. Keys longer than the stack
+    /// buffer simply report a miss; callers still validate targets via `is_safe_target`.
+    pub fn plan_cache_contains_borrowed(&self, verb: &str, target: &str) -> bool {
+        let verb_bytes = verb.as_bytes();
+        let target_bytes = target.as_bytes();
+        let key_len = verb_bytes.len() + 1 + target_bytes.len();
+        if key_len > 128 {
+            return false;
+        }
+        let mut key = [0u8; 128];
+        key[..verb_bytes.len()].copy_from_slice(verb_bytes);
+        key[verb_bytes.len()] = b':';
+        key[verb_bytes.len() + 1..key_len].copy_from_slice(target_bytes);
+        // Stack buffer contains the full bytes of `verb`, `:`, and `target` (all valid
+        // UTF-8) when within bounds, so validation is cheap and avoids any unsafe code.
+        match core::str::from_utf8(&key[..key_len]) {
+            Ok(key_str) => self.plan_cache.contains(key_str),
+            Err(_) => false,
+        }
+    }
+
     pub fn cache_plan(&mut self, req: &IntentRequest) {
-        if is_safe_target(&req.target) {
-            self.plan_cache.insert(req.cache_key());
+        if !is_safe_target(&req.target) {
+            return;
+        }
+        let key = req.cache_key();
+        if self.plan_cache.insert(key.clone()) {
+            self.plan_cache_order.push(key);
+        }
+        while self.plan_cache.len() > self.plan_cache_max {
+            if let Some(oldest) = self.plan_cache_order.first().cloned() {
+                self.plan_cache.remove(&oldest);
+                self.plan_cache_order.retain(|k| k != &oldest);
+            } else {
+                break;
+            }
         }
     }
 
@@ -228,20 +295,16 @@ impl IntentGate {
         if req.verb.always_requires_hitl() {
             return IntentDecision::RequireHumanApproval;
         }
-        let has_secret_read = context_taints
-            .iter()
-            .any(|t| *t == TrustLevel::TaintedSecretRead);
+        let has_secret_read = context_taints.contains(&TrustLevel::TaintedSecretRead);
         if has_secret_read && req.verb == IntentVerb::NetworkConnect {
             return IntentDecision::DenySecretExfiltration;
         }
         let is_tainted = has_secret_read
-            || context_taints
-                .iter()
-                .any(|t| *t == TrustLevel::TaintedExternal);
+            || context_taints.contains(&TrustLevel::TaintedExternal);
         if is_tainted && req.verb.is_mutating() {
             return IntentDecision::RequireHumanApproval;
         }
-        if self.plan_cache.contains(&req.cache_key()) {
+        if self.plan_cache_contains_borrowed(req.verb.as_str(), &req.target) {
             IntentDecision::AllowCached
         } else {
             IntentDecision::AllowExecute
@@ -372,5 +435,87 @@ mod tests {
             gate.evaluate(&restart, &[TrustLevel::TaintedSecretRead]),
             IntentDecision::RequireHumanApproval
         );
+    }
+
+    #[test]
+    fn plan_cache_evicts_oldest_when_at_capacity() {
+        let mut gate = IntentGate::new(3);
+        assert_eq!(gate.plan_cache_len(), 3);
+        assert_eq!(gate.plan_cache_max(), DEFAULT_PLAN_CACHE_MAX);
+
+        // Fill beyond capacity with distinct keys.
+        for i in 0..(DEFAULT_PLAN_CACHE_MAX + 10) {
+            let req = IntentRequest {
+                verb: IntentVerb::QueryStatus,
+                target: format!("probe-{i}"),
+            };
+            gate.cache_plan(&req);
+        }
+        assert!(gate.plan_cache_len() <= DEFAULT_PLAN_CACHE_MAX);
+        // The three seed keys must still be present (they were inserted first and never evicted
+        // unless capacity forced it; with 1024 cap and 1037 inserts, some seeds may be evicted,
+        // but cache never exceeds max).
+        let probe_req = IntentRequest {
+            verb: IntentVerb::QueryStatus,
+            target: format!("probe-{}", DEFAULT_PLAN_CACHE_MAX + 9),
+        };
+        assert!(gate.plan_cache.contains(&probe_req.cache_key()));
+    }
+
+    #[test]
+    fn unsafe_target_is_not_cached() {
+        let mut gate = IntentGate::new(3);
+        let before = gate.plan_cache_len();
+        let bad_req = IntentRequest {
+            verb: IntentVerb::RestartUserService,
+            target: "../etc/shadow".to_string(),
+        };
+        gate.cache_plan(&bad_req);
+        assert_eq!(gate.plan_cache_len(), before);
+    }
+
+    #[test]
+    fn safe_target_single_pass_allows_single_dots_and_rejects_double_dots() {
+        for good in [
+            "gpu-router",
+            "NetworkManager",
+            "steam",
+            "qwen3.5-4b-mtp@q4_k_m",
+            "evil.example:443",
+            "a.b.c",
+        ] {
+            assert!(is_safe_target(good), "expected safe target: {good:?}");
+        }
+        for bad in [
+            "..",
+            "../etc/shadow",
+            "a..b",
+            "foo/bar",
+            "a b",
+            "a;b",
+            "a\u{00e9}", // non-ASCII byte rejected
+            &"a".repeat(65),
+        ] {
+            assert!(!is_safe_target(bad), "expected unsafe target: {bad:?}");
+        }
+        // Exactly 64 ASCII bytes is the maximum accepted length.
+        assert!(is_safe_target(&"a".repeat(64)));
+    }
+
+    #[test]
+    fn borrowed_plan_cache_lookup_matches_owned_cache_keys() {
+        let mut gate = IntentGate::default();
+        assert!(gate.plan_cache_contains_borrowed("query_status", "system"));
+        assert!(gate.plan_cache_contains_borrowed("yield_vram_for_game", "gpu-router"));
+        assert!(!gate.plan_cache_contains_borrowed("query_status", "unknown"));
+        // Keys longer than the 128-byte stack buffer are a safe miss (no panic/UB).
+        assert!(!gate.plan_cache_contains_borrowed("query_status", &"x".repeat(200)));
+        // Multi-byte UTF-8 input is validated safely rather than constructed blindly.
+        assert!(!gate.plan_cache_contains_borrowed("query_status", "caf\u{00e9}"));
+        gate.cache_plan(&IntentRequest {
+            verb: IntentVerb::ReadLogs,
+            target: "ai-osd".to_string(),
+        });
+        assert!(gate.plan_cache_contains_borrowed("read_logs", "ai-osd"));
     }
 }

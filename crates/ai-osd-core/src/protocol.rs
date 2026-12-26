@@ -67,14 +67,35 @@ pub fn format_request_json(req: &RpcRequest) -> String {
     )
 }
 
-/// Formats a minimal JSON-RPC response envelope.
+/// Formats a minimal JSON-RPC response envelope into a caller-reused `String` buffer
+/// (OPT-023). Eliminates intermediate `String` allocations per Varlink JSON-RPC frame.
+///
+/// # Example
+/// ```rust
+/// use ai_osd_core::protocol::{RpcMethod, write_response_json};
+/// let mut buf = String::with_capacity(256);
+/// write_response_json(RpcMethod::GetStatus, true, "{\"ready\":true}", &mut buf);
+/// assert_eq!(buf, "{\"method\":\"org.aios.Engine.GetStatus\",\"ok\":true,\"result\":{\"ready\":true}}");
+/// buf.clear();
+/// write_response_json(RpcMethod::EvaluateIntent, false, "{\"error\":\"denied\"}", &mut buf);
+/// ```
+pub fn write_response_json(method: RpcMethod, ok: bool, payload_json: &str, buf: &mut String) {
+    buf.clear();
+    buf.reserve(payload_json.len() + 64);
+    buf.push_str("{\"method\":\"");
+    buf.push_str(method.as_str());
+    buf.push_str("\",\"ok\":");
+    buf.push_str(if ok { "true" } else { "false" });
+    buf.push_str(",\"result\":");
+    buf.push_str(payload_json);
+    buf.push('}');
+}
+
+/// Formats a minimal JSON-RPC response envelope (convenience wrapper that allocates).
 pub fn format_response_json(method: RpcMethod, ok: bool, payload_json: &str) -> String {
-    format!(
-        "{{\"method\":\"{}\",\"ok\":{},\"result\":{}}}",
-        method.as_str(),
-        ok,
-        payload_json
-    )
+    let mut buf = String::with_capacity(payload_json.len() + 64);
+    write_response_json(method, ok, payload_json, &mut buf);
+    buf
 }
 
 /// Extracts the boolean `"ok"` field from a JSON-RPC response envelope.
@@ -160,5 +181,31 @@ mod tests {
         assert_eq!(parse_response_ok("{ \"ok\" : false }"), Some(false));
         assert_eq!(parse_response_ok("{\"ok\":trueish}"), None);
         assert_eq!(parse_response_ok("{\"method\":\"org.aios.Engine.GetStatus\"}"), None);
+    }
+
+    #[test]
+    fn write_response_json_reuses_buffer_without_stale_content() {
+        let mut buf = String::with_capacity(256);
+        write_response_json(RpcMethod::GetStatus, true, "{\"ready\":true}", &mut buf);
+        assert_eq!(
+            buf,
+            "{\"method\":\"org.aios.Engine.GetStatus\",\"ok\":true,\"result\":{\"ready\":true}}"
+        );
+        let cap_after_first = buf.capacity();
+
+        // Reusing the same buffer must clear prior content and keep the allocation.
+        write_response_json(RpcMethod::EvaluateIntent, false, "{\"error\":\"denied\"}", &mut buf);
+        assert_eq!(
+            buf,
+            "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"ok\":false,\"result\":{\"error\":\"denied\"}}"
+        );
+        assert!(buf.capacity() >= cap_after_first);
+        assert_eq!(parse_response_ok(&buf), Some(false));
+
+        // Matches the allocating convenience wrapper byte-for-byte.
+        assert_eq!(
+            buf,
+            format_response_json(RpcMethod::EvaluateIntent, false, "{\"error\":\"denied\"}")
+        );
     }
 }

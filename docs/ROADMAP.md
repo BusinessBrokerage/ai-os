@@ -3,6 +3,18 @@
 > Reference Hardware: Intel Core i7-11800H (8C/16T, split-SMT `(0,8)`, AVX-512 VNNI) • NVIDIA RTX 3060 Laptop (6,144 MB GDDR6, `sm_86`, `nvidia-open`) • 16 GB DDR4-3200 • NVMe
 > Architecture Baseline: [ARCHITECTURE.md](ARCHITECTURE.md)
 
+## v2.5.0-rc Local Implementation Snapshot (Deterministic Windows Dev Host)
+
+> Evidence status: `VERIFIED_DETERMINISTIC` only. No Linux VM, OCI build, kernel LSM, or bare-metal target has been exercised in this pass.
+
+- [x] Daemon wiring: `ai-osd --runtime-dir` consumes `hardware.json`, PSI/thermal/AC sensors; honest `YieldVramForGame` failure when the unload script is absent; `SelectInferencePlan`; bounded plan cache (`1024`); preset VRAM validation.
+- [x] Rust core optimizations: OPT-021 (safe borrowed plan-cache lookup), OPT-022 (single-pass target validation), OPT-023 (reusable response buffer), OPT-024/025/026 (RRF pre-sizing/`total_cmp`, conservative hypothesis pruning fallback), OPT-028/029 (`ai-hw-probe` scratch buffer + atomic writes).
+- [x] Studio supervision & operator visibility: `SupervisionEngine` pipeline (plan → build → review → QA → judge) with per-file locks, protected-path blocks, named-human approval gate, and backend injection; gateway JSONL logging + `gateway-benchmark` (GPU `:12349` → `:8080` fallback, CPU `:8081`, `:1234` rejected); `heal` watchdog with JSONL logging, VRAM yield via `POST /models/unload` + `systemctl stop ai-gpu-router.service` fallback; OPT-097 escalation line dedup.
+- [x] Runtime evidence logs captured on the Windows dev host: `tools/ai_forge/state/gateway.log` (all three local gateway endpoints offline at capture time) and `tools/ai_forge/state/heal.log` (VRAM check pass, 3-strike ledger proxy lock action, ticket retry action, expected Windows `systemctl` unavailable error).
+- [ ] **BLOCKED (Linux/VM):** BPF-LSM (`bpf_d_path()`), `seccomp_unotify`/`ADDFD` broker, `nftables` enforcement, Landlock/seccomp sandbox, `systemd-analyze verify`, OCI `bootc` build, disposable VM boot + rollback, and `benchmarks/bench_matrix.py --live`.
+- [ ] **BLOCKED / DESIGN DECISION:** `:8082` port conflict (ai-voice vs battery/BitNet research brief); `ai-voice` binary absent from Containerfile; voice OPT items 059/065/066/067/072 remain `planned`.
+- [ ] **AWAITING_HUMAN:** named human approval for security/taint sign-off, optimization adoption slate, promotion/rollback decisions, and any Linux stable-image publication. Models may not self-approve.
+
 ## Phase 1: Foundation (Weeks 1–3) — Bootable `bootc` Image + Resource Arbiter
 - [x] Custom `bootc` `Containerfile` on `bazzite-nvidia-open:stable` with stripped Rust binaries + shallow-cloned `llama.cpp` (`sm_86` + AVX-512 VNNI + Flash Attention) + `bootc container lint`
 - [x] Cloud CI (`ci-bootc.yml`) green with GHA layer cache (~7 min rebuilds) + weekly `cron` + Renovate + Cosign signing

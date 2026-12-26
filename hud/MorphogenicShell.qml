@@ -38,6 +38,12 @@ PanelWindow {
         onTriggered: root.elapsedSeconds += frameTime
     }
 
+    WlrLayershell {
+        layer: WlrLayer.Overlay
+        exclusionMode: ExclusionMode.Ignore
+        keyboardFocus: WlrKeyboardFocus.None
+    }
+
     Item {
         id: membraneCard
         width: 320

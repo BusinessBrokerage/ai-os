@@ -29,8 +29,12 @@ pub struct MemoryEntry {
 /// Combines ranked ID lists from SQLite `FTS5` (BM25) and `sqlite-vec` using Reciprocal Rank Fusion.
 ///
 /// Higher score = stronger hybrid match. Standard smoothing constant `k = 60.0`.
+///
+/// Pre-sizes the internal `HashMap` (OPT-024) to avoid re-allocations and uses
+/// `f32::total_cmp` for branchless NaN-safe score ordering.
 pub fn reciprocal_rank_fusion(bm25_ids: &[u64], vec_ids: &[u64], k: f32) -> Vec<(u64, f32)> {
-    let mut scores: HashMap<u64, f32> = HashMap::new();
+    let mut scores: HashMap<u64, f32> =
+        HashMap::with_capacity(bm25_ids.len() + vec_ids.len());
     let k = if k <= 0.0 { 60.0 } else { k };
 
     for (rank, id) in bm25_ids.iter().enumerate() {
@@ -42,9 +46,7 @@ pub fn reciprocal_rank_fusion(bm25_ids: &[u64], vec_ids: &[u64], k: f32) -> Vec<
 
     let mut ranked: Vec<(u64, f32)> = scores.into_iter().collect();
     ranked.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
+        b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
     });
     ranked
 }
@@ -61,6 +63,23 @@ pub fn retention_score(days_elapsed: f32, stability_days: f32) -> f32 {
 /// Minimum retention score required to keep a `Hypothesis` during consolidation.
 pub const HYPOTHESIS_PRUNE_THRESHOLD: f32 = 0.15;
 
+/// Ratio above which `exp(-ratio)` is guaranteed `< HYPOTHESIS_PRUNE_THRESHOLD`.
+/// `-ln(0.15) ≈ 1.89712`; `1.8972` is rounded up so the fast path never prunes an
+/// entry whose true retention score is still `>= 0.15`.
+const HYPOTHESIS_PRUNE_RATIO: f32 = 1.897_2;
+
+/// Fast-path hypothesis prune check (OPT-026): when `days_elapsed / stability_days > 1.8972`,
+/// `exp(-ratio) < 0.15` (== HYPOTHESIS_PRUNE_THRESHOLD), so the hypothesis is definitely stale
+/// without calling the transcendental `exp()`. A `false` result is not a keep decision; callers
+/// must still fall back to `retention_score()` for the exact threshold comparison.
+pub fn should_prune_hypothesis(days_elapsed: f32, stability_days: f32) -> bool {
+    if days_elapsed <= 0.0 {
+        return false;
+    }
+    let s = stability_days.max(0.1);
+    days_elapsed / s > HYPOTHESIS_PRUNE_RATIO
+}
+
 fn is_trusted(trust: TrustLevel) -> bool {
     matches!(trust, TrustLevel::TrustedUser | TrustLevel::TrustedSystem)
 }
@@ -76,18 +95,24 @@ pub fn consolidate_entries(entries: &[MemoryEntry], days_elapsed: f32) -> Vec<Me
     let mut index_by_key: HashMap<(MemoryKind, String), usize> = HashMap::new();
 
     for entry in entries {
+        // OPT-026: fast-path prune check avoids the `exp()` call for clearly stale
+        // hypotheses; near the threshold fall back to the exact retention score.
         if entry.kind == MemoryKind::Hypothesis
-            && retention_score(days_elapsed, entry.stability_days) < HYPOTHESIS_PRUNE_THRESHOLD
+            && (should_prune_hypothesis(days_elapsed, entry.stability_days)
+                || retention_score(days_elapsed, entry.stability_days)
+                    < HYPOTHESIS_PRUNE_THRESHOLD)
         {
             continue;
         }
 
-        let key = (entry.kind, entry.content.trim().to_lowercase());
-        if let Some(&idx) = index_by_key.get(&key) {
+        let normalized_key = (entry.kind, entry.content.trim().to_lowercase());
+        if let Some(&idx) = index_by_key.get(&normalized_key) {
             let existing = &out[idx];
             let existing_trusted = is_trusted(existing.trust);
             let incoming_trusted = is_trusted(entry.trust);
 
+            // OPT-025: check trust precedence before cloning or allocating.
+            // Trusted always wins over tainted regardless of importance.
             let should_replace = match (existing_trusted, incoming_trusted) {
                 (true, false) => false,
                 (false, true) => true,
@@ -102,7 +127,7 @@ pub fn consolidate_entries(entries: &[MemoryEntry], days_elapsed: f32) -> Vec<Me
                 out[idx] = entry.clone();
             }
         } else {
-            index_by_key.insert(key, out.len());
+            index_by_key.insert(normalized_key, out.len());
             out.push(entry.clone());
         }
     }
@@ -207,6 +232,52 @@ mod tests {
         assert_eq!(out[0].id, 2); // higher-importance duplicate kept at first position
         assert_eq!(out[1].id, 4);
         assert_eq!(out[2].id, 5);
+    }
+
+    #[test]
+    fn fast_path_prune_is_conservative_near_threshold() {
+        // Clearly stale: exp(-3) ≈ 0.05 < 0.15.
+        assert!(should_prune_hypothesis(30.0, 10.0));
+        // Fresh: exp(-0.5) ≈ 0.61 >= 0.15 must not fast-prune.
+        assert!(!should_prune_hypothesis(5.0, 10.0));
+        assert!(!should_prune_hypothesis(0.0, 10.0));
+        // At the exact pruning boundary (ratio = -ln(0.15) ≈ 1.89712), the fast
+        // path must not claim prune; the caller's exact retention_score decides.
+        let d = 1.897_12_f32 * 10.0;
+        assert!(!should_prune_hypothesis(d, 10.0));
+
+        // Near-threshold hypothesis must still be kept/pruned exactly like the
+        // formula (guards the fallback to retention_score in consolidate_entries).
+        let d_keep = 1.897_1_f32 * 10.0;
+        let d_prune = 1.897_15_f32 * 10.0;
+        let keep_entry = make_entry(
+            1,
+            MemoryKind::Hypothesis,
+            TrustLevel::TrustedUser,
+            "borderline keep",
+            10.0,
+            0.5,
+        );
+        let prune_entry = make_entry(
+            2,
+            MemoryKind::Hypothesis,
+            TrustLevel::TrustedUser,
+            "borderline prune",
+            10.0,
+            0.5,
+        );
+        let out_keep = consolidate_entries(std::slice::from_ref(&keep_entry), d_keep);
+        let out_prune = consolidate_entries(std::slice::from_ref(&prune_entry), d_prune);
+        assert_eq!(
+            out_keep.len(),
+            usize::from(retention_score(d_keep, 10.0) >= HYPOTHESIS_PRUNE_THRESHOLD)
+        );
+        assert_eq!(
+            out_prune.len(),
+            usize::from(retention_score(d_prune, 10.0) >= HYPOTHESIS_PRUNE_THRESHOLD)
+        );
+        assert_eq!(out_keep.len(), 1);
+        assert_eq!(out_prune.len(), 0);
     }
 
     #[test]

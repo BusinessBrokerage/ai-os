@@ -19,6 +19,9 @@
 
     <div class="topbar-status">
       <span id="ai-pill" class="pill">Local AI: Checking…</span>
+      <span id="expert-pill" class="pill info">Expert: Router</span>
+      <span id="health-pill" class="pill ok">Health: Healthy</span>
+      <span id="project-pill" class="pill info">Project: ai-os</span>
       <button type="button" id="top-ci-pill" class="pill" data-goto="4" title="Jump to Build & Install">Cloud Build: Checking…</button>
       <span id="top-hw-pill" class="pill">PC: Detecting…</span>
     </div>
@@ -33,6 +36,29 @@
       </label>
     </div>
   </header>
+
+  <!-- GPU VRAM Quick View -->
+  <div class="pc-banner mb" id="gpu-banner">
+    <div>
+      <div class="pc-title" id="gpu-title">VRAM Safety Ceiling</div>
+      <div class="pc-sub" id="gpu-sub">Checking GPU memory allocation…</div>
+    </div>
+    <div class="pc-chips" id="gpu-chips"></div>
+  </div>
+
+  <!-- Ticket Pipeline Metric Cards -->
+  <div class="kpi-strip mb" id="ticket-kpis"></div>
+
+  <!-- Varlink RPC Endpoints -->
+  <div class="card" id="varlink-card">
+    <div class="row-between">
+      <div>
+        <h3>Varlink RPC Endpoints</h3>
+        <p class="hint">Dispatched by ai-osd — HUD contains no business logic</p>
+      </div>
+      <div class="inline-group" id="varlink-pills"></div>
+    </div>
+  </div>
 
   <div class="shell">
     <!-- Real-Time Neural Telemetry Mesh Dashboard -->
@@ -368,6 +394,32 @@
           </div>
         </div>
 
+        <!-- GitHub Actions Trigger - Push Ready Tickets to CI -->
+        <div class="card card-focal" id="github-actions-card">
+          <div class="row-between">
+            <div>
+              <h3>GitHub Actions - Push to CI</h3>
+              <p class="hint" id="github-meta">Tickets ready for GitHub Actions: <span id="github-ready-count">0</span></p>
+            </div>
+            <div class="inline-group">
+              <span class="pill" id="github-status-pill">Idle</span>
+              <button type="button" id="btn-github-trigger" class="btn-primary">Push Ready Tickets to GitHub Actions</button>
+              <button type="button" id="btn-github-refresh" class="btn-soft">Refresh Runs</button>
+            </div>
+          </div>
+          <!-- Ready tickets list -->
+          <div id="github-ready-list" class="mt">
+            <div class="empty-state">
+              <div>Loading ready tickets…</div>
+            </div>
+          </div>
+          <!-- Recent workflow runs -->
+          <div id="github-runs-list" class="mt">
+            <div class="sub-label">Recent Workflow Runs</div>
+            <div id="github-runs-content">Loading…</div>
+          </div>
+        </div>
+
         <!-- Focal Live Cloud CI Card -->
         <div class="card card-focal" id="ci-monitor-card">
           <div class="row-between">
@@ -443,7 +495,7 @@
           <div class="row-between">
             <div>
               <h3>Learning &amp; Planning Engine (<code>R3</code>)</h3>
-              <p class="hint">Adaptive SQLite reward/EMA tracker, failure taxonomy, and 5-step execution planner across GPU (<code>:12349</code>) &amp; CPU (<code>:8081</code>).</p>
+              <p class="hint">Adaptive SQLite reward/EMA tracker, failure taxonomy, 5-step execution planner, and retry-budget telemetry across GPU (<code>:12349</code>) &amp; CPU (<code>:8081</code>).</p>
             </div>
             <div class="inline-group">
               <span id="learn-pref-pill" class="pill info">Preferred Route: gpu_gateway</span>
@@ -452,6 +504,10 @@
           </div>
           <div class="kpi-strip mt" id="learning-kpis"></div>
           <div class="formula-grid mt" id="learning-formulas"></div>
+          <div class="subpanel mt" id="learning-efficiency-panel">
+            <div class="sub-label">Local Token Leverage &amp; Recent Route Health (last 20 signals)</div>
+            <div class="formula-grid mt-xs" id="learning-efficiency"></div>
+          </div>
           <div class="two-col-equal mt">
             <div class="subpanel">
               <div class="sub-label">Failure Taxonomy &amp; Adapted Hints</div>
@@ -631,6 +687,16 @@
             <summary>Show Technical Details (JSON)</summary>
             <pre id="task-console" class="code-box mt-xs">Ready.</pre>
           </details>
+
+          <!-- JSON to Plain English Translator -->
+          <details class="tech-drawer mt">
+            <summary>🔤 Translate JSON to Plain English</summary>
+            <div id="json-translator-toolbar" class="inline-group mt-xs">
+              <button type="button" id="btn-translate-last" class="btn-soft">Translate Last Result</button>
+              <button type="button" id="btn-translate-clear" class="btn-soft">Clear</button>
+            </div>
+            <div id="json-translator-output" class="code-box mt-xs" style="background:var(--bg-card);"></div>
+          </details>
         </div>
 
         <div class="wizard-nav">
@@ -663,6 +729,49 @@
   </footer>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Guided Onboarding Overlay (first visit) -->
+  <div id="onboarding-backdrop" class="onboarding-backdrop hidden" role="dialog" aria-modal="true" aria-label="Welcome to AI-OS Studio">
+    <div class="onboarding-card">
+      <div class="onboarding-head">
+        <div class="orb"></div>
+        <div>
+          <div class="onboarding-title">Welcome to AI-OS Studio</div>
+          <div class="onboarding-sub">Mission Control — guided setup for your AI-OS ISO</div>
+        </div>
+      </div>
+
+      <div class="onboarding-steps">
+        <div class="onboarding-step">
+          <span class="step-num">1</span>
+          <div>
+            <div class="step-title">Check System Health</div>
+            <div class="step-desc">Verify local AI gateways and OS scripts are reachable.</div>
+          </div>
+        </div>
+        <div class="onboarding-step">
+          <span class="step-num">2</span>
+          <div>
+            <div class="step-title">Review Tickets</div>
+            <div class="step-desc">See pending, failed, and blocked tickets from your task queue.</div>
+          </div>
+        </div>
+        <div class="onboarding-step">
+          <span class="step-num">3</span>
+          <div>
+            <div class="step-title">Run an Upgrade</div>
+            <div class="step-desc">Apply tickets with local CI verification and rollback on failure.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="onboarding-actions">
+        <button type="button" id="btn-onboarding-skip" class="btn-soft">Skip Tour</button>
+        <button type="button" id="btn-onboarding-start" class="btn-primary">Get Started</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js?v=244"></script>
 </body>
 </html>

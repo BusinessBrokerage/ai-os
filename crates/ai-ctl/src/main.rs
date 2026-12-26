@@ -222,7 +222,7 @@ mod tests {
         let out = format_presets(&probe_reference_profile(false, false));
         assert!(out.contains("# === gpu_preset.ini ==="));
         assert!(out.contains("VRAM Cap: 5300 MB"));
-        assert!(out.contains("Qwen3.5-9B-IQ3_XS.gguf"));
+        assert!(out.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
         assert!(out.contains("# === cpu_preset.ini ==="));
         assert!(out.contains("[battery-cpu]"));
     }
@@ -232,7 +232,7 @@ mod tests {
         let ext = format_presets(&probe_reference_profile(true, false));
         assert!(ext.contains("VRAM Cap: 4800 MB"));
         assert!(ext.contains("Qwen3.5-4B-Q8_0.gguf"));
-        assert!(!ext.contains("Qwen3.5-9B-IQ3_XS.gguf"));
+        assert!(!ext.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
 
         let bat = format_presets(&probe_reference_profile(false, true));
         assert!(bat.contains("GPU router disabled"));

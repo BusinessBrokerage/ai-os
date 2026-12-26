@@ -33,6 +33,17 @@ class TestLayers(unittest.TestCase):
         self.assertIn("strip /llama.cpp/build/bin/llama-server", cf)
         self.assertIn("RUN bootc container lint", cf)
 
+    def test_llamacpp_ref_rejects_mutable_tag(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        layers = ProfileManager(repo_root).load_layers("default")
+        with tempfile.TemporaryDirectory() as td:
+            pm = ProfileManager(pathlib.Path(td))
+            pm.save_layers("default", layers)
+            before = next(x.ref for x in layers if x.id == "inference-llamacpp")
+            with self.assertRaises(ValueError):
+                pm.update_ref("default", "inference-llamacpp", "v1.2.0")
+            self.assertEqual(next(x.ref for x in pm.load_layers("default") if x.id == "inference-llamacpp"), before)
+
     def test_enabling_lab_gpu_ext_emits_warning_and_custom_profile_copies(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[3]
         real_pm = ProfileManager(repo_root)

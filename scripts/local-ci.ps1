@@ -1,4 +1,4 @@
-﻿# AI-OS v2.4 — Zero-Token Local CI Runner (Windows PowerShell 5.1)
+# AI-OS v2.4 — Zero-Token Local CI Runner (Windows PowerShell 5.1)
 # Run before committing or escalating any failure to a cloud model.
 $ErrorActionPreference = "Stop"
 
@@ -20,6 +20,7 @@ function Invoke-Step {
 }
 
 Invoke-Step "cargo check --workspace" { cargo check --workspace }
+Invoke-Step "cargo clippy --workspace --all-targets -- -D warnings" { cargo clippy --workspace --all-targets -- -D warnings }
 Invoke-Step "cargo test --workspace" { cargo test --workspace }
 Invoke-Step "ai-osd --demo-taint-audit" { cargo run -q -p ai-osd -- --demo-taint-audit }
 Invoke-Step "python benchmark unit tests" { python -m unittest discover -s benchmarks -v }

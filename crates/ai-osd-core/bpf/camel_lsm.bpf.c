@@ -26,7 +26,42 @@ static __always_inline void mark_taint(__u64 cgid, __u8 flag) {
     }
 }
 
-SEC("lsm.s/file_open")
+static __always_inline int has_secret_segment(const char *path) {
+    if (!path || !*path) return 0;
+
+    // Match /etc/shadow and /etc/gshadow
+    if (strlen(path) >= 11 && memcmp(path, "/etc/shadow", 11) == 0) return 1;
+    if (strlen(path) >= 12 && memcmp(path, "/etc/gshadow", 12) == 0) return 1;
+
+    // Match /var/lib/ai-os/secrets
+    if (strlen(path) >= 22 && memcmp(path, "/var/lib/ai-os/secrets", 22) == 0) return 1;
+
+    // Bounded scan for sensitive directories
+    const char *sensitive_dirs[] = {"/.ssh", "/.aws", "/.env", "/.gnupg", "/gh/"};
+    int num_dirs = sizeof(sensitive_dirs)/sizeof(sensitive_dirs[0]);
+
+    for (int i = 0; i < num_dirs; i++) {
+        const char *dir = sensitive_dirs[i];
+        if (strlen(path) >= strlen(dir)) {
+            if (memcmp(path, dir, strlen(dir)) == 0 && path[strlen(dir)] != '/') return 1;
+        }
+    }
+
+    // Match /etc/ssh/ directory
+    if (strlen(path) >= 9 && memcmp(path, "/etc/ssh/", 9) == 0) return 1;
+
+    return 0;
+}
+
+static __always_inline int enforce_trifecta_egress(__u16 family) {
+    // Allow AF_UNIX and AF_UNSPEC only
+    if (family == AF_UNIX || family == AF_UNSPEC) {
+        return 0;
+    }
+    return -EPERM;
+}
+
+SEC("lsm/file_open")
 int BPF_PROG(camel_file_open, struct file *file) {
     char path_buf[256];
     long len = bpf_d_path(&file->f_path, path_buf, sizeof(path_buf));
@@ -36,11 +71,8 @@ int BPF_PROG(camel_file_open, struct file *file) {
 
     __u64 cgid = bpf_get_current_cgroup_id();
 
-    // Match only specific secret/credential paths (never all of /etc, which
-    // breaks on /etc/ld.so.cache, /etc/hosts, /etc/localtime, etc.).
-    if ((len >= 11 && __builtin_memcmp(path_buf, "/etc/shadow", 11) == 0) ||
-        (len >= 12 && __builtin_memcmp(path_buf, "/etc/gshadow", 12) == 0) ||
-        (len >= 22 && __builtin_memcmp(path_buf, "/var/lib/ai-os/secrets", 22) == 0)) {
+    // Check for secret segments in path
+    if (has_secret_segment(path_buf)) {
         mark_taint(cgid, TAINT_SECRET_READ);
     }
 
@@ -49,17 +81,41 @@ int BPF_PROG(camel_file_open, struct file *file) {
 
 SEC("lsm/socket_connect")
 int BPF_PROG(camel_socket_connect, struct socket *sock, struct sockaddr *address, int addrlen) {
-    if (!address) {
-        return 0;
-    }
-    if (address->sa_family == AF_UNIX) {
+    if (!address || !addrlen) {
         return 0;
     }
 
     __u64 cgid = bpf_get_current_cgroup_id();
     __u8 *state = bpf_map_lookup_elem(&cgroup_taint_map, &cgid);
-    if (state && ((*state & LETHAL_TRIFECTA) == LETHAL_TRIFECTA)) {
+    if (state && (*state & LETHAL_TRIFECTA) == LETHAL_TRIFECTA) {
         return -EPERM;
+    }
+
+    // Enforce egress restrictions for socket families
+    int result = enforce_trifecta_egress(address->sa_family);
+    if (result < 0) {
+        return result;
+    }
+
+    return 0;
+}
+
+SEC("lsm/socket_sendmsg")
+int BPF_PROG(camel_socket_sendmsg, struct socket *sock, struct msghdr *msg, int flags) {
+    if (!sock || !msg) {
+        return 0;
+    }
+
+    __u64 cgid = bpf_get_current_cgroup_id();
+    __u8 *state = bpf_map_lookup_elem(&cgroup_taint_map, &cgid);
+    if (state && (*state & LETHAL_TRIFECTA) == LETHAL_TRIFECTA) {
+        return -EPERM;
+    }
+
+    // Enforce egress restrictions for socket families in sendmsg
+    int result = enforce_trifecta_egress(sock->sk_family);
+    if (result < 0) {
+        return result;
     }
 
     return 0;

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import pathlib
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -14,8 +19,211 @@ from urllib.parse import urlparse
 from .policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT, estimate_tokens, validate_endpoint
 
 _FENCE_RE = re.compile(r"```[a-zA-Z0-9_+-]*\r?\n(.*?)\r?\n```", re.DOTALL)
+_OUTER_FENCE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*)\n\1$", re.DOTALL)
 _GPU_LEASE_LOCK = threading.Lock()
 _GPU_PORTS = (12349, 8080)
+_PROBE_CACHE_LOCK = threading.Lock()
+_PROBE_CACHE: dict[
+    tuple[object, ...], tuple[float, tuple[bool, str, str, bool, str]]
+] = {}
+_PROBE_CACHE_TTL_S = 30.0
+# Shared HTTP opener across all LocalGatewayBackend instances for connection pooling
+_SHARED_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+# ---------------------------------------------------------------------------
+# Gateway logging + benchmark
+# Every LocalGatewayBackend.generate() call is appended to a JSONL log so that
+# operators can see exactly what passed and what errored, per ticket, per port.
+# ---------------------------------------------------------------------------
+
+_DEFAULT_STATE_DIR = pathlib.Path(__file__).resolve().parent / "state"
+_GATEWAY_LOG_NAME = "gateway.log"
+_GATEWAY_LOG_LOCK = threading.Lock()
+_GPU_FALLBACK_ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
+
+
+def state_dir() -> pathlib.Path:
+    """Runtime state directory (repo tools/ai_forge/state unless AIOS_STATE_DIR is set)."""
+    override = os.environ.get("AIOS_STATE_DIR", "").strip()
+    if override:
+        return pathlib.Path(override)
+    return _DEFAULT_STATE_DIR
+
+
+def gateway_log_path() -> pathlib.Path:
+    """Path of the append-only gateway JSONL log (shared by logger and CLI)."""
+    return state_dir() / _GATEWAY_LOG_NAME
+
+
+def gateway_log(
+    ticket_id: str | None,
+    route: str,
+    endpoint: str,
+    model: str,
+    *,
+    ok: bool,
+    latency_ms: float,
+    prompt_tokens: int = 0,
+    output_tokens: int = 0,
+    finish_reason: str = "",
+    error: str = "",
+    error_kind: str = "",
+) -> None:
+    """Append one structured JSONL record to the gateway log (best-effort)."""
+    record = {
+        "ts": time.time(),
+        "ticket_id": ticket_id,
+        "route": route,
+        "endpoint": endpoint,
+        "model": model,
+        "ok": ok,
+        "latency_ms": round(latency_ms, 1),
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "finish_reason": finish_reason,
+        "error": error[:200],
+        "error_kind": error_kind,
+    }
+    line = json.dumps(record, separators=(",", ":"))
+    path = gateway_log_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _GATEWAY_LOG_LOCK:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+    except OSError:
+        # Logging must never break an otherwise valid generation request.
+        pass
+
+
+def _benchmark_endpoint(
+    role: str,
+    endpoint: str,
+    model: str,
+    prompt: str,
+    timeout_s: float,
+) -> dict[str, Any]:
+    """Probe one gateway endpoint; logs failures explicitly (generate logs success/failure)."""
+    route = "cpu_router" if role == "cpu" else "gpu_gateway"
+    t0 = time.monotonic()
+    try:
+        gw = LocalGatewayBackend(
+            endpoint=endpoint, model=model, role=role, timeout_s=timeout_s
+        )
+        healthy, detail = gw.health_check(timeout_s=min(1.0, max(0.05, timeout_s)))
+        if not healthy:
+            latency_ms = (time.monotonic() - t0) * 1000
+            gateway_log(
+                None,
+                route,
+                endpoint,
+                model,
+                ok=False,
+                latency_ms=latency_ms,
+                error=detail,
+                error_kind="backend_offline",
+            )
+            return {
+                "ok": False,
+                "role": role,
+                "endpoint": endpoint,
+                "model": model,
+                "latency_ms": round(latency_ms, 1),
+                "error": detail,
+                "error_kind": "backend_offline",
+            }
+
+        res = gw.generate(prompt, max_tokens=64)
+        latency_ms = (time.monotonic() - t0) * 1000
+        return {
+            "ok": res.ok,
+            "role": role,
+            "endpoint": endpoint,
+            "model": model,
+            "latency_ms": round(latency_ms, 1),
+            "prompt_tokens": res.prompt_tokens,
+            "output_tokens": res.output_tokens,
+            "finish_reason": res.finish_reason,
+            "error": res.error,
+            "error_kind": "backend_error" if not res.ok else "",
+        }
+    except Exception as exc:  # noqa: BLE001
+        latency_ms = (time.monotonic() - t0) * 1000
+        gateway_log(
+            None,
+            route,
+            endpoint,
+            model,
+            ok=False,
+            latency_ms=latency_ms,
+            error=str(exc),
+            error_kind="exception",
+        )
+        return {
+            "ok": False,
+            "role": role,
+            "endpoint": endpoint,
+            "model": model,
+            "latency_ms": round(latency_ms, 1),
+            "error": str(exc),
+            "error_kind": "exception",
+        }
+
+
+def gateway_benchmark(
+    gpu_endpoint: str = "",
+    gpu_model: str = "qwen3.5-4b-mtp@q4_k_m",
+    cpu_endpoint: str = "",
+    cpu_model: str = "LFM3-1.7B-Q4_K_M",
+    prompt: str = "Return ONLY the text: benchmark-ok",
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Probe local gateway ports in order (:12349 -> :8080 GPU, :8081 CPU).
+
+    Records every pass/error in the gateway JSONL log. Returns per-role results
+    for the best candidate (first healthy, else primary failure) and full attempt
+    lists. Never touches :1234 (validated before probing).
+    """
+    gpu_candidates = (
+        [gpu_endpoint]
+        if gpu_endpoint
+        else [GPU_DEFAULT_ENDPOINT, _GPU_FALLBACK_ENDPOINT]
+    )
+    cpu_candidates = [cpu_endpoint] if cpu_endpoint else [CPU_DEFAULT_ENDPOINT]
+    # Fail fast on policy violations (:1234 or non-loopback) before any probe/log.
+    for endpoint in gpu_candidates + cpu_candidates:
+        validate_endpoint(endpoint)
+
+    results: dict[str, Any] = {
+        "ts": time.time(),
+        "gpu": None,
+        "cpu": None,
+        "probe_order": [],
+    }
+
+    gpu_attempts: list[dict[str, Any]] = []
+    for endpoint in gpu_candidates:
+        results["probe_order"].append(endpoint)
+        gpu_attempts.append(
+            _benchmark_endpoint("gpu", endpoint, gpu_model, prompt, timeout_s)
+        )
+    results["gpu_attempts"] = gpu_attempts
+    results["gpu"] = next(
+        (a for a in gpu_attempts if a["ok"]), gpu_attempts[0] if gpu_attempts else None
+    )
+
+    cpu_attempts: list[dict[str, Any]] = []
+    for endpoint in cpu_candidates:
+        results["probe_order"].append(endpoint)
+        cpu_attempts.append(
+            _benchmark_endpoint("cpu", endpoint, cpu_model, prompt, timeout_s)
+        )
+    results["cpu_attempts"] = cpu_attempts
+    results["cpu"] = next(
+        (a for a in cpu_attempts if a["ok"]), cpu_attempts[0] if cpu_attempts else None
+    )
+
+    return results
 
 
 def is_gpu_lease_active() -> bool:
@@ -31,13 +239,22 @@ class WorkerResult:
     prompt_tokens: int = 0
     output_tokens: int = 0
     error: str = ""
+    finish_reason: str = ""
 
 
 def extract_file_content(raw_text: str) -> str | None:
-    """Extracts the primary fenced code block from a local model response."""
+    """Extracts the primary fenced code block from a local model response.
+
+    A response that is one outer fenced block spanning the whole answer is unwrapped first,
+    so Markdown files containing their own inner ``` code fences are not truncated.
+    """
     if not raw_text or not raw_text.strip():
         return None
-    matches = _FENCE_RE.findall(raw_text)
+    stripped = raw_text.strip()
+    outer = _OUTER_FENCE_RE.match(stripped)
+    if outer and outer.group(2).strip():
+        return outer.group(2)
+    matches = _FENCE_RE.findall(stripped)
     if matches:
         best = max(matches, key=len)
         return best if best.strip() else None
@@ -68,8 +285,9 @@ class DryRunBackend:
         *,
         temperature: float = 0.15,
         min_p: float = 0.05,
+        max_tokens: int | None = None,
     ) -> WorkerResult:
-        del temperature, min_p
+        del temperature, min_p, max_tokens
         p_tok = estimate_tokens(prompt)
         if self.simulate_mode == "offline":
             return WorkerResult(False, "", self.model, p_tok, 0, "simulated backend offline")
@@ -102,9 +320,15 @@ class LocalGatewayBackend:
         timeout_s: int = 120,
         allow_remote: bool = False,
         role: str = "gpu",
+        reasoning_effort: str = "none",
+        max_tokens: int = 5120,
     ) -> None:
         if role not in ("gpu", "cpu"):
             raise ValueError(f"unsupported gateway role: {role!r}")
+        if reasoning_effort not in ("", "none", "low", "medium", "high"):
+            raise ValueError(f"unsupported reasoning_effort: {reasoning_effort!r}")
+        if max_tokens < 1:
+            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
         validate_endpoint(endpoint, allow_remote=allow_remote)
         port = urlparse(endpoint).port
         if role == "cpu" and port in _GPU_PORTS:
@@ -115,7 +339,9 @@ class LocalGatewayBackend:
         self.endpoint = endpoint
         self.model = model
         self.timeout_s = timeout_s
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.reasoning_effort = reasoning_effort
+        self.max_tokens = max_tokens
+        self._opener = _SHARED_OPENER
 
     def _base_url(self) -> str:
         parsed = urlparse(self.endpoint)
@@ -148,28 +374,7 @@ class LocalGatewayBackend:
                 return False, f"local gateway unreachable ({url}): {exc}"
         return False, last_err
 
-    def _do_generate(
-        self,
-        prompt: str,
-        *,
-        temperature: float = 0.15,
-        min_p: float = 0.05,
-    ) -> WorkerResult:
-        payload = {
-            "model": self.model,
-            "temperature": float(temperature),
-            "min_p": float(min_p),
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a scoped local build worker. Return ONLY the complete updated "
-                        "target file inside a single fenced code block."
-                    ),
-                },
-                {"role": "user", "content": prompt},
-            ],
-        }
+    def _post_chat(self, payload: dict[str, Any]) -> tuple[Any, str, int, str]:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             self.endpoint,
@@ -179,9 +384,10 @@ class LocalGatewayBackend:
         )
         try:
             with self._opener.open(req, timeout=self.timeout_s) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+                return json.loads(resp.read().decode("utf-8")), "", 200, ""
         except urllib.error.HTTPError as exc:
             detail = f"HTTP {exc.code}"
+            raw_err = ""
             try:
                 raw_err = exc.read().decode("utf-8", errors="replace")
                 parsed_err = json.loads(raw_err)
@@ -194,20 +400,64 @@ class LocalGatewayBackend:
                     detail = f"HTTP {exc.code}: {raw_err.strip()}"
             except Exception:
                 pass
-            return WorkerResult(False, "", self.model, estimate_tokens(prompt), 0, detail)
+            return None, detail, int(exc.code), raw_err
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-            return WorkerResult(False, "", self.model, estimate_tokens(prompt), 0, str(exc))
+            return None, str(exc), 0, ""
+
+    def _do_generate(
+        self,
+        prompt: str,
+        *,
+        temperature: float = 0.15,
+        min_p: float = 0.05,
+        max_tokens: int | None = None,
+    ) -> WorkerResult:
+        cap = int(self.max_tokens if max_tokens is None else max_tokens)
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "temperature": float(temperature),
+            "min_p": float(min_p),
+            "max_tokens": cap,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a scoped local build worker. Return ONLY the complete updated "
+                        "target file inside a single fenced code block."
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+        }
+        # Qwen3.5/LFM thinking tokens are pure local overhead for scoped builder edits:
+        # they multiply latency and can exhaust output length before any fenced file appears.
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+        body, err, status, raw_err = self._post_chat(payload)
+        if (
+            body is None
+            and status in (400, 422)
+            and self.reasoning_effort
+            and "reasoning_effort" in raw_err.lower()
+        ):
+            # Older llama-server builds reject the field; retry once without it.
+            payload.pop("reasoning_effort", None)
+            body, err, status, raw_err = self._post_chat(payload)
+        if body is None:
+            return WorkerResult(False, "", self.model, estimate_tokens(prompt), 0, err)
 
         choices = body.get("choices") or []
         content = ""
+        finish_reason = ""
         if choices and isinstance(choices[0], dict):
             msg = choices[0].get("message") or {}
-            content = str(msg.get("content", ""))
+            content = str(msg.get("content") or "")
+            finish_reason = str(choices[0].get("finish_reason") or "")
 
         usage = body.get("usage") or {}
         p_tok = int(usage.get("prompt_tokens") or estimate_tokens(prompt))
         o_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
-        return WorkerResult(True, content, self.model, p_tok, o_tok)
+        return WorkerResult(True, content, self.model, p_tok, o_tok, "", finish_reason)
 
     def generate(
         self,
@@ -216,13 +466,52 @@ class LocalGatewayBackend:
         *,
         temperature: float = 0.15,
         min_p: float = 0.05,
+        max_tokens: int | None = None,
+        ticket_id: str | None = None,
     ) -> WorkerResult:
         del current_file_content  # prompt already carries bounded file context
+        if max_tokens is not None and max_tokens < 1:
+            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
         port = urlparse(self.endpoint).port
+        route = "gpu_gateway" if port in _GPU_PORTS or self.role == "gpu" else "cpu_router"
         if self.role != "cpu" or port in _GPU_PORTS:
             with _GPU_LEASE_LOCK:
-                return self._do_generate(prompt, temperature=temperature, min_p=min_p)
-        return self._do_generate(prompt, temperature=temperature, min_p=min_p)
+                t0 = time.monotonic()
+                res = self._do_generate(
+                    prompt, temperature=temperature, min_p=min_p, max_tokens=max_tokens
+                )
+                latency_ms = (time.monotonic() - t0) * 1000
+                gateway_log(
+                    ticket_id,
+                    route,
+                    self.endpoint,
+                    self.model,
+                    ok=res.ok,
+                    latency_ms=latency_ms,
+                    prompt_tokens=res.prompt_tokens,
+                    output_tokens=res.output_tokens,
+                    finish_reason=res.finish_reason,
+                    error=res.error,
+                    error_kind="backend_error" if not res.ok else "",
+                )
+                return res
+        t0 = time.monotonic()
+        res = self._do_generate(prompt, temperature=temperature, min_p=min_p, max_tokens=max_tokens)
+        latency_ms = (time.monotonic() - t0) * 1000
+        gateway_log(
+            ticket_id,
+            route,
+            self.endpoint,
+            self.model,
+            ok=res.ok,
+            latency_ms=latency_ms,
+            prompt_tokens=res.prompt_tokens,
+            output_tokens=res.output_tokens,
+            finish_reason=res.finish_reason,
+            error=res.error,
+            error_kind="backend_error" if not res.ok else "",
+        )
+        return res
 
 
 def probe_gateway_pair(
@@ -233,22 +522,88 @@ def probe_gateway_pair(
     timeout_s: float = 0.3,
     *,
     timeout: float | None = None,
+    cache_ttl_s: float = _PROBE_CACHE_TTL_S,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Probes GPU (:12349/:8080) and CPU (:8081) endpoints cleanly without ever touching :1234."""
+    """Probes GPU (:12349/:8080) and CPU (:8081) concurrently without ever touching :1234.
+
+    Results are cached briefly so `--route auto` and batches do not pay the offline CPU
+    timeout on every ticket. Pass `force=True` after a backend failure to invalidate.
+    """
     eff_timeout = timeout if timeout is not None else timeout_s
+    key = (
+        gpu_endpoint,
+        gpu_model,
+        cpu_endpoint,
+        cpu_model,
+        round(float(eff_timeout), 3),
+    )
+    now = time.monotonic()
+    if not force and cache_ttl_s > 0:
+        with _PROBE_CACHE_LOCK:
+            cached = _PROBE_CACHE.get(key)
+            if cached is not None and (now - cached[0]) < cache_ttl_s:
+                used_gpu, gpu_ok, gpu_detail, cpu_ok, cpu_detail = cached[1]
+                return _probe_result(
+                    used_gpu, gpu_model, cpu_endpoint, cpu_model,
+                    gpu_ok, gpu_detail, cpu_ok, cpu_detail,
+                )
 
-    try:
-        gpu_gw = LocalGatewayBackend(endpoint=gpu_endpoint, model=gpu_model, role="gpu")
-        gpu_ok, gpu_detail = gpu_gw.health_check(timeout_s=eff_timeout)
-    except ValueError as exc:
-        gpu_ok, gpu_detail = False, str(exc)
+    def _probe(endpoint: str, model: str, role: str) -> tuple[bool, str]:
+        try:
+            gw = LocalGatewayBackend(endpoint=endpoint, model=model, role=role)
+            return gw.health_check(timeout_s=eff_timeout)
+        except ValueError as exc:
+            return False, str(exc)
 
-    try:
-        cpu_gw = LocalGatewayBackend(endpoint=cpu_endpoint, model=cpu_model, role="cpu")
-        cpu_ok, cpu_detail = cpu_gw.health_check(timeout_s=eff_timeout)
-    except ValueError as exc:
-        cpu_ok, cpu_detail = False, str(exc)
+    # Default GPU probe follows the approved order: leased gateway :12349,
+    # then Linux llama-server Router Mode :8080. Explicit endpoints are probed
+    # as-is (used by tests and custom local gateways).
+    gpu_candidates = (
+        [gpu_endpoint, _GPU_FALLBACK_ENDPOINT]
+        if gpu_endpoint == GPU_DEFAULT_ENDPOINT
+        else [gpu_endpoint]
+    )
 
+    def _probe_gpu() -> tuple[bool, str, str]:
+        used = gpu_candidates[0]
+        detail = ""
+        for candidate in gpu_candidates:
+            used = candidate
+            ok, detail = _probe(candidate, gpu_model, "gpu")
+            if ok:
+                return True, detail, used
+        return False, detail, used
+
+    # Offline CPU timeouts must not add serial latency to every --route auto call.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        gpu_future = pool.submit(_probe_gpu)
+        cpu_future = pool.submit(_probe, cpu_endpoint, cpu_model, "cpu")
+        gpu_ok, gpu_detail, used_gpu = gpu_future.result()
+        cpu_ok, cpu_detail = cpu_future.result()
+
+    if cache_ttl_s > 0:
+        with _PROBE_CACHE_LOCK:
+            _PROBE_CACHE[key] = (
+                time.monotonic(),
+                (used_gpu, gpu_ok, gpu_detail, cpu_ok, cpu_detail),
+            )
+    return _probe_result(
+        used_gpu, gpu_model, cpu_endpoint, cpu_model,
+        gpu_ok, gpu_detail, cpu_ok, cpu_detail,
+    )
+
+
+def _probe_result(
+    gpu_endpoint: str,
+    gpu_model: str,
+    cpu_endpoint: str,
+    cpu_model: str,
+    gpu_ok: bool,
+    gpu_detail: str,
+    cpu_ok: bool,
+    cpu_detail: str,
+) -> dict[str, Any]:
     return {
         "gpu": {
             "healthy": gpu_ok,

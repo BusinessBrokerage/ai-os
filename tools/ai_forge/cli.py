@@ -7,43 +7,75 @@ import json
 import os
 import pathlib
 import sys
+import time
 
-from .backends import DryRunBackend, LocalGatewayBackend, probe_gateway_pair
-from .engine import ForgeEngine
+from .backends import (
+    DryRunBackend,
+    LocalGatewayBackend,
+    gateway_benchmark,
+    gateway_log_path,
+    probe_gateway_pair,
+)
+from .engine import ForgeEngine, SupervisionEngine
 from .policy import (
     CPU_DEFAULT_ENDPOINT,
+    GPU_DEFAULT_ENDPOINT,
     MAX_BATCH_SIZE,
+    classify_task_type,
     estimate_tokens,
     prompt_limit_for_tier,
     recommend_route_for_ticket,
+    score_task_complexity,
     validate_endpoint,
     validate_ticket_for_local,
 )
 from .queue import TaskTicket
 
+DEFAULT_GPU_MODEL = "qwen3.5-4b-mtp@q4_k_m"
+DEFAULT_CPU_MODEL = "LFM3-1.7B-Q4_K_M"
 
-def _resolve_gateway_config(args: argparse.Namespace) -> tuple[str, str, str, str]:
+
+def _load_saved_settings(repo_root: pathlib.Path) -> dict[str, str]:
+    settings_path = repo_root / "tools" / "ai_forge" / "state" / "settings.json"
+    if not settings_path.exists():
+        return {}
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _resolve_gateway_config(
+    args: argparse.Namespace, repo_root: pathlib.Path | None = None
+) -> tuple[str, str, str, str]:
+    root = repo_root or pathlib.Path(__file__).resolve().parents[2]
+    saved = _load_saved_settings(root)
     gpu_endpoint = (
         args.endpoint
         or os.environ.get("AI_OS_LLM_ENDPOINT")
         or os.environ.get("AI_FORGE_ENDPOINT")
-        or "http://127.0.0.1:8080/v1/chat/completions"
+        or str(saved.get("endpoint") or "")
+        or GPU_DEFAULT_ENDPOINT
     )
     gpu_model = (
         args.model
         or os.environ.get("AI_OS_LLM_MODEL")
         or os.environ.get("AI_FORGE_MODEL")
-        or "daily-flow"
+        or str(saved.get("model") or "")
+        or DEFAULT_GPU_MODEL
     )
     cpu_endpoint = (
         getattr(args, "cpu_endpoint", "")
         or os.environ.get("AI_OS_CPU_ENDPOINT")
+        or str(saved.get("cpu_endpoint") or "")
         or CPU_DEFAULT_ENDPOINT
     )
     cpu_model = (
         getattr(args, "cpu_model", "")
         or os.environ.get("AI_OS_CPU_MODEL")
-        or "LFM3-1.7B-Q4_K_M"
+        or str(saved.get("cpu_model") or "")
+        or DEFAULT_CPU_MODEL
     )
     return gpu_endpoint, gpu_model, cpu_endpoint, cpu_model
 
@@ -52,6 +84,11 @@ def _build_backend(args: argparse.Namespace, route_override: str | None = None):
     if args.backend == "dry-run":
         return DryRunBackend(simulate_mode=args.dry_mode)
     gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
+    if route_override is None and getattr(args, "route", "gpu") == "auto":
+        pair = probe_gateway_pair(gpu_ep, gpu_model, cpu_ep, cpu_model)
+        gpu_healthy = bool(pair["gpu"]["healthy"])
+        cpu_healthy = bool(pair["cpu"]["healthy"])
+        route_override = "cpu" if (cpu_healthy and not gpu_healthy) else "gpu"
     route = route_override or getattr(args, "route", "gpu")
     if route == "cpu":
         return LocalGatewayBackend(endpoint=cpu_ep, model=cpu_model, role="cpu")
@@ -113,6 +150,42 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("report", help="Show SQLite run & cloud token-savings report")
 
+    p_supervise = sub.add_parser("supervise", help="Run expert router supervisor on pending tickets")
+    p_supervise.add_argument("--limit", type=int, default=3, help="Max tickets to process")
+    p_supervise.add_argument("--dry-run", action="store_true", help="Classify only, do not execute")
+
+    p_sup = sub.add_parser(
+        "supervision",
+        help="Role-based pipeline (plan -> build -> review -> QA -> judge) with durable state",
+    )
+    sub_sup = p_sup.add_subparsers(dest="sup_cmd", required=True)
+    p_sup_run = sub_sup.add_parser("run", help="Run or resume supervision for one ticket")
+    p_sup_run.add_argument("ticket_id")
+    p_sup_run.add_argument("--backend", choices=("dry-run", "local"), default="local")
+    p_sup_run.add_argument("--route", choices=("auto", "gpu", "cpu"), default="gpu")
+    p_sup_run.add_argument(
+        "--dry-mode",
+        choices=("pass", "fail_verify", "bad_output", "offline"),
+        default="pass",
+    )
+    p_sup_run.add_argument("--endpoint", default="")
+    p_sup_run.add_argument("--model", default="")
+    p_sup_run.add_argument("--cpu-endpoint", default="")
+    p_sup_run.add_argument("--cpu-model", default="")
+    p_sup_run.add_argument("--require-human", action="store_true")
+    p_sup_run.add_argument("--no-apply", action="store_true", help="Review without writing target files")
+    sub_sup.add_parser("list", help="List all supervision states")
+    p_sup_status = sub_sup.add_parser("status", help="Show supervision state for a ticket")
+    p_sup_status.add_argument("ticket_id")
+    p_sup_approve = sub_sup.add_parser("approve", help="Record named human approval")
+    p_sup_approve.add_argument("ticket_id")
+    p_sup_approve.add_argument("--approver", required=True, help="Named human approver")
+    p_sup_approve.add_argument("--reason", default="")
+    p_sup_reject = sub_sup.add_parser("reject", help="Record named human rejection")
+    p_sup_reject.add_argument("ticket_id")
+    p_sup_reject.add_argument("--approver", required=True, help="Named human approver")
+    p_sup_reject.add_argument("--reason", default="")
+
     p_health = sub.add_parser("health", help="Check local gateway health (/health or /v1/models)")
     p_health.add_argument("--endpoint", default="")
     p_health.add_argument("--model", default="")
@@ -122,6 +195,42 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--open", action="store_true", help="Open in default browser")
     p_serve.add_argument("--endpoint", default="")
     p_serve.add_argument("--model", default="")
+
+    p_upgrade = sub.add_parser("upgrade", help="Run upgrade pipeline on pending tickets")
+    p_upgrade.add_argument("--ticket-id", help="Specific ticket ID to upgrade")
+    p_upgrade.add_argument("--limit", type=int, default=3, help="Max tickets to upgrade")
+
+    p_heal = sub.add_parser("heal", help="Run health heal cycle")
+    p_heal.add_argument("--once", action="store_true", help="Run one heal cycle and exit")
+    p_heal.add_argument(
+        "--interval",
+        type=int,
+        default=10,
+        help="Seconds between watchdog cycles (default 10)",
+    )
+
+    p_gw_bench = sub.add_parser("gateway-benchmark", help="Benchmark local gateway ports (:12349 -> :8080 -> :8081)")
+    p_gw_bench.add_argument("--gpu-endpoint", default="", help="GPU gateway endpoint (default :12349)")
+    p_gw_bench.add_argument("--cpu-endpoint", default="", help="CPU router endpoint (default :8081)")
+
+    p_gw_logs = sub.add_parser("gateway-logs", help="Show gateway JSONL log entries")
+    p_gw_logs.add_argument("--tail", type=int, default=50, help="Number of last entries to show")
+    p_gw_logs.add_argument("--follow", action="store_true", help="Follow new entries")
+
+    p_research = sub.add_parser("research", help="Research a GitHub project (offline-first, Tier 3 escalation fallback)")
+    p_research.add_argument("github_url", help="GitHub repository URL to research")
+    p_research.add_argument("--force", action="store_true", help="Force refresh, ignore cache")
+
+    p_guide = sub.add_parser("guide", help="Run guided interactive onboarding tour")
+
+    p_judge = sub.add_parser("judge", help="Judge Expert approval gate (Tier 3 security)")
+    p_judge.add_argument("judge_cmd", choices=("status", "evaluate", "strike", "reset"))
+    p_judge.add_argument("--ticket-id", default="", help="Ticket ID for evaluation/strike/reset")
+    p_judge.add_argument("--intent-verb", default="", help="Intent verb for evaluation")
+    p_judge.add_argument("--taint-mask", type=int, default=0, help="Taint mask (0 = clean)")
+    p_judge.add_argument("--mutating", action="store_true", help="Intent is mutating")
+    p_judge.add_argument("--human-approved", action="store_true", help="Human has approved")
+    p_judge.add_argument("--debug", action="store_true", help="Debug: show internal strike state")
 
     args = parser.parse_args(argv)
     engine = ForgeEngine(repo_root)
@@ -190,19 +299,169 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(engine.ledger.summary(), indent=2))
         return 0
 
+    if args.cmd == "supervise":
+        # Supervisor loop: classify tickets and run via per-task model assignment
+        pair = probe_gateway_pair(timeout_s=0.3)
+        route_stats = engine.ledger.learning_summary().get("route_stats")
+        vram_cap_mb = 5300  # internal VRAM cap per AGENTS.md
+        pending = engine.queue.next_local_pending(args.limit if hasattr(args, 'limit') else 3)
+        if not pending:
+            print("No pending tickets.")
+            return 0
+        for ticket in pending:
+            complexity, est_tokens = score_task_complexity(ticket.to_dict())
+            task_type = classify_task_type(ticket.to_dict())
+            rec = recommend_route_for_ticket(
+                ticket.to_dict(),
+                gpu_healthy=bool(pair["gpu"]["healthy"]),
+                cpu_healthy=bool(pair["cpu"]["healthy"]),
+                route_stats=route_stats,
+                vram_cap_mb=vram_cap_mb,
+            )
+            if not rec.get("available", True):
+                print(f"SKIP {ticket.id}: {rec['reason']}")
+                continue
+            # Attach metadata
+            ticket.complexity = complexity
+            ticket.task_type = task_type
+            ticket.model_preference = rec.get("model_id", "")
+            ticket.vram_req_mb = rec.get("vram_mb", 0)
+            ticket.estimated_tokens = est_tokens
+            ticket.route_hint = rec.get("route", "")
+            engine.queue.update(ticket)
+            print(f"EXPERT {ticket.id}: {task_type}/{complexity} -> {rec['route']} ({rec['model_id']}, {rec['vram_mb']}MB VRAM)")
+            if args.dry_run:
+                continue
+            try:
+                backend = LocalGatewayBackend(
+                    endpoint=rec["endpoint"],
+                    model=rec["model_id"],
+                    role="cpu" if rec["route"] == "cpu_router" else "gpu",
+                    reasoning_effort="none",
+                )
+            except ValueError as exc:
+                print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+                return 2
+            res = engine.run_ticket_optimized(ticket.id, rec, apply_changes=True, backend=backend)
+            print(f"  RESULT: {res['status']} via {res['route']} ({res.get('cloud_tokens_saved', 0)} tokens saved)")
+        return 0
+
+    if args.cmd == "supervision":
+        sup = SupervisionEngine(engine)
+        if args.sup_cmd == "list":
+            print(json.dumps(sup.list_supervision(), indent=2))
+            return 0
+        if args.sup_cmd == "status":
+            print(json.dumps(sup.get_supervision_state(args.ticket_id), indent=2))
+            return 0
+        if args.sup_cmd == "approve":
+            res = sup.judge_approve(args.ticket_id, args.approver, args.reason)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("status") == "merged" else 1
+        if args.sup_cmd == "reject":
+            res = sup.judge_reject(args.ticket_id, args.approver, args.reason)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("status") == "rejected" else 1
+        if args.sup_cmd == "run":
+            try:
+                backend = _build_backend(args) if args.backend == "local" else DryRunBackend(args.dry_mode)
+            except ValueError as exc:
+                print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+                return 2
+            res = sup.supervise_ticket(
+                args.ticket_id,
+                apply_changes=not args.no_apply,
+                require_human=args.require_human,
+                backend=backend,
+            )
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("status") == "merged" else 1
+        return 2
+
+    if args.cmd == "heal":
+        from .heal import HealEngine
+
+        heal_engine = HealEngine(repo_root)
+
+        if args.once:
+            result = heal_engine.heal_cycle()
+            print(json.dumps(result, indent=2))
+            return 0 if not result["errors"] else 1
+
+        # Continuous healing loop (logs every cycle to state/heal.log)
+        print("Heal watchdog running. Press Ctrl+C to stop.")
+        try:
+            while True:
+                result = heal_engine.heal_cycle()
+                if result["actions"]:
+                    for action in result["actions"]:
+                        print(f"[{result['timestamp']:.0f}] {action['action']}: {action['detail']}")
+                for err in result["errors"]:
+                    print(f"[{result['timestamp']:.0f}] ERROR {err['check']}: {err['error']}")
+                if not result["actions"] and not result["errors"]:
+                    print(f"[{result['timestamp']:.0f}] healthy")
+                time.sleep(args.interval)
+        except KeyboardInterrupt:
+            print("\nHeal watchdog stopped.")
+            return 0
+
+    if args.cmd == "gateway-benchmark":
+        # Empty overrides let gateway_benchmark probe :12349 -> :8080 (GPU) and :8081 (CPU).
+        result = gateway_benchmark(
+            gpu_endpoint=args.gpu_endpoint, cpu_endpoint=args.cpu_endpoint
+        )
+        print(json.dumps(result, indent=2))
+        # Return 0 if at least one port is healthy
+        ok = any(
+            r and r.get("ok") for r in (result.get("gpu"), result.get("cpu")) if r
+        )
+        return 0 if ok else 1
+
+    if args.cmd == "gateway-logs":
+        log_path = gateway_log_path()
+        if not log_path.exists():
+            print("(no gateway log yet)")
+            return 0
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+        if args.follow:
+            print("Following gateway log. Press Ctrl+C to stop.")
+            try:
+                import time as _t
+
+                pos = 0
+                while True:
+                    with open(log_path, "r", encoding="utf-8") as f:
+                        f.seek(pos)
+                        new = f.readlines()
+                        pos = f.tell()
+                    for ln in new:
+                        print(ln.rstrip())
+                    _t.sleep(2)
+            except KeyboardInterrupt:
+                print("\nStopped following.")
+                return 0
+        else:
+            for ln in lines[-args.tail :]:
+                print(ln)
+            return 0
+
+    if args.cmd == "research":
+        from .research import cli_research
+
+        return cli_research(args)
+
+    if args.cmd == "guide":
+        from .guide import cli_guide
+
+        return cli_guide(args)
+
+    if args.cmd == "judge":
+        from .judge import cli_judge
+
+        return cli_judge(args)
+
     if args.cmd == "health":
-        endpoint = (
-            args.endpoint
-            or os.environ.get("AI_OS_LLM_ENDPOINT")
-            or os.environ.get("AI_FORGE_ENDPOINT")
-            or "http://127.0.0.1:8080/v1/chat/completions"
-        )
-        model = (
-            args.model
-            or os.environ.get("AI_OS_LLM_MODEL")
-            or os.environ.get("AI_FORGE_MODEL")
-            or "daily-flow"
-        )
+        endpoint, model, _, _ = _resolve_gateway_config(args, repo_root)
         try:
             gw = LocalGatewayBackend(endpoint=endpoint, model=model)
         except ValueError as exc:
@@ -232,6 +491,35 @@ def main(argv: list[str] | None = None) -> int:
             endpoint=args.endpoint,
             model=args.model,
         )
+
+    if args.cmd == "upgrade":
+        from .upgrade import UpgradeEngine
+
+        upgrade_engine = UpgradeEngine(repo_root)
+
+        if args.ticket_id:
+            # Run a specific ticket
+            result = upgrade_engine.run_upgrade(args.ticket_id)
+            print(json.dumps(result, indent=2))
+            return 0 if result["status"] == "passed" else 1
+
+        # Run pending tickets up to limit
+        pending = engine.queue.next_local_pending(args.limit)
+        if not pending:
+            print("No pending tickets to upgrade.")
+            return 0
+
+        results = []
+        for ticket in pending:
+            result = upgrade_engine.run_upgrade(ticket.id)
+            results.append(result)
+            print(
+                f"{ticket.id}: {result['status']} via {result.get('route', 'N/A')} "
+                f"({result.get('cloud_tokens_saved', 0)} tokens saved)"
+            )
+
+        all_passed = all(r["status"] == "passed" for r in results)
+        return 0 if all_passed else 1
 
     if args.cmd == "run":
         try:

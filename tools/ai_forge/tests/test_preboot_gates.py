@@ -1,0 +1,129 @@
+"""Fail-closed pre-boot contract tests: fixture paths only; no host mutation."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from tools.ai_forge.layers import ProfileManager, render_containerfile
+
+ROOT = Path(__file__).resolve().parents[3]
+BASH = shutil.which("bash") if os.name != "nt" else str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe")
+
+class PrebootGateTests(unittest.TestCase):
+    def shell(self, script, args=(), cwd=ROOT):
+        if not BASH or not Path(BASH).exists():
+            self.fail("Bash is required for pre-boot verification")
+        return subprocess.run([BASH, script, *args], cwd=cwd, capture_output=True, text=True, timeout=20)
+
+    def test_syntax_and_dry_run(self):
+        for name in ("os/scripts/ai-os-zram-check.sh", "os/scripts/ai-os-first-boot-check.sh", "os/scripts/ai-os-gpu-yield-test.sh", "os/greenboot/20-ai-os-health.sh"):
+            r = subprocess.run([BASH, "-n", name], cwd=ROOT, capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, (name, r.stderr))
+            r = self.shell(name, ("--dry-run",))
+            self.assertEqual(r.returncode, 0, (name, r.stderr))
+            self.assertTrue(json.loads(r.stdout)["dry_run"])
+            self.assertTrue(json.loads(r.stdout)["ok"])
+
+    def test_zram_real_failure_and_success_with_fixture_values(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            src = (ROOT / "os/scripts/ai-os-zram-check.sh").read_text()
+            for a,b in (("/sys/kernel/mm/lru_gen/enabled","mglru"),("/proc/sys/vm/swappiness","swappiness"),("/proc/sys/vm/page-cluster","page"),("/sys/block/zram0/comp_algorithm","algo")):
+                src=src.replace(a,b)
+            (p/"script.sh").write_bytes(src.encode())
+            (p/"swappiness").write_text("180")
+            (p/"page").write_text("0")
+            for m,algo,expected in (("0x0007","lzo [zstd]",True),("0x0000","[zstd]",False),("0x0007","[lzo] zstd",False),("0x0007","zstd",False)):
+                (p/"mglru").write_text(m)
+                (p/"algo").write_text(algo)
+                r=self.shell("script.sh",cwd=p)
+                self.assertEqual(r.returncode,0 if expected else 1,(m,algo,r.stderr))
+                self.assertEqual(json.loads(r.stdout)["ok"],expected)
+
+    def test_greenboot_fixture_matrix(self):
+        # On Windows the socket predicate is substituted with an ordinary
+        # fixture-file predicate. Linux CI still tests actual syntax and dry run.
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)
+            src=(ROOT/"os/greenboot/20-ai-os-health.sh").read_text()
+            src=src.replace("/run/ai-os/ai-osd.sock","./sock").replace("/usr/bin/ai-os-first-boot-check","./first").replace("/var/lib/ai-os/models","./models").replace('-S "$SOCKET_PATH"','-e "$SOCKET_PATH"')
+            functions='sleep(){ :; }\ncurl(){ [[ "$*" == *-fsS* ]] && [[ -f ./router_ok ]]; }\njq(){ local receipt; receipt=$(cat); [[ "$receipt" == *\'"ok":true\'* && "$receipt" == *\'"dry_run":false\'* ]]; }\n'
+            src=src.replace("set -euo pipefail\n","set -euo pipefail\n"+functions)
+            (p/"gate.sh").write_bytes(src.encode())
+            (p/"first").write_bytes(b'#!/usr/bin/env bash\nprintf \'{"ok":true,"dry_run":false}\\n\'\n')
+            (p/"first").chmod(0o755)
+            (p/"models").mkdir()
+            (p/"sock").touch()
+            r=self.shell("gate.sh",cwd=p)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(json.loads(r.stdout)["router_status"],"skipped_no_models")
+            (p/"models"/"model.gguf").touch()
+            r=self.shell("gate.sh",cwd=p)
+            self.assertEqual(r.returncode,1)
+            self.assertEqual(json.loads(r.stdout)["router_status"],"unhealthy")
+            (p/"router_ok").touch()
+            r=self.shell("gate.sh",cwd=p)
+            self.assertEqual(r.returncode,0)
+            (p/"sock").unlink()
+            r=self.shell("gate.sh",cwd=p)
+            self.assertEqual(r.returncode,1)
+            self.assertFalse(json.loads(r.stdout)["socket_ok"])
+            (p/"sock").touch()
+            (p/"first").write_bytes(b'#!/usr/bin/env bash\nprintf \'{"ok":false,"dry_run":false}\\n\'\n')
+            r=self.shell("gate.sh",cwd=p)
+            self.assertEqual(r.returncode,1)
+            self.assertFalse(json.loads(r.stdout)["first_boot_ok"])
+
+    def test_shader_baker_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)
+            src=(ROOT/"os/scripts/ai-os-bake-shader.sh").read_text()
+            src=src.replace("/usr/lib64/qt6/bin/qsb","./missing-qsb")
+            src=src.replace("command -v qsb-qt6 || command -v qsb || true","[[ -x ./fake-qsb ]] && printf ./fake-qsb || true")
+            (p/"bake.sh").write_bytes(src.encode())
+            (p/"shader.frag").write_text("fixture")
+            (p/"shader.qsb").write_text("prior output")
+            r=self.shell("bake.sh",("shader.frag","shader.qsb"),cwd=p)
+            self.assertNotEqual(r.returncode,0)
+            (p/"fake-qsb").write_bytes(b"#!/bin/bash\nexit 0\n")
+            (p/"fake-qsb").chmod(0o755)
+            r=self.shell("bake.sh",("shader.frag","shader.qsb"),cwd=p)
+            self.assertNotEqual(r.returncode,0)
+            self.assertEqual((p/"shader.qsb").read_text(),"prior output")
+            (p/"fake-qsb").write_bytes(b'#!/bin/bash\n[[ "$1" == "--glsl" && "$3" == "-o" ]] || exit 3\nprintf fixture > "$4"\n')
+            r=self.shell("bake.sh",("shader.frag","shader.qsb"),cwd=p)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual((p/"shader.qsb").read_text(),"fixture")
+
+    def test_schema_requires_every_field(self):
+        schema=json.loads((ROOT/"os/presets/goals.schema.json").read_text())
+        self.assertEqual(schema["$schema"],"https://json-schema.org/draft/2020-12/schema")
+        item=schema["$defs"]["goal"]
+        for obj in (schema,item):
+            self.assertFalse(obj["additionalProperties"])
+            self.assertEqual(set(obj["required"]),set(obj["properties"]))
+        self.assertEqual(item["properties"]["requires_human_approval"]["const"],True)
+        self.assertEqual(item["properties"]["max_ram_mb"]["maximum"],13500)
+        self.assertEqual(item["properties"]["max_ram_mb"]["minimum"],1)
+
+    def test_image_wiring_parity(self):
+        static=(ROOT/"os/Containerfile").read_text()
+        generated=render_containerfile("default",ProfileManager(ROOT).load_layers("default"))
+        for content in (static,generated):
+            self.assertNotIn("--spirv",content)
+            self.assertIn("os/scripts/ai-os-bake-shader.sh",content)
+            self.assertIn("qt6-qtshadertools",content)
+            self.assertIn("--features ai-osd/linux-baremetal",content)
+            self.assertIn("-DGGML_STATIC=ON",content)
+            self.assertIn("-DGGML_CUDA_NCCL=OFF",content)
+            self.assertIn("for bin in llama-server llama-bench",content)
+            self.assertIn("not found|libnccl",content)
+            self.assertRegex(content,r"ARG LLAMA_CPP_REF=[0-9a-f]{40}")
+            for token in ("dnf5 install -y greenboot", "systemctl enable greenboot-healthcheck.service", "os/greenboot/20-ai-os-health.sh", "/etc/greenboot/check/required.d/20-ai-os-health.sh", "os/prompts/boot-system-prompt.txt", "os/presets/goals.schema.json", "/var/lib/ai-os/skills/candidates 0750 root root"):
+                self.assertIn(token,content)
+        ci=(ROOT/".github/workflows/ci-bootc.yml").read_text()
+        self.assertIn("systemctl is-enabled greenboot-healthcheck.service",ci)
+        self.assertIn("ai-os-zram-check --dry-run",ci)

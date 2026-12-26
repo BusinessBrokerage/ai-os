@@ -21,6 +21,21 @@ pub enum CallerKind {
     AgentLlm,
 }
 
+/// Peer attestation structure for human gesture verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerAttestation {
+    pub peer_pid: u32,
+    pub trusted_hud_pid: u32,
+    pub input_serial: u64,
+}
+
+impl PeerAttestation {
+    /// Validates human gesture attestation.
+    pub fn is_valid_human_gesture(&self) -> bool {
+        self.peer_pid > 0 && self.peer_pid == self.trusted_hud_pid && self.input_serial > 0
+    }
+}
+
 /// Verifies invocation permissions against AllowedCallers and CaMeL taint mask.
 pub fn verify_invocation(
     allowed: AllowedCallers,
@@ -35,6 +50,34 @@ pub fn verify_invocation(
     }
     if taint_mask != 0 && caller == CallerKind::AgentLlm {
         return Err("INVALID_FUNCTION_CALL");
+    }
+    Ok(())
+}
+
+/// Verifies invocation permissions with attestation for human gestures.
+pub fn verify_invocation_attested(
+    allowed: AllowedCallers,
+    caller: CallerKind,
+    taint_mask: u8,
+    attestation: Option<PeerAttestation>,
+) -> Result<(), &'static str> {
+    if allowed == AllowedCallers::RendererOnly && caller == CallerKind::AgentLlm {
+        return Err("INVALID_FUNCTION_CALL");
+    }
+    if allowed == AllowedCallers::AgentOnly && caller == CallerKind::RendererHumanGesture {
+        return Err("INVALID_FUNCTION_CALL");
+    }
+    if taint_mask != 0 && caller == CallerKind::AgentLlm {
+        return Err("INVALID_FUNCTION_CALL");
+    }
+    if caller == CallerKind::RendererHumanGesture {
+        let att = match &attestation {
+            Some(a) => a,
+            None => return Err("UNATTESTED_RENDERER_GESTURE"),
+        };
+        if !att.is_valid_human_gesture() {
+            return Err("UNATTESTED_RENDERER_GESTURE");
+        }
     }
     Ok(())
 }
@@ -117,5 +160,48 @@ mod tests {
         assert_eq!(s.resolve_binding("hud", "/vram_mb"), Some("4100"));
         s.delete_surface("hud").unwrap();
         assert_eq!(s.resolve_binding("hud", "/vram_mb"), None);
+    }
+
+    #[test]
+    fn peer_attestation_validation_mismatched_pid_and_serial() {
+        let att = PeerAttestation {
+            peer_pid: 10,
+            trusted_hud_pid: 20,
+            input_serial: 0,
+        };
+        assert!(!att.is_valid_human_gesture());
+
+        // Test mismatched PID and serial == 0 with human gesture caller
+        let result = verify_invocation_attested(
+            AllowedCallers::RendererOnly,
+            CallerKind::RendererHumanGesture,
+            0,
+            Some(att),
+        );
+        assert_eq!(result, Err("UNATTESTED_RENDERER_GESTURE"));
+
+        // Test valid attestation
+        let valid_att = PeerAttestation {
+            peer_pid: 10,
+            trusted_hud_pid: 10,
+            input_serial: 42,
+        };
+        assert!(valid_att.is_valid_human_gesture());
+        let result = verify_invocation_attested(
+            AllowedCallers::RendererOnly,
+            CallerKind::RendererHumanGesture,
+            0,
+            Some(valid_att),
+        );
+        assert_eq!(result, Ok(()));
+
+        // Test None attestation with human gesture caller
+        let result = verify_invocation_attested(
+            AllowedCallers::RendererOnly,
+            CallerKind::RendererHumanGesture,
+            0,
+            None,
+        );
+        assert_eq!(result, Err("UNATTESTED_RENDERER_GESTURE"));
     }
 }

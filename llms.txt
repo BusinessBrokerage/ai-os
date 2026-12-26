@@ -1,7 +1,7 @@
-# AI-OS v2.4 — Agent-Readable Index & Hard Invariants
+# AI-OS v2.5.0-rc — Agent-Readable Index & Hard Invariants
 # Keep this file concise. Coding agents should read this before proposing edits.
 
-PROJECT: AI-OS v2.4 (Production-Hardened AI-Native Operating System Engine)
+PROJECT: AI-OS v2.5.0-rc (v2.4 architecture baseline + local deterministic v2.5 work; Linux bare-metal/VM gates still pending)
 PRIMARY_HARDWARE: Intel i7-11800H (8C/16T, AVX-512 VNNI) | NVIDIA RTX 3060 Laptop (6,144 MB GDDR6, sm_86, nvidia-open) | 16 GB DDR4-3200 | NVMe
 SECONDARY_TOPOLOGY: UNIFIED_MEM APUs (GPU cap <= 45% usable RAM after UMA carve-out)
 TIER_0_SAFE_FLOOR: RAM < 8,192 MB OR physical_cores < 4 -> autonomous AI daemons suspended
@@ -19,6 +19,10 @@ HARD_INVARIANTS:
 - CIRCUIT_BREAKER: 3 consecutive failures lock autonomous execution until human reset.
 - MUTABLE_STATE_ROOT: /var/lib/ai-os/{models,skills,memory} (NEVER /opt/ai-os/ on immutable bootc root).
 - DEV_LOOP: Use systemd-sysext + virtiofs for ~20-30s hot-reloads; full bootc builds are for integration/CI releases.
+- SUPERVISION_HUMAN_GATE: builders cannot write protected paths (tier0_audit stays read-only); require_human gates hold file locks until a named human approver approves/rejects; empty/model/auto/assistant/judge approvers are rejected. Never self-approve.
+- LOCAL_GATEWAY_POLICY: :1234 is always forbidden. Health/benchmark probe order is GPU :12349 -> :8080 fallback, CPU :8081. Gateway calls append JSONL to tools/ai_forge/state/gateway.log (override dir with AIOS_STATE_DIR).
+- WATCHDOG_LOGGING: ai-forge heal logs JSONL pass/action/error cycles to tools/ai_forge/state/heal.log; over-cap VRAM performs POST :8080/models/unload then systemctl stop ai-gpu-router.service, surfacing failures as explicit errors.
+- EVIDENCE_RULE: Deterministic local runs/logs are NOT Linux/VM/bare-metal proof. Mark Linux kernel/VM/boot items BLOCKED and human approvals AWAITING_HUMAN; never fabricate receipts.
 
 KEY_PATHS:
 - docs/ROADMAP.md
@@ -30,6 +34,7 @@ KEY_PATHS:
 - benchmarks/{models.manifest.json,bench_matrix.py,test_bench_matrix.py}
 - os/{Containerfile,systemd/,udev/,scripts/}
 - hud/{hyprland-ai-os.conf,README.md}
+- tools/ai_forge/state/{gateway.log,heal.log} (committed Windows-host runtime evidence logs)
 
 LINUX_PRODUCTION_CRATES_TO_ENABLE_IN_STAGE_1_PLUS:
 - tokio (async runtime), zbus (systemd/UPower/NetworkManager D-Bus), rusqlite + sqlite-vec + FTS5 (hybrid memory), landlock (inner sandbox), aya (minimal Stage 4 BPF LSM).

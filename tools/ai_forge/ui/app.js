@@ -93,6 +93,32 @@
   const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const SHA_PLACEHOLDER = 'PENDING_STAGE0_PIN';
+  function shaMeta(raw, pinnedFlag) {
+    const value = String(raw || '').trim();
+    if (pinnedFlag === false || !value || value.toUpperCase() === SHA_PLACEHOLDER) {
+      return { text: 'Computed at download', cls: '', short: '', pinned: false };
+    }
+    if (/^[a-fA-F0-9]{64}$/.test(value)) {
+      return { text: 'Pinned', cls: 'ok', short: `${value.slice(0, 12)}…`, pinned: true };
+    }
+    return { text: 'Recorded', cls: 'info', short: value.slice(0, 24), pinned: true };
+  }
+  function friendlyStepStatus(status) {
+    const map = {
+      ready: ['Ready', 'ok'],
+      pending: ['Planned', 'info'],
+      blocked: ['Blocked', 'bad'],
+      escalate: ['Escalate', 'warn'],
+      skip_to_cloud: ['Cloud handoff', 'warn'],
+      skip: ['Skipped', 'info'],
+      offline: ['Offline', 'bad'],
+      done: ['Done', 'ok'],
+      passed: ['Passed', 'ok'],
+    };
+    const hit = map[status];
+    return hit ? { label: hit[0], cls: hit[1] } : { label: String(status || 'Unknown'), cls: 'info' };
+  }
   const stripScheme = (url) => {
     const s = String(url || '');
     const idx = s.indexOf('://');
@@ -102,12 +128,50 @@
     const m = String(url || '').match(/:(\d+)(?:\/|$)/);
     return m ? m[1] : String(fallback);
   };
+  // Client-side API cache with short TTL for frequently-polled endpoints
+  const API_CACHE_TTL_MS = 2000;
+  const apiResponseCache = new Map(); // key -> { expiry, data }
+  const inFlightRequests = new Map(); // key -> promise
+
+  function apiCacheKey(url, body) {
+    return body !== undefined ? `${url}:${JSON.stringify(body)}` : url;
+  }
+
   async function api(url, body) {
+    const key = apiCacheKey(url, body);
+
+    // Return cached response if fresh
+    const cached = apiResponseCache.get(key);
+    if (cached && Date.now() < cached.expiry) {
+      return cached.data;
+    }
+
+    // Deduplicate in-flight requests
+    const inFlight = inFlightRequests.get(key);
+    if (inFlight) {
+      return inFlight;
+    }
+
     const opts = body !== undefined
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
       : {};
-    const res = await fetch(url, opts);
-    return res.json();
+
+    const promise = (async () => {
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      // Cache successful GET responses only
+      if (body === undefined && res.ok) {
+        apiResponseCache.set(key, { expiry: Date.now() + API_CACHE_TTL_MS, data });
+      }
+      return data;
+    })();
+
+    inFlightRequests.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      inFlightRequests.delete(key);
+    }
   }
 
   let toastTimer = null;
@@ -160,6 +224,8 @@
     if (currentStep === 4) {
       loadCiStatus();
       loadTasks();
+      loadGitHubReady();
+      loadGitHubRuns();
       pollSprintLive();
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -202,6 +268,7 @@
     const h = data.host;
     const ramGb = Math.round(h.ram_mb / 1024);
     const vramGb = (h.vram_mb / 1024).toFixed(1).replace(/\.0$/, '');
+    const vramUsedPct = Math.min(100, Math.round((vramGb / 6) * 100));
     document.getElementById('top-hw-pill').textContent = `${ramGb} GB RAM • ${vramGb} GB GPU`;
     document.getElementById('top-hw-pill').className = 'pill info';
     document.querySelector('.pc-title').textContent = `Your PC: ${ramGb} GB RAM • ${h.cpu_threads} threads • ${vramGb} GB GPU (${h.gpu_name})`;
@@ -209,6 +276,20 @@
       `${ramGb >= 16 ? '✓' : '•'} ${ramGb >= 16 ? 'Ready for AI-OS' : 'Use Battery OS preset'}`,
       '0 MB GPU while designing',
     ].map((t) => `<span class="chip ok">${esc(t)}</span>`).join('');
+
+    // GPU VRAM banner
+    const gpuTitle = document.getElementById('gpu-title');
+    const gpuSub = document.getElementById('gpu-sub');
+    const gpuChips = document.getElementById('gpu-chips');
+    if (gpuTitle) gpuTitle.textContent = `GPU Memory: ${vramGb} GB / 6 GB`;
+    if (gpuSub) gpuSub.textContent = `${vramUsedPct}% of VRAM cap • ${vramGb >= 5 ? 'Near cap' : vramGb >= 4 ? 'High usage' : 'Within safe range'}`;
+    if (gpuChips) {
+      gpuChips.innerHTML = [
+        `${vramGb >= 5 ? '⚠' : '✓'} ${vramGb >= 5 ? 'Above safe cap' : 'Within VRAM cap'}`,
+        `${h.gpu_name || 'RTX 3060'} • sm_86`,
+        '6 GB GDDR6 • nvidia-open',
+      ].map((t) => `<span class="chip ${vramGb >= 5 ? 'bad' : 'ok'}">${esc(t)}</span>`).join('');
+    }
 
     document.getElementById('toolchain-chips').innerHTML = Object.entries(h.tools || {})
       .map(([name, ok]) => `<span class="chip ${ok ? 'ok' : ''}">${ok ? '✓' : '○'} ${esc(name)}</span>`).join('');
@@ -225,6 +306,73 @@
     if (data.models_runtime) renderModelsRuntime(data.models_runtime);
     if (data.learning) renderLearningPanel(data.learning);
   }
+
+  /* --- Ticket Pipeline Metrics --- */
+  async function loadTicketStats() {
+    try {
+      const data = await api('/api/ticket-stats');
+      const kpis = [
+        { key: 'passed', label: 'Passed', cls: 'passed' },
+        { key: 'pending', label: 'Pending', cls: 'pending' },
+        { key: 'running', label: 'Running', cls: 'running' },
+        { key: 'failed', label: 'Failed', cls: 'failed' },
+        { key: 'escalated', label: 'Blocked', cls: 'escalated' },
+      ];
+      document.getElementById('ticket-kpis').innerHTML = kpis.map((k) => `
+        <div class="ticket-kpi ${k.cls}">
+          <div class="lbl">${esc(k.label)}</div>
+          <div class="val">${esc(data[k.key] ?? 0)}</div>
+        </div>
+      `).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  /* --- Varlink RPC Status --- */
+  async function loadVarlinkStatus() {
+    try {
+      const data = await api('/api/varlink-status');
+      const container = document.getElementById('varlink-pills');
+      if (!container || !data.endpoints) return;
+      container.innerHTML = data.endpoints.map((e) => `
+        <span class="varlink-pill ${e.status === 'active' ? 'active' : ''}">
+          <span class="dot"></span>
+          ${esc(e.name)}
+        </span>
+      `).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  /* --- Guided Onboarding --- */
+  async function checkOnboarding() {
+    try {
+      const data = await api('/api/onboarding-state');
+      const backdrop = document.getElementById('onboarding-backdrop');
+      if (!backdrop) return;
+      if (data.onboarded) {
+        backdrop.classList.add('hidden');
+      } else {
+        backdrop.classList.remove('hidden');
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  document.getElementById('btn-onboarding-start').addEventListener('click', async () => {
+    await api('/api/onboarding-complete', { method: 'POST' });
+    document.getElementById('onboarding-backdrop').classList.add('hidden');
+    toast('Welcome to Mission Control!');
+  });
+
+  document.getElementById('btn-onboarding-skip').addEventListener('click', async () => {
+    await api('/api/onboarding-complete', { method: 'POST' });
+    document.getElementById('onboarding-backdrop').classList.add('hidden');
+    toast('Onboarding skipped. You can reopen via Ctrl+K → guide.');
+  });
 
   document.getElementById('profile-select').addEventListener('change', (ev) => {
     activeProfile = ev.target.value;
@@ -449,6 +597,8 @@
       const companionHtml = r.companion_file
         ? `<div class="hint">Companion: <code>${esc(r.companion_file)}</code></div>`
         : '';
+      const sha = shaMeta(r.sha256_status, r.sha256_pinned);
+      const shaHtml = `<span>SHA256: <span class="pill ${sha.cls}">${esc(sha.text)}</span>${sha.short ? ` <code>${esc(sha.short)}</code>` : ''}</span>`;
       const taglineHtml = r.tagline
         ? `<div class="hint" style="margin:6px 0 4px;color:var(--text,#e2e8f0);">${esc(r.tagline)}</div>`
         : '';
@@ -479,7 +629,7 @@
             <span>•</span>
             <span>RAM: <strong>${Number(r.est_ram_mb || 0).toLocaleString()} MB</strong></span>
             <span>•</span>
-            <span>SHA256: <code>${esc(r.sha256_status || 'PENDING_STAGE0_PIN')}</code></span>
+            ${shaHtml}
           </div>
           <p class="layer-desc">${esc(r.fit_reason || '')}</p>
           <div class="rec-cmd" title="Manual CLI command">${esc(r.download_command || '')}</div>
@@ -548,7 +698,15 @@
     if (!btn) return;
     const res = await api('/api/models/verify', { filename: btn.dataset.verify, sha256: btn.dataset.sha });
     document.getElementById('model-console').textContent = JSON.stringify(res, null, 2);
-    toast(res.ok ? `Verified: ${res.status}` : `Verification failed: ${res.status}`);
+    const verifyLabels = {
+      VERIFIED: 'Verified ✓',
+      UNPINNED: 'Recorded (not pre-pinned)',
+      DOWNLOADED_UNPINNED: 'Computed on download',
+      MISSING: 'Missing',
+      MISMATCH: 'Mismatch',
+    };
+    const label = verifyLabels[res.status] || res.status;
+    toast(res.ok ? `${res.file || 'Model'}: ${label}` : `Verification failed: ${label}`);
   });
 
   const recsGridEl = document.getElementById('upgrade-recs-grid');
@@ -562,7 +720,8 @@
       if (!form) return;
       form.elements.filename.value = rec.model_file || '';
       form.elements.url.value = rec.download_url || '';
-      form.elements.sha256.value = (rec.sha256_status && rec.sha256_status !== 'PENDING_STAGE0_PIN') ? rec.sha256_status : '';
+      const sha = shaMeta(rec.sha256_status, rec.sha256_pinned);
+      form.elements.sha256.value = sha.pinned ? String(rec.sha256_status || '').trim() : '';
       const drawer = document.getElementById('download-model-drawer');
       if (drawer) drawer.open = true;
       const consoleEl = document.getElementById('model-console');
@@ -570,7 +729,7 @@
         const lines = [
           `Staged recommendation: ${rec.name} (${rec.fit})`,
           `File: ${rec.model_file}`,
-          `SHA256 Status: ${rec.sha256_status || 'PENDING_STAGE0_PIN'}`,
+          `SHA256: ${sha.text}${sha.short ? ` (${sha.short})` : ''}`,
         ];
         if (rec.companion_file) {
           lines.push(`Companion File Required for Vision: ${rec.companion_file}`);
@@ -1075,6 +1234,81 @@
     startCiPolling();
   });
 
+  /* --- GitHub Actions Trigger - Push Ready Tickets to CI --- */
+  async function loadGitHubReady() {
+    try {
+      const data = await api('/api/github/ready');
+      const count = data.ready_count || 0;
+      const readyCount = data.ready_for_github_count || 0;
+      document.getElementById('github-ready-count').textContent = readyCount;
+
+      const list = document.getElementById('github-ready-list');
+      if (!ready.length) {
+        list.innerHTML = '<div class="empty-state"><div>No tickets ready for GitHub Actions.</div></div>';
+        return;
+      }
+      list.innerHTML = data.ready.map(t => `
+        <div class="radar-row">
+          <div class="radar-main">
+            <div class="radar-title">${esc(t.id)}: ${esc(t.title)}</div>
+            <div class="radar-sub">${esc(t.tier)} • ${esc(t.target_file)}</div>
+          </div>
+          <span class="pill ${t.status === 'ready_for_github' ? 'ok' : t.status === 'needs_cloud_ci' ? 'warn' : 'bad'}">${esc(t.status.replace(/_/g, ' ').toUpperCase())}</span>
+        </div>
+      `).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  async function loadGitHubRuns() {
+    try {
+      const data = await api('/api/github/runs');
+      const list = document.getElementById('github-runs-content');
+      if (!data.ok || !data.runs || !data.runs.length) {
+        list.textContent = 'No recent workflow runs.';
+        return;
+      }
+      list.innerHTML = data.runs.map(r => {
+        const statusCls = r.status === 'completed' ? (r.conclusion === 'success' ? 'ok' : r.conclusion === 'failure' ? 'bad' : 'warn') : 'info';
+        return `
+          <div class="radar-row">
+            <div class="radar-main">
+              <div class="radar-title">${esc(r.workflow_name || 'workflow')}</div>
+              <div class="radar-sub">${esc(r.head_branch || '')} • ${esc(r.head_sha || '').substring(0, 7)}</div>
+            </div>
+            <span class="pill ${statusCls}">${esc(r.status || '')} ${r.conclusion ? '(' + esc(r.conclusion) + ')' : ''}</span>
+          </div>
+        `;
+      }).join('');
+    } catch (_) {
+      // ignore transient errors
+    }
+  }
+
+  document.getElementById('btn-github-trigger').addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const res = await api('/api/github/trigger', {
+        workflow_id: 'ci-candidate.yml',
+        ref: 'sprint/20261224-030012',
+        inputs: {},
+      });
+      toast(res.ok ? 'Triggered GitHub Actions workflow!' : (res.error || 'Failed to trigger'));
+      if (res.ok) {
+        setTimeout(loadGitHubRuns, 2000);
+        setTimeout(loadCiStatus, 3500);
+      }
+    } finally {
+      ev.target.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-github-refresh').addEventListener('click', async () => {
+    await loadGitHubReady();
+    await loadGitHubRuns();
+  });
+
   /* --- Step 4: Local SSE Jobs & Auto-Pilot --- */
   function runJobPromise(recipe) {
     return new Promise((resolve) => {
@@ -1174,14 +1408,12 @@
     const confPct = Math.round(Number(plan.confidence || 0) * 100);
     const policyCls = plan.policy_status === 'LOCAL_SAFE' ? 'ok' : 'warn';
     const stepsHtml = (plan.steps || []).map((st) => {
-      const sCls = st.status === 'blocked' || st.status === 'offline'
-        ? 'bad'
-        : (st.status === 'escalate' || st.status === 'skip_to_cloud' ? 'warn' : (st.status === 'ready' ? 'ok' : 'info'));
+      const status = friendlyStepStatus(st.status);
       return `
         <div class="plan-step">
           <div class="row-between">
             <span class="plan-step-num">Step ${esc(st.step)}</span>
-            <span class="pill ${sCls}">${esc(st.status)}</span>
+            <span class="pill ${status.cls}">${esc(status.label)}</span>
           </div>
           <strong>${esc(st.name)}</strong>
           <div class="hint">${esc(st.detail)}</div>
@@ -1210,7 +1442,7 @@
 
   let recentEpisodesCache = [];
 
-  function renderLearningPanel(learning) {
+  function renderLearningPanel(learning, ledger = null) {
     if (!learning) return;
     const prefEl = document.getElementById('learn-pref-pill');
     if (prefEl) prefEl.textContent = `Preferred Route: ${learning.preferred_route || 'gpu_gateway'}`;
@@ -1218,11 +1450,25 @@
     const kpisEl = document.getElementById('learning-kpis');
     if (kpisEl) {
       const fprPct = `${Math.round(Number(learning.first_pass_rate || 0) * 100)}%`;
+      // Ledger KPIs
+      const totalRuns = ledger ? ledger.total_runs : 0;
+      const passed = ledger ? ledger.passed : 0;
+      const failed = ledger ? ledger.failed : 0;
+      const escalated = ledger ? ledger.escalated : 0;
+      const localTokens = ledger ? ledger.total_local_tokens : 0;
+      const cloudSaved = ledger ? ledger.total_cloud_tokens_saved : 0;
       kpisEl.innerHTML = [
         ['Total Signals', learning.total_signals ?? 0],
         ['First-Pass Rate', fprPct],
         ['EMA Reward', Number(learning.ema_reward || 0).toFixed(2)],
         ['Avg Reward', Number(learning.avg_reward || 0).toFixed(2)],
+        // New ledger KPIs
+        ['Total Runs', totalRuns],
+        ['Passed ✓', passed],
+        ['Failed ✗', failed],
+        ['Escalated ⚠', escalated],
+        ['Local Tokens', localTokens],
+        ['Cloud Saved', cloudSaved],
       ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
     }
 
@@ -1240,6 +1486,54 @@
         ['Savings Efficiency', eff.savings_efficiency_pct !== undefined ? `${Number(eff.savings_efficiency_pct).toFixed(1)}%` : '-', fm.efficiency || ''],
         ['Leverage Ratio', eff.local_leverage_ratio !== undefined ? `${Number(eff.local_leverage_ratio).toFixed(2)}x` : '-', fm.ema || ''],
       ].map(([l, v, sub]) => `<div class="formula-card"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div><div class="hint">${esc(sub)}</div></div>`).join('');
+    }
+
+    const efficiencyEl = document.getElementById('learning-efficiency');
+    if (efficiencyEl) {
+      const eff = learning.efficiency || {};
+      const fmtInt = (n) => Number(n || 0).toLocaleString();
+      const fmtPct = (v) => `${(Number(v || 0) * 100).toFixed(0)}%`;
+      const fmtSec = (ms) => `${(Number(ms || 0) / 1000).toFixed(1)}s`;
+      const recent = learning.recent_route_stats || {};
+      const routeLabels = {
+        gpu_gateway: 'Recent GPU Gateway',
+        cpu_router: 'Recent CPU Router',
+        tier3_cloud: 'Recent Cloud Route',
+        dry_run: 'Recent Dry Run',
+      };
+      const cards = [
+        [
+          'Wasted Local Tokens',
+          fmtInt(eff.wasted_local_tokens),
+          `${Number(eff.local_token_waste_pct || 0).toFixed(1)}% of local execution tokens`,
+        ],
+        [
+          'Productive Local Tokens',
+          fmtInt(eff.productive_local_tokens),
+          `Net saved estimate: ${fmtInt(eff.net_saved_tokens_estimate)} tokens`,
+        ],
+      ];
+      const routeOrder = Array.from(new Set([...Object.keys(routeLabels), ...Object.keys(recent)]));
+      routeOrder.forEach((route) => {
+        const r = recent[route];
+        if (!r || !Number(r.runs || 0)) {
+          if (route === 'gpu_gateway' || route === 'cpu_router') {
+            cards.push([routeLabels[route] || route, '—', 'No recent runs in last 20 signals']);
+          }
+          return;
+        }
+        const runs = Number(r.runs || 0);
+        const tokens = Number(r.avg_local_tokens || 0);
+        const meta = `${runs} run${runs === 1 ? '' : 's'} • ${tokens ? `${fmtInt(tokens)} avg tok • ` : ''}${fmtSec(r.avg_duration_ms)} avg • ${Number(r.avg_reward || 0).toFixed(2)} reward`;
+        cards.push([
+          routeLabels[route] || route,
+          `${fmtPct(r.pass_rate)} pass`,
+          meta,
+        ]);
+      });
+      efficiencyEl.innerHTML = cards
+        .map(([l, v, sub]) => `<div class="formula-card"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div><div class="hint">${esc(sub)}</div></div>`)
+        .join('');
     }
 
     const taxEl = document.getElementById('learning-taxonomy');
@@ -1313,11 +1607,14 @@
   let sprintLiveTimer = null;
   let activeTicketId = '';
 
-  function friendlyStatus(status, tid) {
+  function friendlyStatus(status, tid, ticket) {
     if (tid && tid === activeTicketId) return { label: 'Running…', cls: 'info' };
     if (status === 'passed') return { label: 'Done ✓', cls: 'ok' };
     if (status === 'pending') return { label: 'Waiting', cls: 'info' };
-    if (status === 'escalated' || status === 'failed') return { label: 'Needs Review', cls: 'warn' };
+    if (status === 'escalated' || status === 'failed') {
+      if (ticket && ticket.tier === 'tier3_cloud') return { label: 'Blocked External', cls: 'warn' };
+      return { label: 'Needs Review', cls: 'warn' };
+    }
     return { label: status || 'unknown', cls: '' };
   }
 
@@ -1381,7 +1678,7 @@
     if (rowsEl) {
       rowsEl.innerHTML = filtered.length
         ? filtered.map((t) => {
-          const st = friendlyStatus(t.status, t.id);
+          const st = friendlyStatus(t.status, t.id, t);
           const isRunning = t.id === activeTicketId;
           const fileShort = (t.target_files || [])[0] || '-';
           return `
@@ -1390,11 +1687,19 @@
           <td><span class="pill ${st.cls}">${esc(st.label)}</span></td>
           <td class="tnum">${t.attempts}/${t.max_attempts}</td>
           <td><code>${esc(fileShort)}</code></td>
-          <td>${esc(t.title)}</td>
+          <td>
+            ${esc(t.title)}
+            <div class="hint mt-xs" style="font-size:10px;color:var(--muted,#94a3b8);">
+              ${t.complexity ? `<span class="pill info hint-xs">${esc(t.complexity)}</span>` : ''}
+              ${t.route_hint ? `<span class="pill info hint-xs">${esc(t.route_hint)}</span>` : ''}
+              ${t.model_preference ? `<span class="pill info hint-xs">${esc(t.model_preference)}</span>` : ''}
+            </div>
+          </td>
           <td class="inline-group">
-            <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}">Run</button>
-            <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}">Plan</button>
-            <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}">Reset</button>
+            <button type="button" class="btn-primary" data-tact="run-local" data-tid="${esc(t.id)}" title="Run this ticket through the local AI pipeline with verification">Run Ticket</button>
+            <button type="button" class="btn-soft" data-tact="plan" data-tid="${esc(t.id)}" title="Show execution plan without running">Plan Steps</button>
+            <button type="button" class="btn-soft" data-tact="reset" data-tid="${esc(t.id)}" title="Reset this ticket to pending status">Reset Ticket</button>
+            <button type="button" class="btn-soft translate-json-btn" data-tid="${esc(t.id)}" title="Translate last JSON result to plain English">🔤 Translate</button>
           </td>
         </tr>`;
         }).join('')
@@ -1795,7 +2100,154 @@
         res = await api('/api/reset', { ticket_id: id });
       }
       document.getElementById('task-console').textContent = JSON.stringify(res, null, 2);
+      renderJsonTranslator(res, id);
       await pollState();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  /* --- JSON Terminal Translator --- */
+  let lastJsonResponse = null;
+  let lastJsonTicketId = null;
+
+  function translateJsonToPlainEnglish(res) {
+    if (!res || typeof res !== 'object') {
+      return '<div class="hint">No JSON data to translate.</div>';
+    }
+
+    const status = res.status || 'unknown';
+    const ticketId = res.ticket_id || lastJsonTicketId || 'unknown';
+    const reason = res.reason || '';
+    const route = res.route || '';
+    const cloudTokensSaved = res.cloud_tokens_saved || 0;
+    const localTokensUsed = res.local_tokens_used || 0;
+    const verifyCmd = res.verify_cmd || '';
+    const rollback = res.rollback || false;
+
+    let html = '';
+
+    // Status translation
+    let statusMsg = '';
+    let statusCls = 'info';
+    switch (status) {
+      case 'passed':
+        statusMsg = '✅ <strong>Success:</strong> The ticket completed successfully.';
+        statusCls = 'ok';
+        break;
+      case 'failed':
+        statusMsg = '❌ <strong>Failed:</strong> The ticket did not pass verification.';
+        statusCls = 'bad';
+        break;
+      case 'running':
+        statusMsg = '⏳ <strong>Running:</strong> The ticket is currently executing.';
+        statusCls = 'warn';
+        break;
+      case 'pending':
+        statusMsg = '⏸️ <strong>Pending:</strong> The ticket is waiting to run.';
+        statusCls = 'info';
+        break;
+      case 'escalated':
+        statusMsg = '🔒 <strong>Escalated:</strong> The ticket requires human review before it can run.';
+        statusCls = 'bad';
+        break;
+      case 'rolled_back':
+        statusMsg = '🔄 <strong>Rolled Back:</strong> Changes were undone after a failure.';
+        statusCls = 'warn';
+        break;
+      case 'backend_offline':
+        statusMsg = '🚫 <strong>Backend Offline:</strong> The AI model server is not available.';
+        statusCls = 'bad';
+        break;
+      default:
+        statusMsg = `ℹ️ <strong>Status:</strong> ${esc(status)}`;
+    }
+    html += `<div class="result-status ${statusCls}">${statusMsg}</div>`;
+
+    // Ticket info
+    if (ticketId) {
+      html += `<div class="result-ticket"><strong>Ticket ID:</strong> ${esc(ticketId)}</div>`;
+    }
+
+    // Reason
+    if (reason) {
+      html += `<div class="result-reason"><strong>Why:</strong> ${esc(reason)}</div>`;
+    }
+
+    // Route
+    if (route) {
+      let routeDesc = '';
+      switch (route) {
+        case 'gpu_gateway': routeDesc = 'GPU model (uses VRAM)'; break;
+        case 'cpu_router': routeDesc = 'CPU model (0 MB VRAM)'; break;
+        case 'dry_run': routeDesc = 'Dry run (no actual changes)'; break;
+        case 'tier3_cloud': routeDesc = 'Cloud model (requires human approval)'; break;
+        default: routeDesc = esc(route);
+      }
+      html += `<div class="result-route"><strong>Route:</strong> ${routeDesc}</div>`;
+    }
+
+    // Token info
+    if (cloudTokensSaved > 0) {
+      html += `<div class="result-tokens"><strong>Cloud tokens saved:</strong> ${cloudTokensSaved.toLocaleString()}</div>`;
+    }
+    if (localTokensUsed > 0) {
+      html += `<div class="result-tokens"><strong>Local tokens used:</strong> ${localTokensUsed.toLocaleString()}</div>`;
+    }
+
+    // Verify command
+    if (verifyCmd) {
+      html += `<div class="result-verify"><strong>Verification command:</strong> <code>${esc(verifyCmd)}</code></div>`;
+    }
+
+    // Rollback notice
+    if (rollback) {
+      html += `<div class="result-rollback"><strong>Rollback:</strong> Changes were automatically undone.</div>`;
+    }
+
+    // Raw JSON note
+    html += `<div class="result-note"><em>See the raw JSON above for full technical details.</em></div>`;
+
+    return html;
+  }
+
+  function renderJsonTranslator(res, ticketId) {
+    const output = document.getElementById('json-translator-output');
+    if (!output) return;
+    if (!res) {
+      output.innerHTML = '<div class="hint">No JSON response to translate yet. Run a ticket first.</div>';
+      return;
+    }
+    lastJsonResponse = res;
+    lastJsonTicketId = ticketId || null;
+    output.innerHTML = translateJsonToPlainEnglish(res);
+  }
+
+  // Translate Last Result button
+  document.getElementById('btn-translate-last').addEventListener('click', () => {
+    renderJsonTranslator(lastJsonResponse, lastJsonTicketId);
+  });
+
+  // Clear button
+  document.getElementById('btn-translate-clear').addEventListener('click', () => {
+    const output = document.getElementById('json-translator-output');
+    if (output) output.innerHTML = '<div class="hint">Cleared. Run a ticket to generate JSON.</div>';
+    lastJsonResponse = null;
+    lastJsonTicketId = null;
+  });
+
+  /* --- Per-task Translate JSON button --- */
+  document.getElementById('ticket-rows').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button.translate-json-btn');
+    if (!btn) return;
+    btn.disabled = true;
+    const tid = btn.dataset.tid;
+    try {
+      const res = await api('/api/task-summary/' + tid);
+      document.getElementById('task-console').textContent = JSON.stringify(res, null, 2);
+      renderJsonTranslator(res, tid);
+    } catch (_) {
+      document.getElementById('task-console').textContent = 'Failed to load task summary.';
     } finally {
       btn.disabled = false;
     }
@@ -2148,6 +2600,11 @@
     });
   }
 
+  // Neural animation frame rate limiter: cap at ~30fps when active, ~15fps when idle
+  let lastNeuralFrameTs = 0;
+  const NEURAL_ACTIVE_INTERVAL_MS = 33;   // ~30fps when there is activity
+  const NEURAL_IDLE_INTERVAL_MS = 66;     // ~15fps when idle
+
   function neuralStep(ts) {
     if (document.hidden || neuralPaused || (reducedMotionQuery && reducedMotionQuery.matches)) {
       rafId = null;
@@ -2157,7 +2614,14 @@
     const dt = Math.min(0.1, Math.max(0, (ts - lastAnimTs) / 1000));
     lastAnimTs = ts;
     animPhase += dt;
-    drawNeuralMesh();
+    // Frame rate limiting: skip drawing if not enough time has elapsed
+    const tel = getTelemetryOrDefault();
+    const isActive = tel && tel.mode === 'active';
+    const minInterval = isActive ? NEURAL_ACTIVE_INTERVAL_MS : NEURAL_IDLE_INTERVAL_MS;
+    if (ts - lastNeuralFrameTs >= minInterval) {
+      drawNeuralMesh();
+      lastNeuralFrameTs = ts;
+    }
     rafId = requestAnimationFrame(neuralStep);
   }
 
@@ -2294,16 +2758,19 @@
     }
     renderTelemetryUI(s);
     if (s.models_runtime) renderModelsRuntime(s.models_runtime);
-    if (s.learning) renderLearningPanel(s.learning);
+    if (s.learning) renderLearningPanel(s.learning, s.ledger || {});
     renderTasksFromState(s);
   }
 
-  async function pollState() {
+  // Fresh-state fetch with cache bypass for live tracking
+  async function pollState(force = false) {
     try {
-      const s = await api('/api/state');
+      const s = await api('/api/state' + (force ? '?_=' + Date.now() : ''));
       applyStateSnapshot(s);
+      return s;
     } catch (_) {
       // ignore transient poll errors when shutting down
+      return null;
     }
   }
 
@@ -2312,20 +2779,38 @@
     if (!document.hidden) {
       statePollTimer = setInterval(() => {
         if (!document.hidden) pollState();
-      }, 3000);
+      }, 2000);
     }
   }
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearInterval(statePollTimer);
+      clearInterval(ciPollTimer);
       syncNeuralAnimation();
     } else {
       pollState();
       startStatePolling();
+      startCiPolling();
       syncNeuralAnimation();
     }
   });
+
+  // Click GPU banner to force-refresh live trackers
+  const gpuBanner = document.getElementById('gpu-banner');
+  if (gpuBanner) {
+    gpuBanner.style.cursor = 'pointer';
+    gpuBanner.title = 'Click to refresh live status';
+    gpuBanner.addEventListener('click', async () => {
+      gpuBanner.classList.add('refreshing');
+      const s = await pollState(true);
+      if (s) {
+        gpuBanner.classList.remove('refreshing');
+        gpuBanner.classList.add('refreshed');
+        setTimeout(() => gpuBanner.classList.remove('refreshed'), 1000);
+      }
+    });
+  }
 
   // Neural controls: filter, pause, canvas hit-testing, and keyboard node pills
   const neuralFilterEl = document.getElementById('neural-filter-pills');
@@ -2421,11 +2906,16 @@
   }
 
   loadOverview();
+  loadTicketStats();
+  loadVarlinkStatus();
   loadLayers();
   applyProVisibility();
   loadCiStatus();
+  loadGitHubReady();
+  loadGitHubRuns();
   startCiPolling();
   pollState();
   startStatePolling();
+  checkOnboarding();
   syncNeuralAnimation();
 })();

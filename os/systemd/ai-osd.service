@@ -3,6 +3,8 @@ Description=AI-OS v2.4 Core Control Plane Daemon (ai-osd)
 After=ai-hw-probe.service
 Wants=ai-hw-probe.service
 FailureAction=none
+StartLimitBurst=5
+StartLimitIntervalSec=60
 
 [Service]
 Type=simple
@@ -12,9 +14,18 @@ RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/ai-osd --serve --socket /run/ai-os/ai-osd.sock
 Restart=on-failure
 RestartSec=2
-StartLimitBurst=5
-StartLimitIntervalSec=60
 OOMPolicy=continue
+MemoryHigh=256M
+MemoryMax=512M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/lib/ai-os /run/ai-os
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target
 MemoryHigh=256M
 MemoryMax=512M
 # Strict systemd hardening (outer sandbox layer; see ADR-003).

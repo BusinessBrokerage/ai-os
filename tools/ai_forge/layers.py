@@ -113,7 +113,7 @@ def render_containerfile(
     enabled = [l for l in layers if l.enabled]
     by_id = {l.id: l for l in enabled}
     llama_layer = by_id.get("inference-llamacpp")
-    llama_ref = llama_layer.ref if llama_layer else "master"
+    llama_ref = llama_layer.ref if llama_layer else "1d113fe07aaf9ab8cd2348b386df10c6df711374"
     cuda_arch = "86" if vram_mb <= 6144 else "86;89"
 
     packages = ["python3", "jq", "curl"]
@@ -135,7 +135,7 @@ def render_containerfile(
         "WORKDIR /src",
         "COPY Cargo.toml Cargo.lock ./",
         "COPY crates ./crates",
-        "RUN cargo build --release --workspace --locked && \\",
+        "RUN cargo build --release --workspace --locked --features ai-osd/linux-baremetal && \\",
         "    strip target/release/ai-osd target/release/ai-osd-pilot target/release/ai-hw-probe target/release/ai-ctl",
         "",
     ]
@@ -156,6 +156,9 @@ def render_containerfile(
                 "      -DGGML_NATIVE=OFF \\",
                 "      -DGGML_CUDA=ON \\",
                 f'      -DCMAKE_CUDA_ARCHITECTURES="{cuda_arch}" \\',
+                "      -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \\",
+                "      -DGGML_STATIC=ON \\",
+                "      -DGGML_CUDA_NCCL=OFF \\",
                 "      -DGGML_AVX512=ON \\",
                 "      -DGGML_AVX512_VNNI=ON \\",
                 "      -DGGML_FLASH_ATTN=ON \\",
@@ -180,6 +183,7 @@ def render_containerfile(
             lines.append(f"      {pkg} && \\")
         else:
             lines.append(f"      {pkg}{suffix[:-4]} \\")
+    lines.append("    dnf5 install -y greenboot qt6-qtshadertools && \\")
     lines.append("    dnf5 clean all && \\")
     lines.append("    rm -rf /var/cache/libdnf5 /tmp/*")
     lines.append("")
@@ -197,6 +201,7 @@ def render_containerfile(
             [
                 "COPY --from=llama-builder /llama.cpp/build/bin/llama-server /usr/bin/llama-server",
                 "COPY --from=llama-builder /llama.cpp/build/bin/llama-bench /usr/bin/llama-bench",
+                "RUN set -eu; for bin in llama-server llama-bench; do ldd /usr/bin/$bin > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Eq 'not found|libnccl' /tmp/ai-os-llama-ldd; then exit 1; fi; done; /usr/bin/llama-server --version",
             ]
         )
 
@@ -233,6 +238,10 @@ def render_containerfile(
             "COPY os/scripts/ai-os-zram-check.sh /usr/bin/ai-os-zram-check",
             "COPY os/scripts/ai-os-gpu-yield-test.sh /usr/bin/ai-os-gpu-yield-test",
             "COPY os/scripts/ai-os-first-boot-check.sh /usr/bin/ai-os-first-boot-check",
+            "COPY os/greenboot/20-ai-os-health.sh /usr/lib/greenboot/check/required.d/20-ai-os-health.sh",
+            "COPY os/prompts/boot-system-prompt.txt /usr/share/ai-os/boot-system-prompt.txt",
+            "COPY os/presets/goals.schema.json /usr/share/ai-os/goals.schema.json",
+            "RUN chmod 0755 /usr/lib/greenboot/check/required.d/20-ai-os-health.sh && install -d /etc/greenboot/check/required.d && ln -sfn /usr/lib/greenboot/check/required.d/20-ai-os-health.sh /etc/greenboot/check/required.d/20-ai-os-health.sh",
             "COPY hud/ai-os-status.sh /usr/bin/ai-os-status",
             "COPY hud/ai-os-taint-badge.sh /usr/bin/ai-os-taint-badge",
             "COPY hud/ai-os-ghostpill.py /usr/bin/ai-os-ghostpill",
@@ -244,19 +253,18 @@ def render_containerfile(
             "COPY os/lora/adapters.manifest.json /usr/share/ai-os/lora-adapters.manifest.json",
             "COPY hud/hyprland-ai-os.conf /etc/skel/.config/hypr/ai-os.conf",
             "COPY os/pipewire/ai-os-voice-duck.conf /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf",
-            'RUN QSB_BIN="$(command -v qsb-qt6 || command -v qsb || true)"; \\',
-            '    if [ -n "$QSB_BIN" ]; then \\',
-            '      "$QSB_BIN" --glsl "330,300 es" --spirv -o /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag; \\',
-            "    fi",
+            "COPY os/scripts/ai-os-bake-shader.sh /usr/bin/ai-os-bake-shader",
+            "RUN bash /usr/bin/ai-os-bake-shader /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb",
             "RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-ghostpill-action /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot /usr/bin/ai-os-voice-ctl /usr/bin/ai-os-zram-check /usr/bin/ai-os-gpu-yield-test /usr/bin/ai-os-first-boot-check",
             "",
             "# Mutable state directories on bootc (NEVER /opt/ai-os/)",
-            'RUN printf "d /var/lib/ai-os 0755 root root -\\nd /var/lib/ai-os/models 0755 root root -\\nh /var/lib/ai-os/models - - - - +C\\nd /var/lib/ai-os/loras 0755 root root -\\nd /var/lib/ai-os/skills 0755 root root -\\nd /var/lib/ai-os/memory 0700 root root -\\nd /var/lib/ai-os/kv-cache 0755 root root -\\nd /var/lib/ai-os/snapshots 0750 root root -\\n" \\',
+            'RUN printf "d /var/lib/ai-os 0755 root root -\\nd /var/lib/ai-os/models 0755 root root -\\nh /var/lib/ai-os/models - - - - +C\\nd /var/lib/ai-os/loras 0755 root root -\\nd /var/lib/ai-os/skills 0755 root root -\\nd /var/lib/ai-os/skills/candidates 0750 root root -\\nd /var/lib/ai-os/memory 0700 root root -\\nd /var/lib/ai-os/kv-cache 0755 root root -\\nd /var/lib/ai-os/snapshots 0750 root root -\\n" \\',
             "    > /usr/lib/tmpfiles.d/ai-os.conf",
             "",
-            "RUN systemctl enable ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.timer",
+            "RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.timer",
             "",
             "# Validate bootc filesystem and container structure at build time",
+            "RUN /usr/lib/greenboot/check/required.d/20-ai-os-health.sh --dry-run | jq -e '.ok == true and .dry_run == true'",
             "RUN bootc container lint",
             "",
         ]
@@ -340,6 +348,8 @@ class ProfileManager:
         clean_ref = new_ref.strip()
         if not clean_ref or any(c in clean_ref for c in (" ", ";", "&", "|", "\n")):
             raise ValueError(f"unsafe git ref: {new_ref!r}")
+        if layer_id == "inference-llamacpp" and not re.fullmatch(r"[0-9a-f]{40}", clean_ref):
+            raise ValueError("llama.cpp must use a reviewed immutable 40-character commit SHA; tag updates require candidate validation")
         layers = self.load_layers(profile)
         for layer in layers:
             if layer.id == layer_id:
