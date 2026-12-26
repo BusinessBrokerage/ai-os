@@ -1,0 +1,32 @@
+#!/bin/sh
+# Git supplies one ref update per line. Only certify the checkout we actually test.
+set -eu
+check=false
+while read -r local_ref local_oid remote_ref _remote_oid; do
+    case "$remote_ref" in
+        refs/heads/master|refs/heads/main)
+            echo "Push a feature branch and open a pull request for $remote_ref." >&2
+            exit 1 ;;
+    esac
+    [ "$local_ref" = "(delete)" ] && continue
+    commit=$(git rev-parse --verify "${local_oid}^{commit}")
+    head=$(git rev-parse --verify HEAD)
+    if [ "$commit" != "$head" ]; then
+        echo "Check out $local_ref before pushing so the checks cover the outgoing commit." >&2
+        exit 1
+    fi
+    check=true
+done
+[ "$check" = true ] || exit 0
+
+dirty=$(git status --porcelain --untracked-files=normal)
+if [ -n "$dirty" ]; then
+    echo "Commit or stash your changes before pushing. Validation requires a clean checkout." >&2
+    exit 1
+fi
+
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/pre-push.ps1 ;;
+    *) exec sh scripts/local-ci.sh ;;
+esac

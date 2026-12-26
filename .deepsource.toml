@@ -20,12 +20,28 @@ enabled = true
 name = "python"
 enabled = true
   [analyzers.meta]
-  runtime_version = "3.12"
+  runtime_version = "3.x.x"
 
 [[analyzers]]
 name = "shell"
 enabled = true
 
 [[analyzers]]
-name = "dockerfile"
+name = "docker"
+enabled = true
+  [analyzers.meta]
+  dockerfile_paths = ["os/Containerfile"]
+
+[[analyzers]]
+name = "javascript"
+enabled = true
+  [analyzers.meta]
+  environment = ["browser"]
+
+[[analyzers]]
+name = "powershell"
+enabled = true
+
+[[analyzers]]
+name = "css"
 enabled = true

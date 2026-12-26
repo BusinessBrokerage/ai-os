@@ -1,0 +1,214 @@
+"""Shared Windows/Linux pre-push and pre-build checks. Requires Python 3.12+."""
+
+import argparse
+import difflib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT = ROOT / "os" / "Containerfile"
+
+
+def render_default() -> str:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tools.ai_forge.layers import ProfileManager, render_containerfile
+
+    return render_containerfile("default", ProfileManager(ROOT).load_layers("default"))
+
+
+def copy_arguments(args: str) -> tuple[bool, list[str]]:
+    """Parse the COPY forms used by our images, preserving JSON and quoted paths."""
+    from_stage = False
+    while args.startswith("--"):
+        token, *rest = args.split(maxsplit=1)
+        args = rest[0] if rest else ""
+        flag, equals, value = token.partition("=")
+        if flag in ("--link", "--parents"):
+            continue
+        if flag not in ("--from", "--chown", "--chmod", "--exclude"):
+            raise ValueError(f"unsupported COPY flag: {flag}")
+        if not equals and args:
+            value, *rest = args.split(maxsplit=1)
+            args = rest[0] if rest else ""
+        if not value or value.startswith("--"):
+            raise ValueError(f"missing COPY value for {flag}")
+        from_stage |= flag == "--from"
+
+    paths = json.loads(args) if args.startswith("[") else shlex.split(args)
+    if not isinstance(paths, list) or len(paths) < 2 or not all(
+        isinstance(p, str) and p for p in paths
+    ):
+        raise ValueError("COPY requires source(s) and a destination")
+    return from_stage, paths[:-1]
+
+
+def validate_copies(text: str, root: Path) -> tuple[int, int]:
+    local = stages = 0
+    # Join continuations before looking for instructions; never expand globs in a shell.
+    for line in re.sub(r"\\[ \t]*\n", "", text).splitlines():
+        parts = line.strip().split(maxsplit=1)
+        if not parts or parts[0].upper() != "COPY":
+            continue
+        from_stage, sources = copy_arguments(parts[1] if len(parts) == 2 else "")
+        if from_stage:
+            stages += 1
+            continue
+        local += 1
+        for source in sources:
+            # Docker resolves a leading slash relative to the build context.
+            path = PurePosixPath(source.lstrip("/"))
+            if ".." in path.parts or "\\" in source or ":" in source:
+                raise ValueError(f"invalid COPY source: {source}")
+            if path.parts and not any(root.glob(path.as_posix(), case_sensitive=True)):
+                raise ValueError(f"COPY source not found: {source}")
+    if not local and not stages:
+        raise ValueError("no COPY instructions found")
+    return local, stages
+
+
+def check_containerfile(path: Path) -> None:
+    data = path.read_bytes()
+    if b"\r" in data:
+        raise ValueError(f"{path}: CR/CRLF found; use LF")
+    text = data.decode("utf-8")
+    local, stages = validate_copies(text, ROOT)
+    if path == DEFAULT:
+        expected = render_default()
+        if expected != text:
+            diff = difflib.unified_diff(
+                text.splitlines(keepends=True), expected.splitlines(keepends=True),
+                fromfile="os/Containerfile", tofile="render_containerfile(default)",
+            )
+            sys.stderr.writelines(diff)
+            raise ValueError("os/Containerfile differs from the default profile")
+    print(f"Checked {path.name}: {local} local COPY instructions, {stages} from other stages.")
+
+
+def find_bash() -> str:
+    if os.name == "nt":
+        # Prefer Git Bash over the Windows System32 WSL launcher.
+        git = shutil.which("git")
+        if git:
+            bash = Path(git).resolve().parents[1] / "bin" / "bash.exe"
+            if bash.is_file():
+                return str(bash)
+        bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe"
+        if bash.is_file():
+            return str(bash)
+    if bash_path := shutil.which("bash"):
+        return bash_path
+    raise FileNotFoundError("Bash is required for the fixtures. On Windows install Git for Windows.")
+
+
+def run(*cmd: str) -> None:
+    print("==>", *cmd, flush=True)
+    subprocess.run(cmd, check=True, cwd=ROOT)
+
+
+def preflight(path: Path) -> None:
+    check_containerfile(path)
+    entries = subprocess.check_output(["git", "ls-files", "-z", "--eol"], cwd=ROOT)
+    for entry in entries.split(b"\0"):
+        flags, _, name = entry.partition(b"\t")
+        if any(flag in flags.split() for flag in (b"i/crlf", b"i/mixed", b"w/crlf", b"w/mixed")):
+            raise ValueError(f"{os.fsdecode(name)}: CRLF or mixed line endings in Git index or checkout")
+
+    bash = find_bash()
+    scripts = sorted(
+        p.relative_to(ROOT).as_posix()
+        for pattern in ("os/**/*.sh", "hud/*.sh", "scripts/*.sh")
+        for p in ROOT.glob(pattern)
+    )
+    scripts.append(".githooks/pre-push")
+    for script in scripts:
+        subprocess.run([bash, "--noprofile", "--norc", "-n", script], cwd=ROOT, check=True)
+    print(f"Checked syntax of {len(scripts)} shell scripts with {bash}.")
+    if shutil.which("shellcheck"):
+        run("shellcheck", *scripts)
+    else:
+        print("[SKIP] ShellCheck unavailable")
+    if shutil.which("actionlint"):
+        run("actionlint")
+    else:
+        print("[SKIP] actionlint unavailable")
+    if shutil.which("hadolint"):
+        run("hadolint", str(path))
+    else:
+        print("[SKIP] Hadolint unavailable")
+    if linux_buildx_available():
+        run("docker", "buildx", "build", "--check", "-f", str(path), ".")
+    else:
+        print("[SKIP] Linux Docker Buildx unavailable")
+
+
+def linux_buildx_available() -> bool:
+    if not shutil.which("docker"):
+        return False
+    if os.name == "nt":
+        engine = subprocess.run(
+            ["docker", "info", "--format", "{{.OSType}}"],
+            capture_output=True, text=True, check=False, timeout=20,
+        )
+        if engine.returncode or engine.stdout.strip() != "linux":
+            return False
+    return subprocess.run(
+        ["docker", "buildx", "version"], stdout=subprocess.DEVNULL, check=False
+    ).returncode == 0
+
+
+def check_base_images(path: Path) -> None:
+    engines = [engine for engine in ("docker", "podman") if shutil.which(engine)]
+    text = path.read_text(encoding="utf-8")
+    for image in re.findall(r"^FROM\s+([^\s-]\S*)", text, re.IGNORECASE | re.MULTILINE):
+        if not any(
+            subprocess.run(
+                [engine, "manifest", "inspect", image], stdout=subprocess.DEVNULL, check=False
+            ).returncode == 0
+            for engine in engines
+        ):
+            print(f"[WARN] Could not verify base image: {image}", file=sys.stderr)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("containerfile", nargs="?", type=Path, default=DEFAULT)
+    parser.add_argument("--render", action="store_true", help="print the generated default image definition")
+    parser.add_argument("--preflight", action="store_true", help="only check image inputs and shell scripts")
+    parser.add_argument("--online", action="store_true", help="also check base images (advisory)")
+    args = parser.parse_args()
+    if args.render:
+        sys.stdout.buffer.write(render_default().encode("utf-8"))
+        return
+    if sys.version_info < (3, 12):
+        parser.error("use Python 3.12 or newer")
+    path = args.containerfile.resolve()
+    preflight(path)
+    if args.online:
+        check_base_images(path)
+    if args.preflight:
+        return
+
+    run("cargo", "check", "--workspace", "--locked")
+    run("cargo", "clippy", "--workspace", "--locked", "--all-targets", "--", "-D", "warnings")
+    run("cargo", "test", "--workspace", "--locked")
+    # This also builds the daemon executable used by the SDK integration tests.
+    run("cargo", "run", "--locked", "-q", "-p", "ai-osd", "--", "--demo-taint-audit")
+    run(find_bash(), "os/scripts/test_ai-os-gpu-yield-test.sh")
+    for suite in ("scripts", "benchmarks", "tools/ai_forge/tests"):
+        run(sys.executable, "-m", "unittest", "discover", "-s", suite, "-v")
+    run(sys.executable, "benchmarks/bench_matrix.py", "--dry-run")
+    print("All required local checks passed.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f"[FAIL] {error}")

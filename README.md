@@ -58,17 +58,31 @@ ai-os/
 
 ---
 
-## Quickstart (Local Verification)
+## Verify before pushing
 
-The starter Rust workspace is intentionally **pure `std`-only** so it type-checks cleanly on Windows, macOS, and Linux before adding Linux-only runtime crates (`tokio`, `zbus`, `rusqlite`, `landlock`, `aya`).
+On Windows, install Git for Windows (includes Bash), Python 3.12 or newer and stable Rust with Clippy. Run these commands in PowerShell from the repository root. WSL is optional.
+
+```powershell
+# Once per clone, if you have no existing custom hooks:
+git config --local core.hooksPath .githooks
+
+# Fast check of the Containerfile, line endings and script syntax:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-push.ps1 --preflight
+
+# Full validation, also run automatically on push:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-push.ps1
+```
+
+The hook requires a clean checkout of the outgoing commit and blocks direct pushes to `main` and `master`. Push a feature branch and open a pull request. If your clone already uses hooks, integrate `.githooks/pre-push` with your existing hook manager before changing `core.hooksPath`.
+
+On Linux, use `./scripts/local-ci.sh`. Both platforms use `scripts/validate.py` for locked Rust checks, the taint audit, Python and shell fixtures, and the benchmark dry run. The runner reports optional ShellCheck, actionlint, Hadolint and Linux Buildx checks as skipped when unavailable. `python scripts/validate.py --render` prints the expected default Containerfile for comparison.
+
+GitHub runs `test-engine` on every pull request, repeats validation on Windows and builds an unpublished Linux image for smoke testing. Check [Actions](https://github.com/BusinessBrokerage/ai-os/actions/workflows/ci-bootc.yml) and the PR checks for the exact commit. An empty status list provides no evidence of a queued run. Container checks cover the image and SDK; boot, device enforcement and release approval require separate verification.
+
+## Launch AI-OS Studio
 
 ```bash
-# 1. Run 1-command zero-token local CI (Windows PowerShell)
-powershell -ExecutionPolicy Bypass -File .\scripts\local-ci.ps1
-
-# 1b. Or on Linux / macOS
-./scripts/local-ci.sh
-# 2. Launch AI-OS Studio desktop app on dedicated port 8795 (guided 6-step builder, layers, radar, models, compile/recompile)
+# Launch AI-OS Studio on dedicated port 8795
 python tools/ai-forge.py serve --port 8795 --open
 
 # Or use the Desktop shortcut `AI-OS Studio.lnk` (verifies /api/studio-id before opening frameless window)

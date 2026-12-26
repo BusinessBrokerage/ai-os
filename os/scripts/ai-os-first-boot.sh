@@ -22,10 +22,6 @@ log() {
     printf '[first-boot] %s\n' "$*" >&2
 }
 
-err() {
-    printf '[first-boot][ERROR] %s\n' "$*" >&2
-}
-
 # --- 1. Guard: already completed? ---
 if [[ -f "$MARKER_FILE" ]]; then
     log "first boot already completed (marker exists)"

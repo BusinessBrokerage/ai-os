@@ -2,7 +2,7 @@
 set -euo pipefail
 dry_run=false
 case "$*" in --dry-run) dry_run=true;; "") ;; *) exit 2;; esac
-read_val() { if [[ -r "$1" ]]; then tr -d '\r\n"\\' < "$1"; else printf unknown; fi; }
+read_val() { if [[ -r "$1" ]]; then tr -d '\r\n\134"' < "$1"; else printf unknown; fi; }
 mglru="$(read_val /sys/kernel/mm/lru_gen/enabled)"
 swappiness="$(read_val /proc/sys/vm/swappiness)"
 page_cluster="$(read_val /proc/sys/vm/page-cluster)"
