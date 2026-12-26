@@ -1,5 +1,5 @@
 [Unit]
-Description=AI-OS v2.4 Offline Voice Worker (sherpa-onnx + Kokoro/Piper :8082)
+Description=AI-OS v2.4 Offline Voice Worker (sherpa-onnx + Kokoro/Piper :8083)
 After=ai-hw-probe.service pipewire.service
 Wants=ai-hw-probe.service
 # Voice failure must never crash the Wayland desktop.
@@ -11,7 +11,7 @@ StartLimitIntervalSec=60
 Type=simple
 Slice=ai-core.slice
 # Dynamically populated by ai-hw-probe into /run/ai-os/voice-affinity.conf (never hardcoded CPU IDs).
-ExecStart=/usr/bin/ai-voice --host 127.0.0.1 --port 8082
+ExecStart=/usr/bin/ai-voice --host 127.0.0.1 --port 8083
 Restart=on-failure
 RestartSec=3
 OOMPolicy=continue

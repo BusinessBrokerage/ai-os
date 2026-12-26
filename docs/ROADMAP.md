@@ -12,7 +12,7 @@
 - [x] Studio supervision & operator visibility: `SupervisionEngine` pipeline (plan → build → review → QA → judge) with per-file locks, protected-path blocks, named-human approval gate, and backend injection; gateway JSONL logging + `gateway-benchmark` (GPU `:12349` → `:8080` fallback, CPU `:8081`, `:1234` rejected); `heal` watchdog with JSONL logging, VRAM yield via `POST /models/unload` + `systemctl stop ai-gpu-router.service` fallback; OPT-097 escalation line dedup.
 - [x] Runtime evidence logs captured on the Windows dev host: `tools/ai_forge/state/gateway.log` (all three local gateway endpoints offline at capture time) and `tools/ai_forge/state/heal.log` (VRAM check pass, 3-strike ledger proxy lock action, ticket retry action, expected Windows `systemctl` unavailable error).
 - [ ] **BLOCKED (Linux/VM):** BPF-LSM (`bpf_d_path()`), `seccomp_unotify`/`ADDFD` broker, `nftables` enforcement, Landlock/seccomp sandbox, `systemd-analyze verify`, OCI `bootc` build, disposable VM boot + rollback, and `benchmarks/bench_matrix.py --live`.
-- [ ] **BLOCKED / DESIGN DECISION:** `:8082` port conflict (ai-voice vs battery/BitNet research brief); `ai-voice` binary absent from Containerfile; voice OPT items 059/065/066/067/072 remain `planned`.
+- [ ] **BLOCKED / DESIGN DECISION:** `ai-voice` binary absent from Containerfile (requires ADR + human approval); voice OPT items 059/065/066/067/072 remain `planned`. (`:8082` port conflict resolved — ai-voice moved to `:8083`.)
 - [ ] **AWAITING_HUMAN:** named human approval for security/taint sign-off, optimization adoption slate, promotion/rollback decisions, and any Linux stable-image publication. Models may not self-approve.
 
 ## Phase 1: Foundation (Weeks 1–3) — Bootable `bootc` Image + Resource Arbiter
