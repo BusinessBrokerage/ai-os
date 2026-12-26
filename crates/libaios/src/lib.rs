@@ -197,19 +197,19 @@ pub extern "C" fn aios_rpc_call(
                 Ok(s) => s,
                 Err(_) => return AiosError::SocketError as c_int,
             };
-            if let Err(_) = stream.write_all(frame.as_bytes()) {
+            if stream.write_all(frame.as_bytes()).is_err() {
                 return AiosError::SocketError as c_int;
             }
-            if let Err(_) = stream.write_all(b"\n") {
+            if stream.write_all(b"\n").is_err() {
                 return AiosError::SocketError as c_int;
             }
             let mut reader = std::io::BufReader::new(stream);
             let mut line = String::new();
-            if let Err(_) = reader.read_line(&mut line) {
+            if reader.read_line(&mut line).is_err() {
                 return AiosError::ResponseError as c_int;
             }
             let line = line.trim_end_matches('\n').trim_end_matches('\r');
-            return write_out_buf(out_buf, out_buf_size, line);
+            write_out_buf(out_buf, out_buf_size, line)
         }
 
         #[cfg(not(unix))]
@@ -395,7 +395,7 @@ mod tests {
 // Integration test for Unix round-trip (Unix only)
 // ---------------------------------------------------------------------------
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod unix_tests {
     use super::*;
     use std::io::{BufRead, Write};
@@ -410,7 +410,7 @@ mod unix_tests {
             for stream in listener.incoming() {
                 match stream {
                     Ok(mut conn) => {
-                        let (mut reader, mut writer) = conn.split();
+                        let mut reader = std::io::BufReader::new(&conn);
                         let mut line = String::new();
                         if reader.read_line(&mut line).is_ok() {
                             let resp = if line.contains("GetStatus") {
@@ -432,8 +432,8 @@ mod unix_tests {
                                     "{\"error\":\"unknown method\"}",
                                 )
                             };
-                            let _ = writer.write_all(resp.as_bytes());
-                            let _ = writer.write_all(b"\n");
+                            let _ = conn.write_all(resp.as_bytes());
+                            let _ = conn.write_all(b"\n");
                         }
                     }
                     Err(_) => break,
@@ -449,16 +449,15 @@ mod unix_tests {
         thread::sleep(std::time::Duration::from_millis(50));
 
         let mut buf = [0u8; 256];
-        let n = unsafe {
-            aios_rpc_call(
+        let n = aios_rpc_call(
                 socket_path.as_ptr() as *const c_char,
-                "org.aios.Engine.GetStatus\0".as_ptr() as *const c_char,
+                c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
                 2,
-                "{}\0".as_ptr() as *const c_char,
+                c"{}".as_ptr() as *const c_char,
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        };
+        ;
         assert!(n > 0, "expected positive byte count, got {n}");
         let response = std::str::from_utf8(&buf[..(n as usize - 1)]).unwrap();
         assert!(response.contains("\"ok\":true"));
@@ -472,32 +471,30 @@ mod unix_tests {
         thread::sleep(std::time::Duration::from_millis(50));
 
         let mut buf = [0u8; 256];
-        let n = unsafe {
-            aios_rpc_call(
+        let n = aios_rpc_call(
                 socket_path.as_ptr() as *const c_char,
-                "org.aios.Engine.NonExistent\0".as_ptr() as *const c_char,
+                c"org.aios.Engine.NonExistent".as_ptr() as *const c_char,
                 2,
-                "{}\0".as_ptr() as *const c_char,
+                c"{}".as_ptr() as *const c_char,
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        };
+        ;
         assert!(n < 0, "expected negative error code, got {n}");
     }
 
     #[test]
     fn aios_rpc_call_rejects_null_pointer() {
         let mut buf = [0u8; 256];
-        let n = unsafe {
-            aios_rpc_call(
+        let n = aios_rpc_call(
                 std::ptr::null(),
-                "org.aios.Engine.GetStatus\0".as_ptr() as *const c_char,
+                c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
                 2,
-                "{}\0".as_ptr() as *const c_char,
+                c"{}".as_ptr() as *const c_char,
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        };
+        ;
         assert_eq!(n, AiosError::NullPointer as c_int);
     }
 
@@ -508,16 +505,15 @@ mod unix_tests {
         thread::sleep(std::time::Duration::from_millis(50));
 
         let mut buf = [0u8; 2];
-        let n = unsafe {
-            aios_rpc_call(
+        let n = aios_rpc_call(
                 socket_path.as_ptr() as *const c_char,
-                "org.aios.Engine.GetStatus\0".as_ptr() as *const c_char,
+                c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
                 2,
-                "{}\0".as_ptr() as *const c_char,
+                c"{}".as_ptr() as *const c_char,
                 buf.as_mut_ptr() as *mut c_char,
                 buf.len() as c_uint,
             )
-        };
+        ;
         assert_eq!(n, AiosError::BufferTooSmall as c_int);
     }
 }

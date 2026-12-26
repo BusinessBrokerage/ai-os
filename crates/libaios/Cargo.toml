@@ -7,7 +7,7 @@ description = "Compiled C ABI library for libaios, exposing ai-osd RPC and Inten
 
 [lib]
 name = "libaios"
-crate-type = ["rlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 ai-osd-core = { path = "../ai-osd-core" }
