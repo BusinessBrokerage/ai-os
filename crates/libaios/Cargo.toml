@@ -1,0 +1,13 @@
+[package]
+name = "libaios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compiled C ABI library for libaios, exposing ai-osd RPC and IntentGate over a stable FFI contract"
+
+[lib]
+name = "libaios"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+ai-osd-core = { path = "../ai-osd-core" }

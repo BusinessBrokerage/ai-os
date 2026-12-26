@@ -23,6 +23,19 @@ impl RpcMethod {
             Self::SelectInferencePlan => "org.aios.Engine.SelectInferencePlan",
         }
     }
+
+    /// Parses a null-terminated RPC method string into an `RpcMethod`.
+    /// Returns `None` for unknown methods.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "org.aios.Engine.GetStatus" => Some(Self::GetStatus),
+            "org.aios.Engine.ProbeHardware" => Some(Self::ProbeHardware),
+            "org.aios.Engine.EvaluateIntent" => Some(Self::EvaluateIntent),
+            "org.aios.Engine.YieldVramForGame" => Some(Self::YieldVramForGame),
+            "org.aios.Engine.SelectInferencePlan" => Some(Self::SelectInferencePlan),
+            _ => None,
+        }
+    }
 }
 
 /// Request priority levels for deterministic preemption.

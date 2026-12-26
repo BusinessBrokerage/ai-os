@@ -47,5 +47,6 @@
 - [x] Typed `libaios` RPC request framing (`RpcRequest`, `format_request_json`, `parse_response_ok`)
 - [x] Wayland HUD offline status & taint badge JSON helpers (`hud/ai-os-status.sh`, `hud/ai-os-taint-badge.sh`)
 - [x] C ABI header for `libaios` ([sdk/c/libaios.h](../sdk/c/libaios.h))
-- [ ] Rust/C ABI compiled library bindings for `libaios` & full QML Wayland overlay widget
+- [x] Rust/C ABI compiled library bindings for `libaios` (`crates/libaios`: `aios_rpc_call`, `aios_evaluate_intent` FFI, 9 unit tests + Unix round-trip tests on Linux CI)
+- [ ] Full QML Wayland overlay widget (HUD rendering; `hud/` scripts + QML already present, Linux Wayland session blocked)
 - [ ] Reproducible direct-boot USB image / ISO installer (`build-iso.yml`)

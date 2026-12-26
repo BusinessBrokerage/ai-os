@@ -33,6 +33,10 @@ build/
 /run/
 *.log
 
+# Build output artifacts
+dist/
+*.raw.xz
+
 # Runtime evidence logs are intentionally tracked; other local state remains ignored.
 !tools/ai_forge/state/gateway.log
 !tools/ai_forge/state/heal.log

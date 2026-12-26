@@ -31,6 +31,7 @@ KEY_PATHS:
 - docs/adr/003-taint-security-and-sandbox.md
 - docs/research/source-packet-template.md
 - crates/ai-osd-core/src/{hardware,intent,memory,protocol}.rs
+- crates/libaios/src/lib.rs
 - benchmarks/{models.manifest.json,bench_matrix.py,test_bench_matrix.py}
 - os/{Containerfile,systemd/,udev/,scripts/}
 - hud/{hyprland-ai-os.conf,README.md}

@@ -29,6 +29,7 @@ This document locks the architectural boundaries, data structures, and IPC/secur
 ```
 
 1. **Pure-`std` Core (`crates/ai-osd-core`):** 100% of domain logic (hardware topology math, taint/intent evaluation, hybrid memory scoring, RPC formatting) lives here with zero external crates or OS-specific calls.
+   - **Compiled C ABI (`crates/libaios`):** Implements `sdk/c/libaios.h` (`aios_rpc_call`, `aios_evaluate_intent`) over a stable FFI contract, delegating all policy to `ai_osd_core`. Builds as `cdylib`/`staticlib`/`rlib`; Unix socket path on Linux, platform-not-supported error on Windows. 9 deterministic unit tests + Unix round-trip tests on Linux CI.
 2. **Thin I/O Shell (`ai-osd`, `ai-hw-probe`, `ai-ctl`):** Reads sysfs/sockets/files and calls into `ai-osd-core`. Contains no policy logic.
 3. **Replaceable Porcelain (`hud/`, `tools/ai_forge/`):** UI layers strictly consume the IPC socket or declarative manifests. Deleting either UI leaves the OS bootable, secure, and functional.
 
