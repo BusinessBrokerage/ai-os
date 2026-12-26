@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI-OS Studio ΓÇö Before &amp; After Boot Control</title>
+  <title>AI-OS Studio — Before &amp; After Boot Control</title>
   <meta name="description" content="Standalone AI-OS Studio control dashboard separated into Before Boot (automated ISO build, CI, PRs, tasks) and After Boot (running OS features, services, UI, and AI engine)." />
   <meta property="og:title" content="AI-OS Studio" />
   <meta property="og:description" content="Automation-first control panel clearly separated into Before Boot (build &amp; ISO) and After Boot (running OS)." />
@@ -52,7 +52,7 @@
     </div>
 
     <main>
-      <!-- VIEW 1: OVERVIEW ΓÇö GLOBAL BRIDGE -->
+      <!-- VIEW 1: OVERVIEW — GLOBAL BRIDGE -->
       <section id="step-1" class="wizard-step active" aria-label="Overview: Before and After Boot">
         <div class="view-head">
           <div>
@@ -101,7 +101,7 @@
             <div class="meta-line">
               <span id="neural-mode-pill" class="meta-item ok">Map: Live</span>
               <span class="meta-sep" aria-hidden="true">┬╖</span>
-              <span id="neural-overall-pill" class="meta-item tnum">Overall: ΓÇö</span>
+              <span id="neural-overall-pill" class="meta-item tnum">Overall: —</span>
               <span class="meta-sep" aria-hidden="true">┬╖</span>
               <span id="neural-activity-pill" class="meta-item tnum">Activity: 15%</span>
               <span class="meta-sep" aria-hidden="true">┬╖</span>
@@ -172,7 +172,7 @@
             <button type="button" class="mini-graph-block graph-btn" id="gpu-banner" title="Click to refresh">
               <div class="row-between">
                 <span class="section-label"><span id="gpu-title">GPU Memory Ceiling</span> <span class="phase-tag after">┬╖ After Boot</span></span>
-                <span class="metric-inline tnum" id="gpu-pct-val">ΓÇö</span>
+                <span class="metric-inline tnum" id="gpu-pct-val">—</span>
               </div>
               <div class="meter-track mt-xs">
                 <div class="meter-fill" id="gpu-meter-fill" style="width:0%"></div>
@@ -207,7 +207,7 @@
               <div class="sep-col">
                 <div class="row-between">
                   <span class="section-label">Bootable OS</span>
-                  <span class="hint tnum" id="sep-os-count">ΓÇö</span>
+                  <span class="hint tnum" id="sep-os-count">—</span>
                 </div>
                 <div id="sep-os-list" class="sep-list mt-xs"></div>
               </div>
@@ -215,7 +215,7 @@
               <div class="sep-col">
                 <div class="row-between">
                   <span class="section-label">Studio (Separate)</span>
-                  <span class="hint tnum" id="sep-studio-count">ΓÇö</span>
+                  <span class="hint tnum" id="sep-studio-count">—</span>
                 </div>
                 <div id="sep-studio-list" class="sep-list mt-xs"></div>
               </div>
@@ -230,7 +230,7 @@
         </div>
       </section>
 
-      <!-- VIEW 2: BEFORE BOOT ΓÇö CALM, SINGLE-SCREEN AUTOMATION (v6.0) -->
+      <!-- VIEW 2: BEFORE BOOT — CALM, SINGLE-SCREEN AUTOMATION (v6.0) -->
       <section id="step-2" class="wizard-step" aria-label="Before Boot: Build and Ship ISO">
         <!-- Single Compact Header + One Primary CTA -->
         <div class="bb-head">
@@ -238,7 +238,7 @@
             <h1 class="bb-title">Before Boot</h1>
             <span id="job-pill" class="meta-item">Idle</span>
             <span class="meta-sep" aria-hidden="true">┬╖</span>
-            <span id="git-status-pill" class="meta-item">Git: ΓÇö</span>
+            <span id="git-status-pill" class="meta-item">Git: —</span>
           </div>
           <div class="inline-group">
             <details class="action-menu" id="bb-steps-menu">
@@ -320,15 +320,15 @@
 
             <!-- Shown only when GitHub metrics are populated -->
             <div class="gh-metrics-bar mt-sm hidden" id="gh-metrics-bar">
-              <div class="gh-metric"><span class="lbl">Active</span><span class="val tnum" id="gh-kpi-active">ΓÇö</span></div>
-              <div class="gh-metric"><span class="lbl">Failed</span><span class="val tnum" id="gh-kpi-failed">ΓÇö</span></div>
-              <div class="gh-metric"><span class="lbl">PRs</span><span class="val tnum" id="gh-kpi-prs">ΓÇö</span></div>
-              <div class="gh-metric"><span class="lbl">CodeQL</span><span class="val tnum" id="gh-kpi-codeql">ΓÇö</span></div>
-              <div class="gh-metric"><span class="lbl">Sprints</span><span class="val tnum" id="gh-kpi-sprints">ΓÇö</span></div>
+              <div class="gh-metric"><span class="lbl">Active</span><span class="val tnum" id="gh-kpi-active">—</span></div>
+              <div class="gh-metric"><span class="lbl">Failed</span><span class="val tnum" id="gh-kpi-failed">—</span></div>
+              <div class="gh-metric"><span class="lbl">PRs</span><span class="val tnum" id="gh-kpi-prs">—</span></div>
+              <div class="gh-metric"><span class="lbl">CodeQL</span><span class="val tnum" id="gh-kpi-codeql">—</span></div>
+              <div class="gh-metric"><span class="lbl">Sprints</span><span class="val tnum" id="gh-kpi-sprints">—</span></div>
               <div class="gh-outcome-graph">
                 <div class="row-between">
                   <span class="lbl">Recent Runs</span>
-                  <span class="hint tnum" id="gh-pass-rate">ΓÇö</span>
+                  <span class="hint tnum" id="gh-pass-rate">—</span>
                 </div>
                 <div class="outcome-strip mt-xs" id="gh-outcome-strip" aria-label="Recent run timeline"></div>
               </div>
@@ -798,7 +798,7 @@
         </div>
       </section>
 
-      <!-- VIEW 3: AFTER BOOT ΓÇö PURE RUNNING OS -->
+      <!-- VIEW 3: AFTER BOOT — PURE RUNNING OS -->
       <section id="step-3" class="wizard-step" aria-label="After Boot: Running OS">
         <div class="view-head">
           <div>
@@ -841,7 +841,7 @@
                 <h2>Background Services</h2>
                 <p class="hint">Units in <code>os/systemd/</code> and boot auto-start status.</p>
               </div>
-              <span class="hint tnum" id="services-summary-line">ΓÇö</span>
+              <span class="hint tnum" id="services-summary-line">—</span>
             </div>
             <div class="table-wrap">
               <table>
@@ -1026,7 +1026,7 @@
                 <option value="Qwen3.5-4B Q4_K_M|3200">Qwen3.5-4B (3,200 MB)</option>
                 <option value="Qwen3.5-9B IQ3_XS|4650">Qwen3.5-9B (4,650 MB)</option>
                 <option value="LFM3-1.7B Q4_K_M|1400">LFM3-1.7B (1,400 MB)</option>
-                <option value="Oversized-14B Test|7200">Oversized 14B (7,200 MB ΓÇö tests cap)</option>
+                <option value="Oversized-14B Test|7200">Oversized 14B (7,200 MB — tests cap)</option>
               </select>
               <button type="button" id="btn-vram-reserve" class="btn-soft">Reserve Slot</button>
               <button type="button" id="btn-vram-yield" class="btn-soft">Yield for Game</button>
@@ -1145,9 +1145,9 @@
       <h2>AI-OS Studio</h2>
       <p class="hint mt-xs">Compact, automation-first control split cleanly by boot boundary.</p>
       <ol class="onboarding-list mt">
-        <li><strong>Overview</strong> ΓÇö Live Before ΓåÆ ISO ΓåÆ After map.</li>
-        <li><strong>Before Boot</strong> ΓÇö One-click pipeline, CI, tasks &amp; updates.</li>
-        <li><strong>After Boot &amp; Models</strong> ΓÇö Capabilities, services, profiles &amp; VRAM.</li>
+        <li><strong>Overview</strong> — Live Before ΓåÆ ISO ΓåÆ After map.</li>
+        <li><strong>Before Boot</strong> — One-click pipeline, CI, tasks &amp; updates.</li>
+        <li><strong>After Boot &amp; Models</strong> — Capabilities, services, profiles &amp; VRAM.</li>
       </ol>
       <div class="inline-group mt" style="justify-content:flex-end">
         <button type="button" id="btn-onboarding-skip" class="btn-soft">Skip</button>

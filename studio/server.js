@@ -524,7 +524,7 @@ function renderContainerfile(profileName, layers, vramMb = 6144) {
   if (enabled.some((l) => l.id === 'base-bazzite')) pkgs.push('gamemode');
 
   const lines = [
-    `# AI-OS Studio Generated Containerfile ΓÇö Profile: ${profileName}`,
+    `# AI-OS Studio Generated Containerfile — Profile: ${profileName}`,
     '# Generated deterministically at 0 AI tokens by server.js',
     '',
     'FROM docker.io/library/rust:1.85-bookworm AS rust-builder',
@@ -691,7 +691,7 @@ let sprintLive = {
   passed_count: 0,
   failed_count: 0,
   tokens_saved_run: 0,
-  summary: 'Ready ΓÇö pick a 1-click action above or click Run on any task.',
+  summary: 'Ready — pick a 1-click action above or click Run on any task.',
   events: [],
   pr_preview: null,
   pr_url: '',
@@ -1109,7 +1109,7 @@ function buildPlan(ticket) {
     estimated_prompt_tokens: estTokens,
     tier_token_limit: ticket.tier === 'tier1_scout' ? 3000 : 6000,
     route_reason: isCloud
-      ? 'Ticket targets cloud CI / security gate ΓÇö requires independent review.'
+      ? 'Ticket targets cloud CI / security gate — requires independent review.'
       : 'Scoped single-file ticket fits within local context budget.',
     steps: [
       { step: 1, name: 'Policy & Taint Check', status: isCloud ? 'escalate' : 'ready', detail: 'Check target file scope and security tier.' },
@@ -1221,7 +1221,7 @@ function mutationRateLimiter(req, res, next) {
   if (bucket.count > RATE_MAX_MUTATIONS) {
     const retryAfter = Math.max(1, Math.ceil((bucket.start + RATE_WINDOW_MS - now) / 1000));
     res.setHeader('Retry-After', String(retryAfter));
-    return res.status(429).json({ ok: false, error: 'Too many requests ΓÇö please wait a moment.' });
+    return res.status(429).json({ ok: false, error: 'Too many requests — please wait a moment.' });
   }
   return next();
 }
@@ -1530,13 +1530,13 @@ function formatReadinessMarkdown(data) {
     `- **Summary:** ${data.live_summary}`,
     ``,
     `## Pillars`,
-    ...(data.pillars || []).map((p) => `- [${p.phase}] **${p.title}**: ${p.pct}% (${p.metric}) ΓÇö ${p.status_label}`),
+    ...(data.pillars || []).map((p) => `- [${p.phase}] **${p.title}**: ${p.pct}% (${p.metric}) — ${p.status_label}`),
     ``,
     `## Background Services`,
-    ...(data.services_inventory || []).map((s) => `- \`${s.name}\` (${s.type}) ΓÇö Packaged: ${s.copied ? 'Yes' : 'No'} ┬╖ Boot: ${s.boot_label || (s.enabled ? 'Auto-start' : 'Off')}`),
+    ...(data.services_inventory || []).map((s) => `- \`${s.name}\` (${s.type}) — Packaged: ${s.copied ? 'Yes' : 'No'} ┬╖ Boot: ${s.boot_label || (s.enabled ? 'Auto-start' : 'Off')}`),
     ``,
     `## Capabilities`,
-    ...(data.capabilities || []).map((c) => `- [${c.phase}] **${c.name}** ΓÇö ${c.status_label}`),
+    ...(data.capabilities || []).map((c) => `- [${c.phase}] **${c.name}** — ${c.status_label}`),
     ``,
   ];
   return lines.join('\n');

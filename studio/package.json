@@ -3,7 +3,7 @@
   "version": "2.4.0",
   "private": true,
   "type": "module",
-  "description": "AI-OS Studio ΓÇö Mission Control web dashboard migrated to Node.js + Express",
+  "description": "AI-OS Studio — Mission Control web dashboard migrated to Node.js + Express",
   "engines": {
     "node": ">=20"
   },

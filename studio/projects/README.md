@@ -1,4 +1,4 @@
-# `projects/` ΓÇö Declarative Manifests & Project Metadata
+# `projects/` — Declarative Manifests & Project Metadata
 
 Two directories currently live here and serve distinct purposes:
 

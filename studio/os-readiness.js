@@ -281,8 +281,8 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
     { ok: cf.enabledUnits.includes('ai-os-airgap.service'), label: 'Network airgap service enabled', optional: false },
     { ok: cf.enabledUnits.includes('ai-os-thermal-guard.timer'), label: 'Thermal guard timer enabled', optional: false },
     { ok: cf.enabledUnits.includes('greenboot-healthcheck.service'), label: 'Greenboot healthcheck enabled', optional: false },
-    { ok: cf.enabledUnits.includes('ai-voice.service'), label: 'Offline voice service (ai-voice) ΓÇö optional, not in base ISO', optional: true },
-    { ok: cf.enabledUnits.includes('ai-os-ghostpill.service'), label: 'Ghost Pill HUD listener ΓÇö optional opt-in', optional: true },
+    { ok: cf.enabledUnits.includes('ai-voice.service'), label: 'Offline voice service (ai-voice) — optional, not in base ISO', optional: true },
+    { ok: cf.enabledUnits.includes('ai-os-ghostpill.service'), label: 'Ghost Pill HUD listener — optional opt-in', optional: true },
   ];
   const coreSvcChecks = svcChecks.filter((c) => !c.optional);
   const optionalSvcChecks = svcChecks.filter((c) => c.optional);
@@ -674,7 +674,7 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
   // --- Self-explanatory 3-column Neural Architecture Graph ---
   // Column 0: Before Boot (Build & ISO)  |  Column 1: Boot Hand-off  |  Column 2: After Boot (Running OS)
   const nodes = [
-    // Column 0 ΓÇö Before Boot (Build, CI & Tasks)
+    // Column 0 — Before Boot (Build, CI & Tasks)
     {
       id: 'bf-ci',
       layer: 0,
@@ -725,7 +725,7 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       action_label: 'Review Before Boot',
     },
 
-    // Column 1 ΓÇö Boot Hand-off (The Artifact)
+    // Column 1 — Boot Hand-off (The Artifact)
     {
       id: 'ho-iso',
       layer: 1,
@@ -757,7 +757,7 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       action_label: 'Open Models',
     },
 
-    // Column 2 ΓÇö After Boot (Running OS Features & Engine)
+    // Column 2 — After Boot (Running OS Features & Engine)
     {
       id: 'af-services',
       layer: 2,

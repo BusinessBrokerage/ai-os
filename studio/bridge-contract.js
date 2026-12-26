@@ -81,7 +81,7 @@ export function classifyRpcRisk(shortName) {
     category: 'unclassified',
     gate: 'approval_gated',
     taint_mask: 0x3,
-    summary: 'Unclassified RPC method ΓÇö fail-safe approval gate enabled until reviewed.',
+    summary: 'Unclassified RPC method — fail-safe approval gate enabled until reviewed.',
     known: false,
   };
 }
@@ -285,7 +285,7 @@ export function buildEscalationPack(ticket = {}, contract = null) {
     : 'No failing log recorded yet.';
 
   const header = [
-    `# Escalation Pack ΓÇö ${String(ticket.id || 'UNKNOWN')}`,
+    `# Escalation Pack — ${String(ticket.id || 'UNKNOWN')}`,
     `Route: ${route.tier_label} (${route.attempts}/${route.max_local_attempts} local tries)`,
     `Title: ${String(ticket.title || 'Untitled').slice(0, 140)}`,
     `Target: ${files.length ? files.join(', ') : 'None specified'}`,
@@ -618,7 +618,7 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
       return {
         ok: false,
         status: 409,
-        error: 'Repo boundary check failed ΓÇö remove Studio references from os/Containerfile before approving.',
+        error: 'Repo boundary check failed — remove Studio references from os/Containerfile before approving.',
         receipt,
       };
     }
@@ -1000,7 +1000,7 @@ export function recommendModelsForTask({ rootDir, query = '', ticket = null, ext
     ok: true,
     query: query || ticket?.id || 'general-local-task',
     vram_cap_mb: capMb,
-    dual_use_strategy: '1 GPU primary model + 1 tiny CPU companion (0 MB GPU VRAM) ΓÇö zero concurrent GPU jobs.',
+    dual_use_strategy: '1 GPU primary model + 1 tiny CPU companion (0 MB GPU VRAM) — zero concurrent GPU jobs.',
     primary: primaryScenario
       ? {
           id: primaryScenario.id,
@@ -1151,7 +1151,7 @@ export function runStudioSelfCheck({ rootDir, bridge, tickets = [], profilesCoun
     checked_at: new Date().toISOString(),
     summary: failed === 0
       ? (warned === 0 ? `All ${passed}/${checks.length} Studio self-checks passed.` : `${passed}/${checks.length} passed (${warned} standby/warning, 0 failed).`)
-      : `${failed} self-check(s) failed ΓÇö inspect details below.`,
+      : `${failed} self-check(s) failed — inspect details below.`,
     checks,
   };
 }

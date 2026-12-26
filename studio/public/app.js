@@ -993,7 +993,7 @@
           <div class="radar-row">
             <div class="radar-main">
               <div class="radar-title">${esc(it.title)}</div>
-              <div class="radar-sub">${esc(it.sub)}${it.body ? ' ΓÇö ' + esc(it.body) : ''}</div>
+              <div class="radar-sub">${esc(it.sub)}${it.body ? ' — ' + esc(it.body) : ''}</div>
             </div>
             <div class="inline-group">
               <span class="pill ${esc(it.badge[1])}">${esc(it.badge[0])}</span>
@@ -1519,7 +1519,7 @@
       term.scrollTop = term.scrollHeight;
       setAutoStep('cloud', trig.ok ? 'done' : 'skipped', trig.ok ? 'Triggered' : 'Skipped');
       setAutoStatusLine(trig.ok ? 'Pipeline complete ┬╖ Cloud triggered' : 'Local & Export passed ┬╖ Cloud skipped');
-      toast(trig.ok ? 'Auto-Pilot complete ΓÇö Cloud build triggered!' : 'Local checks & export passed!');
+      toast(trig.ok ? 'Auto-Pilot complete — Cloud build triggered!' : 'Local checks & export passed!');
       if (trig.ok) {
         setTimeout(() => {
           loadCiStatus();
@@ -1663,7 +1663,7 @@
         const r = recent[route];
         if (!r || !Number(r.runs || 0)) {
           if (route === 'gpu_gateway' || route === 'cpu_router') {
-            items.push({ label: routeLabels[route] || route, val: 'ΓÇö', sub: 'No recent runs', pct: 0, cls: '' });
+            items.push({ label: routeLabels[route] || route, val: '—', sub: 'No recent runs', pct: 0, cls: '' });
           }
           return;
         }
@@ -1694,7 +1694,7 @@
       const hints = learning.adapted_hints || [];
       hintsEl.innerHTML = hints.length
         ? hints.map((h) => `<li>${esc(h)}</li>`).join('')
-        : '<li>No adaptation warnings ΓÇö pipeline nominal.</li>';
+        : '<li>No adaptation warnings — pipeline nominal.</li>';
     }
 
     recentEpisodesCache = learning.recent_episodes || [];
@@ -1911,7 +1911,7 @@
         <tr class="${rowCls}">
           <td class="task-id-cell"><code>${esc(t.id)}</code></td>
           <td><span class="task-status-txt ${st.cls}">${esc(st.label)}</span></td>
-          <td class="task-main-cell" tabindex="0" role="button" aria-expanded="${isExpanded ? 'true' : 'false'}" data-toggle-scope="${esc(t.id)}" title="${esc(t.title)}${fileShort ? ' ΓÇö ' + esc(fileShort) : ''} (click for details)">
+          <td class="task-main-cell" tabindex="0" role="button" aria-expanded="${isExpanded ? 'true' : 'false'}" data-toggle-scope="${esc(t.id)}" title="${esc(t.title)}${fileShort ? ' — ' + esc(fileShort) : ''} (click for details)">
             ${isBlocker ? '<span class="task-prio-tag">Blocker</span>' : ''}<span class="task-title-txt">${esc(cleanTitle)}</span>${fileBase ? `<span class="task-file-dim">${esc(fileBase)}</span>` : ''}
           </td>
           <td class="task-actions-cell">
@@ -2081,7 +2081,7 @@
       rd ? `Readiness: ${rd.overall_pct}% (Before ${rd.phases?.before_boot?.pct ?? 0}% ┬╖ After ${rd.phases?.after_boot?.pct ?? 0}%) ┬╖ Boundary clean: ${rd.separation?.clean}` : 'Readiness: unknown',
       '',
       '## Flagged Tickets',
-      ...(flagged.length ? flagged.map((t) => `- ${t.id} [${t.status}] ${t.title} ΓÇö file: ${t.file || 'n/a'} (attempts: ${t.attempts || 0})`) : ['- None currently failed or escalated.']),
+      ...(flagged.length ? flagged.map((t) => `- ${t.id} [${t.status}] ${t.title} — file: ${t.file || 'n/a'} (attempts: ${t.attempts || 0})`) : ['- None currently failed or escalated.']),
       '',
       '## Question',
       'Review the diff/failures above and suggest the smallest safe patch respecting AGENTS.md invariants (single GPU resident, 5300/4800 MB caps, Studio excluded from os/Containerfile).',
@@ -2578,13 +2578,13 @@
 
   function buildCmdkActions() {
     return [
-      { label: 'Overview ΓÇö Before & After Map', hint: '1', run: () => gotoStep(1) },
-      { label: 'Before Boot ΓÇö CI & ISO', hint: '2', run: () => { gotoStep(2); setSubTab('before', 'ci'); } },
-      { label: 'Before Boot ΓÇö Tasks & PRs', hint: '2', run: () => { gotoStep(2); setSubTab('before', 'tasks'); } },
-      { label: 'Before Boot ΓÇö Updates & Studio', hint: '2', run: () => { gotoStep(2); setSubTab('before', 'updates'); } },
-      { label: 'After Boot ΓÇö Capabilities & Services', hint: '3', run: () => { gotoStep(3); setSubTab('after', 'runtime'); } },
-      { label: 'After Boot ΓÇö Profiles & Endpoints', hint: '3', run: () => { gotoStep(3); setSubTab('after', 'profiles'); } },
-      { label: 'Models ΓÇö Local AI & VRAM', hint: '4', run: () => gotoStep(4) },
+      { label: 'Overview — Before & After Map', hint: '1', run: () => gotoStep(1) },
+      { label: 'Before Boot — CI & ISO', hint: '2', run: () => { gotoStep(2); setSubTab('before', 'ci'); } },
+      { label: 'Before Boot — Tasks & PRs', hint: '2', run: () => { gotoStep(2); setSubTab('before', 'tasks'); } },
+      { label: 'Before Boot — Updates & Studio', hint: '2', run: () => { gotoStep(2); setSubTab('before', 'updates'); } },
+      { label: 'After Boot — Capabilities & Services', hint: '3', run: () => { gotoStep(3); setSubTab('after', 'runtime'); } },
+      { label: 'After Boot — Profiles & Endpoints', hint: '3', run: () => { gotoStep(3); setSubTab('after', 'profiles'); } },
+      { label: 'Models — Local AI & VRAM', hint: '4', run: () => gotoStep(4) },
       { label: 'Refresh Readiness Scan', hint: 'OS', run: () => loadOsReadiness() },
       { label: 'Run Full Build Pipeline', hint: 'CI', run: () => { gotoStep(2); setSubTab('before', 'ci'); document.getElementById('btn-autopilot').click(); } },
       { label: 'Run Local Tests', hint: 'CI', run: () => { gotoStep(2); setSubTab('before', 'ci'); startJob('local-ci'); } },
@@ -3220,7 +3220,7 @@
     } catch (_) {
       if (updatedEl) {
         updatedEl.className = 'meta-item warn';
-        updatedEl.textContent = 'Stale ΓÇö retryingΓÇª';
+        updatedEl.textContent = 'Stale — retryingΓÇª';
       }
     } finally {
       readinessInFlight = false;
@@ -3674,7 +3674,7 @@
       });
       rBody.innerHTML = filtered.length
         ? filtered.slice(0, 20).map((r) => {
-          const ts = r.timestamp ? new Date(r.timestamp).toLocaleTimeString([], { hour12: false }) : 'ΓÇö';
+          const ts = r.timestamp ? new Date(r.timestamp).toLocaleTimeString([], { hour12: false }) : '—';
           const cls = r.decision === 'approved' ? 'ok' : (r.decision === 'blocked' || r.decision === 'vram_blocked' || r.decision === 'rejected') ? 'bad' : r.decision === 'escalated' ? 'warn' : 'info';
           return `<tr>
             <td class="tnum mono">${esc(ts)}</td>
@@ -4002,7 +4002,7 @@
           const msg = [gpuFailed ? gpuRes.error : '', cpuFailed ? cpuRes.error : ''].filter(Boolean).join(' ');
           setInlineBridgeMsg('model-finder-msg', msg || 'Could not reserve full dual-use pair.', 'warn');
           setInlineBridgeMsg('vram-guard-msg', msg || 'Could not reserve full dual-use pair.', 'warn');
-          toast('Pair reservation blocked ΓÇö check inline message.');
+          toast('Pair reservation blocked — check inline message.');
         } else if (ds.pDev === 'cpu') {
           const msg = `Paired CPU companion ${ds.cModel || 'model'} (0 MB GPU VRAM ┬╖ CPU-only task).`;
           setInlineBridgeMsg('model-finder-msg', msg, 'ok');

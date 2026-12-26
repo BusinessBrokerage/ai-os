@@ -120,7 +120,7 @@
       skipped: '',
       none: '',
     };
-    const txt = summary === 'none' ? `${label}: ΓÇö` : `${label}: ${summary}`;
+    const txt = summary === 'none' ? `${label}: —` : `${label}: ${summary}`;
     return `<span class="pill ${map[summary] || ''}">${esc(txt)}</span>`;
   }
 
@@ -225,7 +225,7 @@
       await navigator.clipboard.writeText(cbUrl);
       showToast('Copied GitHub callback URL.');
     } catch {
-      showToast('Clipboard copy blocked ΓÇö copy the URL shown manually.');
+      showToast('Clipboard copy blocked — copy the URL shown manually.');
     }
   }
 
@@ -251,7 +251,7 @@
       if (!popup) {
         state.connecting = false;
         updateAuthControls();
-        showToast('Popup blocked ΓÇö please allow popups for this site and click Sign in with GitHub again.');
+        showToast('Popup blocked — please allow popups for this site and click Sign in with GitHub again.');
         return;
       }
 
@@ -335,7 +335,7 @@
     const list = (runs || []).slice(0, 14).reverse();
     if (!list.length) {
       strip.innerHTML = '<span class="hint">No runs yet</span>';
-      if (rateEl) rateEl.textContent = 'ΓÇö';
+      if (rateEl) rateEl.textContent = '—';
       return;
     }
     const completed = list.filter((r) => r.status === 'completed');
@@ -345,7 +345,7 @@
     }
     strip.innerHTML = list.map((r) => {
       const [lbl, cls] = statusPill(r.status, r.conclusion);
-      return `<button type="button" class="outcome-bar ${cls}" data-gh-jump-run="${esc(r.id)}" title="${esc(r.name)} #${esc(r.run_number || r.id)} ΓÇö ${esc(lbl)} (${esc(r.head_branch)})" aria-label="${esc(r.name)} ${esc(lbl)}"></button>`;
+      return `<button type="button" class="outcome-bar ${cls}" data-gh-jump-run="${esc(r.id)}" title="${esc(r.name)} #${esc(r.run_number || r.id)} — ${esc(lbl)} (${esc(r.head_branch)})" aria-label="${esc(r.name)} ${esc(lbl)}"></button>`;
     }).join('');
   }
 
@@ -442,7 +442,7 @@
     const setKpi = (id, v, cls) => {
       const el = document.getElementById(id);
       if (!el) return;
-      el.textContent = v === null || v === undefined ? 'ΓÇö' : String(v);
+      el.textContent = v === null || v === undefined ? '—' : String(v);
       el.style.color = cls || '';
     };
     setKpi('gh-kpi-active', s.active_runs ?? 0, (s.active_runs || 0) > 0 ? 'var(--warn)' : '');
@@ -450,7 +450,7 @@
     setKpi('gh-kpi-prs', s.open_prs ?? 0, 'var(--accent)');
     setKpi(
       'gh-kpi-codeql',
-      s.codeql_open_alerts === null ? 'ΓÇö' : s.codeql_open_alerts,
+      s.codeql_open_alerts === null ? '—' : s.codeql_open_alerts,
       s.codeql_open_alerts === null ? 'var(--muted)' : s.codeql_open_alerts > 0 ? 'var(--bad)' : 'var(--ok)'
     );
     setKpi('gh-kpi-sprints', s.sprint_branches ?? 0, 'var(--indigo)');
