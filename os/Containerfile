@@ -64,7 +64,7 @@ COPY --from=llama-builder /llama.cpp/build/bin/llama-bench /usr/bin/llama-bench
 COPY os/bootc/20-ai-os-kargs.toml /usr/lib/bootc/kargs.d/20-ai-os.toml
 
 # Install systemd units, udev rules, scripts, and HUD defaults
-COPY os/systemd/*.slice os/systemd/ai-osd.service os/systemd/ai-cpu-router.service os/systemd/ai-gpu-router.service os/systemd/ai-hw-probe.service os/systemd/ai-os-airgap.service os/systemd/ai-os-thermal-guard.service os/systemd/ai-os-ghostpill.service os/systemd/*.timer /usr/lib/systemd/system/
+COPY os/systemd/*.slice os/systemd/ai-osd.service os/systemd/ai-cpu-router.service os/systemd/ai-gpu-router.service os/systemd/ai-hw-probe.service os/systemd/ai-os-airgap.service os/systemd/ai-os-thermal-guard.service os/systemd/ai-os-ghostpill.service os/systemd/ai-voice.service os/systemd/*.timer /usr/lib/systemd/system/
 COPY os/systemd/99-ai-os-zram.conf /usr/lib/systemd/zram-generator.conf.d/99-ai-os-zram.conf
 COPY os/sysctl/99-ai-os-vm.conf /usr/lib/sysctl.d/99-ai-os-vm.conf
 COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rules
@@ -105,7 +105,7 @@ RUN printf "d /var/lib/ai-os 0755 root root -\nd /var/lib/ai-os/models 0755 root
     > /usr/lib/tmpfiles.d/ai-os.conf
 
 # Enable core AI-OS services (routers start asynchronously after graphical.target)
-RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.timer
+RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-voice.service ai-os-thermal-guard.timer
 
 # Validate bootc filesystem and container structure at build time
 RUN set -eu; for bin in llama-server llama-bench; do ldd /usr/bin/$bin > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Eq 'not found|libnccl' /tmp/ai-os-llama-ldd; then exit 1; fi; done; /usr/bin/llama-server --version
