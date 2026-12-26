@@ -9,7 +9,7 @@ mod compiler_reflex;
 
 use ai_osd_core::hardware::{
     compute_profile, estimate_kv_cache_mb, estimate_offload_advisory, evaluate_memory_pressure,
-    evaluate_thermal_policy, parse_core_cpus_list, parse_psi_memory, render_hardware_json,
+    evaluate_thermal_policy, parse_core_cpus_list, parse_psi_memory,
     select_lora_for_context, select_quant_preset, select_speculative_mode, HardwareProfile,
     HardwareProbeInput, KvQuant, MemoryTopology, TaskDifficulty, ThermalReading,
 };
@@ -263,60 +263,42 @@ fn current_status_payload(runtime_dir: &str) -> String {
     )
 }
 
-/// Returns the hardware profile as compact JSON, either from the real `hardware.json` emitted
-/// by `ai-hw-probe` or from a clearly-labeled simulation for Windows/dev/test environments.
-fn hardware_json_payload(runtime_dir: &str) -> String {
-    if let Some(profile) = read_hardware_profile(runtime_dir) {
-        // Manually serialize HardwareProfile (ai-osd-core is intentionally serde-free).
-        let cores = profile
-            .cpu_router_cores
-            .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let voice = profile
-            .voice_cores
-            .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        return format!(
-            "{{\"topology\":\"{}\",\"total_ram_mb\":{},\"uma_carveout_mb\":{},\"total_vram_mb\":{},\"vram_cap_mb\":{},\"ram_ceiling_mb\":{},\"physical_cores\":{},\"cpu_router_cores\":[{}],\"voice_cores\":[{}],\"external_dgpu_display\":{},\"on_ac_power\":{},\"d3cold_eligible\":{},\"allow_30b_moe\":{},\"simulated\":false}}",
-            profile.topology.as_str(),
-            profile.total_ram_mb,
-            profile.uma_carveout_mb,
-            profile.total_vram_mb,
-            profile.vram_cap_mb,
-            profile.ram_ceiling_mb,
-            profile.physical_cores,
-            cores,
-            voice,
-            profile.external_dgpu_display,
-            profile.on_ac_power,
-            profile.d3cold_eligible,
-            profile.allow_30b_moe
-        );
-    }
-
-    // Simulation fallback — clearly labeled, used on Windows dev and before ai-hw-probe runs.
+fn simulated_profile(external_dgpu_display: bool, on_ac_power: bool) -> HardwareProfile {
     let entries = [
         "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
     ];
-    let profile = compute_profile(&HardwareProbeInput {
+    compute_profile(&HardwareProbeInput {
         total_ram_mb: 16_384,
         uma_carveout_mb: 0,
         discrete_vram_mb: Some(6_144),
         physical_core_ids: parse_core_cpus_list(&entries),
-        external_dgpu_display: false,
-        on_ac_power: true,
-    });
-    render_hardware_json(&profile)
-        .replace('\n', "")
-        .replace("  ", "")
-        .replace(": ", ":")
-        .trim_end()
-        .to_string()
-        + ",\"simulated\":true}"
+        external_dgpu_display,
+        on_ac_power,
+    })
+}
+
+/// Both probe paths must emit a single object inside the newline-delimited RPC frame.
+fn hardware_json_payload(runtime_dir: &str) -> String {
+    let profile = read_hardware_profile(runtime_dir);
+    let simulated = profile.is_none();
+    let profile = profile.unwrap_or_else(|| simulated_profile(false, true));
+    let core_list = |ids: &[u32]| ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    format!(
+        "{{\"topology\":\"{}\",\"total_ram_mb\":{},\"uma_carveout_mb\":{},\"total_vram_mb\":{},\"vram_cap_mb\":{},\"ram_ceiling_mb\":{},\"physical_cores\":{},\"cpu_router_cores\":[{}],\"voice_cores\":[{}],\"external_dgpu_display\":{},\"on_ac_power\":{},\"d3cold_eligible\":{},\"allow_30b_moe\":{},\"simulated\":{simulated}}}",
+        profile.topology.as_str(),
+        profile.total_ram_mb,
+        profile.uma_carveout_mb,
+        profile.total_vram_mb,
+        profile.vram_cap_mb,
+        profile.ram_ceiling_mb,
+        profile.physical_cores,
+        core_list(&profile.cpu_router_cores),
+        core_list(&profile.voice_cores),
+        profile.external_dgpu_display,
+        profile.on_ac_power,
+        profile.d3cold_eligible,
+        profile.allow_30b_moe
+    )
 }
 
 /// Dispatches a single newline-delimited JSON-RPC frame through `IntentGate`.
@@ -383,17 +365,8 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> Stri
             let external = extract_json_bool(trimmed, "external_display").unwrap_or(false);
             let on_ac = extract_json_bool(trimmed, "on_ac_power").unwrap_or(true);
 
-            let profile = read_hardware_profile(runtime_dir).unwrap_or_else(|| {
-                let entries = ["0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15"];
-                compute_profile(&HardwareProbeInput {
-                    total_ram_mb: 16_384,
-                    uma_carveout_mb: 0,
-                    discrete_vram_mb: Some(6_144),
-                    physical_core_ids: parse_core_cpus_list(&entries),
-                    external_dgpu_display: external,
-                    on_ac_power: on_ac,
-                })
-            });
+            let profile = read_hardware_profile(runtime_dir)
+                .unwrap_or_else(|| simulated_profile(external, on_ac));
             let preset = select_quant_preset(&profile, difficulty);
             let model_est_mb = match preset {
                 "deep-architect" => if external { 4_200 } else { 3_700 },
@@ -436,9 +409,8 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> Stri
     }
 }
 
-fn serve_stdio() -> std::io::Result<()> {
+fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
     let gate = IntentGate::default();
-    let runtime_dir = DEFAULT_RUNTIME_DIR;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -454,7 +426,7 @@ fn serve_stdio() -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn serve_unix(socket_path: &str) -> std::io::Result<()> {
+fn serve_unix(socket_path: &str, runtime_dir: &str) -> std::io::Result<()> {
     use std::io::BufReader;
     use std::os::unix::net::UnixListener;
     let path = std::path::Path::new(socket_path);
@@ -466,7 +438,6 @@ fn serve_unix(socket_path: &str) -> std::io::Result<()> {
     }
     let listener = UnixListener::bind(path)?;
     let gate = IntentGate::default();
-    let runtime_dir = DEFAULT_RUNTIME_DIR;
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
@@ -504,7 +475,7 @@ fn main() {
         .unwrap_or(DEFAULT_RUNTIME_DIR);
 
     if args.iter().any(|a| a == "--serve-stdio") {
-        if let Err(err) = serve_stdio() {
+        if let Err(err) = serve_stdio(runtime_dir) {
             eprintln!("ai-osd stdio error: {err}");
             std::process::exit(1);
         }
@@ -519,7 +490,7 @@ fn main() {
             .unwrap_or(DEFAULT_SOCKET_PATH);
         #[cfg(unix)]
         {
-            if let Err(err) = serve_unix(socket_path) {
+            if let Err(err) = serve_unix(socket_path, runtime_dir) {
                 eprintln!("ai-osd socket error ({socket_path}): {err}");
                 std::process::exit(1);
             }

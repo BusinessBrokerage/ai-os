@@ -4,8 +4,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3]))
 
-from ai_forge.layers import (  # noqa: E402
+from ai_forge.layers import (
     LayerSpec,
     ProfileManager,
     render_containerfile,
@@ -78,17 +79,9 @@ class TestLayers(unittest.TestCase):
         containerfile = repo_root / "os" / "Containerfile"
         self.assertTrue(containerfile.exists())
 
-        for raw_line in containerfile.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line.startswith("COPY ") or line.startswith("COPY --from="):
-                continue
-            tokens = line.split()[1:]
-            # Ignore destination (last token) and any flag tokens.
-            sources = [tok for tok in tokens[:-1] if not tok.startswith("--")]
-            self.assertTrue(sources, f"no COPY sources parsed from: {line}")
-            for src in sources:
-                matches = list(repo_root.glob(src))
-                self.assertTrue(matches, f"COPY source missing in repo: {src} ({line})")
+        from scripts.validate import check_containerfile
+
+        check_containerfile(containerfile)
 
         for pattern in (
             "os/bootc/*.toml",
