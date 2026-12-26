@@ -23,7 +23,7 @@ __pycache__/
 
 # Local benchmark outputs & runtime state
 benchmarks/results/
-tools/ai_forge/state/
+tools/ai_forge/state/*
 tools/ai_forge/escalations/
 models/
 projects/*/repos/
@@ -32,3 +32,7 @@ projects/*/dist/
 build/
 /run/
 *.log
+
+# Runtime evidence logs are intentionally tracked; other local state remains ignored.
+!tools/ai_forge/state/gateway.log
+!tools/ai_forge/state/heal.log

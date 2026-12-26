@@ -60,19 +60,25 @@ pub fn retention_score(days_elapsed: f32, stability_days: f32) -> f32 {
     (-days_elapsed / s).exp()
 }
 
-/// Fast-path hypothesis prune check (OPT-026): when `days_elapsed / stability_days > 1.897`,
-/// `exp(-ratio) < 0.15` (== HYPOTHESIS_PRUNE_THRESHOLD), so the hypothesis is pruned without
-/// calling the transcendental `exp()`. Returns `true` when the entry should be pruned.
+/// Minimum retention score required to keep a `Hypothesis` during consolidation.
+pub const HYPOTHESIS_PRUNE_THRESHOLD: f32 = 0.15;
+
+/// Ratio above which `exp(-ratio)` is guaranteed `< HYPOTHESIS_PRUNE_THRESHOLD`.
+/// `-ln(0.15) ≈ 1.89712`; `1.8972` is rounded up so the fast path never prunes an
+/// entry whose true retention score is still `>= 0.15`.
+const HYPOTHESIS_PRUNE_RATIO: f32 = 1.897_2;
+
+/// Fast-path hypothesis prune check (OPT-026): when `days_elapsed / stability_days > 1.8972`,
+/// `exp(-ratio) < 0.15` (== HYPOTHESIS_PRUNE_THRESHOLD), so the hypothesis is definitely stale
+/// without calling the transcendental `exp()`. A `false` result is not a keep decision; callers
+/// must still fall back to `retention_score()` for the exact threshold comparison.
 pub fn should_prune_hypothesis(days_elapsed: f32, stability_days: f32) -> bool {
     if days_elapsed <= 0.0 {
         return false;
     }
     let s = stability_days.max(0.1);
-    days_elapsed / s > 1.897
+    days_elapsed / s > HYPOTHESIS_PRUNE_RATIO
 }
-
-/// Minimum retention score required to keep a `Hypothesis` during consolidation.
-pub const HYPOTHESIS_PRUNE_THRESHOLD: f32 = 0.15;
 
 fn is_trusted(trust: TrustLevel) -> bool {
     matches!(trust, TrustLevel::TrustedUser | TrustLevel::TrustedSystem)
@@ -89,9 +95,12 @@ pub fn consolidate_entries(entries: &[MemoryEntry], days_elapsed: f32) -> Vec<Me
     let mut index_by_key: HashMap<(MemoryKind, String), usize> = HashMap::new();
 
     for entry in entries {
-        // OPT-026: fast-path prune check avoids the `exp()` call for stale hypotheses.
+        // OPT-026: fast-path prune check avoids the `exp()` call for clearly stale
+        // hypotheses; near the threshold fall back to the exact retention score.
         if entry.kind == MemoryKind::Hypothesis
-            && should_prune_hypothesis(days_elapsed, entry.stability_days)
+            && (should_prune_hypothesis(days_elapsed, entry.stability_days)
+                || retention_score(days_elapsed, entry.stability_days)
+                    < HYPOTHESIS_PRUNE_THRESHOLD)
         {
             continue;
         }
@@ -223,6 +232,52 @@ mod tests {
         assert_eq!(out[0].id, 2); // higher-importance duplicate kept at first position
         assert_eq!(out[1].id, 4);
         assert_eq!(out[2].id, 5);
+    }
+
+    #[test]
+    fn fast_path_prune_is_conservative_near_threshold() {
+        // Clearly stale: exp(-3) ≈ 0.05 < 0.15.
+        assert!(should_prune_hypothesis(30.0, 10.0));
+        // Fresh: exp(-0.5) ≈ 0.61 >= 0.15 must not fast-prune.
+        assert!(!should_prune_hypothesis(5.0, 10.0));
+        assert!(!should_prune_hypothesis(0.0, 10.0));
+        // At the exact pruning boundary (ratio = -ln(0.15) ≈ 1.89712), the fast
+        // path must not claim prune; the caller's exact retention_score decides.
+        let d = 1.897_12_f32 * 10.0;
+        assert!(!should_prune_hypothesis(d, 10.0));
+
+        // Near-threshold hypothesis must still be kept/pruned exactly like the
+        // formula (guards the fallback to retention_score in consolidate_entries).
+        let d_keep = 1.897_1_f32 * 10.0;
+        let d_prune = 1.897_15_f32 * 10.0;
+        let keep_entry = make_entry(
+            1,
+            MemoryKind::Hypothesis,
+            TrustLevel::TrustedUser,
+            "borderline keep",
+            10.0,
+            0.5,
+        );
+        let prune_entry = make_entry(
+            2,
+            MemoryKind::Hypothesis,
+            TrustLevel::TrustedUser,
+            "borderline prune",
+            10.0,
+            0.5,
+        );
+        let out_keep = consolidate_entries(std::slice::from_ref(&keep_entry), d_keep);
+        let out_prune = consolidate_entries(std::slice::from_ref(&prune_entry), d_prune);
+        assert_eq!(
+            out_keep.len(),
+            usize::from(retention_score(d_keep, 10.0) >= HYPOTHESIS_PRUNE_THRESHOLD)
+        );
+        assert_eq!(
+            out_prune.len(),
+            usize::from(retention_score(d_prune, 10.0) >= HYPOTHESIS_PRUNE_THRESHOLD)
+        );
+        assert_eq!(out_keep.len(), 1);
+        assert_eq!(out_prune.len(), 0);
     }
 
     #[test]

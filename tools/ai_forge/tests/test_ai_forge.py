@@ -30,6 +30,28 @@ from ai_forge.policy import (  # noqa: E402
 from ai_forge.queue import TaskTicket  # noqa: E402
 from ai_forge.webapp import create_server  # noqa: E402
 
+_TEST_STATE_DIR: tempfile.TemporaryDirectory | None = None
+_OLD_STATE_DIR: str | None = None
+
+
+def setUpModule() -> None:
+    """Isolate runtime JSONL logs written by gateway/heal tests."""
+    global _TEST_STATE_DIR, _OLD_STATE_DIR
+    _OLD_STATE_DIR = os.environ.get("AIOS_STATE_DIR")
+    _TEST_STATE_DIR = tempfile.TemporaryDirectory(prefix="aios-test-state-")
+    os.environ["AIOS_STATE_DIR"] = _TEST_STATE_DIR.name
+
+
+def tearDownModule() -> None:
+    global _TEST_STATE_DIR, _OLD_STATE_DIR
+    if _OLD_STATE_DIR is None:
+        os.environ.pop("AIOS_STATE_DIR", None)
+    else:
+        os.environ["AIOS_STATE_DIR"] = _OLD_STATE_DIR
+    if _TEST_STATE_DIR is not None:
+        _TEST_STATE_DIR.cleanup()
+    _TEST_STATE_DIR = None
+
 
 class TestAiForge(unittest.TestCase):
     def _make_engine(self, tmpdir: pathlib.Path) -> ForgeEngine:
@@ -1889,6 +1911,529 @@ class TestAiForge(unittest.TestCase):
                 route_stats=ls["route_stats"],
             )
             self.assertEqual(rec["route"], "cpu_router")
+
+    def test_supervision_full_pipeline_human_gate_locks_and_protected_paths(self) -> None:
+        from ai_forge.engine import SupervisionEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            target = root / "hello.txt"
+            target.write_text("original\n", encoding="utf-8")
+            engine = self._make_engine(root)
+            sup = SupervisionEngine(engine)
+
+            engine.queue.add(
+                TaskTicket(
+                    id="T-SUP",
+                    title="Supervised edit",
+                    tier="tier2_builder",
+                    target_files=["hello.txt"],
+                    goal="Update hello.txt",
+                    verify_cmd="python -c \"assert 'supervised' in open('hello.txt').read()\"",
+                )
+            )
+            res = sup.supervise_ticket(
+                "T-SUP",
+                gpu_healthy=True,
+                cpu_healthy=False,
+                apply_changes=True,
+                backend=DryRunBackend("pass", replacement_text="supervised\n"),
+            )
+            self.assertEqual(res["status"], "merged", res)
+            self.assertEqual(target.read_text(encoding="utf-8"), "supervised\n")
+            state = sup.get_supervision_state("T-SUP")
+            self.assertEqual(state["stage"], "merged")
+            self.assertEqual(state["held_locks"], [])
+            self.assertTrue(state["plan"]["ok"])
+            self.assertEqual(state["review_result"]["status"], "passed")
+            self.assertEqual(state["qa_result"]["status"], "passed")
+            # Reviewer must inspect nested builder result + verify_cmd correctly.
+            self.assertEqual(sup._reviewer_stage("T-SUP")["status"], "passed")
+
+            # Human approval gate: distinct named approver required; locks stay held
+            # while awaiting human and are released only on approve/reject.
+            (root / "gated.txt").write_text("original\n", encoding="utf-8")
+            engine.queue.add(
+                TaskTicket(
+                    id="T-GATE",
+                    title="Human-gated edit",
+                    tier="tier2_builder",
+                    target_files=["gated.txt"],
+                    goal="Update gated.txt",
+                    verify_cmd="python -c \"assert 'supervised' in open('gated.txt').read()\"",
+                )
+            )
+            res = sup.supervise_ticket(
+                "T-GATE",
+                require_human=True,
+                backend=DryRunBackend("pass", replacement_text="supervised\n"),
+            )
+            self.assertEqual(res["status"], "awaiting_human")
+            gated_state = sup.get_supervision_state("T-GATE")
+            self.assertEqual(gated_state["stage"], "awaiting_human")
+            self.assertTrue(gated_state["held_locks"])
+            self.assertEqual(sup.judge_approve("T-GATE", "", "no name")["status"], "error")
+            self.assertEqual(sup.judge_approve("T-GATE", "model", "self")["status"], "error")
+            self.assertEqual(sup.get_supervision_state("T-GATE")["stage"], "awaiting_human")
+            approved = sup.judge_approve("T-GATE", "A. Human", "reviewed")
+            self.assertEqual(approved["status"], "merged")
+            self.assertEqual(approved["judge"]["approver"], "A. Human")
+            self.assertEqual(sup.get_supervision_state("T-GATE")["held_locks"], [])
+
+            (root / "rejected.txt").write_text("original\n", encoding="utf-8")
+            engine.queue.add(
+                TaskTicket(
+                    id="T-REJ",
+                    title="Rejected edit",
+                    tier="tier2_builder",
+                    target_files=["rejected.txt"],
+                    goal="Update rejected.txt",
+                    verify_cmd="python -c \"assert 'supervised' in open('rejected.txt').read()\"",
+                )
+            )
+            res = sup.supervise_ticket(
+                "T-REJ",
+                require_human=True,
+                backend=DryRunBackend("pass", replacement_text="supervised\n"),
+            )
+            self.assertEqual(res["status"], "awaiting_human")
+            self.assertEqual(sup.judge_reject("T-REJ", "ai", "nope")["status"], "error")
+            rejected = sup.judge_reject("T-REJ", "B. Human", "unsafe")
+            self.assertEqual(rejected["status"], "rejected")
+            self.assertEqual(sup.get_supervision_state("T-REJ")["held_locks"], [])
+
+            # Protected paths are blocked before planning/building.
+            engine.queue.add(
+                TaskTicket(
+                    id="T-PROT",
+                    title="Protected path",
+                    tier="tier2_builder",
+                    target_files=["tools/ai_forge/policy.py"],
+                    goal="Change policy",
+                    verify_cmd="python -c \"pass\"",
+                )
+            )
+            res = sup.supervise_ticket("T-PROT", backend=DryRunBackend("pass"))
+            self.assertEqual(res["status"], "blocked")
+            self.assertIn("protected", res["reason"])
+            self.assertFalse((root / "tools" / "ai_forge" / "policy.py").exists())
+            self.assertTrue(sup.is_path_protected("./tools\\ai_forge\\policy.py"))
+            self.assertTrue(sup.is_path_protected("tools/ai_forge/tests/test_ai_forge.py"))
+            self.assertFalse(sup.is_path_protected("tools/ai_forge/policy_notes.md"))
+
+            # File-scope lock held by another ticket blocks without writing.
+            (root / "locked.txt").write_text("original\n", encoding="utf-8")
+            engine.queue.add(
+                TaskTicket(
+                    id="T-LOCK",
+                    title="Lock conflict",
+                    tier="tier2_builder",
+                    target_files=["locked.txt"],
+                    goal="Update locked.txt",
+                    verify_cmd="python -c \"assert 'supervised' in open('locked.txt').read()\"",
+                )
+            )
+            self.assertTrue(sup.acquire_file_lock("T-OTHER", "locked.txt"))
+            res = sup.supervise_ticket(
+                "T-LOCK",
+                backend=DryRunBackend("pass", replacement_text="supervised\n"),
+            )
+            self.assertEqual(res["status"], "blocked")
+            self.assertIn("lock", res["reason"])
+            self.assertEqual((root / "locked.txt").read_text(encoding="utf-8"), "original\n")
+            self.assertFalse(sup.acquire_file_lock("T-ANOTHER", "locked.txt"))
+            sup.release_all_locks("T-OTHER")
+            self.assertTrue(sup.acquire_file_lock("T-ANOTHER", "locked.txt"))
+            sup.release_all_locks("T-ANOTHER")
+
+            # Reviewer rejects a malformed/failed builder payload.
+            sup._write_state(
+                "T-REV",
+                {"stage": "reviewing", "builder_result": {"status": "built", "result": {"status": "failed"}}},
+            )
+            engine.queue.add(
+                TaskTicket(
+                    id="T-REV",
+                    title="Bad builder output",
+                    tier="tier2_builder",
+                    target_files=["hello.txt"],
+                    goal="Review bad output",
+                    verify_cmd="python -c \"pass\"",
+                )
+            )
+            self.assertEqual(sup._reviewer_stage("T-REV")["status"], "changes_requested")
+
+    def test_gateway_logging_and_benchmark_fallback_order(self) -> None:
+        import socket
+        from unittest import mock
+
+        from ai_forge.backends import gateway_benchmark, gateway_log_path
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path in ("/health", "/v1/models"):
+                    body = b'{"ok":true}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_error(404)
+
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("Content-Length", 0))
+                self.rfile.read(n)
+                body = json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"content": "benchmark-ok"}, "finish_reason": "stop"}
+                        ],
+                        "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        closed_port = probe.getsockname()[1]
+        probe.close()
+        try:
+            port = srv.server_address[1]
+            good_ep = f"http://127.0.0.1:{port}/v1/chat/completions"
+            bad_ep = f"http://127.0.0.1:{closed_port}/v1/chat/completions"
+            with tempfile.TemporaryDirectory() as td, mock.patch.dict(
+                os.environ, {"AIOS_STATE_DIR": td}
+            ):
+                res = gateway_benchmark(
+                    gpu_endpoint=good_ep,
+                    gpu_model="gpu-mock",
+                    cpu_endpoint=bad_ep,
+                    cpu_model="cpu-mock",
+                    timeout_s=0.5,
+                )
+                self.assertTrue(res["gpu"]["ok"], res)
+                self.assertEqual(res["gpu"]["prompt_tokens"], 7)
+                self.assertEqual(res["gpu"]["output_tokens"], 3)
+                self.assertEqual(res["gpu"]["finish_reason"], "stop")
+                self.assertFalse(res["cpu"]["ok"], res)
+                self.assertEqual(res["cpu"]["error_kind"], "backend_offline")
+
+                log_path = gateway_log_path()
+                self.assertEqual(log_path, pathlib.Path(td) / "gateway.log")
+                records = [
+                    json.loads(ln)
+                    for ln in log_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                self.assertEqual(len(records), 2)
+                ok_rec = next(r for r in records if r["ok"])
+                err_rec = next(r for r in records if not r["ok"])
+                self.assertEqual(ok_rec["route"], "gpu_gateway")
+                self.assertEqual(ok_rec["endpoint"], good_ep)
+                self.assertIsNone(ok_rec["ticket_id"])
+                self.assertEqual(err_rec["error_kind"], "backend_offline")
+                self.assertEqual(err_rec["endpoint"], bad_ep)
+
+                # Direct generation threads ticket_id through to the JSONL log.
+                direct = LocalGatewayBackend(endpoint=good_ep, model="gpu-mock").generate(
+                    "hi", max_tokens=8, ticket_id="T-9"
+                )
+                self.assertTrue(direct.ok)
+                records = [
+                    json.loads(ln)
+                    for ln in log_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                self.assertEqual(records[-1]["ticket_id"], "T-9")
+
+                # :1234 is rejected before any probe/log is written.
+                with self.assertRaises(ValueError):
+                    gateway_benchmark(gpu_endpoint="http://127.0.0.1:1234/v1/chat/completions")
+
+            # Default probe order must be :12349 -> :8080 (GPU) then :8081 (CPU).
+            calls: list[tuple[str, str]] = []
+
+            def fake_bench(role, endpoint, model, prompt, timeout_s):
+                calls.append((role, endpoint))
+                ok = ":8080/" in endpoint or ":8081/" in endpoint
+                return {
+                    "ok": ok,
+                    "role": role,
+                    "endpoint": endpoint,
+                    "model": model,
+                    "latency_ms": 1.0,
+                    "error": "" if ok else "offline",
+                    "error_kind": "" if ok else "backend_offline",
+                }
+
+            with mock.patch("ai_forge.backends._benchmark_endpoint", side_effect=fake_bench):
+                fallback = gateway_benchmark()
+            self.assertEqual(
+                calls,
+                [
+                    ("gpu", "http://127.0.0.1:12349/v1/chat/completions"),
+                    ("gpu", "http://127.0.0.1:8080/v1/chat/completions"),
+                    ("cpu", "http://127.0.0.1:8081/v1/chat/completions"),
+                ],
+            )
+            self.assertTrue(fallback["gpu"]["ok"])
+            self.assertIn(":8080/", fallback["gpu"]["endpoint"])
+            self.assertEqual(len(fallback["gpu_attempts"]), 2)
+            self.assertTrue(fallback["cpu"]["ok"])
+
+            # Health-pair probe follows :12349 -> :8080 fallback and never :1234.
+            probed: list[str] = []
+
+            def fake_health(self, timeout_s=0.75):
+                probed.append(self.endpoint)
+                if ":12349/" in self.endpoint:
+                    return False, "offline :12349"
+                return True, "ok"
+
+            with mock.patch.object(LocalGatewayBackend, "health_check", fake_health):
+                pair = probe_gateway_pair(force=True, cache_ttl_s=0.0)
+            self.assertTrue(pair["gpu"]["healthy"])
+            self.assertEqual(
+                pair["gpu"]["endpoint"],
+                "http://127.0.0.1:8080/v1/chat/completions",
+            )
+            self.assertTrue(pair["cpu"]["healthy"])
+            self.assertIn("http://127.0.0.1:12349/v1/chat/completions", probed)
+            self.assertIn("http://127.0.0.1:8080/v1/chat/completions", probed)
+            self.assertLess(
+                probed.index("http://127.0.0.1:12349/v1/chat/completions"),
+                probed.index("http://127.0.0.1:8080/v1/chat/completions"),
+            )
+            self.assertTrue(all(":1234/" not in ep for ep in probed))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_heal_cycle_logs_pass_action_and_error(self) -> None:
+        from unittest import mock
+
+        from ai_forge.heal import HealEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "tasks").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"AIOS_STATE_DIR": str(root / "logs")}):
+                with mock.patch.object(
+                    HealEngine, "_read_vram_used_mb", return_value=512
+                ), mock.patch.object(HealEngine, "_check_services", return_value=None):
+                    heal = HealEngine(root)
+                    r1 = heal.heal_cycle()
+                    self.assertEqual(r1["actions"], [])
+                    self.assertEqual(r1["errors"], [])
+                    for name in ("vram", "taint", "failed_tickets", "services"):
+                        self.assertEqual(r1["checks"][name]["status"], "ok")
+
+                    heal.engine.queue.add(
+                        TaskTicket(
+                            id="T-FAILED",
+                            title="Retry me",
+                            tier="tier2_builder",
+                            target_files=["a.txt"],
+                            goal="Fix a.txt",
+                            verify_cmd="exit 1",
+                            status="failed",
+                            attempts=0,
+                        )
+                    )
+                    r2 = heal.heal_cycle()
+                    self.assertEqual(r2["actions"][0]["action"], "ticket_retry")
+                    self.assertEqual(r2["checks"]["failed_tickets"]["status"], "action")
+
+                with mock.patch.object(
+                    HealEngine, "_check_services", return_value=None
+                ), mock.patch.object(
+                    HealEngine,
+                    "_read_vram_used_mb",
+                    side_effect=RuntimeError("probe boom"),
+                ):
+                    r3 = heal.heal_cycle()
+                self.assertEqual(r3["checks"]["vram"]["status"], "error")
+                self.assertEqual(r3["errors"][0]["check"], "vram")
+                self.assertIn("probe boom", r3["errors"][0]["error"])
+
+                log_path = heal.heal_log_path()
+                self.assertEqual(log_path, root / "logs" / "heal.log")
+                records = [
+                    json.loads(ln)
+                    for ln in log_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                self.assertEqual(len(records), 3)
+                self.assertEqual(records[0]["checks"]["vram"]["status"], "ok")
+                self.assertEqual(records[1]["actions"][0]["action"], "ticket_retry")
+                self.assertEqual(records[2]["errors"][0]["check"], "vram")
+
+    def test_heal_vram_yield_unload_and_fallback(self) -> None:
+        import types
+        from unittest import mock
+
+        from ai_forge.heal import HealEngine
+
+        calls: list[str] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            status = 200
+
+            def log_message(self, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("Content-Length", 0))
+                self.rfile.read(n)
+                calls.append(self.path)
+                self.send_response(Handler.status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            unload_url = f"http://127.0.0.1:{port}/models/unload"
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                (root / "tasks").mkdir(parents=True)
+                env = {
+                    "AIOS_STATE_DIR": str(root / "logs"),
+                    "AIOS_GPU_UNLOAD_URL": unload_url,
+                }
+                with mock.patch.dict(os.environ, env), mock.patch.object(
+                    HealEngine, "_read_vram_used_mb", return_value=6000
+                ), mock.patch.object(HealEngine, "_check_services", return_value=None):
+                    heal = HealEngine(root)
+                    r1 = heal.heal_cycle()
+                    self.assertEqual(r1["actions"][0]["action"], "vram_yield")
+                    self.assertIn("HTTP 200", r1["actions"][0]["detail"])
+                    self.assertEqual(calls, ["/models/unload"])
+
+                    # hardware.json overrides the cap (external display = 4,800 MB).
+                    hw_path = root / "hardware.json"
+                    hw_path.write_text(
+                        json.dumps({"vram_cap_mb": 4800}), encoding="utf-8"
+                    )
+                    with mock.patch.dict(
+                        os.environ, {"AIOS_HARDWARE_JSON": str(hw_path)}
+                    ), mock.patch.object(
+                        HealEngine, "_read_vram_used_mb", return_value=4900
+                    ):
+                        r_ext = heal.heal_cycle()
+                    self.assertEqual(r_ext["actions"][0]["action"], "vram_yield")
+                    self.assertIn("4800MB cap", r_ext["actions"][0]["detail"])
+
+                    # POST failure falls back to systemctl stop ai-gpu-router.service.
+                    Handler.status = 500
+                    with mock.patch(
+                        "subprocess.run",
+                        return_value=types.SimpleNamespace(
+                            returncode=0, stdout="", stderr=""
+                        ),
+                    ) as run_mock:
+                        r_fb = heal.heal_cycle()
+                    self.assertEqual(r_fb["actions"][0]["action"], "vram_yield")
+                    self.assertIn(
+                        "systemctl stop ai-gpu-router.service succeeded",
+                        r_fb["actions"][0]["detail"],
+                    )
+                    self.assertEqual(
+                        run_mock.call_args.args[0],
+                        ["systemctl", "stop", "ai-gpu-router.service"],
+                    )
+
+                    # Both unload paths failing is an explicit error (never a fake action).
+                    with mock.patch("subprocess.run", side_effect=FileNotFoundError("no systemctl")):
+                        r_fail = heal.heal_cycle()
+                    vram_err = next(e for e in r_fail["errors"] if e["check"] == "vram")
+                    self.assertIn("systemctl unavailable", vram_err["error"])
+                    self.assertIn("500", vram_err["error"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_escalation_pack_line_dedup_and_supervision_cli_wiring(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        from ai_forge.cli import main as cli_main
+        from ai_forge.escalation import _dedup_lines, build_escalation_pack
+        from ai_forge.engine import SupervisionEngine
+
+        self.assertEqual(_dedup_lines([]), [])
+        self.assertEqual(_dedup_lines(["a", "a", "a", "b", "a"]), ["a  [x3]", "b", "a"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "llms.txt").write_text("- INVARIANT=1\n", encoding="utf-8")
+            ticket = TaskTicket(
+                id="T-DUP",
+                title="Dedup errors",
+                tier="tier2_builder",
+                target_files=["a.txt"],
+                goal="Fix a.txt",
+                verify_cmd="exit 1",
+                attempts=2,
+                max_attempts=2,
+            )
+            pack = build_escalation_pack(
+                root,
+                ticket,
+                "diff --git a/a.txt b/a.txt",
+                "error: X\n" * 30 + "root cause\n",
+                root / "esc",
+            )
+            text = pack.read_text(encoding="utf-8")
+            self.assertIn("error: X  [x30]", text)
+            self.assertIn("root cause", text)
+            self.assertLessEqual(len(text), ESCALATION_MAX_CHARS)
+
+            engine = self._make_engine(root)
+            target = root / "cli.txt"
+            target.write_text("original\n", encoding="utf-8")
+            engine.queue.add(
+                TaskTicket(
+                    id="T-CLI-PROT",
+                    title="CLI protected",
+                    tier="tier2_builder",
+                    target_files=["tools/ai_forge/policy.py"],
+                    goal="Blocked",
+                    verify_cmd="python -c \"pass\"",
+                )
+            )
+            SupervisionEngine(engine)
+            with mock.patch("ai_forge.cli.ForgeEngine", return_value=engine):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc_list = cli_main(["supervision", "list"])
+                self.assertEqual(rc_list, 0)
+                self.assertEqual(len(json.loads(out.getvalue())), 0)
+
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc_block = cli_main(
+                        ["supervision", "run", "T-CLI-PROT", "--backend", "dry-run"]
+                    )
+                self.assertEqual(rc_block, 1)
+                blocked = json.loads(out.getvalue())
+                self.assertEqual(blocked["status"], "blocked")
+                self.assertIn("protected", blocked["reason"])
 
 
 def test_supervisor_efficiency_and_routing(self):

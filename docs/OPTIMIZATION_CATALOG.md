@@ -1,6 +1,12 @@
 # AI-OS v2.4 & AI-OS Studio Optimization Research Catalog
 
-> **Scope & Research-Only Notice:** This catalog is a **research and planning deliverable only**. None of the 108 cataloged optimization items below have been applied to OS configurations, systemd/udev units, Rust crates, or Python modules in this pass. Any future implementation must honor `docs/ARCHITECTURE.md` (pure-`std` `crates/ai-osd-core`, zero out-of-tree kernel forks in production, strictly 1 resident GPU model behind `:12349`/`:8080`, zero external URLs in `tools/ai_forge/ui/*`, and zero new `.py` modules in `tools/ai_forge/`).
+> **Scope & Implementation Status:** This catalog is the research and planning baseline (108 items; the `Dimension` column below is unchanged). As of the v2.5.0-rc local pass (`v2.5.0-rc-implementation` branch), a subset has been implemented and verified **only deterministically** (unit tests + local CI on the Windows dev host): `OPT-021`, `OPT-022`, `OPT-023`, `OPT-024`, `OPT-025`, `OPT-026`, `OPT-028`, `OPT-029`, and `OPT-097`. All other items remain research-only, partially implemented, or blocked on Linux VM / OCI / kernel / bare-metal validation (see `docs/ROADMAP.md`). Any future implementation must honor `docs/ARCHITECTURE.md` (pure-`std` `crates/ai-osd-core`, zero out-of-tree kernel forks in production, strictly 1 resident GPU model behind `:12349`/`:8080`, zero external URLs in `tools/ai_forge/ui/*`, and zero new `.py` modules in `tools/ai_forge/`).
+
+### v2.5.0-rc Local Verification Notes
+
+- **Verified deterministically:** OPT-021/022 (`intent.rs` zero-alloc safe cache lookup + single-pass target validation), OPT-023 (`protocol.rs` reusable response buffer), OPT-024/025/026 (`memory.rs` RRF pre-sizing/`total_cmp` and conservative hypothesis pruning), OPT-028/029 (`ai-hw-probe` scratch buffer + atomic writes), OPT-097 (`escalation.py` error-line dedup before the 1,500-token cap).
+- **Runtime evidence logs (Windows dev host, local pipeline only):** `tools/ai_forge/state/gateway.log` records the approved probe order (`:12349` → `:8080` GPU fallback, `:8081` CPU; `:1234` rejected) and honestly shows all local ports offline at capture time. `tools/ai_forge/state/heal.log` records VRAM check, 3-strike ledger proxy lock, ticket retry, and the expected Windows `systemctl` unavailable error.
+- **Not verified here:** Linux kernel LSM/seccomp/nftables/Landlock enforcement, OCI image build, disposable VM boot/rollback, bare-metal hardware gate, or `systemd-analyze`/runtime service restart. Those remain `BLOCKED`/`AWAITING_HUMAN`.
 
 ## Reference Target Hardware & Runtime Baseline
 

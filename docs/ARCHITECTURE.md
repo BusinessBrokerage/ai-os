@@ -5,6 +5,8 @@
 
 This document locks the architectural boundaries, data structures, and IPC/security contracts of AI-OS. No Stage 1 runtime code or new Studio modules are added until Stage 0 completes on real Bazzite (`nvidia-open`) hardware.
 
+> **v2.5.0-rc Local Implementation Note:** Deterministic local work landed on `v2.5.0-rc-implementation` without changing these frozen contracts: `crates/ai-osd-core` remains pure-`std`/serde-free, no Stage 1 runtime dependencies were enabled, and no new Python modules were added to `tools/ai_forge/` (supervision, gateway logging/benchmark, and heal watchdog logging extend existing `engine.py`, `backends.py`, `heal.py`, `cli.py`). Linux runtime/VM gates in §4 remain unverified and block stable/security release claims.
+
 ---
 
 ## 1. Core Architectural Principle (Plumbing vs. Porcelain)
@@ -75,7 +77,7 @@ This document locks the architectural boundaries, data structures, and IPC/secur
 
 ## 3. Freeze Rules & Explicit Exclusions
 
-- **`tools/ai_forge/` is frozen (14 modules + `__init__.py`):** No new Python modules added. It strictly acts as replaceable porcelain over the declarative manifests above. Its two internal concerns (dev task runner: `queue.py`, `engine.py`, `escalation.py`, `ledger.py`; OS Builder Studio: `layers.py`, `research_radar.py`, `model_manager.py`, `build_runner.py`, `discovery.py`, `self_upgrade.py`, `webapp.py`) are not expanded further.
+- **`tools/ai_forge/` module inventory is frozen (25 modules + `__init__.py`, plus tests):** No new Python modules may be added (enforced by `test_repo_structural_constraints`). It strictly acts as replaceable porcelain over the declarative manifests above. Existing modules cover the dev task runner (`queue.py`, `engine.py`, `escalation.py`, `ledger.py`, `backends.py`, `policy.py`, `heal.py`, `cli.py`, `router.py`, `judge.py`, `research.py`, `upgrade.py`, `guide.py`, `r4_shadow.py`), OS Builder Studio (`layers.py`, `research_radar.py`, `model_manager.py`, `build_runner.py`, `discovery.py`, `self_upgrade.py`, `webapp.py`), and benchmark telemetry (`bench_db.py`, `bench_gatekeeper.py`, `bench_combinations.py`, `bench_telemetry.py`). v2.5.0-rc features extend existing modules only.
 - **Offline Studio UI:** `tools/ai_forge/ui/*` must contain zero external URLs (enforced by tests).
 - **No out-of-tree kernel forks:** `cache_ext` and `gpu_ext` are excluded from v2.4 production. Use stock mainline `bazzite-nvidia-open` (`sched_ext` `scx_lavd`, `MGLRU`, `SELinux`, `Landlock`, `composefs`).
 - **No standalone vector DB server:** Memory uses embedded SQLite (`FTS5` + `sqlite-vec`) inside `ai-osd` (Stage 1) — zero extra resident daemons on 16 GB RAM.

@@ -229,9 +229,10 @@ impl IntentGate {
     /// Zero-allocation plan cache lookup: probes with a borrowed `(verb, target)` pair
     /// instead of constructing a `String` cache key (OPT-021).
     ///
-    /// Builds the `verb:target` key on a 128-byte stack buffer (keys are bounded: verb
-    /// is a fixed enum string, target is <= 64 bytes) and leverages `BTreeSet<String>`'s
-    /// `Borrow<str>` impl so no heap allocation occurs.
+    /// Builds the `verb:target` key on a 128-byte stack buffer (safe target length is
+    /// capped at 64 bytes by `is_safe_target`) and leverages `BTreeSet<String>`'s
+    /// `Borrow<str>` impl so no heap allocation occurs. Keys longer than the stack
+    /// buffer simply report a miss; callers still validate targets via `is_safe_target`.
     pub fn plan_cache_contains_borrowed(&self, verb: &str, target: &str) -> bool {
         let verb_bytes = verb.as_bytes();
         let target_bytes = target.as_bytes();
@@ -243,11 +244,12 @@ impl IntentGate {
         key[..verb_bytes.len()].copy_from_slice(verb_bytes);
         key[verb_bytes.len()] = b':';
         key[verb_bytes.len() + 1..key_len].copy_from_slice(target_bytes);
-        // SAFETY: `verb` and `target` come from validated sources (`IntentVerb::as_str()`
-        // is pure ASCII, `target` passed `is_safe_target` which is ASCII-only), so the
-        // concatenation is always valid UTF-8.
-        let key_str = unsafe { core::str::from_utf8_unchecked(&key[..key_len]) };
-        self.plan_cache.contains(key_str)
+        // Stack buffer contains the full bytes of `verb`, `:`, and `target` (all valid
+        // UTF-8) when within bounds, so validation is cheap and avoids any unsafe code.
+        match core::str::from_utf8(&key[..key_len]) {
+            Ok(key_str) => self.plan_cache.contains(key_str),
+            Err(_) => false,
+        }
     }
 
     pub fn cache_plan(&mut self, req: &IntentRequest) {
@@ -474,5 +476,50 @@ mod tests {
         };
         gate.cache_plan(&bad_req);
         assert_eq!(gate.plan_cache_len(), before);
+    }
+
+    #[test]
+    fn safe_target_single_pass_allows_single_dots_and_rejects_double_dots() {
+        for good in [
+            "gpu-router",
+            "NetworkManager",
+            "steam",
+            "qwen3.5-4b-mtp@q4_k_m",
+            "evil.example:443",
+            "a.b.c",
+        ] {
+            assert!(is_safe_target(good), "expected safe target: {good:?}");
+        }
+        for bad in [
+            "..",
+            "../etc/shadow",
+            "a..b",
+            "foo/bar",
+            "a b",
+            "a;b",
+            "a\u{00e9}", // non-ASCII byte rejected
+            &"a".repeat(65),
+        ] {
+            assert!(!is_safe_target(bad), "expected unsafe target: {bad:?}");
+        }
+        // Exactly 64 ASCII bytes is the maximum accepted length.
+        assert!(is_safe_target(&"a".repeat(64)));
+    }
+
+    #[test]
+    fn borrowed_plan_cache_lookup_matches_owned_cache_keys() {
+        let mut gate = IntentGate::default();
+        assert!(gate.plan_cache_contains_borrowed("query_status", "system"));
+        assert!(gate.plan_cache_contains_borrowed("yield_vram_for_game", "gpu-router"));
+        assert!(!gate.plan_cache_contains_borrowed("query_status", "unknown"));
+        // Keys longer than the 128-byte stack buffer are a safe miss (no panic/UB).
+        assert!(!gate.plan_cache_contains_borrowed("query_status", &"x".repeat(200)));
+        // Multi-byte UTF-8 input is validated safely rather than constructed blindly.
+        assert!(!gate.plan_cache_contains_borrowed("query_status", "caf\u{00e9}"));
+        gate.cache_plan(&IntentRequest {
+            verb: IntentVerb::ReadLogs,
+            target: "ai-osd".to_string(),
+        });
+        assert!(gate.plan_cache_contains_borrowed("read_logs", "ai-osd"));
     }
 }

@@ -13,16 +13,19 @@ from .backends import (
     DryRunBackend,
     LocalGatewayBackend,
     gateway_benchmark,
+    gateway_log_path,
     probe_gateway_pair,
 )
-from .engine import ForgeEngine
+from .engine import ForgeEngine, SupervisionEngine
 from .policy import (
     CPU_DEFAULT_ENDPOINT,
     GPU_DEFAULT_ENDPOINT,
     MAX_BATCH_SIZE,
+    classify_task_type,
     estimate_tokens,
     prompt_limit_for_tier,
     recommend_route_for_ticket,
+    score_task_complexity,
     validate_endpoint,
     validate_ticket_for_local,
 )
@@ -151,6 +154,38 @@ def main(argv: list[str] | None = None) -> int:
     p_supervise.add_argument("--limit", type=int, default=3, help="Max tickets to process")
     p_supervise.add_argument("--dry-run", action="store_true", help="Classify only, do not execute")
 
+    p_sup = sub.add_parser(
+        "supervision",
+        help="Role-based pipeline (plan -> build -> review -> QA -> judge) with durable state",
+    )
+    sub_sup = p_sup.add_subparsers(dest="sup_cmd", required=True)
+    p_sup_run = sub_sup.add_parser("run", help="Run or resume supervision for one ticket")
+    p_sup_run.add_argument("ticket_id")
+    p_sup_run.add_argument("--backend", choices=("dry-run", "local"), default="local")
+    p_sup_run.add_argument("--route", choices=("auto", "gpu", "cpu"), default="gpu")
+    p_sup_run.add_argument(
+        "--dry-mode",
+        choices=("pass", "fail_verify", "bad_output", "offline"),
+        default="pass",
+    )
+    p_sup_run.add_argument("--endpoint", default="")
+    p_sup_run.add_argument("--model", default="")
+    p_sup_run.add_argument("--cpu-endpoint", default="")
+    p_sup_run.add_argument("--cpu-model", default="")
+    p_sup_run.add_argument("--require-human", action="store_true")
+    p_sup_run.add_argument("--no-apply", action="store_true", help="Review without writing target files")
+    sub_sup.add_parser("list", help="List all supervision states")
+    p_sup_status = sub_sup.add_parser("status", help="Show supervision state for a ticket")
+    p_sup_status.add_argument("ticket_id")
+    p_sup_approve = sub_sup.add_parser("approve", help="Record named human approval")
+    p_sup_approve.add_argument("ticket_id")
+    p_sup_approve.add_argument("--approver", required=True, help="Named human approver")
+    p_sup_approve.add_argument("--reason", default="")
+    p_sup_reject = sub_sup.add_parser("reject", help="Record named human rejection")
+    p_sup_reject.add_argument("ticket_id")
+    p_sup_reject.add_argument("--approver", required=True, help="Named human approver")
+    p_sup_reject.add_argument("--reason", default="")
+
     p_health = sub.add_parser("health", help="Check local gateway health (/health or /v1/models)")
     p_health.add_argument("--endpoint", default="")
     p_health.add_argument("--model", default="")
@@ -266,15 +301,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "supervise":
         # Supervisor loop: classify tickets and run via per-task model assignment
-        from .policy import score_task_complexity, classify_task_type, recommend_route_for_ticket
-        from .engine import ForgeEngine
-        root = pathlib.Path(__file__).resolve().parents[2]
-        engine = ForgeEngine(root)
-        pair = __import__('__main__').__dict__.get('_get_gateway_pair', lambda: {'gpu': {'healthy': True}, 'cpu': {'healthy': True}})()
-        try:
-            pair = __import__('__main__').__dict__['_get_gateway_pair'](timeout_s=0.3)
-        except NameError:
-            pair = {'gpu': {'healthy': True}, 'cpu': {'healthy': True}}
+        pair = probe_gateway_pair(timeout_s=0.3)
         route_stats = engine.ledger.learning_summary().get("route_stats")
         vram_cap_mb = 5300  # internal VRAM cap per AGENTS.md
         pending = engine.queue.next_local_pending(args.limit if hasattr(args, 'limit') else 3)
@@ -305,16 +332,51 @@ def main(argv: list[str] | None = None) -> int:
             print(f"EXPERT {ticket.id}: {task_type}/{complexity} -> {rec['route']} ({rec['model_id']}, {rec['vram_mb']}MB VRAM)")
             if args.dry_run:
                 continue
-            from .backends import LocalGatewayBackend
-            backend = LocalGatewayBackend(
-                endpoint=rec["endpoint"],
-                model=rec["model_id"],
-                role="cpu" if rec["route"] == "cpu_router" else "gpu",
-                reasoning_effort="none",
-            )
+            try:
+                backend = LocalGatewayBackend(
+                    endpoint=rec["endpoint"],
+                    model=rec["model_id"],
+                    role="cpu" if rec["route"] == "cpu_router" else "gpu",
+                    reasoning_effort="none",
+                )
+            except ValueError as exc:
+                print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+                return 2
             res = engine.run_ticket_optimized(ticket.id, rec, apply_changes=True, backend=backend)
             print(f"  RESULT: {res['status']} via {res['route']} ({res.get('cloud_tokens_saved', 0)} tokens saved)")
         return 0
+
+    if args.cmd == "supervision":
+        sup = SupervisionEngine(engine)
+        if args.sup_cmd == "list":
+            print(json.dumps(sup.list_supervision(), indent=2))
+            return 0
+        if args.sup_cmd == "status":
+            print(json.dumps(sup.get_supervision_state(args.ticket_id), indent=2))
+            return 0
+        if args.sup_cmd == "approve":
+            res = sup.judge_approve(args.ticket_id, args.approver, args.reason)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("status") == "merged" else 1
+        if args.sup_cmd == "reject":
+            res = sup.judge_reject(args.ticket_id, args.approver, args.reason)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("status") == "rejected" else 1
+        if args.sup_cmd == "run":
+            try:
+                backend = _build_backend(args) if args.backend == "local" else DryRunBackend(args.dry_mode)
+            except ValueError as exc:
+                print(f"[POLICY ERROR] {exc}", file=sys.stderr)
+                return 2
+            res = sup.supervise_ticket(
+                args.ticket_id,
+                apply_changes=not args.no_apply,
+                require_human=args.require_human,
+                backend=backend,
+            )
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("status") == "merged" else 1
+        return 2
 
     if args.cmd == "heal":
         from .heal import HealEngine
@@ -324,9 +386,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.once:
             result = heal_engine.heal_cycle()
             print(json.dumps(result, indent=2))
-            return 0
+            return 0 if not result["errors"] else 1
 
-        # Continuous healing loop
+        # Continuous healing loop (logs every cycle to state/heal.log)
         print("Heal watchdog running. Press Ctrl+C to stop.")
         try:
             while True:
@@ -334,17 +396,20 @@ def main(argv: list[str] | None = None) -> int:
                 if result["actions"]:
                     for action in result["actions"]:
                         print(f"[{result['timestamp']:.0f}] {action['action']}: {action['detail']}")
+                for err in result["errors"]:
+                    print(f"[{result['timestamp']:.0f}] ERROR {err['check']}: {err['error']}")
+                if not result["actions"] and not result["errors"]:
+                    print(f"[{result['timestamp']:.0f}] healthy")
                 time.sleep(args.interval)
         except KeyboardInterrupt:
             print("\nHeal watchdog stopped.")
             return 0
 
     if args.cmd == "gateway-benchmark":
-        from .backends import gateway_benchmark, CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT
-
-        gpu_ep = args.gpu_endpoint or GPU_DEFAULT_ENDPOINT
-        cpu_ep = args.cpu_endpoint or CPU_DEFAULT_ENDPOINT
-        result = gateway_benchmark(gpu_endpoint=gpu_ep, cpu_endpoint=cpu_ep)
+        # Empty overrides let gateway_benchmark probe :12349 -> :8080 (GPU) and :8081 (CPU).
+        result = gateway_benchmark(
+            gpu_endpoint=args.gpu_endpoint, cpu_endpoint=args.cpu_endpoint
+        )
         print(json.dumps(result, indent=2))
         # Return 0 if at least one port is healthy
         ok = any(
@@ -353,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if args.cmd == "gateway-logs":
-        log_path = pathlib.Path("tools/ai_forge/state/gateway.log")
+        log_path = gateway_log_path()
         if not log_path.exists():
             print("(no gateway log yet)")
             return 0

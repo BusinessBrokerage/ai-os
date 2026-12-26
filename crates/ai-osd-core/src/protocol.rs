@@ -182,4 +182,30 @@ mod tests {
         assert_eq!(parse_response_ok("{\"ok\":trueish}"), None);
         assert_eq!(parse_response_ok("{\"method\":\"org.aios.Engine.GetStatus\"}"), None);
     }
+
+    #[test]
+    fn write_response_json_reuses_buffer_without_stale_content() {
+        let mut buf = String::with_capacity(256);
+        write_response_json(RpcMethod::GetStatus, true, "{\"ready\":true}", &mut buf);
+        assert_eq!(
+            buf,
+            "{\"method\":\"org.aios.Engine.GetStatus\",\"ok\":true,\"result\":{\"ready\":true}}"
+        );
+        let cap_after_first = buf.capacity();
+
+        // Reusing the same buffer must clear prior content and keep the allocation.
+        write_response_json(RpcMethod::EvaluateIntent, false, "{\"error\":\"denied\"}", &mut buf);
+        assert_eq!(
+            buf,
+            "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"ok\":false,\"result\":{\"error\":\"denied\"}}"
+        );
+        assert!(buf.capacity() >= cap_after_first);
+        assert_eq!(parse_response_ok(&buf), Some(false));
+
+        // Matches the allocating convenience wrapper byte-for-byte.
+        assert_eq!(
+            buf,
+            format_response_json(RpcMethod::EvaluateIntent, false, "{\"error\":\"denied\"}")
+        );
+    }
 }
