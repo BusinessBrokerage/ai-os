@@ -287,6 +287,68 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
     out
 }
 
+/// Estimates the worst-case VRAM (MB) for a rendered GPU preset slot, including model weight,
+/// KV-cache at `parallel` slots, and LoRA adapter overhead. Used to enforce the VRAM Spill Cliff
+/// Guard before emitting a preset that could exceed `vram_cap_mb`.
+pub fn estimate_preset_vram_mb(
+    model_mb: u64,
+    kv_ctx_tokens: u64,
+    n_layers: u64,
+    n_kv_heads: u64,
+    head_dim: u64,
+    attention_layer_ratio: f32,
+    kv_quant: KvQuant,
+    parallel: u64,
+    lora_mb: u64,
+) -> u64 {
+    let kv_per_slot = estimate_kv_cache_mb(
+        kv_ctx_tokens,
+        n_layers,
+        n_kv_heads,
+        head_dim,
+        attention_layer_ratio,
+        kv_quant,
+    );
+    model_mb
+        .saturating_add(kv_per_slot.saturating_mul(parallel))
+        .saturating_add(lora_mb)
+}
+
+/// Validates that a rendered GPU preset stays within `vram_cap_mb`. Returns `Ok(())` when the
+/// worst-case estimate fits, or `Err` with the estimated MB and cap when it would spill.
+pub fn validate_preset_vram(
+    profile: &HardwareProfile,
+    model_mb: u64,
+    kv_ctx_tokens: u64,
+    n_layers: u64,
+    n_kv_heads: u64,
+    head_dim: u64,
+    attention_layer_ratio: f32,
+    kv_quant: KvQuant,
+    parallel: u64,
+    lora_mb: u64,
+) -> Result<(), String> {
+    let estimated = estimate_preset_vram_mb(
+        model_mb,
+        kv_ctx_tokens,
+        n_layers,
+        n_kv_heads,
+        head_dim,
+        attention_layer_ratio,
+        kv_quant,
+        parallel,
+        lora_mb,
+    );
+    if estimated <= profile.vram_cap_mb {
+        Ok(())
+    } else {
+        Err(format!(
+            "preset VRAM estimate {} MB exceeds cap {} MB",
+            estimated, profile.vram_cap_mb
+        ))
+    }
+}
+
 /// Renders `/run/ai-os/cpu_preset.ini` for `llama-server` CPU Router Mode (`:8081`, `--models-max 2`).
 pub fn render_cpu_preset_ini(profile: &HardwareProfile) -> String {
     if profile.topology == MemoryTopology::Tier0SafeFloor {
@@ -907,5 +969,65 @@ mod tests {
         assert_eq!(select_speculative_mode(false, Some(40), 500, false), SpeculativeMode::Eagle3Head);
         assert_eq!(select_speculative_mode(false, Some(900), 500, false), SpeculativeMode::Disabled);
         assert_eq!(select_speculative_mode(false, None, 500, true), SpeculativeMode::NgramSimple);
+    }
+
+    #[test]
+    fn preset_vram_validation_fits_within_cap() {
+        let profile = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+        });
+        // Qwen3.5-4B Q4_K_M (~2600 MB), 32K ctx GDN q4_0 KV, parallel=4, no LoRA.
+        let result = validate_preset_vram(
+            &profile,
+            2_600,
+            32_768,
+            32,
+            4,
+            128,
+            0.25,
+            KvQuant::Q4_0,
+            4,
+            0,
+        );
+        assert!(result.is_ok(), "preset must fit within 5,300 MB cap: {result:?}");
+    }
+
+    #[test]
+    fn preset_vram_validation_rejects_over_cap() {
+        let profile = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+        });
+        // 14B model + large q8_0 KV at parallel=4 should exceed 5,300 MB cap.
+        let result = validate_preset_vram(
+            &profile,
+            9_500,
+            32_768,
+            40,
+            8,
+            128,
+            1.0,
+            KvQuant::Q8_0,
+            4,
+            0,
+        );
+        assert!(result.is_err(), "preset must be rejected when over cap: {result:?}");
+        assert!(result.unwrap_err().contains("exceeds cap"));
+    }
+
+    #[test]
+    fn estimate_preset_vram_includes_lora_overhead() {
+        let base = estimate_preset_vram_mb(2_600, 8_192, 32, 4, 128, 0.25, KvQuant::Q4_0, 1, 0);
+        let with_lora = estimate_preset_vram_mb(2_600, 8_192, 32, 4, 128, 0.25, KvQuant::Q4_0, 1, 64);
+        assert_eq!(with_lora, base.saturating_add(64));
     }
 }

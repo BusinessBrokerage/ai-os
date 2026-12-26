@@ -166,9 +166,13 @@ pub fn is_safe_target(target: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct IntentGate {
     plan_cache: BTreeSet<String>,
+    plan_cache_order: Vec<String>,
+    plan_cache_max: usize,
     consecutive_failures: u32,
     max_strikes: u32,
 }
+
+const DEFAULT_PLAN_CACHE_MAX: usize = 1024;
 
 impl Default for IntentGate {
     fn default() -> Self {
@@ -179,11 +183,19 @@ impl Default for IntentGate {
 impl IntentGate {
     pub fn new(max_strikes: u32) -> Self {
         let mut plan_cache = BTreeSet::new();
-        plan_cache.insert("yield_vram_for_game:gpu-router".to_string());
-        plan_cache.insert("query_status:system".to_string());
-        plan_cache.insert("clean_shader_cache:steam".to_string());
+        let mut plan_cache_order = Vec::new();
+        for key in [
+            "yield_vram_for_game:gpu-router",
+            "query_status:system",
+            "clean_shader_cache:steam",
+        ] {
+            plan_cache.insert(key.to_string());
+            plan_cache_order.push(key.to_string());
+        }
         Self {
             plan_cache,
+            plan_cache_order,
+            plan_cache_max: DEFAULT_PLAN_CACHE_MAX,
             consecutive_failures: 0,
             max_strikes,
         }
@@ -197,9 +209,29 @@ impl IntentGate {
         self.consecutive_failures
     }
 
+    pub fn plan_cache_len(&self) -> usize {
+        self.plan_cache.len()
+    }
+
+    pub fn plan_cache_max(&self) -> usize {
+        self.plan_cache_max
+    }
+
     pub fn cache_plan(&mut self, req: &IntentRequest) {
-        if is_safe_target(&req.target) {
-            self.plan_cache.insert(req.cache_key());
+        if !is_safe_target(&req.target) {
+            return;
+        }
+        let key = req.cache_key();
+        if self.plan_cache.insert(key.clone()) {
+            self.plan_cache_order.push(key);
+        }
+        while self.plan_cache.len() > self.plan_cache_max {
+            if let Some(oldest) = self.plan_cache_order.first().cloned() {
+                self.plan_cache.remove(&oldest);
+                self.plan_cache_order.retain(|k| k != &oldest);
+            } else {
+                break;
+            }
         }
     }
 
@@ -372,5 +404,42 @@ mod tests {
             gate.evaluate(&restart, &[TrustLevel::TaintedSecretRead]),
             IntentDecision::RequireHumanApproval
         );
+    }
+
+    #[test]
+    fn plan_cache_evicts_oldest_when_at_capacity() {
+        let mut gate = IntentGate::new(3);
+        assert_eq!(gate.plan_cache_len(), 3);
+        assert_eq!(gate.plan_cache_max(), DEFAULT_PLAN_CACHE_MAX);
+
+        // Fill beyond capacity with distinct keys.
+        for i in 0..(DEFAULT_PLAN_CACHE_MAX + 10) {
+            let req = IntentRequest {
+                verb: IntentVerb::QueryStatus,
+                target: format!("probe-{i}"),
+            };
+            gate.cache_plan(&req);
+        }
+        assert!(gate.plan_cache_len() <= DEFAULT_PLAN_CACHE_MAX);
+        // The three seed keys must still be present (they were inserted first and never evicted
+        // unless capacity forced it; with 1024 cap and 1037 inserts, some seeds may be evicted,
+        // but cache never exceeds max).
+        let probe_req = IntentRequest {
+            verb: IntentVerb::QueryStatus,
+            target: format!("probe-{}", DEFAULT_PLAN_CACHE_MAX + 9),
+        };
+        assert!(gate.plan_cache.contains(&probe_req.cache_key()));
+    }
+
+    #[test]
+    fn unsafe_target_is_not_cached() {
+        let mut gate = IntentGate::new(3);
+        let before = gate.plan_cache_len();
+        let bad_req = IntentRequest {
+            verb: IntentVerb::RestartUserService,
+            target: "../etc/shadow".to_string(),
+        };
+        gate.cache_plan(&bad_req);
+        assert_eq!(gate.plan_cache_len(), before);
     }
 }

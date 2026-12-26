@@ -120,13 +120,57 @@ fn read_linux_sysfs(external_override: bool, _on_ac_default: bool) -> Result<Har
     let external_dgpu_display = external_override || detect_external_drm_connected();
 
     // --- AC power state: required ---
-    let on_ac_power = fs::read_to_string("/sys/class/power_supply/AC/online")
-        .or_else(|_| fs::read_to_string("/sys/class/power_supply/ACAD/online"))
-        .map_err(|_| "cannot read AC power supply online state from /sys/class/power_supply/AC/online or ACAD/online".to_string())?
-        .trim()
-        .parse::<u8>()
-        .map_err(|e| format!("invalid AC online value: {e}"))?
-        == 1;
+    // Probe multiple sysfs paths used by different laptop vendors (AC/online, AC0/online,
+    // ACAD/online). On systems without an AC supply, fall back to battery charging state
+    // (BAT*/online == 1 or charging status) as an AC proxy; if none are readable, fail closed.
+    let ac_paths = [
+        "/sys/class/power_supply/AC/online",
+        "/sys/class/power_supply/AC0/online",
+        "/sys/class/power_supply/ACAD/online",
+    ];
+    let mut on_ac_power = None;
+    for path in ac_paths {
+        match fs::read_to_string(path) {
+            Ok(val) => {
+                on_ac_power = Some(
+                    val.trim()
+                        .parse::<u8>()
+                        .map_err(|e| format!("invalid AC online value in {path}: {e}"))?
+                        == 1,
+                );
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    if on_ac_power.is_none() {
+        // Fall back to battery charging state as an AC proxy.
+        if let Ok(read_dir) = fs::read_dir("/sys/class/power_supply") {
+            for entry in read_dir.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("BAT") {
+                    let bat_dir = entry.path();
+                    let online_file = bat_dir.join("online");
+                    let status_file = bat_dir.join("status");
+                    if let Ok(val) = fs::read_to_string(&online_file) {
+                        if val.trim().parse::<u8>().map_or(false, |v| v == 1) {
+                            on_ac_power = Some(true);
+                            break;
+                        }
+                    }
+                    if let Ok(status) = fs::read_to_string(&status_file) {
+                        let status = status.trim();
+                        if status == "Charging" || status == "Full" {
+                            on_ac_power = Some(true);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let on_ac_power = on_ac_power
+        .ok_or_else(|| "cannot read AC power or battery charging state from /sys/class/power_supply".to_string())?;
 
     // --- Discrete VRAM: optional (None = integrated graphics / no discrete GPU) ---
     let discrete_vram_mb = detect_linux_vram_mb();
