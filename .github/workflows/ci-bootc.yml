@@ -53,7 +53,7 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Check workspace
-        run: cargo check --workspace
+        run: cargo check --workspace --locked
 
       - name: Clippy lint (fail on warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
