@@ -31,4 +31,7 @@ else
   echo "[SKIP] shellcheck not installed"
 fi
 
+echo "==> Pre-build validation"
+./scripts/pre-build.sh
+
 echo "All local zero-token CI checks passed."

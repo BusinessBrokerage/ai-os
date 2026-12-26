@@ -21,3 +21,11 @@ name = "python"
 enabled = true
   [analyzers.meta]
   runtime_version = "3.12"
+
+[[analyzers]]
+name = "shell"
+enabled = true
+
+[[analyzers]]
+name = "dockerfile"
+enabled = true

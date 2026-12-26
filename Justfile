@@ -64,6 +64,10 @@ sysext-stage:
 vm-sync VM_HOST="ai-os-dev":
 	ssh {{VM_HOST}} "sudo ln -sfn /run/virtiofs-sysext/ai-os /run/extensions/ai-os && sudo systemd-sysext refresh"
 
+# Run pre-build validation before container builds
+pre-build:
+	sh ./scripts/pre-build.sh
+
 # Build immutable bootc OCI image locally
 bootc-build TAG="localhost/ai-os:dev":
 	podman build -f os/Containerfile -t {{TAG}} .

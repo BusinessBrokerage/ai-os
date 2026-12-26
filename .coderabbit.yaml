@@ -18,3 +18,5 @@ reviews:
       instructions: "Verify COPY paths exist in the repository, package names are valid, and build steps are ordered for layer caching."
     - path: "hud/**/*.qml"
       instructions: "Check QML imports, shader uniform bindings, and process lifecycle safety."
+  reviews_on_push: true
+  reviews_on_pr: true

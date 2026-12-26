@@ -1,0 +1,57 @@
+# AI-OS v2.4 — Container/build context exclusions
+# Keeps the Docker/buildx context small and prevents secrets/model artifacts
+# from leaking into the bootc OCI image.
+
+# Git metadata
+.git/
+.gitignore
+.gitattributes
+
+# Rust build artifacts
+target/
+**/target/
+
+# Python
+__pycache__/
+*.pyc
+*.pyc.d
+
+# Secrets and environment
+.env
+.env.*
+.env.local
+
+# Model weights and large binaries
+*.gguf
+*.bin
+*.onnx
+
+# AI-OS mutable state directories (populated at runtime, not build time)
+models/
+snapshots/
+.ai-forge/
+
+# Disk images and VM artifacts
+*.iso
+*.qcow2
+*.raw
+*.img
+*.vmdk
+*.vdi
+
+# Local CI outputs
+benchmarks/results/
+tools/ai_forge/state/
+.state/
+*.log
+
+# Editor/IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db

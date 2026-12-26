@@ -101,6 +101,9 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h
 
+      - name: Pre-build validation
+        run: ./scripts/pre-build.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
