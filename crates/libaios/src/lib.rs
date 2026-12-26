@@ -53,7 +53,6 @@ impl From<i32> for AiosError {
             -4 => AiosError::BufferTooSmall,
             -5 => AiosError::PlatformNotSupported,
             -6 => AiosError::SocketError,
-            -7 => AiosError::ResponseError,
             _ => AiosError::ResponseError,
         }
     }
@@ -219,7 +218,7 @@ pub unsafe extern "C" fn aios_rpc_call(
                 return AiosError::SocketError as c_int;
             }
             let mut reader = std::io::BufReader::new(stream);
-            let mut line = String::new();
+            let mut line = String::default();
             if reader.read_line(&mut line).is_err() {
                 return AiosError::ResponseError as c_int;
             }
@@ -273,8 +272,7 @@ pub unsafe extern "C" fn aios_evaluate_intent(
         if socket_path.is_null() {
             return AiosError::NullPointer as c_int;
         }
-        let _socket_path = unsafe { c_str_to_str(socket_path) };
-        let _ = _socket_path; // reserved for future socket-based intent evaluation
+        let _ = unsafe { c_str_to_str(socket_path) }; // reserved for future socket-based intent evaluation
         let verb_str = match unsafe { c_str_to_str(verb) } {
             Some(s) => s,
             None => return AiosError::NullPointer as c_int,
@@ -310,8 +308,8 @@ pub unsafe extern "C" fn aios_evaluate_intent(
             &payload,
         );
 
-        write_out_buf(out_buf, out_buf_size, &response);
-        0
+        let rc = write_out_buf(out_buf, out_buf_size, &response);
+        if rc < 0 { rc } else { 0 }
     })
 }
 
@@ -358,10 +356,10 @@ mod tests {
     #[test]
     fn write_out_buf_rejects_null_and_small_buffers() {
         let mut buf = [0u8; 8];
-        assert_eq!(write_out_buf(buf.as_mut_ptr() as *mut c_char, 0, "hi"), AiosError::NullPointer as c_int);
+        assert_eq!(write_out_buf(buf.as_mut_ptr().cast::<c_char>(), 0, "hi"), AiosError::NullPointer as c_int);
         assert_eq!(write_out_buf(std::ptr::null_mut(), 10, "hi"), AiosError::NullPointer as c_int);
         assert_eq!(
-            write_out_buf(buf.as_mut_ptr() as *mut c_char, 2, "hi"),
+            write_out_buf(buf.as_mut_ptr().cast::<c_char>(), 2, "hi"),
             AiosError::BufferTooSmall as c_int
         );
     }
@@ -369,7 +367,7 @@ mod tests {
     #[test]
     fn write_out_buf_writes_and_null_terminates() {
         let mut buf = [0u8; 16];
-        let n = write_out_buf(buf.as_mut_ptr() as *mut c_char, 16, "ok");
+        let n = write_out_buf(buf.as_mut_ptr().cast::<c_char>(), 16, "ok");
         assert_eq!(n, 3); // "ok" + NUL
         assert_eq!(buf[..3], *b"ok\0");
     }
@@ -377,7 +375,7 @@ mod tests {
     #[test]
     fn write_out_buf_buffer_too_small() {
         let mut buf = [0u8; 2];
-        let n = write_out_buf(buf.as_mut_ptr() as *mut c_char, 2, "hello world");
+        let n = write_out_buf(buf.as_mut_ptr().cast::<c_char>(), 2, "hello world");
         assert_eq!(n, AiosError::BufferTooSmall as c_int);
     }
 
@@ -448,7 +446,7 @@ mod unix_tests {
         let server = thread::spawn(move || {
             let (mut conn, _) = listener.accept().expect("accept test request");
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut line = String::new();
+            let mut line = String::default();
             std::io::BufReader::new(&conn).read_line(&mut line).unwrap();
             assert!(line.contains(RpcMethod::GetStatus.as_str()));
             let response = format_response_json(
@@ -461,10 +459,10 @@ mod unix_tests {
         let n = unsafe {
             aios_rpc_call(
                 socket_path.as_ptr(),
-                c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
+                c"org.aios.Engine.GetStatus".as_ptr(),
                 2,
-                c"{}".as_ptr() as *const c_char,
-                buf.as_mut_ptr() as *mut c_char,
+                c"{}".as_ptr(),
+                buf.as_mut_ptr().cast::<c_char>(),
                 buf.len() as c_uint,
             )
         };
@@ -496,10 +494,10 @@ mod unix_tests {
         let n = unsafe {
             aios_rpc_call(
                 c"".as_ptr(),
-                c"org.aios.Engine.NonExistent".as_ptr() as *const c_char,
+                c"org.aios.Engine.NonExistent".as_ptr(),
                 2,
-                c"{}".as_ptr() as *const c_char,
-                buf.as_mut_ptr() as *mut c_char,
+                c"{}".as_ptr(),
+                buf.as_mut_ptr().cast::<c_char>(),
                 buf.len() as c_uint,
             )
         };
@@ -512,10 +510,10 @@ mod unix_tests {
         let n = unsafe {
             aios_rpc_call(
                 std::ptr::null(),
-                c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
+                c"org.aios.Engine.GetStatus".as_ptr(),
                 2,
-                c"{}".as_ptr() as *const c_char,
-                buf.as_mut_ptr() as *mut c_char,
+                c"{}".as_ptr(),
+                buf.as_mut_ptr().cast::<c_char>(),
                 buf.len() as c_uint,
             )
         };
