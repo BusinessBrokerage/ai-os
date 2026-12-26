@@ -6,6 +6,7 @@ members = [
     "crates/ai-osd",
     "crates/ai-osd-pilot",
     "crates/ai-ctl",
+    "crates/libaios",
 ]
 
 [workspace.package]
