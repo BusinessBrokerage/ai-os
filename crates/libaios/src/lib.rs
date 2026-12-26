@@ -427,69 +427,40 @@ mod unix_tests {
     use super::*;
     use std::ffi::CString;
     use std::io::{BufRead, Write};
+    use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::UnixListener;
     use std::thread;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    fn spawn_mock_daemon(socket_path: &str) -> thread::JoinHandle<()> {
-        let path = socket_path.to_string();
-        thread::spawn(move || {
-            let _ = std::fs::remove_file(&path);
-            let listener = UnixListener::bind(&path).expect("bind mock daemon");
-            for stream in listener.incoming() {
-                match stream {
-                    Ok(mut conn) => {
-                        let mut reader = std::io::BufReader::new(&conn);
-                        let mut line = String::new();
-                        if reader.read_line(&mut line).is_ok() {
-                            let resp = if line.contains("GetStatus") {
-                                format_response_json(
-                                    ai_osd_core::protocol::RpcMethod::GetStatus,
-                                    true,
-                                    "{\"ready\":true,\"version\":\"0.1.0\"}",
-                                )
-                            } else if line.contains("EvaluateIntent") {
-                                format_response_json(
-                                    ai_osd_core::protocol::RpcMethod::EvaluateIntent,
-                                    true,
-                                    "{\"decision\":\"ALLOW_EXECUTE\"}",
-                                )
-                            } else {
-                                format_response_json(
-                                    ai_osd_core::protocol::RpcMethod::GetStatus,
-                                    false,
-                                    "{\"error\":\"unknown method\"}",
-                                )
-                            };
-                            let _ = conn.write_all(resp.as_bytes());
-                            let _ = conn.write_all(b"\n");
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        })
-    }
-
-    #[test]
-    fn aios_rpc_call_round_trip_get_status() {
-        let socket_path = "/tmp/libaios_test_getstatus.sock";
-        let _handle = spawn_mock_daemon(socket_path);
-
-        // Poll for socket readiness instead of a blind sleep.
-        let mut ready = false;
-        for _ in 0..100 {
-            if std::path::Path::new(socket_path).exists() {
-                ready = true;
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(ready, "socket {socket_path} never became ready");
-
-        let mut buf = [0u8; 256];
+    fn get_status(case: &str, buf: &mut [u8]) -> c_int {
+        // Bind before starting the client. A socket file left by a previous test
+        // process is not evidence that a listener is ready.
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("aios-{}-{nonce:x}-{case}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let path = dir.join("rpc");
+        let socket_path = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        let listener = UnixListener::bind(&path).expect("bind mock daemon");
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept test request");
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&conn).read_line(&mut line).unwrap();
+            assert!(line.contains(RpcMethod::GetStatus.as_str()));
+            let response = format_response_json(
+                RpcMethod::GetStatus,
+                true,
+                r#"{"ready":true,"version":"0.1.0"}"#,
+            );
+            writeln!(conn, "{response}").unwrap();
+        });
         let n = unsafe {
             aios_rpc_call(
-                CString::new(socket_path).unwrap().as_ptr(),
+                socket_path.as_ptr(),
                 c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
                 2,
                 c"{}".as_ptr() as *const c_char,
@@ -497,6 +468,21 @@ mod unix_tests {
                 buf.len() as c_uint,
             )
         };
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        // Only a completed read can guarantee that the server left accept().
+        assert!(
+            n > 0 || n == AiosError::BufferTooSmall as c_int,
+            "RPC failed: {n}"
+        );
+        server.join().unwrap();
+        n
+    }
+
+    #[test]
+    fn aios_rpc_call_round_trip_get_status() {
+        let mut buf = [0u8; 256];
+        let n = get_status("status", &mut buf);
         assert!(n > 0, "expected positive byte count, got {n}");
         let response = std::str::from_utf8(&buf[..(n as usize - 1)]).unwrap();
         assert!(response.contains("\"ok\":true"));
@@ -505,24 +491,11 @@ mod unix_tests {
 
     #[test]
     fn aios_rpc_call_rejects_invalid_method() {
-        let socket_path = "/tmp/libaios_test_invalid.sock";
-        let _handle = spawn_mock_daemon(socket_path);
-
-        // Poll for socket readiness instead of a blind sleep.
-        let mut ready = false;
-        for _ in 0..100 {
-            if std::path::Path::new(socket_path).exists() {
-                ready = true;
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(ready, "socket {socket_path} never became ready");
-
+        // Validation must reject the method before attempting a connection.
         let mut buf = [0u8; 256];
         let n = unsafe {
             aios_rpc_call(
-                CString::new(socket_path).unwrap().as_ptr(),
+                c"".as_ptr(),
                 c"org.aios.Engine.NonExistent".as_ptr() as *const c_char,
                 2,
                 c"{}".as_ptr() as *const c_char,
@@ -530,7 +503,7 @@ mod unix_tests {
                 buf.len() as c_uint,
             )
         };
-        assert!(n < 0, "expected negative error code, got {n}");
+        assert_eq!(n, AiosError::InvalidMethod as c_int);
     }
 
     #[test]
@@ -551,31 +524,8 @@ mod unix_tests {
 
     #[test]
     fn aios_rpc_call_buffer_too_small() {
-        let socket_path = "/tmp/libaios_test_small.sock";
-        let _handle = spawn_mock_daemon(socket_path);
-
-        // Poll for socket readiness instead of a blind sleep.
-        let mut ready = false;
-        for _ in 0..100 {
-            if std::path::Path::new(socket_path).exists() {
-                ready = true;
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(ready, "socket {socket_path} never became ready");
-
         let mut buf = [0u8; 2];
-        let n = unsafe {
-            aios_rpc_call(
-                CString::new(socket_path).unwrap().as_ptr(),
-                c"org.aios.Engine.GetStatus".as_ptr() as *const c_char,
-                2,
-                c"{}".as_ptr() as *const c_char,
-                buf.as_mut_ptr() as *mut c_char,
-                buf.len() as c_uint,
-            )
-        };
-        assert!(n < 0, "expected negative error code for small buffer, got {n}");
+        let n = get_status("small", &mut buf);
+        assert_eq!(n, AiosError::BufferTooSmall as c_int);
     }
 }

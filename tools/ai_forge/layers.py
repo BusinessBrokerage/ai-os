@@ -104,26 +104,28 @@ def validate_layers(layers: list[LayerSpec]) -> list[dict[str, str]]:
     return findings
 
 
+def _image_packages(enabled: dict[str, LayerSpec]) -> list[str]:
+    packages = []
+    if "hud-hyprland" in enabled:
+        packages.extend(["grim", "slurp", "wl-clipboard"])
+    if "kernel-sched-ext" in enabled:
+        packages.append("scx-scheds")
+    if "base-bazzite" in enabled:
+        packages.append("gamemode")
+    packages.extend(["python3", "jq", "curl"])
+    return packages
+
+
 def render_containerfile(
     profile_name: str,
     layers: list[LayerSpec],
     vram_mb: int = 6144,
 ) -> str:
     """Deterministically renders a cache-ordered multi-stage bootc Containerfile (0 AI tokens)."""
-    enabled = [l for l in layers if l.enabled]
-    by_id = {l.id: l for l in enabled}
+    enabled = [layer for layer in layers if layer.enabled]
+    by_id = {layer.id: layer for layer in enabled}
     llama_layer = by_id.get("inference-llamacpp")
-    llama_ref = llama_layer.ref if llama_layer else "1d113fe07aaf9ab8cd2348b386df10c6df711374"
-    cuda_arch = "86" if vram_mb <= 6144 else '"86;89"'
-
-    packages = []
-    if any(l.id == "hud-hyprland" for l in enabled):
-        packages.extend(["grim", "slurp", "wl-clipboard"])
-    if any(l.id == "kernel-sched-ext" for l in enabled):
-        packages.append("scx-scheds")
-    if any(l.id == "base-bazzite" for l in enabled):
-        packages.append("gamemode")
-    packages.extend(["python3", "jq", "curl"])
+    packages = _image_packages(by_id)
 
     lines = [
         f"# AI-OS bootc image — profile: {profile_name}",
@@ -140,11 +142,12 @@ def render_containerfile(
     ]
 
     if llama_layer:
+        cuda_arch = "86" if vram_mb <= 6144 else '"86;89"'
         lines.extend(
             [
                 "# --- Stage 2: Pinned llama.cpp bare-metal inference ---",
                 "FROM docker.io/nvidia/cuda:12.8.0-devel-ubuntu24.04 AS llama-builder",
-                f"ARG LLAMA_CPP_REF={llama_ref}",
+                f"ARG LLAMA_CPP_REF={llama_layer.ref}",
                 "RUN apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build curl ca-certificates && rm -rf /var/lib/apt/lists/*",
                 'RUN (git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git /llama.cpp || \\',
                 "     (git init /llama.cpp && git -C /llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git && \\",
@@ -176,9 +179,7 @@ def render_containerfile(
             "RUN dnf5 install -y --skip-unavailable \\",
         ]
     )
-    for idx, pkg in enumerate(packages):
-        suffix = " &&" if idx == len(packages) - 1 else ""
-        lines.append(f"      {pkg}{suffix} \\")
+    lines.append("      " + " \\\n      ".join(packages) + " && \\")
     lines.append("    dnf5 install -y greenboot qt6-qtshadertools && \\")
     lines.append("    dnf5 clean all && \\")
     lines.append("    rm -rf /var/cache/libdnf5 /tmp/*")
@@ -208,10 +209,8 @@ def render_containerfile(
         ]
     )
     for layer in enabled:
-        if layer.repo_url:
-            lines.append(f"#   - {layer.id}: {layer.repo_url} @ {layer.ref}")
-        else:
-            lines.append(f"#   - {layer.id}: (local workspace) @ {layer.ref}")
+        source = layer.repo_url or "(local workspace)"
+        lines.append(f"#   - {layer.id}: {source} @ {layer.ref}")
 
     lines.extend(
         [

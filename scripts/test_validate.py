@@ -25,22 +25,35 @@ class ContainerfileChecks(unittest.TestCase):
             COPY --from=rust-builder /src/target/release/ai-osd /usr/bin/
             COPY --chown=0:0 --from=llama-builder relative/path /usr/bin/
             COPY --from=0 --chmod=755 ["/src/file", "/dst/"]
+            COPY --parents=true --from 0 --link=false /src /dst/
             copy --link --chmod=755 *.service \\
                 "two words" /dst/
             COPY ["two words", "example.service", "/etc/"]
         """
-        self.assertEqual(validate.validate_copies(text, self.root), (2, 3))
+        self.assertEqual(validate.validate_copies(text, self.root), (2, 4))
 
     def test_missing_sources_and_empty_parses_fail(self):
         for line in (
             "# COPY only a comment", "FROM scratch", "COPY", "COPY example.service",
             "COPY example.service missing.service /etc/", "COPY *.timer /etc/",
             "COPY EXAMPLE.service /etc/", "COPY --from= /src /dst",
+            "COPY --from --chown=0 /src /dst", "COPY --parents=maybe example.service /etc/",
+            "COPY --unsupported example.service /etc/",
             "COPY --from=0 /src /dst\nCOPY missing /dst",
             'COPY ["example.service", "missing", "/etc/"]', "COPY ../outside /dst",
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 validate.validate_copies(line, self.root)
+
+    def test_only_absolute_executables_can_run(self):
+        self.assertTrue(Path(validate.executable("git")).is_absolute())
+        for result in (None, "git", "./git"):
+            with (
+                self.subTest(result=result),
+                patch.object(validate.shutil, "which", return_value=result),
+                self.assertRaises(FileNotFoundError),
+            ):
+                validate.executable("git")
 
     def test_real_default_matches_renderer_and_detects_drift(self):
         text = validate.DEFAULT.read_bytes().decode("utf-8")

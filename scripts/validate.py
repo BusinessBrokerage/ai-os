@@ -23,24 +23,31 @@ def render_default() -> str:
     return render_containerfile("default", ProfileManager(ROOT).load_layers("default"))
 
 
+def copy_option(args: str) -> tuple[str, str]:
+    """Consume one leading COPY option without splitting the remaining source list."""
+    token, *rest = args.split(maxsplit=1)
+    remaining = rest[0] if rest else ""
+    flag, equals, value = token.partition("=")
+    if flag in ("--link", "--parents"):
+        if equals and value not in ("true", "false"):
+            raise ValueError(f"invalid COPY boolean: {token}")
+        return flag, remaining
+    if flag not in ("--from", "--chown", "--chmod", "--exclude"):
+        raise ValueError(f"unsupported COPY flag: {flag}")
+    if not equals and remaining:
+        value, *rest = remaining.split(maxsplit=1)
+        remaining = rest[0] if rest else ""
+    if not value or value.startswith("--"):
+        raise ValueError(f"missing COPY value for {flag}")
+    return flag, remaining
+
+
 def copy_arguments(args: str) -> tuple[bool, list[str]]:
     """Parse the COPY forms used by our images, preserving JSON and quoted paths."""
     from_stage = False
     while args.startswith("--"):
-        token, *rest = args.split(maxsplit=1)
-        args = rest[0] if rest else ""
-        flag, equals, value = token.partition("=")
-        if flag in ("--link", "--parents"):
-            continue
-        if flag not in ("--from", "--chown", "--chmod", "--exclude"):
-            raise ValueError(f"unsupported COPY flag: {flag}")
-        if not equals and args:
-            value, *rest = args.split(maxsplit=1)
-            args = rest[0] if rest else ""
-        if not value or value.startswith("--"):
-            raise ValueError(f"missing COPY value for {flag}")
+        flag, args = copy_option(args)
         from_stage |= flag == "--from"
-
     paths = json.loads(args) if args.startswith("[") else shlex.split(args)
     if not isinstance(paths, list) or len(paths) < 2 or not all(
         isinstance(p, str) and p for p in paths
@@ -107,14 +114,32 @@ def find_bash() -> str:
     raise FileNotFoundError("Bash is required for the fixtures. On Windows install Git for Windows.")
 
 
-def run(*cmd: str) -> None:
-    print("==>", *cmd, flush=True)
-    subprocess.run(cmd, check=True, cwd=ROOT)
+def executable(name: str) -> str:
+    """Preserve tool symlinks (e.g. cargo -> rustup) when locating a command."""
+    path = shutil.which(name)
+    if not path or not Path(path).is_absolute():
+        raise FileNotFoundError(f"Cannot locate {name} on an absolute PATH entry")
+    return path
+
+
+def run(command: str, *args: str) -> None:
+    print("==>", command, *args, flush=True)
+    subprocess.run([executable(command), *args], check=True, cwd=ROOT)
+
+
+def lint(tool: str, *args: str) -> None:
+    # Optional tools may be installed for this clone without changing the user PATH.
+    search_path = os.pathsep.join((str(ROOT / ".git" / "ai-os-tools"), os.environ["PATH"]))
+    path = shutil.which(tool, path=search_path)
+    if path:
+        run(path, *args)
+    else:
+        print(f"[SKIP] {tool} unavailable")
 
 
 def preflight(path: Path) -> None:
     check_containerfile(path)
-    entries = subprocess.check_output(["git", "ls-files", "-z", "--eol"], cwd=ROOT)
+    entries = subprocess.check_output([executable("git"), "ls-files", "-z", "--eol"], cwd=ROOT)
     for entry in entries.split(b"\0"):
         flags, _, name = entry.partition(b"\t")
         if any(flag in flags.split() for flag in (b"i/crlf", b"i/mixed", b"w/crlf", b"w/mixed")):
@@ -130,18 +155,9 @@ def preflight(path: Path) -> None:
     for script in scripts:
         subprocess.run([bash, "--noprofile", "--norc", "-n", script], cwd=ROOT, check=True)
     print(f"Checked syntax of {len(scripts)} shell scripts with {bash}.")
-    if shutil.which("shellcheck"):
-        run("shellcheck", *scripts)
-    else:
-        print("[SKIP] ShellCheck unavailable")
-    if shutil.which("actionlint"):
-        run("actionlint")
-    else:
-        print("[SKIP] actionlint unavailable")
-    if shutil.which("hadolint"):
-        run("hadolint", str(path))
-    else:
-        print("[SKIP] Hadolint unavailable")
+    lint("shellcheck", *scripts)
+    lint("actionlint")
+    lint("hadolint", str(path))
     if linux_buildx_available():
         run("docker", "buildx", "build", "--check", "-f", str(path), ".")
     else:
@@ -151,20 +167,21 @@ def preflight(path: Path) -> None:
 def linux_buildx_available() -> bool:
     if not shutil.which("docker"):
         return False
+    docker = executable("docker")
     if os.name == "nt":
         engine = subprocess.run(
-            ["docker", "info", "--format", "{{.OSType}}"],
+            [docker, "info", "--format", "{{.OSType}}"],
             capture_output=True, text=True, check=False, timeout=20,
         )
         if engine.returncode or engine.stdout.strip() != "linux":
             return False
     return subprocess.run(
-        ["docker", "buildx", "version"], stdout=subprocess.DEVNULL, check=False
+        [docker, "buildx", "version"], stdout=subprocess.DEVNULL, check=False
     ).returncode == 0
 
 
 def check_base_images(path: Path) -> None:
-    engines = [engine for engine in ("docker", "podman") if shutil.which(engine)]
+    engines = [executable(engine) for engine in ("docker", "podman") if shutil.which(engine)]
     text = path.read_text(encoding="utf-8")
     for image in re.findall(r"^FROM\s+([^\s-]\S*)", text, re.IGNORECASE | re.MULTILINE):
         if not any(
