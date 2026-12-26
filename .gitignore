@@ -47,3 +47,7 @@ studio/.studio-bridge-state.json
 
 # Compiled QML shaders (build-time artifacts)
 *.qsb
+
+# Build output artifacts
+dist/
+*.raw.xz
