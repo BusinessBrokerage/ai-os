@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "os/presets/goals.schema.json",
+  "title": "AI-OS Goals Schema v1.0",
+  "description": "Schema for validating /var/lib/ai-os/goals.json for the idle Observe->Plan->Execute->Reflect loop",
+  "version": "1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "circuit_breaker_strikes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "goals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/goal"
+      }
+    }
+  },
+  "$defs": {
+    "goal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "observing",
+            "planning",
+            "executing",
+            "reflecting",
+            "paused_hitl",
+            "completed",
+            "rolled_back"
+          ]
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "idle_only": {
+          "type": "boolean",
+          "const": true
+        },
+        "max_ram_mb": {
+          "type": "integer",
+          "maximum": 13500,
+          "minimum": 1
+        },
+        "requires_human_approval": {
+          "type": "boolean",
+          "const": true
+        },
+        "btrfs_snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidate_skill_path": {
+          "type": "string",
+          "pattern": "^/var/lib/ai-os/skills/candidates/[a-z0-9_-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "priority",
+        "idle_only",
+        "max_ram_mb",
+        "requires_human_approval",
+        "btrfs_snapshot_id",
+        "candidate_skill_path"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "circuit_breaker_strikes",
+    "goals"
+  ]
+}

@@ -1,0 +1,440 @@
+name: AI-OS Zero-Token CI & bootc Build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+    paths:
+      - "os/**"
+      - "crates/**"
+      - "Cargo.*"
+      - "benchmarks/**"
+      - "tools/ai_forge/**"
+      - ".github/workflows/ci-bootc.yml"
+  pull_request:
+    paths:
+      - "os/**"
+      - "crates/**"
+      - "Cargo.*"
+      - "benchmarks/**"
+      - "tools/ai_forge/**"
+      - ".github/workflows/ci-bootc.yml"
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-engine:
+    name: Engine & Benchmark Gate Tests (0 AI Tokens)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check workspace
+        run: cargo check --workspace --locked
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace --locked
+
+      - name: Run Intent Gate taint audit demo
+        run: cargo run -q -p ai-osd -- --demo-taint-audit
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Run benchmark gate unit tests
+        run: python3 -m unittest discover -s benchmarks -v
+
+      - name: Run ai-forge orchestration unit tests
+        run: python3 -m unittest discover -s tools/ai_forge/tests -v
+
+      - name: Run Stage 0 benchmark dry-run
+        run: python3 benchmarks/bench_matrix.py --dry-run
+
+  detect-changes:
+    name: Detect OS-Tree Changes & Resolve Fast-Path Image
+    runs-on: ubuntu-latest
+    outputs:
+      os_changed: ${{ steps.detect.outputs.os_changed }}
+      image_ref: ${{ steps.detect.outputs.image_ref }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Detect OS input changes and resolve image
+        id: detect
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OS_CHANGED="false"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            OS_CHANGED="true"
+          else
+            CHANGED_FILES="$(git diff --name-only HEAD~1 HEAD)"
+            if printf '%s\n' "${CHANGED_FILES}" | grep -Eq '^(os-tree/|crates/|Cargo\.toml$|Cargo\.lock$|sdk/|Makefile$)'; then
+              OS_CHANGED="true"
+            fi
+          fi
+
+          IMAGE_REF=""
+          if [[ "${OS_CHANGED}" == "false" ]]; then
+            printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null 2>&1 || true
+            DIGEST="$(docker buildx imagetools inspect ghcr.io/businessbrokerage/ai-os-next:canary --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"[:space:]' || true)"
+            if [[ "${DIGEST}" == sha256:* ]]; then
+              IMAGE_REF="ghcr.io/businessbrokerage/ai-os-next@${DIGEST}"
+            else
+              IMAGE_REF="ghcr.io/businessbrokerage/ai-os-next:canary"
+            fi
+          fi
+
+          echo "os_changed=${OS_CHANGED}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          echo "os_changed=${OS_CHANGED} image_ref=${IMAGE_REF}"
+
+  build-bootc:
+    name: Build & Sign Immutable bootc OCI Image
+    needs: [test-engine, detect-changes]
+    if: needs.detect-changes.outputs.os_changed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Free GitHub runner disk space for bootc build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          REPO_LOWER="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${REPO_LOWER}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME}"
+            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "list=${IMAGE}:stable,${IMAGE}:${VER}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "list=${IMAGE}:canary" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push bootc OCI image with GHA layer cache
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./os/Containerfile
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign pushed image digest (keyless OIDC)
+        run: |
+          cosign sign --yes "${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+
+  smoke-test-container:
+    name: Live Pre-Boot Linux Container Smoke Test
+    needs: [detect-changes, build-bootc]
+    if: always() && !cancelled() && (needs.build-bootc.result == 'success' || needs.build-bootc.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_REF: ${{ needs.build-bootc.outputs.image_ref || needs.detect-changes.outputs.image_ref }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Free GitHub runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run live AF_UNIX daemon, libaios SDK, script, and asset checks inside AI-OS image
+        run: |
+          docker run --rm \
+            --entrypoint /bin/bash \
+            -v "${{ github.workspace }}/sdk/python/libaios.py:/tmp/libaios.py:ro" \
+            "${IMAGE_REF}" \
+            -ceu '
+              set -euo pipefail
+              echo "=== 1. Release Binaries ==="
+              /usr/bin/ai-osd --demo-taint-audit
+              /usr/bin/ai-osd-pilot --demo-pilot | jq . >/dev/null
+              /usr/bin/ai-ctl status | jq . >/dev/null
+              /usr/bin/ai-ctl psi | jq . >/dev/null
+              /usr/bin/ai-ctl thermal --cpu 85 --gpu 60 | grep -q "THROTTLE_BACKGROUND"
+              /usr/bin/ai-ctl thermal --battery | grep -q "SUSPEND_GPU_TO_D3COLD"
+              /usr/bin/ai-ctl plan-inference --difficulty architectural --context rust | grep -q "rust-systems"
+              /usr/bin/ai-ctl plan-inference --difficulty long --context bash --external-monitor | grep -q "long-context"
+              /usr/bin/ai-hw-probe --simulate-rtx3060 >/dev/null
+              test -x /usr/bin/llama-server
+              test -x /usr/bin/llama-bench
+
+              echo "=== 2. Live AF_UNIX Daemon + libaios Python SDK ==="
+              /usr/bin/ai-osd --serve --socket /tmp/ai-osd.sock &
+              AIOSD_PID=$!
+              trap "kill ${AIOSD_PID} 2>/dev/null || true" EXIT
+              for i in $(seq 1 30); do
+                if [[ -S /tmp/ai-osd.sock ]]; then break; fi
+                sleep 0.1
+              done
+              test -S /tmp/ai-osd.sock
+              python3 - <<PY
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("libaios", "/tmp/libaios.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          cli = mod.AiosClient("/tmp/ai-osd.sock")
+          st = cli.get_status()
+          assert st["ok"] and st["result"]["status"] == "serving", st
+          hw = cli.probe_hardware()
+          assert hw["ok"] and hw["result"]["vram_cap_mb"] == 5300, hw
+          exfil = cli.evaluate_intent("network_connect", "evil.example:443", tainted=True, secret_read=True)
+          assert exfil["ok"] and exfil["result"]["decision"] == "DENY_SECRET_EXFILTRATION", exfil
+          yld = cli.yield_vram_for_game()
+          assert yld["ok"] and yld["result"]["yielded"] is True, yld
+          plan = cli.select_inference_plan(difficulty="architectural", context="crates/ai-osd/src/main.rs")
+          assert plan["ok"] and plan["result"]["preset"] == "deep-architect" and plan["result"]["lora_name"] == "rust-systems", plan
+          print("PASS: live AF_UNIX libaios SDK roundtrip")
+          PY
+
+              echo "=== 3. Shell Scripts Syntax & JSON Output ==="
+              for s in ai-os-boot-verify ai-os-ebpf-check ai-os-thermal-guard ai-os-checkpoint ai-os-status ai-os-taint-badge ai-os-gaming-yield ai-os-fetch-models ai-os-lora-swap ai-os-kv-slot ai-os-voice-ctl ai-os-zram-check ai-os-gpu-yield-test ai-os-first-boot-check; do
+                test -x "/usr/bin/${s}"
+                bash -n "/usr/bin/${s}"
+              done
+              /usr/bin/ai-os-lora-swap --dry-run swap 0 1.0 | jq . >/dev/null
+              /usr/bin/ai-os-kv-slot --dry-run clone base.bin session.bin | jq . >/dev/null
+              /usr/bin/ai-os-voice-ctl --dry-run status | jq . >/dev/null
+              /usr/bin/ai-os-zram-check --dry-run | jq -e ".ok == true and .dry_run == true" >/dev/null
+              /usr/bin/ai-os-gpu-yield-test --dry-run | jq . >/dev/null
+              /usr/bin/ai-os-first-boot-check --dry-run | jq -e ".ok == true and .dry_run == true" >/dev/null
+              test -x /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
+              test -x /etc/greenboot/check/required.d/20-ai-os-health.sh
+              bash -n /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
+              /usr/lib/greenboot/check/required.d/20-ai-os-health.sh --dry-run | jq -e ".ok == true and .dry_run == true" >/dev/null
+              test -f /usr/share/ai-os/boot-system-prompt.txt
+              jq -e ".additionalProperties == false" /usr/share/ai-os/goals.schema.json >/dev/null
+              rpm -q greenboot
+              systemctl is-enabled greenboot-healthcheck.service
+              grep -q "/var/lib/ai-os/skills/candidates" /usr/lib/tmpfiles.d/ai-os.conf
+              test -x /usr/bin/ai-os-ghostpill
+              /usr/bin/ai-os-ghostpill --demo | jq . >/dev/null
+              test -x /usr/bin/ai-os-ghostpill-action
+              bash -n /usr/bin/ai-os-ghostpill-action
+              /usr/bin/ai-os-ghostpill-action --dry-run approve req-1 | jq . >/dev/null
+              for s in ai-os-boot-verify ai-os-ebpf-check ai-os-status ai-os-taint-badge ai-os-thermal-guard; do
+                out="$("/usr/bin/${s}")"
+                echo "${s}: ${out}"
+                printf "%s" "${out}" | jq . >/dev/null
+              done
+
+              echo "=== 4. Systemd Units, nftables, PipeWire & tmpfiles ==="
+              for u in ai-core.slice ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-airgap.service ai-os-thermal-guard.service ai-os-thermal-guard.timer ai-os-ghostpill.service; do
+                test -f "/usr/lib/systemd/system/${u}"
+              done
+              test -f /etc/nftables/ai-os-airgap.nft
+              test -f /usr/share/ai-os/lora-adapters.manifest.json
+              test -f /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
+              test -f /usr/lib/bootc/kargs.d/20-ai-os.toml
+              test -f /usr/lib/sysctl.d/99-ai-os-vm.conf
+              test -f /usr/lib/systemd/zram-generator.conf.d/99-ai-os-zram.conf
+              test -f /usr/share/ai-os/cpu-cocktails.json
+              test -f /usr/share/ai-os/hud/MorphogenicShell.qml
+              test -f /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag
+              test -s /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb
+              grep -q "kv-cache" /usr/lib/tmpfiles.d/ai-os.conf
+              grep -q "loras" /usr/lib/tmpfiles.d/ai-os.conf
+              grep -q "snapshots" /usr/lib/tmpfiles.d/ai-os.conf
+              echo "ALL PRE-BOOT LINUX SMOKE CHECKS PASSED"
+            '
+
+  build-and-verify-iso:
+    name: Build & Headless-Boot Verify Installer ISO
+    needs: [detect-changes, build-bootc]
+    if: always() && !cancelled() && (needs.build-bootc.result == 'success' || needs.build-bootc.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_REF: ${{ needs.build-bootc.outputs.image_ref || needs.detect-changes.outputs.image_ref }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Free GitHub runner disk space for ISO build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+
+      - name: Install Podman, QEMU, and OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman qemu-system-x86 ovmf fuse fuse-overlayfs
+          podman --version
+          qemu-system-x86_64 --version
+
+      - name: Log in to GitHub Container Registry
+        run: |
+          printf '%s\n' "${{ secrets.GITHUB_TOKEN }}" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Pull built bootc image into root Podman storage
+        run: |
+          IMAGE_REF="${{ env.IMAGE_REF }}"
+          if [[ -n "${IMAGE_REF}" ]] && sudo podman pull "${IMAGE_REF}"; then
+            echo "Using pulled image: ${IMAGE_REF}"
+          else
+            echo "Built image reference unavailable or pull failed; building local fallback candidate" >&2
+            sudo podman build -f os/Containerfile -t localhost/ai-os:candidate .
+            IMAGE_REF="localhost/ai-os:candidate"
+          fi
+          echo "BOOTC_IMAGE_REF=${IMAGE_REF}" >> "$GITHUB_ENV"
+          sudo podman image exists "${IMAGE_REF}"
+          sudo podman inspect --format '{{.Id}}' "${IMAGE_REF}" | tee image-digest.txt
+
+      - name: Build installer ISO with bootc-image-builder
+        run: |
+          set -euo pipefail
+          sudo modprobe fuse || true
+          mkdir -p output
+          BASE_IMAGE_REF="${BOOTC_IMAGE_REF:-$IMAGE_REF}"
+          printf 'FROM %s\nRUN sed -i -e "s/^ID=.*/ID=fedora/" -e "s/^VERSION_ID=.*/VERSION_ID=44/" /usr/lib/os-release\n' "${BASE_IMAGE_REF}" | sudo podman build -t localhost/aios-iso-src:ci -f - .
+          IMAGE_REF="localhost/aios-iso-src:ci"
+          cat > bib-config.toml <<'EOF'
+          [customizations.kernel]
+          append = "console=tty0 console=ttyS0,115200"
+          EOF
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          BIB_RC=0
+          sudo docker run \
+            --rm \
+            --privileged \
+            --security-opt apparmor=unconfined \
+            --security-opt seccomp=unconfined \
+            --security-opt label=disable \
+            -v "${PWD}/output:/output" \
+            -v "${PWD}/bib-config.toml:/config.toml:ro" \
+            -v /var/lib/containers/storage:/var/lib/containers/storage \
+            quay.io/centos-bootc/bootc-image-builder:latest \
+            --config /config.toml \
+            --type iso \
+            --local "${IMAGE_REF}" || BIB_RC=$?
+          if [[ "${BIB_RC}" -ne 0 ]]; then
+            sudo dmesg | tail -n 25 || true
+            exit "${BIB_RC}"
+          fi
+          test -s output/bootiso/install.iso
+          ls -lh output/bootiso/install.iso
+
+      - name: Boot-test installer ISO headlessly with QEMU + OVMF
+        run: |
+          set -euo pipefail
+          KVM_ARGS=(-cpu max)
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            KVM_ARGS=(-enable-kvm -cpu host)
+          fi
+
+          OVMF_PATH="/usr/share/OVMF/OVMF_CODE_4M.fd"
+          if [[ ! -f "${OVMF_PATH}" && -f /usr/share/ovmf/OVMF.fd ]]; then
+            OVMF_PATH="/usr/share/ovmf/OVMF.fd"
+          fi
+          test -f "${OVMF_PATH}"
+
+          set +e
+          sudo timeout 180s qemu-system-x86_64 \
+            "${KVM_ARGS[@]}" \
+            -m 6144 \
+            -bios "${OVMF_PATH}" \
+            -cdrom output/bootiso/install.iso \
+            -nographic \
+            -serial file:vm-boot.log
+          QEMU_RC=$?
+          set -e
+          echo "QEMU exit code: ${QEMU_RC}"
+
+          sudo chmod 0644 vm-boot.log || true
+          test -s vm-boot.log
+          cat vm-boot.log || true
+          if [[ "${QEMU_RC}" -ne 0 && "${QEMU_RC}" -ne 124 ]]; then
+            echo "QEMU exited unexpectedly with code ${QEMU_RC}" >&2
+            exit 1
+          fi
+          if grep -Eiq 'Kernel panic|No bootable device|failed to boot' vm-boot.log; then
+            echo "Boot log contains a fatal boot error" >&2
+            exit 1
+          fi
+          grep -Eiq 'Linux version|Booting Linux|kernel command line|dracut|systemd' vm-boot.log
+          echo "Headless ISO boot evidence captured in vm-boot.log"
+
+      - name: Upload ISO verification evidence
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ai-os-iso-verification-evidence
+          path: |
+            image-digest.txt
+            vm-boot.log
+          if-no-files-found: warn
+          retention-days: 7

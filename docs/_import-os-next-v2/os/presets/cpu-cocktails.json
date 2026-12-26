@@ -1,0 +1,88 @@
+{
+  "schema_version": "1.0",
+  "presets": [
+    {
+      "id": "ultra-lean",
+      "name": "Ultra Lean CPU",
+      "est_ram_mb": 1400,
+      "gpu_vram_mb": 0,
+      "best_for": "Edge devices, low-power inference, minimal footprint deployments",
+      "models": [
+        {
+          "id": "FunctionGemma-270M",
+          "type": "llm"
+        },
+        {
+          "id": "LFM2-350M",
+          "type": "llm"
+        },
+        {
+          "id": "BitNet-b1.58-2B-4T",
+          "type": "llm"
+        },
+        {
+          "id": "EmbeddingGemma-300M",
+          "type": "embedding"
+        }
+      ]
+    },
+    {
+      "id": "balanced-production",
+      "name": "Balanced Production CPU",
+      "est_ram_mb": 3200,
+      "gpu_vram_mb": 0,
+      "best_for": "Production workloads requiring multi-model orchestration with moderate latency",
+      "models": [
+        {
+          "id": "FunctionGemma-270M",
+          "type": "llm"
+        },
+        {
+          "id": "LFM3-1.7B",
+          "type": "llm"
+        },
+        {
+          "id": "Qwen3-1.7B",
+          "type": "llm"
+        },
+        {
+          "id": "Harrier-OSS-V1-270M",
+          "type": "embedding"
+        },
+        {
+          "id": "Moonshine-v2",
+          "type": "stt"
+        },
+        {
+          "id": "Kitten-TTS-2-Mini",
+          "type": "tts"
+        }
+      ]
+    },
+    {
+      "id": "heavy-offline-cpu",
+      "name": "Heavy Offline CPU",
+      "est_ram_mb": 5400,
+      "gpu_vram_mb": 0,
+      "best_for": "Offline batch processing, large-scale local inference without GPU dependency",
+      "models": [
+        {
+          "id": "FunctionGemma-270M",
+          "type": "llm"
+        },
+        {
+          "id": "Granite-4.2-3B",
+          "type": "llm"
+        },
+        {
+          "id": "Gemma-4-E2B",
+          "type": "llm"
+        },
+        {
+          "id": "EmbeddingGemma-2",
+          "type": "embedding"
+        }
+      ]
+    }
+  ]
+}

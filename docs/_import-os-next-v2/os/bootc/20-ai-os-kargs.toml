@@ -1,0 +1,5 @@
+kargs = [
+  "intel_pstate=passive",
+  "psi=1",
+  "lsm=lockdown,yama,integrity,selinux,bpf",
+]

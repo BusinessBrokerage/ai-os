@@ -1,0 +1,9 @@
+[package]
+name = "ai-hw-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dynamic hardware topology probe emitting /run/ai-os/hardware.json and llama-server presets"
+
+[dependencies]
+ai-osd-core = { path = "../ai-osd-core" }

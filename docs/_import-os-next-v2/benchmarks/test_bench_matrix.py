@@ -1,0 +1,273 @@
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import bench_matrix  # noqa: E402
+
+
+class TestBenchMatrix(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.manifest = bench_matrix.load_manifest(bench_matrix.DEFAULT_MANIFEST)
+        cls.hw = cls.manifest["hardware_target"]
+        cls.scenarios = {s["id"]: s for s in cls.manifest["scenarios"]}
+
+    def test_manifest_contains_five_scenarios_and_v24_caps(self) -> None:
+        self.assertEqual(len(self.manifest["scenarios"]), 5)
+        self.assertEqual(self.hw["vram_cap_internal_mb"], 5300)
+        self.assertEqual(self.hw["vram_cap_external_mb"], 4800)
+        self.assertEqual(self.hw["ram_ceiling_mb"], 13500)
+        for scenario in self.manifest["scenarios"]:
+            for key in (
+                "id",
+                "model_file",
+                "max_vram_internal_mb",
+                "max_vram_external_mb",
+                "max_rss_mb",
+                "target_tok_s",
+                "sha256",
+            ):
+                self.assertIn(key, scenario)
+
+    def test_internal_display_vram_pass(self) -> None:
+        provenance = bench_matrix.Provenance(
+            model_sha256="abc123",
+            model_filename="Qwen3.5-9B-UD-IQ3_XXS.gguf",
+            command_line=["llama-bench", "-m", "model.gguf", "-p", "512"],
+            scenario_id="scenario-2-deep-architect",
+            kernel_version="5.15.0",
+            driver_version="535.86.05",
+            bazzite_release="41",
+            host_identifier="abc123def4",
+            external_monitor=False,
+        )
+        m = bench_matrix.Measurement(
+            scenario_id="scenario-2-deep-architect",
+            peak_vram_mb=4950,
+            peak_rss_mb=2200,
+            peak_host_ram_mb=6500,
+            peak_temp_c=None,
+            peak_power_w=None,
+            sampling_interval_ms=1000,
+            sample_count=60,
+            ttft_ms=210.0,
+            decode_tok_s=49.0,
+            external_monitor=False,
+            provenance=provenance,
+        )
+        r = bench_matrix.evaluate_gate(m, self.scenarios[m.scenario_id], self.hw)
+        self.assertEqual(r.status, "PASS")
+        self.assertEqual(r.vram_margin_mb, 350)
+
+    def test_external_display_tighter_vram_cap_fails_spill(self) -> None:
+        provenance = bench_matrix.Provenance(
+            model_sha256="abc123",
+            model_filename="Qwen3.5-9B-UD-IQ3_XXS.gguf",
+            command_line=["llama-bench", "-m", "model.gguf", "-p", "512"],
+            scenario_id="scenario-2-deep-architect",
+            kernel_version="5.15.0",
+            driver_version="535.86.05",
+            bazzite_release="41",
+            host_identifier="abc123def4",
+            external_monitor=True,
+        )
+        m = bench_matrix.Measurement(
+            scenario_id="scenario-2-deep-architect",
+            peak_vram_mb=5000,
+            peak_rss_mb=2200,
+            peak_host_ram_mb=6500,
+            peak_temp_c=None,
+            peak_power_w=None,
+            sampling_interval_ms=1000,
+            sample_count=60,
+            ttft_ms=210.0,
+            decode_tok_s=49.0,
+            external_monitor=True,
+            provenance=provenance,
+        )
+        r = bench_matrix.evaluate_gate(m, self.scenarios[m.scenario_id], self.hw)
+        self.assertEqual(r.status, "FAIL")
+        self.assertTrue(any("VRAM exceeded cap" in reason for reason in r.reasons))
+
+    def test_host_ram_ceiling_failure(self) -> None:
+        provenance = bench_matrix.Provenance(
+            model_sha256="abc123",
+            model_filename="Qwen3.5-4B-Q4_K_M.gguf",
+            command_line=["llama-bench", "-m", "model.gguf", "-p", "512"],
+            scenario_id="scenario-1-daily-flow",
+            kernel_version="5.15.0",
+            driver_version="535.86.05",
+            bazzite_release="41",
+            host_identifier="abc123def4",
+            external_monitor=False,
+        )
+        m = bench_matrix.Measurement(
+            scenario_id="scenario-1-daily-flow",
+            peak_vram_mb=4300,
+            peak_rss_mb=2100,
+            peak_host_ram_mb=14200,
+            peak_temp_c=None,
+            peak_power_w=None,
+            sampling_interval_ms=1000,
+            sample_count=60,
+            ttft_ms=150.0,
+            decode_tok_s=105.0,
+            external_monitor=False,
+            provenance=provenance,
+        )
+        r = bench_matrix.evaluate_gate(m, self.scenarios[m.scenario_id], self.hw)
+        self.assertEqual(r.status, "FAIL")
+        self.assertTrue(any("Total host RAM exceeded ceiling" in reason for reason in r.reasons))
+
+    def test_30b_moe_skipped_on_16gb_host(self) -> None:
+        provenance = bench_matrix.Provenance(
+            model_sha256="abc123",
+            model_filename="Qwen3-Coder-30B-A3B-Instruct-UD-IQ3_XXS.gguf",
+            command_line=["llama-bench", "-m", "model.gguf", "-p", "512"],
+            scenario_id="scenario-4-moe-research",
+            kernel_version="5.15.0",
+            driver_version="535.86.05",
+            bazzite_release="41",
+            host_identifier="abc123def4",
+            external_monitor=False,
+        )
+        m = bench_matrix.Measurement(
+            scenario_id="scenario-4-moe-research",
+            peak_vram_mb=4500,
+            peak_rss_mb=11800,
+            peak_host_ram_mb=15900,
+            peak_temp_c=None,
+            peak_power_w=None,
+            sampling_interval_ms=1000,
+            sample_count=240,
+            ttft_ms=480.0,
+            decode_tok_s=19.0,
+            external_monitor=False,
+            provenance=provenance,
+        )
+        r = bench_matrix.evaluate_gate(m, self.scenarios[m.scenario_id], self.hw, host_ram_mb=16384)
+        self.assertEqual(r.status, "SKIPPED")
+
+    def test_parse_nvidia_smi_and_llama_bench_json(self) -> None:
+        self.assertEqual(bench_matrix.parse_nvidia_smi_vram_mb("4920\n"), 4920)
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.parse_nvidia_smi_vram_mb("N/A\n")
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.parse_nvidia_smi_vram_mb("")
+        sample_json = (
+            '[{"n_prompt": 512, "n_gen": 0, "avg_ts": 2560.0},'
+            '{"n_prompt": 0, "n_gen": 128, "avg_ts": 108.4}]'
+        )
+        ttft_ms, tok_s = bench_matrix.parse_llama_bench_json(sample_json)
+        self.assertAlmostEqual(ttft_ms, 200.0, places=1)
+        self.assertAlmostEqual(tok_s, 108.4, places=1)
+
+    def test_parse_llama_bench_json_invalid(self) -> None:
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.parse_llama_bench_json("not json")
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.parse_llama_bench_json("[]")
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.parse_llama_bench_json('{"not": "a list"}')
+
+    def test_sample_host_ram_mb(self) -> None:
+        # /proc/meminfo may not exist on non-Linux systems
+        try:
+            val = bench_matrix.sample_host_ram_mb()
+            self.assertIsInstance(val, int)
+            self.assertGreater(val, 0)
+        except bench_matrix.MeasurementError:
+            # /proc/meminfo not available (e.g., Windows)
+            pass
+
+    def test_sample_temp_c_returns_float_or_raises(self) -> None:
+        # nvidia-smi may or may not be available
+        try:
+            result = bench_matrix.sample_temp_c()
+            self.assertIsInstance(result, float)
+        except bench_matrix.MeasurementError:
+            # nvidia-smi not available on this machine
+            pass
+
+    def test_sample_power_w_returns_float_or_raises(self) -> None:
+        # nvidia-smi may or may not be available
+        try:
+            result = bench_matrix.sample_power_w()
+            self.assertIsInstance(result, float)
+        except bench_matrix.MeasurementError:
+            # nvidia-smi not available on this machine
+            pass
+
+    def test_sample_during_inference_missing_binary(self) -> None:
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.sample_during_inference(["nonexistent-binary-xyz", "-p", "512"])
+
+    def test_sample_model_sha256_missing_file(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            bench_matrix.sample_model_sha256(pathlib.Path("/nonexistent/model.gguf"))
+
+    def test_sample_all_without_nvidia_smi(self) -> None:
+        # sample_all calls sample_vram_mb which requires nvidia-smi
+        # On systems without nvidia-smi this should raise MeasurementError
+        try:
+            bench_matrix.sample_all()
+        except bench_matrix.MeasurementError:
+            pass  # Expected when nvidia-smi is not available
+        else:
+            # If nvidia-smi IS available, it should return a valid sample
+            result = bench_matrix.sample_all()
+            self.assertIsInstance(result.vram_mb, int)
+            self.assertGreaterEqual(result.vram_mb, 0)
+
+    def test_sample_vram_mb_missing_nvidia_smi(self) -> None:
+        # Mock nvidia-smi to return unparseable output
+        original = bench_matrix.subprocess.run
+        def mock_run(*args, **kwargs):
+            class FakeResult:
+                returncode = 1
+                stdout = ""
+                stderr = "nvidia-smi: command not found"
+            return FakeResult()
+        bench_matrix.subprocess.run = mock_run
+        try:
+            with self.assertRaises(bench_matrix.MeasurementError):
+                bench_matrix.sample_vram_mb()
+        finally:
+            bench_matrix.subprocess.run = original
+
+    def test_sample_during_inference_missing_binary(self) -> None:
+        # Sample during inference with a non-existent binary
+        with self.assertRaises(bench_matrix.MeasurementError):
+            bench_matrix.sample_during_inference(["nonexistent-binary-xyz", "-p", "512"])
+
+
+class TestBootcAndContainerfile(unittest.TestCase):
+    def test_bootc_kargs_and_containerfile_v25_invariants(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        kargs_path = repo_root / "os" / "bootc" / "20-ai-os-kargs.toml"
+        kargs_bytes = kargs_path.read_bytes()
+        self.assertNotIn(b"\r", kargs_bytes)
+        kargs_text = kargs_path.read_text(encoding="utf-8")
+        for token in (
+            "intel_pstate=passive",
+            "psi=1",
+            "lsm=lockdown,yama,integrity,selinux,bpf",
+        ):
+            self.assertIn(token, kargs_text)
+
+        cf_text = (repo_root / "os" / "Containerfile").read_text(encoding="utf-8")
+        for token in (
+            "CMAKE_CUDA_ARCHITECTURES=86",
+            "GGML_AVX512_VNNI=ON",
+            "h /var/lib/ai-os/models - - - - +C",
+            "/var/lib/ai-os/snapshots",
+            "20-ai-os-kargs.toml",
+            "/usr/bin/ai-osd-pilot",
+        ):
+            self.assertIn(token, cf_text)
+
+
+if __name__ == "__main__":
+    unittest.main()
