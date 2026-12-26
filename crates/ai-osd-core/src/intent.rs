@@ -150,16 +150,25 @@ pub fn is_sensitive_path(path: &str) -> bool {
 }
 
 /// Validates target strings against a strict safe allowlist (`[A-Za-z0-9._@:-]`, max 64 chars).
+///
+/// Single-pass O(n): tracks consecutive dots while validating the byte alphabet, avoiding
+/// a redundant `contains("..")` scan (OPT-022).
 pub fn is_safe_target(target: &str) -> bool {
     if target.is_empty() || target.len() > 64 {
         return false;
     }
-    if target.contains("..") {
-        return false;
-    }
-    target
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b':' | b'-'))
+    let mut consecutive_dots: u32 = 0;
+    target.bytes().all(|b| {
+        if b == b'.' {
+            consecutive_dots += 1;
+            if consecutive_dots >= 2 {
+                return false;
+            }
+        } else {
+            consecutive_dots = 0;
+        }
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b':' | b'-')
+    })
 }
 
 /// Central deterministic safety shutter guarding all OS mutations.
@@ -215,6 +224,30 @@ impl IntentGate {
 
     pub fn plan_cache_max(&self) -> usize {
         self.plan_cache_max
+    }
+
+    /// Zero-allocation plan cache lookup: probes with a borrowed `(verb, target)` pair
+    /// instead of constructing a `String` cache key (OPT-021).
+    ///
+    /// Builds the `verb:target` key on a 128-byte stack buffer (keys are bounded: verb
+    /// is a fixed enum string, target is <= 64 bytes) and leverages `BTreeSet<String>`'s
+    /// `Borrow<str>` impl so no heap allocation occurs.
+    pub fn plan_cache_contains_borrowed(&self, verb: &str, target: &str) -> bool {
+        let verb_bytes = verb.as_bytes();
+        let target_bytes = target.as_bytes();
+        let key_len = verb_bytes.len() + 1 + target_bytes.len();
+        if key_len > 128 {
+            return false;
+        }
+        let mut key = [0u8; 128];
+        key[..verb_bytes.len()].copy_from_slice(verb_bytes);
+        key[verb_bytes.len()] = b':';
+        key[verb_bytes.len() + 1..key_len].copy_from_slice(target_bytes);
+        // SAFETY: `verb` and `target` come from validated sources (`IntentVerb::as_str()`
+        // is pure ASCII, `target` passed `is_safe_target` which is ASCII-only), so the
+        // concatenation is always valid UTF-8.
+        let key_str = unsafe { core::str::from_utf8_unchecked(&key[..key_len]) };
+        self.plan_cache.contains(key_str)
     }
 
     pub fn cache_plan(&mut self, req: &IntentRequest) {
@@ -273,7 +306,7 @@ impl IntentGate {
         if is_tainted && req.verb.is_mutating() {
             return IntentDecision::RequireHumanApproval;
         }
-        if self.plan_cache.contains(&req.cache_key()) {
+        if self.plan_cache_contains_borrowed(req.verb.as_str(), &req.target) {
             IntentDecision::AllowCached
         } else {
             IntentDecision::AllowExecute

@@ -8,8 +8,33 @@ from .policy import ESCALATION_MAX_CHARS, estimate_tokens
 from .queue import TaskTicket
 
 
+def _dedup_lines(lines: list[str]) -> list[str]:
+    """Collapse consecutive identical lines into a single entry with a count suffix.
+
+    OPT-097: deduplicate repetitive compiler error lines so the escalation pack
+    preserves root-cause diagnostics within the 1,500-token cap.
+    """
+    if not lines:
+        return []
+    result: list[str] = []
+    prev: str | None = None
+    count = 0
+    for line in lines:
+        if line == prev:
+            count += 1
+        else:
+            if prev is not None:
+                result.append(prev if count == 1 else f"{prev}  [x{count}]")
+            prev = line
+            count = 1
+    if prev is not None:
+        result.append(prev if count == 1 else f"{prev}  [x{count}]")
+    return result
+
+
 def _tail_lines(text: str, max_lines: int = 40) -> str:
     lines = text.strip().splitlines()
+    lines = _dedup_lines(lines)
     if len(lines) <= max_lines:
         return "\n".join(lines)
     return "\n".join(lines[-max_lines:])

@@ -29,8 +29,12 @@ pub struct MemoryEntry {
 /// Combines ranked ID lists from SQLite `FTS5` (BM25) and `sqlite-vec` using Reciprocal Rank Fusion.
 ///
 /// Higher score = stronger hybrid match. Standard smoothing constant `k = 60.0`.
+///
+/// Pre-sizes the internal `HashMap` (OPT-024) to avoid re-allocations and uses
+/// `f32::total_cmp` for branchless NaN-safe score ordering.
 pub fn reciprocal_rank_fusion(bm25_ids: &[u64], vec_ids: &[u64], k: f32) -> Vec<(u64, f32)> {
-    let mut scores: HashMap<u64, f32> = HashMap::new();
+    let mut scores: HashMap<u64, f32> =
+        HashMap::with_capacity(bm25_ids.len() + vec_ids.len());
     let k = if k <= 0.0 { 60.0 } else { k };
 
     for (rank, id) in bm25_ids.iter().enumerate() {
@@ -42,9 +46,7 @@ pub fn reciprocal_rank_fusion(bm25_ids: &[u64], vec_ids: &[u64], k: f32) -> Vec<
 
     let mut ranked: Vec<(u64, f32)> = scores.into_iter().collect();
     ranked.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
+        b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
     });
     ranked
 }
@@ -56,6 +58,17 @@ pub fn retention_score(days_elapsed: f32, stability_days: f32) -> f32 {
     }
     let s = stability_days.max(0.1);
     (-days_elapsed / s).exp()
+}
+
+/// Fast-path hypothesis prune check (OPT-026): when `days_elapsed / stability_days > 1.897`,
+/// `exp(-ratio) < 0.15` (== HYPOTHESIS_PRUNE_THRESHOLD), so the hypothesis is pruned without
+/// calling the transcendental `exp()`. Returns `true` when the entry should be pruned.
+pub fn should_prune_hypothesis(days_elapsed: f32, stability_days: f32) -> bool {
+    if days_elapsed <= 0.0 {
+        return false;
+    }
+    let s = stability_days.max(0.1);
+    days_elapsed / s > 1.897
 }
 
 /// Minimum retention score required to keep a `Hypothesis` during consolidation.
@@ -76,18 +89,21 @@ pub fn consolidate_entries(entries: &[MemoryEntry], days_elapsed: f32) -> Vec<Me
     let mut index_by_key: HashMap<(MemoryKind, String), usize> = HashMap::new();
 
     for entry in entries {
+        // OPT-026: fast-path prune check avoids the `exp()` call for stale hypotheses.
         if entry.kind == MemoryKind::Hypothesis
-            && retention_score(days_elapsed, entry.stability_days) < HYPOTHESIS_PRUNE_THRESHOLD
+            && should_prune_hypothesis(days_elapsed, entry.stability_days)
         {
             continue;
         }
 
-        let key = (entry.kind, entry.content.trim().to_lowercase());
-        if let Some(&idx) = index_by_key.get(&key) {
+        let normalized_key = (entry.kind, entry.content.trim().to_lowercase());
+        if let Some(&idx) = index_by_key.get(&normalized_key) {
             let existing = &out[idx];
             let existing_trusted = is_trusted(existing.trust);
             let incoming_trusted = is_trusted(entry.trust);
 
+            // OPT-025: check trust precedence before cloning or allocating.
+            // Trusted always wins over tainted regardless of importance.
             let should_replace = match (existing_trusted, incoming_trusted) {
                 (true, false) => false,
                 (false, true) => true,
@@ -102,7 +118,7 @@ pub fn consolidate_entries(entries: &[MemoryEntry], days_elapsed: f32) -> Vec<Me
                 out[idx] = entry.clone();
             }
         } else {
-            index_by_key.insert(key, out.len());
+            index_by_key.insert(normalized_key, out.len());
             out.push(entry.clone());
         }
     }

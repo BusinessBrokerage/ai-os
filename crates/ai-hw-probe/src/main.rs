@@ -62,8 +62,15 @@ fn main() {
         ];
         for (name, content) in writes {
             let path = dir.join(name);
-            if let Err(err) = fs::write(&path, content) {
-                eprintln!("failed to write {}: {err}", path.display());
+            // OPT-029: write to .tmp then atomic rename so readers never observe
+            // truncated files during concurrent hotplug probes.
+            let tmp_path = dir.join(format!(".{name}.tmp"));
+            if let Err(err) = fs::write(&tmp_path, content) {
+                eprintln!("failed to write {name}: {err}",);
+                std::process::exit(1);
+            }
+            if let Err(err) = fs::rename(&tmp_path, &path) {
+                eprintln!("failed to rename {name}: {err}",);
                 std::process::exit(1);
             }
         }
@@ -73,29 +80,31 @@ fn main() {
     }
 }
 
+use std::io::Read as _;
+
 /// Reads Linux sysfs/DRM/NVML/UPower to build hardware probe input.
 ///
 /// Returns an error if any required file is missing or unreadable. This is
 /// intentional: we fail closed rather than emitting a profile with guessed
 /// values that could cause unsafe VRAM/CPU allocations.
+///
+/// OPT-028: reuses a single `String` scratch buffer across sysfs reads via
+/// `File::read_to_string(&mut buf)` to cut heap churn during hotplug re-probes.
 fn read_linux_sysfs(external_override: bool, _on_ac_default: bool) -> Result<HardwareProbeInput, String> {
     // --- CPU topology: required ---
     let mut cpu_entries = Vec::new();
     let read_dir = fs::read_dir("/sys/devices/system/cpu")
         .map_err(|e| format!("cannot read /sys/devices/system/cpu: {e}"))?;
+    let mut scratch = String::new();
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("cpu") && name[3..].bytes().all(|b| b.is_ascii_digit()) {
             let topo = entry.path().join("topology/core_cpus_list");
-            match fs::read_to_string(&topo) {
-                Ok(text) => cpu_entries.push(text),
-                Err(e) => {
-                    return Err(format!(
-                        "cannot read {}: {e}",
-                        topo.display()
-                    ));
-                }
-            }
+            scratch.clear();
+            fs::File::open(&topo)
+                .and_then(|mut f| f.read_to_string(&mut scratch))
+                .map_err(|e| format!("cannot read {}: {e}", topo.display()))?;
+            cpu_entries.push(scratch.clone());
         }
     }
     let refs: Vec<&str> = cpu_entries.iter().map(String::as_str).collect();
@@ -106,9 +115,11 @@ fn read_linux_sysfs(external_override: bool, _on_ac_default: bool) -> Result<Har
     };
 
     // --- Host RAM: required ---
-    let meminfo = fs::read_to_string("/proc/meminfo")
+    scratch.clear();
+    fs::File::open("/proc/meminfo")
+        .and_then(|mut f| f.read_to_string(&mut scratch))
         .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
-    let total_ram_mb = meminfo
+    let total_ram_mb = scratch
         .lines()
         .find(|l| l.starts_with("MemTotal:"))
         .and_then(|l| l.split_whitespace().nth(1))
