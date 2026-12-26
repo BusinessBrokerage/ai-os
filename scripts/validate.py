@@ -73,6 +73,8 @@ def validate_copies(text: str, root: Path) -> tuple[int, int]:
             path = PurePosixPath(source.lstrip("/"))
             if ".." in path.parts or "\\" in source or ":" in source:
                 raise ValueError(f"invalid COPY source: {source}")
+            if path.parts and path.parts[0] in ("studio", "tools"):
+                raise ValueError(f"Product B path forbidden in OS Containerfile: {source}")
             if path.parts and not any(root.glob(path.as_posix(), case_sensitive=True)):
                 raise ValueError(f"COPY source not found: {source}")
     if not local and not stages:

@@ -11,4 +11,10 @@ foreach ($script in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -Fi
     }
 }
 & python "$PSScriptRoot\validate.py" @args
-exit $LASTEXITCODE
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'studio\node_modules')) {
+    & npm --prefix (Join-Path (Split-Path -Parent $PSScriptRoot) 'studio') run check
+    exit $LASTEXITCODE
+}
+Write-Host '[SKIP] studio/node_modules missing; run npm --prefix studio ci to enable Studio checks.'
+exit 0

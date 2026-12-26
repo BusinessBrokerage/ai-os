@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 language: "en-US"
+early_access: false
 reviews:
   profile: "assertive"
   request_changes_workflow: false
@@ -11,16 +12,30 @@ reviews:
     enabled: true
     auto_incremental_review: true
     drafts: false
+    base_branches:
+      - "master"
+      - "main"
+  path_filters:
+    - "!target/**"
+    - "!output/**"
+    - "!iso-evidence/**"
+    - "!studio/node_modules/**"
   path_instructions:
     - path: "crates/**/*.rs"
-      instructions: "Check for compile errors, unsafe blocks, cross-platform cfg(unix)/cfg(windows) issues, unwrap/panic risks, and clippy warnings."
+      instructions: "Check for compile errors, unsafe blocks, cross-platform cfg(unix)/cfg(windows) issues, unwrap/panic risks, and clippy warnings. Enforce pure-std default features in crates/ai-osd-core."
+    - path: "kernel-ai/**"
+      instructions: "Verify zero FP math, zero dynamic heap allocation, bounded loops, CO-RE BPF_CORE_READ, sealed memfd SPSC ABI, and _Static_assert parity."
     - path: "**/*.py"
-      instructions: "Check for import errors, type mismatches, exception handling, and deterministic test coverage."
+      instructions: "Check for import errors, type mismatches, exception handling, Python 3.12+ stdlib compatibility, and deterministic test coverage."
     - path: "os/Containerfile"
-      instructions: "Verify COPY paths exist in the repository, package names are valid, and build steps are ordered for layer caching."
+      instructions: "Verify COPY paths exist in the repository, exclude studio/ and tools/, package names are valid, and changes match tools/ai_forge/layers.py."
     - path: "hud/**/*.qml"
       instructions: "Check QML imports, shader uniform bindings, and process lifecycle safety."
     - path: "scripts/**"
-      instructions: "Check Windows PowerShell and Git Bash compatibility, exit codes, clean checkouts and negative tests for validation failures."
+      instructions: "Check Windows PowerShell 5.1 and Git Bash compatibility, exit codes, clean checkouts, and negative tests."
+    - path: "**/*.sh"
+      instructions: "Enforce strict Unix LF line endings and set -euo pipefail."
     - path: ".github/workflows/**"
       instructions: "Review required checks, trigger coverage, token permissions, and isolation between pull request builds and publishing."
+chat:
+  auto_reply: true

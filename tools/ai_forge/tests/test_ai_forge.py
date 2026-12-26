@@ -446,51 +446,21 @@ class TestAiForge(unittest.TestCase):
         )
 
     def test_offline_ui_elements_and_neural_telemetry_transitions(self) -> None:
-        for oid in ("059", "065", "066", "067", "072"):
-            self.assertEqual(
-                voice_dims[oid],
-                "planned",
-                f"Voice ticket {oid} must have dimension 'planned', got {voice_dims[oid]!r}",
-            )
-
-    def test_offline_ui_elements_and_neural_telemetry_transitions(self) -> None:
         import urllib.error
         import urllib.request
 
         repo_root = pathlib.Path(__file__).resolve().parents[3]
-        ui_dir = repo_root / "tools" / "ai_forge" / "ui"
+        ui_dir = repo_root / "studio" / "public"
         for fname in ("index.html", "styles.css", "app.js"):
             content = (ui_dir / fname).read_text(encoding="utf-8")
             self.assertNotIn("http://", content, f"{fname} must not contain http://")
             self.assertNotIn("https://", content, f"{fname} must not contain https://")
-
-        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        for marker in (
-            'id="neural-dashboard-card"',
-            'id="learning-engine-card"',
-            'id="learning-efficiency"',
-            'id="models-runtime-card"',
-            'id="upgrade-recs-card"',
-            'id="run-backend-select"',
-        ):
-            self.assertIn(marker, index_html)
-        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
-        for marker in (
-            "function shaMeta(",
-            "Computed at download",
-            "function friendlyStepStatus(",
-            "Recent GPU Gateway",
-            "wasted_local_tokens",
-            "Blocked External",
-        ):
-            self.assertIn(marker, app_js)
-        self.assertNotIn("SHA256: <code>${esc(r.sha256_status", app_js)
-        self.assertNotIn("esc(st.status)", app_js)
-        self.assertLess(
-            index_html.index('id="neural-dashboard-card"'),
-            index_html.index('<nav class="stepper"'),
-            "#neural-dashboard-card must sit above <nav class=\"stepper\">",
+        self.assertFalse(
+            (repo_root / "tools" / "ai_forge" / "ui").exists(),
+            "retired tools/ai_forge/ui must not exist after Studio convergence",
         )
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn("AI-OS Studio", index_html)
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -2508,7 +2478,7 @@ def test_supervisor_efficiency_and_routing(self):
         )
         root = Path(td)
         engine = ForgeEngine(root)
-        pair = _get_gateway_pair(timeout_s=0.3)
+        pair = probe_gateway_pair(timeout_s=0.3)
         route_stats = engine.ledger.learning_summary().get("route_stats")
         for ticket in engine.queue.next_local_pending(2):
             rec = recommend_route_for_ticket(

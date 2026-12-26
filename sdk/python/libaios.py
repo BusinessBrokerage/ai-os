@@ -15,6 +15,13 @@ METHOD_PROBE_HARDWARE = "org.aios.Engine.ProbeHardware"
 METHOD_EVALUATE_INTENT = "org.aios.Engine.EvaluateIntent"
 METHOD_YIELD_VRAM = "org.aios.Engine.YieldVramForGame"
 METHOD_SELECT_INFERENCE_PLAN = "org.aios.Engine.SelectInferencePlan"
+METHOD_SYSTEM_STATUS = "org.aios.Engine.SystemStatus"
+METHOD_CONTROL_SERVICE = "org.aios.Engine.ControlService"
+METHOD_LIST_CONTAINERS = "org.aios.Engine.ListContainers"
+METHOD_SCOPED_READ_FILE = "org.aios.Engine.ScopedReadFile"
+METHOD_SCOPED_WRITE_FILE = "org.aios.Engine.ScopedWriteFile"
+METHOD_UPGRADE_BOOTC = "org.aios.Engine.UpgradeBootc"
+METHOD_INSPECT_CONTAINER = "org.aios.Engine.InspectContainer"
 
 
 class AiosClient:
@@ -126,5 +133,66 @@ class AiosClient:
                 "external_display": bool(external_display),
                 "on_ac_power": bool(on_ac_power),
             },
+            priority=2,
+        )
+
+    def system_status(self) -> dict[str, Any]:
+        """Query live OS status: bootc status + /proc telemetry."""
+        return self.call_unix(METHOD_SYSTEM_STATUS, {}, priority=2)
+
+    def upgrade_bootc(
+        self,
+        *,
+        tainted: bool = False,
+        secret_read: bool = False,
+    ) -> dict[str, Any]:
+        """Request a bootc upgrade (always gated behind human approval)."""
+        return self.call_unix(
+            METHOD_UPGRADE_BOOTC,
+            {"tainted": bool(tainted), "secret_read": bool(secret_read)},
+            priority=2,
+        )
+
+    def control_service(
+        self,
+        verb: str,
+        unit: str,
+        *,
+        tainted: bool = False,
+    ) -> dict[str, Any]:
+        """Control a systemd service (fixed-argv, IntentGate gated)."""
+        return self.call_unix(
+            METHOD_CONTROL_SERVICE,
+            {"verb": verb, "unit": unit, "tainted": bool(tainted)},
+            priority=2,
+        )
+
+    def list_containers(self) -> dict[str, Any]:
+        """List running Podman containers (fixed-argv podman ps --format json)."""
+        return self.call_unix(METHOD_LIST_CONTAINERS, {}, priority=2)
+
+    def inspect_container(self, container: str) -> dict[str, Any]:
+        """Inspect one Podman container by allowlisted name or ID."""
+        return self.call_unix(
+            METHOD_INSPECT_CONTAINER,
+            {"container": container},
+            priority=2,
+        )
+
+    def scoped_read_file(self, path: str) -> dict[str, Any]:
+        """Read a file inside the scoped jail (/var/home, /var/lib/aios, /tmp/aios-test)."""
+        return self.call_unix(METHOD_SCOPED_READ_FILE, {"path": path}, priority=2)
+
+    def scoped_write_file(
+        self,
+        path: str,
+        content: str,
+        *,
+        tainted: bool = False,
+    ) -> dict[str, Any]:
+        """Write a file inside the scoped jail (IntentGate gated)."""
+        return self.call_unix(
+            METHOD_SCOPED_WRITE_FILE,
+            {"path": path, "content": content, "tainted": bool(tainted)},
             priority=2,
         )
