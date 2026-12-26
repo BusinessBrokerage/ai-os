@@ -1248,8 +1248,19 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(exfil["result"]["decision"], "DENY_SECRET_EXFILTRATION")
 
         yld = mod.AiosClient.call_stdio(bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3)
-        self.assertTrue(yld["ok"])
-        self.assertTrue(yld["result"]["yielded"])
+        # Honest yield: on dev hosts without /usr/bin/ai-os-gaming-yield, yielded must be False.
+        # On Linux CI where the script is installed, it must verify 0 MB VRAM and return ok=True.
+        result = yld["result"]
+        self.assertIn("yielded", result)
+        self.assertIn("elapsed_ms", result)
+        self.assertIn("ai_vram_mb", result)
+        if pathlib.Path("/usr/bin/ai-os-gaming-yield").exists():
+            self.assertTrue(yld["ok"], f"yield should succeed when script exists: {yld}")
+            self.assertTrue(result["yielded"], f"yielded must be true: {yld}")
+            self.assertEqual(result["ai_vram_mb"], 0)
+        else:
+            self.assertFalse(yld["ok"], f"yield should fail honestly when script missing: {yld}")
+            self.assertFalse(result["yielded"])
 
         plan = mod.AiosClient.call_stdio(
             bin_path,
