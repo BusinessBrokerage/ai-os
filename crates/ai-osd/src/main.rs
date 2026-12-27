@@ -1,9 +1,10 @@
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard};
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -13,7 +14,68 @@ const MAX_HUD_WATCH_CONNECTIONS: usize = 4;
 #[cfg(unix)]
 const UNIX_CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
+const UNIX_FRAME_DEADLINE: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+const UNIX_POLL_SLICE: Duration = Duration::from_millis(50);
+#[cfg(unix)]
 const UNIX_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(unix)]
+const MAX_RPC_FRAME_BYTES: usize = 2 * 1024 * 1024;
+
+const CIRCUIT_BREAKER_STATE_FILE: &str = "circuit_breaker.state";
+static BREAKER_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn load_persisted_gate(runtime_dir: &str) -> IntentGate {
+    let path = Path::new(runtime_dir).join(CIRCUIT_BREAKER_STATE_FILE);
+    let raw = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return IntentGate::default(),
+        Err(_) => return IntentGate::with_strikes(3, 3),
+    };
+    match raw
+        .trim()
+        .strip_prefix("failures=")
+        .and_then(|n| n.parse::<u32>().ok())
+    {
+        Some(n) => IntentGate::with_strikes(3, n),
+        None => IntentGate::with_strikes(3, 3),
+    }
+}
+
+fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) {
+    let dir = Path::new(runtime_dir);
+    if !dir.is_dir() {
+        return;
+    }
+    let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".circuit_breaker.{}.{seq}.tmp", std::process::id()));
+    let target = dir.join(CIRCUIT_BREAKER_STATE_FILE);
+    let payload = format!("failures={}\n", gate.consecutive_failures());
+    if fs::write(&tmp_path, payload).is_ok() {
+        if fs::rename(&tmp_path, &target).is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+    } else {
+        let _ = fs::remove_file(&tmp_path);
+    }
+}
+
+fn is_valid_human_approver(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return false;
+    }
+    !matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "auto" | "bot" | "model" | "assistant" | "judge" | "ai" | "agent" | "llm" | "system"
+    )
+}
 
 fn yield_succeeded(verified: bool, elapsed_ms: u32) -> bool {
     verified && elapsed_ms <= 300
@@ -1191,6 +1253,8 @@ fn handle_upgrade_bootc(
     caller: &CallerContext,
     runtime_dir: &str,
 ) -> String {
+    let mut gate_guard = lock_gate(gate);
+    // Recompute authoritative taint at execution admission while holding the gate lock.
     let effective = taint_state.resolve_effective_taint(
         caller,
         runtime_dir,
@@ -1198,7 +1262,6 @@ fn handle_upgrade_bootc(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let mut gate_guard = lock_gate(gate);
     let decision = gate_guard.evaluate(
         &IntentRequest {
             verb: IntentVerb::UpgradeBootc,
@@ -1216,6 +1279,7 @@ fn handle_upgrade_bootc(
     match run_fixed_argv("bootc", &["upgrade"]) {
         Ok(output) => {
             gate_guard.record_success();
+            persist_gate_state(runtime_dir, &gate_guard);
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&output)
@@ -1224,6 +1288,7 @@ fn handle_upgrade_bootc(
         }
         Err(err) => {
             gate_guard.record_failure();
+            persist_gate_state(runtime_dir, &gate_guard);
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&err)
@@ -1258,14 +1323,6 @@ fn handle_control_service(
 ) -> String {
     let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
     let unit = extract_json_str(trimmed, "unit").unwrap_or_default();
-    let effective = taint_state.resolve_effective_taint(
-        caller,
-        runtime_dir,
-        extract_json_bool(trimmed, "tainted"),
-        extract_json_bool(trimmed, "secret_read"),
-    );
-    let taints = effective.to_trust_levels();
-
     let is_mutating = matches!(verb_str.as_str(), "start" | "stop" | "restart");
     let intent_verb = if is_mutating {
         IntentVerb::RestartSystemService
@@ -1277,6 +1334,13 @@ fn handle_control_service(
         target: unit.clone(),
     };
     let mut gate_guard = lock_gate(gate);
+    let effective = taint_state.resolve_effective_taint(
+        caller,
+        runtime_dir,
+        extract_json_bool(trimmed, "tainted"),
+        extract_json_bool(trimmed, "secret_read"),
+    );
+    let taints = effective.to_trust_levels();
     let decision = gate_guard.evaluate(&intent_req, &taints);
 
     if let Some(code) = control_service_decision_error(decision, is_mutating) {
@@ -1317,6 +1381,7 @@ fn handle_control_service(
     match run_fixed_argv("systemctl", &["--no-pager", systemctl_verb, &unit]) {
         Ok(output) => {
             gate_guard.record_success();
+            persist_gate_state(runtime_dir, &gate_guard);
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&unit),
@@ -1327,6 +1392,7 @@ fn handle_control_service(
         }
         Err(err) => {
             gate_guard.record_failure();
+            persist_gate_state(runtime_dir, &gate_guard);
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&unit),
@@ -1485,7 +1551,12 @@ fn handle_scoped_write_file(
     if content.len() > MAX_SCOPED_FILE_BYTES {
         return scoped_path_error(&path, "content_too_large");
     }
-    // Write is a mutating action: gate server-derived taint via IntentGate.
+    let intent_req = IntentRequest {
+        verb: IntentVerb::WriteScopedFile,
+        target: "scoped-write".to_string(),
+    };
+    let mut gate_guard = lock_gate(gate);
+    // Recompute authoritative taint at execution admission while holding the gate lock.
     let effective = taint_state.resolve_effective_taint(
         caller,
         runtime_dir,
@@ -1493,11 +1564,6 @@ fn handle_scoped_write_file(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let intent_req = IntentRequest {
-        verb: IntentVerb::WriteScopedFile,
-        target: "scoped-write".to_string(),
-    };
-    let mut gate_guard = lock_gate(gate);
     let decision = gate_guard.evaluate(&intent_req, &taints);
     if let Some(code) = gate_denial_error(decision) {
         return format_response_json(
@@ -1511,15 +1577,18 @@ fn handle_scoped_write_file(
         Ok(target) => target,
         Err(err) => {
             gate_guard.record_failure();
+            persist_gate_state(runtime_dir, &gate_guard);
             return scoped_path_error(&path, &err);
         }
     };
     let target = canonical.to_string_lossy();
     if let Err(err) = std::fs::write(&canonical, &content) {
         gate_guard.record_failure();
+        persist_gate_state(runtime_dir, &gate_guard);
         return scoped_path_error(&target, &err.to_string());
     }
     gate_guard.record_success();
+    persist_gate_state(runtime_dir, &gate_guard);
     let payload = format!(
         "{{\"path\":\"{}\",\"ok\":true,\"bytes_written\":{}}}",
         json_escape(&target),
@@ -1535,6 +1604,9 @@ fn handle_yield_vram(
     caller: &CallerContext,
     runtime_dir: &str,
 ) -> String {
+    // Start yield deadline BEFORE gate admission so queueing wait counts against the 300 ms cap.
+    let yield_started = Instant::now();
+    let mut gate_guard = lock_gate(gate);
     let effective = taint_state.resolve_effective_taint(
         caller,
         runtime_dir,
@@ -1542,7 +1614,6 @@ fn handle_yield_vram(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let mut gate_guard = lock_gate(gate);
     let decision = gate_guard.evaluate(
         &IntentRequest {
             verb: IntentVerb::YieldVramForGame,
@@ -1557,15 +1628,56 @@ fn handle_yield_vram(
             &format!("{{\"error\":\"{code}\"}}"),
         );
     }
-    let (verified, elapsed_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
-    let ok = yield_succeeded(verified, elapsed_ms);
+    let (verified, hook_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
+    let total_ms = u32::try_from(yield_started.elapsed().as_millis())
+        .unwrap_or(u32::MAX)
+        .max(hook_ms);
+    let ok = yield_succeeded(verified, total_ms);
     if ok {
         gate_guard.record_success();
     } else {
         gate_guard.record_failure();
     }
-    let payload = yield_payload(verified, elapsed_ms);
+    persist_gate_state(runtime_dir, &gate_guard);
+    let payload = yield_payload(verified, total_ms);
     format_response_json(RpcMethod::YieldVramForGame, ok, &payload)
+}
+
+fn handle_reset_circuit_breaker(
+    trimmed: &str,
+    gate: &Mutex<IntentGate>,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
+    let approver = extract_json_str(trimmed, "approver").unwrap_or_default();
+    let confirm = extract_json_bool(trimmed, "confirm").unwrap_or(false);
+    let mut gate_guard = lock_gate(gate);
+    let effective = taint_state.resolve_effective_taint(
+        caller,
+        runtime_dir,
+        extract_json_bool(trimmed, "tainted"),
+        extract_json_bool(trimmed, "secret_read"),
+    );
+    if caller.untrusted_origin
+        || effective.tainted
+        || effective.secret_read
+        || !confirm
+        || !is_valid_human_approver(&approver)
+    {
+        return format_response_json(
+            RpcMethod::ResetCircuitBreaker,
+            false,
+            "{\"error\":\"human_reset_denied\"}",
+        );
+    }
+    gate_guard.reset_lock();
+    persist_gate_state(runtime_dir, &gate_guard);
+    let payload = format!(
+        "{{\"reset\":true,\"approver\":\"{}\"}}",
+        json_escape(approver.trim())
+    );
+    format_response_json(RpcMethod::ResetCircuitBreaker, true, &payload)
 }
 
 fn topology_label(topology: ai_osd_core::hardware::MemoryTopology) -> &'static str {
@@ -1692,6 +1804,9 @@ fn handle_system_rpc(
         m if m == RpcMethod::ScopedWriteFile.as_str() => {
             handle_scoped_write_file(trimmed, gate, taint_state, caller, runtime_dir)
         }
+        m if m == RpcMethod::ResetCircuitBreaker.as_str() => {
+            handle_reset_circuit_breaker(trimmed, gate, taint_state, caller, runtime_dir)
+        }
         _ => format_response_json(
             RpcMethod::GetStatus,
             false,
@@ -1701,7 +1816,7 @@ fn handle_system_rpc(
 }
 
 fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
-    let gate = Mutex::new(IntentGate::default());
+    let gate = Mutex::new(load_persisted_gate(runtime_dir));
     let taint_state = ServerTaintState::default();
     let caller = CallerContext::local_stdio();
     let stdin = std::io::stdin();
@@ -1774,8 +1889,70 @@ fn handle_hud_watch(
 }
 
 #[cfg(unix)]
+fn read_bounded_unix_frame(
+    stream: &mut UnixStream,
+    leftover: &mut Vec<u8>,
+    max_bytes: usize,
+    idle_timeout: Duration,
+    frame_deadline: Duration,
+    shutdown: Option<&AtomicBool>,
+) -> Option<String> {
+    use std::io::{ErrorKind, Read};
+
+    let idle_started = Instant::now();
+    let mut frame_started: Option<Instant> = if leftover.is_empty() {
+        None
+    } else {
+        Some(Instant::now())
+    };
+    let mut chunk = [0u8; 4096];
+
+    loop {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return None;
+        }
+        if let Some(pos) = leftover.iter().position(|b| *b == b'\n') {
+            if pos > max_bytes {
+                return None;
+            }
+            let raw: Vec<u8> = leftover.drain(..=pos).collect();
+            return String::from_utf8(raw).ok();
+        }
+        if leftover.len() > max_bytes {
+            return None;
+        }
+        if let Some(started) = frame_started {
+            if started.elapsed() >= frame_deadline {
+                return None;
+            }
+        } else if idle_started.elapsed() >= idle_timeout {
+            return None;
+        }
+
+        match stream.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => {
+                if frame_started.is_none() {
+                    frame_started = Some(Instant::now());
+                }
+                if leftover.len().saturating_add(n) > max_bytes {
+                    return None;
+                }
+                leftover.extend_from_slice(&chunk[..n]);
+            }
+            Err(err)
+                if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                continue;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(unix)]
 fn handle_unix_connection(
-    stream: UnixStream,
+    mut stream: UnixStream,
     gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     policy: &PeerPolicy,
@@ -1783,10 +1960,12 @@ fn handle_unix_connection(
     hud_watch_conns: &Arc<AtomicUsize>,
     shutdown: Option<&AtomicBool>,
 ) {
-    use std::io::BufReader;
-
-    let _ = stream.set_read_timeout(Some(UNIX_CLIENT_IDLE_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(UNIX_CLIENT_WRITE_TIMEOUT));
+    if stream.set_read_timeout(Some(UNIX_POLL_SLICE)).is_err()
+        || stream.set_write_timeout(Some(UNIX_CLIENT_WRITE_TIMEOUT)).is_err()
+    {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     let identity = match peer_auth::authenticate_stream(&stream, policy) {
         Ok(id) => id,
         Err(_) => {
@@ -1807,12 +1986,15 @@ fn handle_unix_connection(
         Ok(w) => w,
         Err(_) => return,
     };
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            break;
-        }
-        let Ok(line) = line else { break };
+    let mut leftover: Vec<u8> = Vec::default();
+    while let Some(line) = read_bounded_unix_frame(
+        &mut stream,
+        &mut leftover,
+        MAX_RPC_FRAME_BYTES,
+        UNIX_CLIENT_IDLE_TIMEOUT,
+        UNIX_FRAME_DEADLINE,
+        shutdown,
+    ) {
         if line.trim().is_empty() {
             continue;
         }
@@ -1871,7 +2053,7 @@ fn serve_unix_until(
     if shutdown.is_some() {
         listener.set_nonblocking(true)?;
     }
-    let gate = Arc::new(Mutex::new(IntentGate::default()));
+    let gate = Arc::new(Mutex::new(load_persisted_gate(runtime_dir)));
     let taint_state = Arc::new(ServerTaintState::default());
     let shared_policy = Arc::new(policy.clone());
     let shared_runtime: Arc<str> = Arc::from(runtime_dir);
@@ -2684,7 +2866,18 @@ mod tests {
 
     #[test]
     fn concurrent_circuit_breaker_serializes_lockout_and_allows_human_reset() {
-        let gate = Arc::new(Mutex::new(IntentGate::default()));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-osd-breaker-{}-{nonce:x}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create breaker runtime dir");
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        let gate = Arc::new(Mutex::new(load_persisted_gate(&dir_str)));
         let taint = Arc::new(ServerTaintState::default());
         let barrier = Arc::new(std::sync::Barrier::new(6));
         let mut handles: Vec<std::thread::JoinHandle<String>> = Vec::default();
@@ -2693,11 +2886,12 @@ mod tests {
             let g = Arc::clone(&gate);
             let t = Arc::clone(&taint);
             let b = Arc::clone(&barrier);
+            let rd = dir_str.clone();
             handles.push(std::thread::spawn(move || {
                 let caller = CallerContext::local_stdio();
                 let req = "{\"method\":\"org.aios.Engine.ControlService\",\"priority\":2,\"params\":{\"verb\":\"status\",\"unit\":\"aios-nonexistent-unit.service\"}}";
                 b.wait();
-                handle_rpc_line_with_context(req, &g, &t, &caller, DEFAULT_RUNTIME_DIR)
+                handle_rpc_line_with_context(req, &g, &t, &caller, &rd)
             }));
         }
 
@@ -2715,17 +2909,111 @@ mod tests {
         assert_eq!(executed_fail_count, 3, "only 3 concurrent calls may execute before lockout");
         assert_eq!(locked_count, 3, "remaining 3 calls must be denied by locked breaker");
 
-        // Human reset restores execution eligibility.
-        lock_gate(&gate).reset_lock();
+        // Lockout must survive daemon restart.
+        let restarted_gate = Mutex::new(load_persisted_gate(&dir_str));
+        assert!(lock_gate(&restarted_gate).is_locked(), "lockout must persist across restart");
         let caller = CallerContext::local_stdio();
-        let after_reset = handle_rpc_line_with_context(
+        let worker_caller = CallerContext {
+            peer_key: 77,
+            untrusted_origin: true,
+        };
+        let denied_eval = handle_rpc_line_with_context(
             "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"query_status\",\"target\":\"ai-osd.service\"}}",
-            &gate,
+            &restarted_gate,
             &taint,
             &caller,
-            DEFAULT_RUNTIME_DIR,
+            &dir_str,
+        );
+        assert!(denied_eval.contains("DENY_CIRCUIT_BREAKER_LOCKED"), "{denied_eval}");
+
+        // Autonomous, untrusted, or unconfirmed resets must be rejected.
+        for (ctx, payload) in [
+            (&worker_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"confirm\":true}}"),
+            (&caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"auto\",\"confirm\":true}}"),
+            (&caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"model\",\"confirm\":true}}"),
+            (&caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"confirm\":false}}"),
+        ] {
+            let resp = handle_rpc_line_with_context(payload, &restarted_gate, &taint, ctx, &dir_str);
+            assert!(resp.contains("\"error\":\"human_reset_denied\""), "{resp}");
+            assert!(lock_gate(&restarted_gate).is_locked());
+        }
+
+        // Corrupted breaker state file fails closed locked.
+        std::fs::write(dir.join(CIRCUIT_BREAKER_STATE_FILE), "corrupt\n").expect("corrupt state");
+        assert!(load_persisted_gate(&dir_str).is_locked());
+
+        // Authenticated human reset unlocks and persists clean state across restart.
+        let reset_ok = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"confirm\":true}}",
+            &restarted_gate,
+            &taint,
+            &caller,
+            &dir_str,
+        );
+        assert!(reset_ok.contains("\"reset\":true"), "{reset_ok}");
+        let reloaded = Mutex::new(load_persisted_gate(&dir_str));
+        assert!(!lock_gate(&reloaded).is_locked());
+        let after_reset = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"query_status\",\"target\":\"ai-osd.service\"}}",
+            &reloaded,
+            &taint,
+            &caller,
+            &dir_str,
         );
         assert!(after_reset.contains("ALLOW_EXECUTE"), "{after_reset}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_taint_transition_blocks_queued_mutating_request() {
+        let gate = Arc::new(Mutex::new(IntentGate::default()));
+        let taint = Arc::new(ServerTaintState::default());
+        let caller = CallerContext {
+            peer_key: 42,
+            untrusted_origin: false,
+        };
+        let guard = lock_gate(&gate);
+        let g2 = Arc::clone(&gate);
+        let t2 = Arc::clone(&taint);
+        let c2 = caller.clone();
+        let queued = std::thread::spawn(move || {
+            handle_rpc_line_with_context(
+                "{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{\"path\":\"/var/lib/ai-os/queued.txt\",\"content\":\"x\",\"tainted\":false,\"secret_read\":false}}",
+                &g2,
+                &t2,
+                &c2,
+                DEFAULT_RUNTIME_DIR,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        taint.record_sensitive_access(&caller);
+        drop(guard);
+        let resp = queued.join().expect("join queued write");
+        assert!(resp.contains("\"error\":\"require_human_approval\""), "{resp}");
+    }
+
+    #[test]
+    fn yield_queue_delay_past_300ms_fails_and_records_breaker_failure() {
+        let gate = Arc::new(Mutex::new(IntentGate::default()));
+        let taint = Arc::new(ServerTaintState::default());
+        let guard = lock_gate(&gate);
+        let g2 = Arc::clone(&gate);
+        let t2 = Arc::clone(&taint);
+        let queued = std::thread::spawn(move || {
+            let caller = CallerContext::local_stdio();
+            handle_rpc_line_with_context(
+                "{\"method\":\"org.aios.Engine.YieldVramForGame\",\"priority\":3,\"params\":{}}",
+                &g2,
+                &t2,
+                &caller,
+                DEFAULT_RUNTIME_DIR,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(350));
+        drop(guard);
+        let resp = queued.join().expect("join queued yield");
+        assert!(resp.contains("\"ok\":false"), "{resp}");
+        assert!(lock_gate(&gate).consecutive_failures() >= 1);
     }
 
     #[cfg(all(unix, target_os = "linux"))]
@@ -2894,6 +3182,137 @@ mod tests {
         drop(watch_clients);
         shutdown.store(true, Ordering::Release);
         server_handle.join().expect("join server");
+        let _ = std::fs::remove_dir_all(&sock_dir);
+    }
+
+    #[cfg(all(unix, target_os = "linux"))]
+    #[test]
+    fn unix_server_enforces_general_connection_saturation_and_recovers() {
+        use std::io::BufReader;
+        use std::os::unix::fs::PermissionsExt;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let sock_dir = std::env::temp_dir().join(format!(
+            "ai-osd-sat-{}-{nonce:x}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&sock_dir).expect("create socket dir");
+        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod socket dir");
+        let sock_path = sock_dir.join("ai-osd.sock");
+        let sock_server = sock_path.to_string_lossy().into_owned();
+        let euid = peer_auth::current_euid();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let sd_server = Arc::clone(&shutdown);
+        let server_handle = std::thread::spawn(move || {
+            let policy = PeerPolicy::for_daemon(euid, &[]);
+            serve_unix_until(&sock_server, DEFAULT_RUNTIME_DIR, &policy, Some(&sd_server))
+                .expect("serve unix until shutdown");
+        });
+
+        let mut held: Vec<UnixStream> = Vec::default();
+        for idx in 0..MAX_UNIX_CONNECTIONS {
+            let mut connected = None;
+            for _ in 0..50 {
+                if let Ok(s) = UnixStream::connect(&sock_path) {
+                    connected = Some(s);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let client = connected.unwrap_or_else(|| panic!("connect slot {idx}"));
+            held.push(client);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+
+        // 17th connection must receive transport-level server_busy and EOF.
+        let busy_client = UnixStream::connect(&sock_path).expect("connect busy client");
+        busy_client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("busy timeout");
+        let mut reader = BufReader::new(busy_client);
+        let mut busy_line = String::default();
+        reader.read_line(&mut busy_line).expect("read server_busy");
+        assert!(busy_line.contains("\"method\":\"transport\""), "{busy_line}");
+        assert!(busy_line.contains("\"error\":\"server_busy\""), "{busy_line}");
+        let mut eof = String::default();
+        assert_eq!(reader.read_line(&mut eof).expect("expect EOF"), 0);
+
+        // Dropping one idle slot must allow the next client to succeed.
+        drop(held.pop());
+        std::thread::sleep(Duration::from_millis(100));
+        let mut recovered = UnixStream::connect(&sock_path).expect("connect recovered");
+        recovered
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("recovered timeout");
+        writeln!(
+            recovered,
+            "{{\"method\":\"org.aios.Engine.GetStatus\",\"priority\":2,\"params\":{{}}}}"
+        )
+        .expect("send recovered status");
+        let mut ok_line = String::default();
+        BufReader::new(&recovered)
+            .read_line(&mut ok_line)
+            .expect("read recovered status");
+        assert!(ok_line.contains("\"status\":\"serving\""), "{ok_line}");
+
+        drop(recovered);
+        drop(held);
+        shutdown.store(true, Ordering::Release);
+        server_handle.join().expect("join server");
+        let _ = std::fs::remove_dir_all(&sock_dir);
+    }
+
+    #[cfg(all(unix, target_os = "linux"))]
+    #[test]
+    fn unix_server_interrupts_partial_frame_on_shutdown() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let sock_dir = std::env::temp_dir().join(format!(
+            "ai-osd-partial-{}-{nonce:x}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&sock_dir).expect("create socket dir");
+        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod socket dir");
+        let sock_path = sock_dir.join("ai-osd.sock");
+        let sock_server = sock_path.to_string_lossy().into_owned();
+        let euid = peer_auth::current_euid();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let sd_server = Arc::clone(&shutdown);
+        let server_handle = std::thread::spawn(move || {
+            let policy = PeerPolicy::for_daemon(euid, &[]);
+            serve_unix_until(&sock_server, DEFAULT_RUNTIME_DIR, &policy, Some(&sd_server))
+                .expect("serve unix until shutdown");
+        });
+
+        let mut connected = None;
+        for _ in 0..50 {
+            if let Ok(s) = UnixStream::connect(&sock_path) {
+                connected = Some(s);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut client = connected.expect("connect partial client");
+        // Send incomplete frame without trailing newline and keep socket open.
+        client
+            .write_all(b"{\"method\":\"org.aios")
+            .expect("write partial frame");
+        std::thread::sleep(Duration::from_millis(50));
+
+        let started = Instant::now();
+        shutdown.store(true, Ordering::Release);
+        server_handle.join().expect("server must exit on partial frame shutdown");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(client);
         let _ = std::fs::remove_dir_all(&sock_dir);
     }
 }

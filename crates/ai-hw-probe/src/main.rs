@@ -1,5 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use ai_osd_core::hardware::{
     compute_profile, cpu_router_enabled, detect_external_drm_in_dir, gpu_router_enabled,
@@ -40,9 +43,17 @@ pub fn plan_router_reconciliation(
 
 fn write_atomic(dir: &std::path::Path, name: &str, content: &str) -> Result<(), String> {
     let path = dir.join(name);
-    let tmp_path = dir.join(format!(".{name}.tmp"));
-    fs::write(&tmp_path, content).map_err(|e| format!("failed to write {name}: {e}"))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("failed to rename {name}: {e}"))
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp_path, content) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write {name}: {e}"));
+    }
+    if let Err(e) = fs::rename(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to rename {name}: {e}"));
+    }
+    Ok(())
 }
 
 fn remove_file_if_present(path: &std::path::Path) -> Result<(), String> {
@@ -82,7 +93,10 @@ where
         }
         remove_file_if_present(&pending)?;
         passes += 1;
-        probe_fn()?;
+        if let Err(err) = probe_fn() {
+            let _ = write_atomic(dir, "hw_probe.pending", "pending\n");
+            return Err(err);
+        }
         if !pending.exists() {
             return Ok(passes);
         }
@@ -145,10 +159,7 @@ fn run_single_probe(
     if let Some(dir) = out_dir {
         fs::create_dir_all(dir)
             .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
-        let prev_gpu = fs::read_to_string(dir.join("gpu_preset.ini")).ok();
-        let prev_cpu = fs::read_to_string(dir.join("cpu_preset.ini")).ok();
-        let gpu_preset_changed = prev_gpu.as_deref() != Some(gpu_ini.as_str());
-        let cpu_preset_changed = prev_cpu.as_deref() != Some(cpu_ini.as_str());
+        let mut errors: Vec<String> = Vec::default();
 
         let writes = [
             ("hardware.json", hw_json.as_str()),
@@ -158,11 +169,35 @@ fn run_single_probe(
             ("voice-affinity.conf", voice_dropin.as_str()),
             ("ai-core-slice-topology.conf", slice_dropin.as_str()),
         ];
+        let mut profile_ok = true;
         for (name, content) in writes {
-            write_atomic(dir, name, content)?;
+            if let Err(err) = write_atomic(dir, name, content) {
+                errors.push(err);
+                profile_ok = false;
+            }
         }
-        sync_router_enabled_marker(dir, "gpu_router.enabled", gpu_enabled)?;
-        sync_router_enabled_marker(dir, "cpu_router.enabled", cpu_enabled)?;
+        let gpu_marker_ok = match sync_router_enabled_marker(
+            dir,
+            "gpu_router.enabled",
+            gpu_enabled && profile_ok,
+        ) {
+            Ok(()) => true,
+            Err(err) => {
+                errors.push(err);
+                false
+            }
+        };
+        let cpu_marker_ok = match sync_router_enabled_marker(
+            dir,
+            "cpu_router.enabled",
+            cpu_enabled && profile_ok,
+        ) {
+            Ok(()) => true,
+            Err(err) => {
+                errors.push(err);
+                false
+            }
+        };
         #[cfg(target_os = "linux")]
         if !simulate_rtx3060 && dir == std::path::Path::new("/run/ai-os") {
             let slice_dropin_dir = std::path::Path::new("/run/systemd/system/ai-core.slice.d");
@@ -193,23 +228,33 @@ fn run_single_probe(
                     &profile.cpu_router_cores,
                 );
             }
-            reconcile_router_unit(
+            // Attempt all mandatory safety shutdowns independently and aggregate errors.
+            if let Err(err) = reconcile_router_unit(
                 dir,
                 "ai-gpu-router.service",
                 "gpu_router.policy_stopped",
-                gpu_enabled,
-                gpu_preset_changed,
-            )?;
-            reconcile_router_unit(
+                "gpu_preset.applied",
+                gpu_enabled && profile_ok && gpu_marker_ok,
+                &gpu_ini,
+            ) {
+                errors.push(err);
+            }
+            if let Err(err) = reconcile_router_unit(
                 dir,
                 "ai-cpu-router.service",
                 "cpu_router.policy_stopped",
-                cpu_enabled,
-                cpu_preset_changed,
-            )?;
+                "cpu_preset.applied",
+                cpu_enabled && profile_ok && cpu_marker_ok,
+                &cpu_ini,
+            ) {
+                errors.push(err);
+            }
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (gpu_preset_changed, cpu_preset_changed);
+        let _ = (gpu_marker_ok, cpu_marker_ok);
+        if !errors.is_empty() {
+            return Err(errors.join("; "));
+        }
         println!("wrote AI-OS hardware profile to {}", dir.display());
     } else {
         print!("{hw_json}");
@@ -218,12 +263,48 @@ fn run_single_probe(
 }
 
 #[cfg(target_os = "linux")]
-fn is_unit_active(unit: &str) -> Result<bool, String> {
-    let status = std::process::Command::new("systemctl")
-        .args(["is-active", "--quiet", unit])
-        .status()
-        .map_err(|e| format!("systemctl is-active {unit} failed: {e}"))?;
-    Ok(status.success())
+fn is_terminal_inactive_state(state: &str) -> bool {
+    matches!(state, "inactive" | "failed")
+}
+
+#[cfg(target_os = "linux")]
+fn is_running_state(state: &str) -> bool {
+    matches!(state, "active" | "activating" | "reloading")
+}
+
+#[cfg(target_os = "linux")]
+fn query_unit_active_state(unit: &str) -> Result<String, String> {
+    let output = std::process::Command::new("systemctl")
+        .args(["show", "-p", "ActiveState", "--value", unit])
+        .output()
+        .map_err(|e| format!("systemctl show ActiveState {unit} failed: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "systemctl show ActiveState {unit} exited with {}",
+            output.status
+        ));
+    }
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if state.is_empty() {
+        return Err(format!("systemctl show ActiveState {unit} returned empty state"));
+    }
+    Ok(state)
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_unit_state<F>(unit: &str, predicate: F) -> Result<String, String>
+where
+    F: Fn(&str) -> bool,
+{
+    let mut last = String::default();
+    for _ in 0..20 {
+        last = query_unit_active_state(unit)?;
+        if predicate(&last) {
+            return Ok(last);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(format!("{unit} did not reach expected state (last={last})"))
 }
 
 #[cfg(target_os = "linux")]
@@ -231,14 +312,21 @@ fn reconcile_router_unit(
     dir: &std::path::Path,
     unit: &str,
     policy_marker: &str,
+    applied_file: &str,
     enabled: bool,
-    preset_changed: bool,
+    preset_content: &str,
 ) -> Result<(), String> {
-    let is_active = is_unit_active(unit)?;
+    let state = query_unit_active_state(unit)?;
+    let is_active = is_running_state(&state);
     let policy_stopped = dir.join(policy_marker).exists();
+    let applied_path = dir.join(applied_file);
+    let applied_prev = fs::read_to_string(&applied_path).ok();
+    let preset_changed = applied_prev.as_deref() != Some(preset_content);
     match plan_router_reconciliation(enabled, is_active, policy_stopped, preset_changed) {
         RouterReconcileAction::StopAndMarkPolicyStopped => {
-            if is_active {
+            // Always persist policy ownership even if the unit starts inactive (e.g. battery boot).
+            sync_router_enabled_marker(dir, policy_marker, true)?;
+            if !is_terminal_inactive_state(&state) {
                 let status = std::process::Command::new("systemctl")
                     .args(["stop", unit])
                     .status()
@@ -246,34 +334,49 @@ fn reconcile_router_unit(
                 if !status.success() {
                     return Err(format!("systemctl stop {unit} exited with {status}"));
                 }
-                if is_unit_active(unit)? {
-                    return Err(format!("{unit} remained active after systemctl stop"));
-                }
-                sync_router_enabled_marker(dir, policy_marker, true)?;
+                let _ = wait_for_unit_state(unit, is_terminal_inactive_state)?;
             }
-            Ok(())
+            remove_file_if_present(&applied_path)
         }
         RouterReconcileAction::StartAndClearPolicyStopped => {
+            if dir.join("gaming_yield.active").exists() {
+                return Ok(());
+            }
             let status = std::process::Command::new("systemctl")
-                .args(["start", "--no-block", unit])
+                .args(["start", unit])
                 .status()
                 .map_err(|e| format!("systemctl start {unit} failed: {e}"))?;
             if !status.success() {
                 return Err(format!("systemctl start {unit} exited with {status}"));
             }
-            sync_router_enabled_marker(dir, policy_marker, false)
+            let _ = wait_for_unit_state(unit, |s| s == "active")?;
+            sync_router_enabled_marker(dir, policy_marker, false)?;
+            write_atomic(dir, applied_file, preset_content)
         }
         RouterReconcileAction::RestartForPresetChange => {
+            if dir.join("gaming_yield.active").exists() {
+                return Ok(());
+            }
+            // try-restart is a no-op if an intervening gaming/operator stop occurred.
             let status = std::process::Command::new("systemctl")
-                .args(["restart", "--no-block", unit])
+                .args(["try-restart", unit])
                 .status()
-                .map_err(|e| format!("systemctl restart {unit} failed: {e}"))?;
+                .map_err(|e| format!("systemctl try-restart {unit} failed: {e}"))?;
             if !status.success() {
-                return Err(format!("systemctl restart {unit} exited with {status}"));
+                return Err(format!("systemctl try-restart {unit} exited with {status}"));
+            }
+            let post_state = query_unit_active_state(unit)?;
+            if post_state == "active" {
+                write_atomic(dir, applied_file, preset_content)?;
             }
             Ok(())
         }
-        RouterReconcileAction::None => Ok(()),
+        RouterReconcileAction::None => {
+            if enabled && state == "active" && !applied_path.exists() {
+                write_atomic(dir, applied_file, preset_content)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -283,11 +386,14 @@ fn trigger_refresh(dir: &std::path::Path) -> Result<(), String> {
     write_atomic(dir, "hw_probe.pending", "pending\n")?;
     #[cfg(target_os = "linux")]
     {
-        if let Err(err) = std::process::Command::new("systemctl")
+        let status = std::process::Command::new("systemctl")
             .args(["start", "--no-block", "ai-hw-probe-refresh.service"])
             .status()
-        {
-            eprintln!("ai-hw-probe: warning: unable to trigger refresh unit directly: {err}");
+            .map_err(|err| format!("unable to invoke systemctl for refresh unit: {err}"))?;
+        if !status.success() {
+            return Err(format!(
+                "systemctl start ai-hw-probe-refresh.service exited with {status} (pending marker retained)"
+            ));
         }
     }
     Ok(())
@@ -773,5 +879,74 @@ GPU 00000000:01:00.0
         fs::create_dir_all(&dir_marker).expect("create blocking dir");
         assert!(sync_router_enabled_marker(&dir, "cpu_router.enabled", false).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_trigger_refresh_never_collides() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-concurrent-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let shared = std::sync::Arc::new(dir.clone());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles: Vec<std::thread::JoinHandle<Result<(), String>>> = Vec::default();
+        for _ in 0..8 {
+            let d = std::sync::Arc::clone(&shared);
+            let b = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                write_atomic(&d, "hw_probe.pending", "pending\n")
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("join").expect("unique atomic temp write");
+        }
+        assert!(dir.join("hw_probe.pending").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coalesced_probe_restores_pending_on_failure_and_recovers() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-restore-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        write_atomic(&dir, "hw_probe.pending", "pending\n").expect("write pending");
+        let first = run_coalesced_passes(&dir, 4, || Err("transient probe error".to_string()));
+        assert!(first.is_err());
+        assert!(dir.join("hw_probe.pending").exists(), "pending marker must be restored on failure");
+        let recovered = run_coalesced_passes(&dir, 4, || Ok(())).expect("recovery pass");
+        assert_eq!(recovered, 1);
+        assert!(!dir.join("hw_probe.pending").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconciliation_plan_covers_battery_boot_then_ac_attach() {
+        // Battery boot: disabled and initially inactive still marks policy_stopped.
+        assert_eq!(
+            plan_router_reconciliation(false, false, false, true),
+            RouterReconcileAction::StopAndMarkPolicyStopped
+        );
+        // Subsequent AC attach sees policy_stopped == true and starts the unit.
+        assert_eq!(
+            plan_router_reconciliation(true, false, true, true),
+            RouterReconcileAction::StartAndClearPolicyStopped
+        );
+        // Active unit with changed applied fingerprint restarts conditionally via try-restart.
+        assert_eq!(
+            plan_router_reconciliation(true, true, false, true),
+            RouterReconcileAction::RestartForPresetChange
+        );
     }
 }

@@ -162,11 +162,47 @@ class PrebootGateTests(unittest.TestCase):
         self.assertIn("candidate-$GITHUB_REF_NAME", ci)
         self.assertIn("promote-stable:", ci)
         self.assertIn("environment: production", ci)
-        self.assertIn("prevent_self_review", ci)
-        self.assertIn("/approvals", ci)
+        self.assertIn("scripts/verify_production_approval.py", ci)
+        self.assertIn("group: promote-stable", ci)
+        self.assertIn("Prior :stable digest", ci)
         self.assertIn("--prefer-index=false", ci)
         self.assertIn('--certificate-identity "$cert_identity"', ci)
         self.assertNotIn("type=gha,mode=max", ci)
+        # Verify production approval parser against positive and negative GitHub API fixtures.
+        from scripts.verify_production_approval import verify_approval_records
+
+        env_ok = {
+            "id": 42,
+            "name": "production",
+            "protection_rules": [
+                {
+                    "type": "required_reviewers",
+                    "prevent_self_review": True,
+                    "reviewers": [{"type": "User", "reviewer": {"login": "alice"}}],
+                }
+            ],
+        }
+        approvals_ok = [
+            {
+                "environments": [{"id": 42, "name": "production"}],
+                "state": "approved",
+                "user": {"login": "alice", "type": "User"},
+            }
+        ]
+        self.assertEqual(verify_approval_records(env_ok, approvals_ok, "bob"), ["alice"])
+        # Wrong env id, singular environment, self-review, bot approver, missing prevent_self_review must fail closed.
+        bad_cases = [
+            (env_ok, [{"environments": [{"id": 99, "name": "production"}], "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, [{"environment": {"id": 42, "name": "production"}, "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, approvals_ok, "alice"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "alice-bot", "type": "Bot"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "auto", "type": "User"}}], "bob"),
+            ({**env_ok, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False, "reviewers": [{"login": "alice"}]}]}, approvals_ok, "bob"),
+            (env_ok, [], "bob"),
+        ]
+        for env_fixture, app_fixture, actor in bad_cases:
+            with self.assertRaises(ValueError):
+                verify_approval_records(env_fixture, app_fixture, actor)
         gpu_svc = (ROOT / "os/systemd/ai-gpu-router.service").read_text(encoding="utf-8")
         self.assertIn("ExecCondition=/usr/bin/test -f /run/ai-os/gpu_router.enabled", gpu_svc)
         cpu_svc = (ROOT / "os/systemd/ai-cpu-router.service").read_text(encoding="utf-8")

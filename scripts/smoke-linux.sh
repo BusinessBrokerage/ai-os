@@ -77,12 +77,12 @@ with patch.object(hook.http.client, "HTTPConnection") as connect, \
     conn = connect.return_value
     conn.getresponse.return_value.status = 200
     conn.getresponse.return_value.read.return_value = b'{"data":[{"id":"fixture","status":{"value":"loaded"}}]}'
-    smi.return_value = "game, 2000\nllama-server, 0\n"
+    smi.side_effect = ["101\n", "901, game, 2000\n101, /usr/bin/llama-server, 0\n"]
     assert hook.main("unload") == 0
     service.assert_not_called()
     request = conn.request.call_args.args
     assert request[:2] == ("POST", "/models/unload") and json.loads(request[2]) == {"model":"fixture"}
-    smi.assert_called_once()
+    assert smi.call_args_list[-1].args[0][0] == "/usr/bin/nvidia-smi"
 print("PASS: fixture verified per-model POST and zero AI memory")
 PY
 

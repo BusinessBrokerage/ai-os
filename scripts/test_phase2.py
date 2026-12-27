@@ -60,13 +60,15 @@ class GamingYield(unittest.TestCase):
 
     def test_memory_evidence(self):
         with patch.object(gaming.subprocess, "check_output") as smi:
-            smi.return_value = "game, 2000\nllama-server, 0\n"
+            smi.side_effect = ["101\n", "901, game, 2000\n101, /usr/bin/llama-server, 0\n"]
             self.assertTrue(gaming.clear())
             self.assertEqual(smi.call_args.args[0][0], "/usr/bin/nvidia-smi")
-            smi.return_value = "llama-server, N/A\n"
+            smi.side_effect = ["101\n", "101, /usr/bin/llama-server, N/A\n"]
             self.assertFalse(gaming.clear())
-            smi.side_effect = ["llama-server, 211\n", ""]
+            smi.side_effect = ["101\n", "101, /usr/bin/llama-server, 211\n", ""]
             self.assertTrue(gaming.clear())
+            smi.side_effect = lambda cmd, **_: "101\n" if "MainPID" in cmd else "101, [N/A], 211\n"
+            self.assertFalse(gaming.clear())
             smi.side_effect = FileNotFoundError()
             self.assertFalse(gaming.clear())
 

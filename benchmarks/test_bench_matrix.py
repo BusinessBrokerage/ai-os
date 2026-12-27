@@ -342,17 +342,38 @@ class TestBootcAndContainerfile(unittest.TestCase):
         cpu_scen = cpu_matches[0]
 
         repo_root = pathlib.Path(__file__).resolve().parents[1]
-        probe_exe = repo_root / "target" / "debug" / ("ai-hw-probe.exe" if sys.platform == "win32" else "ai-hw-probe")
-        if not probe_exe.exists():
-            subprocess.run(
-                ["cargo", "build", "--bin", "ai-hw-probe", "--locked"],
-                cwd=repo_root,
-                check=True,
-                capture_output=True,
-                text=True,
-            )
+        build_out = subprocess.check_output(
+            ["cargo", "build", "--bin", "ai-hw-probe", "--locked", "--message-format=json"],
+            cwd=repo_root,
+            text=True,
+        )
+        probe_exe: pathlib.Path | None = None
+        for raw_msg in build_out.splitlines():
+            if not raw_msg.strip():
+                continue
+            msg = json.loads(raw_msg)
+            if (
+                msg.get("reason") == "compiler-artifact"
+                and msg.get("target", {}).get("name") == "ai-hw-probe"
+                and msg.get("executable")
+            ):
+                probe_exe = pathlib.Path(msg["executable"])
+        self.assertIsNotNone(probe_exe, "cargo build did not report ai-hw-probe executable")
+        assert probe_exe is not None
 
         with tempfile.TemporaryDirectory() as td:
+            # Verify hardware.json schema validation rejects non-object / invalid capacity cleanly.
+            missing_hw = pathlib.Path(td) / "missing.json"
+            self.assertIsNone(bench_matrix._read_live_total_vram_mb(missing_hw))
+            for bad_payload in ("[]", "null", "{}", '{"total_vram_mb": true}', '{"total_vram_mb": 0}'):
+                bad_hw = pathlib.Path(td) / "bad.json"
+                bad_hw.write_text(bad_payload, encoding="utf-8")
+                with self.assertRaises(bench_matrix.MeasurementError):
+                    bench_matrix._read_live_total_vram_mb(bad_hw)
+            good_hw = pathlib.Path(td) / "good.json"
+            good_hw.write_text('{"total_vram_mb": 12288}', encoding="utf-8")
+            self.assertEqual(bench_matrix._read_live_total_vram_mb(good_hw), 12288)
+
             for ext_flag, expected_deep in ((False, "Qwen3.5-9B-UD-IQ3_XXS.gguf"), (True, "Qwen3.5-4B-Q4_K_M.gguf")):
                 out_dir = pathlib.Path(td) / ("ext" if ext_flag else "int")
                 cmd = [str(probe_exe), "--simulate-rtx3060", "--out-dir", str(out_dir)]

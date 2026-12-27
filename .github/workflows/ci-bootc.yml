@@ -262,6 +262,9 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: promote-stable
+      cancel-in-progress: false
     environment: production
     permissions:
       contents: read
@@ -269,72 +272,16 @@ jobs:
       packages: write
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify production environment reviewers and named approval
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_ACTOR: ${{ github.actor }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-          import urllib.error
-          import urllib.request
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          run_id = os.environ["GITHUB_RUN_ID"]
-          actor = os.environ["GITHUB_ACTOR"].strip().lower()
-          token = os.environ["GH_TOKEN"]
-          forbidden = {"auto", "bot", "model", "assistant", "judge", "ai"}
-
-          def api_get(path: str):
-              req = urllib.request.Request(
-                  f"https://api.github.com{path}",
-                  headers={
-                      "Authorization": f"Bearer {token}",
-                      "Accept": "application/vnd.github+json",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                  },
-              )
-              try:
-                  with urllib.request.urlopen(req, timeout=20) as resp:
-                      return json.loads(resp.read().decode("utf-8"))
-              except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError) as exc:
-                  raise SystemExit(f"FAIL: cannot verify {path}: {exc}")
-
-          env_info = api_get(f"/repos/{repo}/environments/production")
-          rules = env_info.get("protection_rules") or []
-          reviewer_rules = [r for r in rules if r.get("type") == "required_reviewers"]
-          if not reviewer_rules:
-              raise SystemExit("FAIL: production environment lacks required_reviewers protection rule")
-          if not any(
-              bool(r.get("reviewers")) and r.get("prevent_self_review") is True
-              for r in reviewer_rules
-          ):
-              raise SystemExit("FAIL: production required_reviewers must list >=1 reviewer and set prevent_self_review=true")
-
-          approvals = api_get(f"/repos/{repo}/actions/runs/{run_id}/approvals")
-          valid_approvers = []
-          for entry in approvals if isinstance(approvals, list) else []:
-              env = entry.get("environment") or {}
-              user = entry.get("user") or {}
-              login = str(user.get("login") or "").strip()
-              if (
-                  env.get("name") == "production"
-                  and entry.get("state") == "approved"
-                  and user.get("type") == "User"
-                  and login
-                  and login.lower() not in forbidden
-                  and login.lower() != actor
-              ):
-                  valid_approvers.append(login)
-
-          if not valid_approvers:
-              raise SystemExit("FAIL: no independent named human production approval recorded for this run")
-          print(f"Verified independent named human approver(s): {', '.join(sorted(set(valid_approvers)))}")
-          PY
+        run: python3 scripts/verify_production_approval.py
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -342,7 +289,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Verify signature and promote tested digest
+      - name: Verify signature, stage release tag, and promote stable last
         env:
           IMAGE_NAME: ${{ needs.build-bootc.outputs.image_name }}
           IMAGE_DIGEST: ${{ needs.build-bootc.outputs.image_digest }}
@@ -358,18 +305,31 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             --certificate-identity "$cert_identity" \
             "$pinned" >/dev/null
+          # Stage and verify the release tag first before touching :stable.
           docker buildx imagetools create --prefer-index=false \
-            -t "${IMAGE_NAME}:stable" \
             -t "${IMAGE_NAME}:${RELEASE_TAG}" \
             "$pinned"
-          for tag in stable "$RELEASE_TAG"; do
-            resolved="$(docker buildx imagetools inspect "${IMAGE_NAME}:${tag}" --format '{{.Manifest.Digest}}')"
-            if [[ "$resolved" != "$IMAGE_DIGEST" ]]; then
-              echo "FAIL: promoted tag ${IMAGE_NAME}:${tag} resolved to ${resolved}, expected ${IMAGE_DIGEST}" >&2
-              exit 1
-            fi
-            cosign verify \
-              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-              --certificate-identity "$cert_identity" \
-              "${IMAGE_NAME}@${resolved}" >/dev/null
-          done
+          rel_resolved="$(docker buildx imagetools inspect "${IMAGE_NAME}:${RELEASE_TAG}" --format '{{.Manifest.Digest}}')"
+          if [[ "$rel_resolved" != "$IMAGE_DIGEST" ]]; then
+            echo "FAIL: staged tag ${IMAGE_NAME}:${RELEASE_TAG} resolved to ${rel_resolved}, expected ${IMAGE_DIGEST}" >&2
+            exit 1
+          fi
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity "$cert_identity" \
+            "${IMAGE_NAME}@${rel_resolved}" >/dev/null
+          prior_stable="$(docker buildx imagetools inspect "${IMAGE_NAME}:stable" --format '{{.Manifest.Digest}}' 2>/dev/null || echo none)"
+          echo "Prior :stable digest (for authorized recovery): ${prior_stable}"
+          # Publish :stable last and verify its digest and signature.
+          docker buildx imagetools create --prefer-index=false \
+            -t "${IMAGE_NAME}:stable" \
+            "$pinned"
+          stable_resolved="$(docker buildx imagetools inspect "${IMAGE_NAME}:stable" --format '{{.Manifest.Digest}}')"
+          if [[ "$stable_resolved" != "$IMAGE_DIGEST" ]]; then
+            echo "FAIL: promoted tag ${IMAGE_NAME}:stable resolved to ${stable_resolved}, expected ${IMAGE_DIGEST} (prior=${prior_stable})" >&2
+            exit 1
+          fi
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity "$cert_identity" \
+            "${IMAGE_NAME}@${stable_resolved}" >/dev/null

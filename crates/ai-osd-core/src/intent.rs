@@ -278,6 +278,10 @@ impl Default for IntentGate {
 
 impl IntentGate {
     pub fn new(max_strikes: u32) -> Self {
+        Self::with_strikes(max_strikes, 0)
+    }
+
+    pub fn with_strikes(max_strikes: u32, consecutive_failures: u32) -> Self {
         let mut plan_cache = BTreeSet::new();
         let mut plan_cache_order = Vec::new();
         for key in [
@@ -292,7 +296,7 @@ impl IntentGate {
             plan_cache,
             plan_cache_order,
             plan_cache_max: DEFAULT_PLAN_CACHE_MAX,
-            consecutive_failures: 0,
+            consecutive_failures,
             max_strikes,
         }
     }

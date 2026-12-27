@@ -720,20 +720,25 @@ def _failed_live_gate(
     return result
 
 
-def _read_live_total_vram_mb(manifest: dict[str, Any]) -> int:
-    hw_target = manifest.get("hardware_target", {})
-    default_vram = int(hw_target.get("total_vram_mb", 6144))
-    hw_json_path = pathlib.Path("/run/ai-os/hardware.json")
+def _read_live_total_vram_mb(
+    hw_json_path: pathlib.Path = pathlib.Path("/run/ai-os/hardware.json"),
+) -> int | None:
     if not hw_json_path.is_file():
-        return default_vram
+        return None
     try:
         hw_info = json.loads(hw_json_path.read_text(encoding="utf-8"))
-        measured = hw_info.get("total_vram_mb")
-        if isinstance(measured, int) and not isinstance(measured, bool) and measured > 0:
-            return measured
-    except (OSError, ValueError):
-        return default_vram
-    return default_vram
+    except (OSError, ValueError) as exc:
+        raise MeasurementError(f"Unreadable or invalid hardware JSON {hw_json_path}: {exc}") from exc
+    if not isinstance(hw_info, dict):
+        raise MeasurementError(
+            f"Invalid hardware JSON schema in {hw_json_path}: expected object, got {type(hw_info).__name__}"
+        )
+    measured = hw_info.get("total_vram_mb")
+    if isinstance(measured, int) and not isinstance(measured, bool) and measured > 0:
+        return measured
+    raise MeasurementError(
+        f"Invalid or missing total_vram_mb in {hw_json_path}: {measured!r}"
+    )
 
 
 def run_live_benchmark(
@@ -753,10 +758,36 @@ def run_live_benchmark(
     measurements = {}
     results: list[GateResult] = []
     systemctl = _executable("systemctl", "/usr/bin/systemctl")
-    total_vram_mb = _read_live_total_vram_mb(manifest)
+    hw_error: MeasurementError | None = None
+    total_vram_mb: int | None = None
+    try:
+        total_vram_mb = _read_live_total_vram_mb()
+    except MeasurementError as exc:
+        hw_error = exc
     for scenario in manifest.get("scenarios", []):
+        needs_measured_vram = external_monitor and isinstance(scenario.get("external_variant"), dict)
+        if needs_measured_vram and (hw_error is not None or total_vram_mb is None):
+            err = hw_error or MeasurementError(
+                "Missing measured total_vram_mb in /run/ai-os/hardware.json for external-display variant"
+            )
+            empty_prov = Provenance(
+                model_sha256="",
+                model_filename=str(scenario.get("model_file", "")),
+                command_line=[],
+                scenario_id=str(scenario.get("id", "unknown")),
+                kernel_version=sample_kernel_version(),
+                driver_version=sample_driver_version(),
+                bazzite_release=sample_bazzite_release(),
+                host_identifier=sample_host_identifier(),
+                external_monitor=external_monitor,
+            )
+            results.append(
+                _failed_live_gate(scenario, manifest, host_ram_mb, external_monitor, empty_prov, err)
+            )
+            continue
+        effective_vram = total_vram_mb if total_vram_mb is not None else 6144
         prepared = _prepare_live_scenario(
-            models_dir, scenario, host_ram_mb, external_monitor, total_vram_mb
+            models_dir, scenario, host_ram_mb, external_monitor, effective_vram
         )
         if prepared is None:
             continue

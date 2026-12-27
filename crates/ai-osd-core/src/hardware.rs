@@ -266,6 +266,9 @@ pub fn is_external_dgpu_connector(
     pci_vendor_hex: Option<&str>,
     has_discrete_gpu: bool,
 ) -> bool {
+    if !has_discrete_gpu {
+        return false;
+    }
     let Some((card, conn)) = connector_name.split_once('-') else {
         return false;
     };
@@ -291,11 +294,9 @@ pub fn is_external_dgpu_connector(
     if !is_external_kind {
         return false;
     }
-    if has_discrete_gpu {
-        if let Some(vendor) = pci_vendor_hex {
-            if vendor.trim().eq_ignore_ascii_case("0x8086") {
-                return false;
-            }
+    if let Some(vendor) = pci_vendor_hex {
+        if vendor.trim().eq_ignore_ascii_case("0x8086") {
+            return false;
         }
     }
     true
@@ -1241,7 +1242,8 @@ mod tests {
         assert!(!is_external_dgpu_connector("card0-HDMI-A-1", Some("0x8086"), true));
         assert!(is_external_dgpu_connector("card1-HDMI-A-1", Some("0x10de"), true));
         assert!(is_external_dgpu_connector("card1-DP-1", Some("0x10de"), true));
-        assert!(is_external_dgpu_connector("card0-HDMI-A-1", Some("0x8086"), false));
+        assert!(!is_external_dgpu_connector("card0-HDMI-A-1", Some("0x8086"), false));
+        assert!(!is_external_dgpu_connector("card1-DP-1", Some("0x10de"), false));
         assert!(!is_external_dgpu_connector("renderD128", Some("0x10de"), true));
     }
 
@@ -1288,11 +1290,12 @@ mod tests {
 
         // Hybrid system (dGPU present): Intel HDMI does NOT count as external dGPU display.
         assert!(!detect_external_drm_in_dir(&dir, true));
-        // Integrated-only / missing dGPU: Intel HDMI IS classified identically across consumers.
-        assert!(detect_external_drm_in_dir(&dir, false));
-        // Connecting dGPU DP activates external dGPU display even with dGPU present.
+        // Integrated-only / unknown dGPU ownership: Intel HDMI MUST return false.
+        assert!(!detect_external_drm_in_dir(&dir, false));
+        // Connecting dGPU DP activates external dGPU display only when dGPU ownership is confirmed.
         std::fs::write(dgpu_dp.join("status"), "connected\n").expect("dp connected");
         assert!(detect_external_drm_in_dir(&dir, true));
+        assert!(!detect_external_drm_in_dir(&dir, false));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

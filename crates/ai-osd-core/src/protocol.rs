@@ -20,6 +20,7 @@ pub enum RpcMethod {
     InspectContainer,
     HudState,
     HudWatch,
+    ResetCircuitBreaker,
 }
 
 impl RpcMethod {
@@ -39,6 +40,7 @@ impl RpcMethod {
             Self::InspectContainer => "org.aios.Engine.InspectContainer",
             Self::HudState => "org.aios.Engine.HudState",
             Self::HudWatch => "org.aios.Engine.HudWatch",
+            Self::ResetCircuitBreaker => "org.aios.Engine.ResetCircuitBreaker",
         }
     }
 
@@ -51,6 +53,7 @@ impl RpcMethod {
             "org.aios.Engine.EvaluateIntent" => Some(Self::EvaluateIntent),
             "org.aios.Engine.YieldVramForGame" => Some(Self::YieldVramForGame),
             "org.aios.Engine.SelectInferencePlan" => Some(Self::SelectInferencePlan),
+            "org.aios.Engine.ResetCircuitBreaker" => Some(Self::ResetCircuitBreaker),
             _ => None,
         }
     }

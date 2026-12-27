@@ -50,6 +50,7 @@ const RPC_RISK_CATALOG = {
   ScopedWriteFile: { category: 'filesystem', gate: 'approval_gated', taint_mask: 0x3, summary: 'Write allowlisted path (dry-run default, human approval required).' },
   ControlService: { category: 'systemd', gate: 'approval_gated', taint_mask: 0x1, summary: 'Start, stop, or restart systemd unit (human approval required).' },
   UpgradeBootc: { category: 'os_image', gate: 'approval_gated', taint_mask: 0x3, summary: 'Promote immutable bootc image (independent human gate required).' },
+  ResetCircuitBreaker: { category: 'safety', gate: 'approval_gated', taint_mask: 0x3, summary: 'Reset 3-strike IntentGate circuit breaker (authenticated human operator only).' },
 };
 
 const PROTECTED_PATH_RE = /(crates\/ai-osd-core\/src\/intent\.rs|crates\/ai-osd-core\/src\/hardware\.rs|os\/Containerfile|\.github\/workflows\/|security\.rs|sandbox\.rs)/i;

@@ -2309,12 +2309,18 @@ app.use((req, res, next) => {
   return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 
-export { classifyFit };
+function isMainEntry(argv1, moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
+  }
+}
 
-const isMainModule =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+export { classifyFit, isMainEntry };
 
-if (isMainModule) {
+if (isMainEntry(process.argv[1], import.meta.url)) {
   const server = app.listen(PORT, HOST, () => {
     process.stdout.write(`AI-OS Studio running at http://${HOST}:${PORT}\n`);
   });

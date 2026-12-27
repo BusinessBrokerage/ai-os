@@ -1,6 +1,8 @@
 [Unit]
 Description=AI-OS Hardware Topology Hotplug Refresh
 After=local-fs.target systemd-udevd.service
+StartLimitBurst=5
+StartLimitIntervalSec=60
 
 [Service]
 Type=oneshot
@@ -9,3 +11,5 @@ RuntimeDirectory=ai-os
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/ai-hw-probe --out-dir /run/ai-os --coalesce
+Restart=on-failure
+RestartSec=2s

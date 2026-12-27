@@ -599,7 +599,7 @@ test('Rejected high-priority VRAM reservation leaves active slot, monitor flag, 
     }
   }
 
-  const { classifyFit } = await import('../server.js');
+  const { classifyFit, isMainEntry } = await import('../server.js');
   // 0 MB GPU: only 0 MB requirement fits.
   assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 0 }, 0, 16384, false), 'FITS_INTERNAL');
   assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 1 }, 0, 16384, false), 'OVER_VRAM_CAP');
@@ -616,5 +616,23 @@ test('Rejected high-priority VRAM reservation leaves active slot, monitor flag, 
   assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 5301 }, 6144, 16384, false), 'OVER_VRAM_CAP');
   assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_external_mb: 4800 }, 6144, 16384, true), 'FITS_EXTERNAL');
   assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_external_mb: 4801 }, 6144, 16384, true), 'OVER_VRAM_CAP');
+
+  // Verify direct and symlinked main-module entry detection (preserving import-only behavior).
+  const serverPath = path.join(STUDIO_ROOT, 'server.js');
+  const { pathToFileURL } = await import('node:url');
+  const serverUrl = pathToFileURL(serverPath).href;
+  assert.equal(isMainEntry(serverPath, serverUrl), true);
+  assert.equal(isMainEntry(path.join(STUDIO_ROOT, 'bridge-contract.js'), serverUrl), false);
+  const os2 = await import('node:os');
+  const linkDir = fs.mkdtempSync(path.join(os2.tmpdir(), 'ai-os-sym-'));
+  const linkPath = path.join(linkDir, 'server-link.js');
+  try {
+    fs.symlinkSync(serverPath, linkPath);
+    assert.equal(isMainEntry(linkPath, serverUrl), true);
+  } catch (err) {
+    if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+  } finally {
+    fs.rmSync(linkDir, { recursive: true, force: true });
+  }
 });
 
