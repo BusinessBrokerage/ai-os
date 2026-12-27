@@ -14,6 +14,8 @@ echo "=== Release binaries ==="
 /usr/bin/ai-hw-probe --simulate-rtx3060 >/dev/null
 test -x /usr/bin/llama-server
 test -x /usr/bin/llama-bench
+test -r /usr/libexec/ai-os/gaming_yield.py
+[[ $(< /proc/1/comm) != systemd ]]
 
 echo "=== Live AF_UNIX daemon and Python SDK ==="
 /usr/bin/ai-osd --serve --socket /tmp/ai-osd.sock --runtime-dir /tmp/probe-fixture &
@@ -37,10 +39,37 @@ assert hw["ok"] and hw["result"]["vram_cap_mb"] == 5300 and hw["result"]["simula
 exfil = cli.evaluate_intent("network_connect", "evil.example:443", tainted=True, secret_read=True)
 assert exfil["ok"] and exfil["result"]["decision"] == "DENY_SECRET_EXFILTRATION", exfil
 yld = cli.yield_vram_for_game()
-assert yld["ok"] and yld["result"]["yielded"] is True and yld["result"]["ai_vram_mb"] == 0, yld
+# This isolated pre-boot process has neither a running router nor systemd.
+assert yld["ok"] is False and yld["result"]["yielded"] is False, yld
+assert yld["result"]["ai_vram_mb"] is None and yld["result"]["exit_code"] != 0, yld
+print("PASS: missing router fails closed; no live GPU measurement")
 plan = cli.select_inference_plan(difficulty="architectural", context="crates/ai-osd/src/main.rs")
 assert plan["ok"] and plan["result"]["preset"] == "deep-architect" and plan["result"]["lora_name"] == "rust-systems", plan
 print("PASS: live AF_UNIX libaios SDK roundtrip")
+PY
+
+echo "=== Installed yield helper: simulated router and GPU fixture ==="
+python3 -B - <<'PY'
+import importlib.util
+import json
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("gaming_yield", "/usr/libexec/ai-os/gaming_yield.py")
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+with patch.object(hook.http.client, "HTTPConnection") as connect, \
+     patch.object(hook.subprocess, "check_output") as smi, \
+     patch.object(hook.subprocess, "call") as service:
+    conn = connect.return_value
+    conn.getresponse.return_value.status = 200
+    conn.getresponse.return_value.read.return_value = b'{"data":[{"id":"fixture","status":{"value":"loaded"}}]}'
+    smi.return_value = "game, 2000\nllama-server, 0\n"
+    assert hook.main("unload") == 0
+    service.assert_not_called()
+    request = conn.request.call_args.args
+    assert request[:2] == ("POST", "/models/unload") and json.loads(request[2]) == {"model":"fixture"}
+    smi.assert_called_once()
+print("PASS: fixture verified per-model POST and zero AI memory")
 PY
 
 echo "=== Shell scripts, Greenboot and assets ==="

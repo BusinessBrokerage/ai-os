@@ -13,6 +13,22 @@ spec.loader.exec_module(gaming)
 
 
 class GamingYield(unittest.TestCase):
+    def test_cpu_limits_are_service_directives(self):
+        import configparser
+        unit = configparser.ConfigParser(interpolation=None)
+        unit.read(ROOT / "os/systemd/ai-cpu-router.service", encoding="utf-8")
+        self.assertEqual(unit["Service"]["MemoryMax"], "4G")
+        self.assertEqual(unit["Service"]["MemoryHigh"], "3G")
+        self.assertEqual(set(unit["Install"]), {"wantedby"})
+
+    def test_preboot_yield_fixture(self):
+        import sys
+        import subprocess
+        smoke = (ROOT / "scripts/smoke-linux.sh").read_text(encoding="utf-8")
+        fixture = smoke.split("=== Installed yield helper:", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        fixture = fixture.replace("/usr/libexec/ai-os/gaming_yield.py", "os/scripts/gaming_yield.py")
+        subprocess.run([sys.executable, "-B", "-c", fixture], cwd=ROOT, check=True, timeout=10)
+
     def test_inventory_and_json(self):
         with patch.object(gaming.http.client, "HTTPConnection") as connect:
             conn = connect.return_value

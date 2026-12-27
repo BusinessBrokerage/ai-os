@@ -24,13 +24,3 @@ ReadOnlyPaths=/var/lib/ai-os/models /run/ai-os
 
 [Install]
 WantedBy=multi-user.target
-MemoryHigh=3G
-MemoryMax=4G
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=read-only
-PrivateTmp=yes
-ReadOnlyPaths=/var/lib/ai-os/models /run/ai-os
-
-[Install]
-WantedBy=multi-user.target

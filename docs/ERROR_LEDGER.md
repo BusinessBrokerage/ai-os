@@ -32,3 +32,5 @@
 | P2 | PR5 Studio OAuth and request limits | Loose avatar host suffix and unbounded reads | Exact avatar host, explicit secure cookies, rate limits and single-use state checks | Studio OAuth tests and CodeQL |
 | P2 | Unix CLI Clippy failure | Windows skipped Unix socket branches | Share request writer and check Linux target | `socket_request_is_one_json_line` |
 | P2 | Studio GitHub routes fail to register | Rate limit state shadows middleware | Alias middleware and register routes in integration test; bind OAuth state to browser UUID | Studio OAuth integration test |
+| P2 | Preboot smoke assumes live GPU yield | Network-isolated container has no system manager or router | Require negative SDK result with unknown memory and separately test installed helper with fixtures | `test_preboot_yield_fixture` and image smoke |
+| P2 | CPU router unit warnings | Duplicate service properties under Install | Retain limits in Service and one Install section | `test_cpu_limits_are_service_directives` |
