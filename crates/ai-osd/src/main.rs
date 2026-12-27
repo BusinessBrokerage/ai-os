@@ -306,10 +306,10 @@ fn extract_json_u64(raw: &str, key: &str) -> Option<u64> {
     let idx = raw.find(&needle)?;
     let rest = raw[idx + needle.len()..].trim_start();
     let rest = rest.strip_prefix(':')?.trim_start();
-    let end = rest
-        .find(|c: char| c == ',' || c == '}' || c.is_whitespace())
-        .unwrap_or(rest.len());
-    rest[..end].parse::<u64>().ok()
+    rest.split(|c: char| c == ',' || c == '}' || c.is_whitespace())
+        .next()?
+        .parse::<u64>()
+        .ok()
 }
 
 /// Extracts an array of `u32` values for a JSON key from flat JSON text.
