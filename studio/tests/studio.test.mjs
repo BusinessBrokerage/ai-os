@@ -149,6 +149,15 @@ test('Wave 3 hardening & UX: recipe allowlist, URL safety, unified cancel, singl
   assert.ok(appJs.includes('settleActiveJob'), 'app.js must settle active job promises on cancel/error');
   assert.ok(appJs.includes('statePollInFlight') && appJs.includes('sprintLiveInFlight'), 'pollers must enforce single-flight');
   assert.ok(html.includes('id="btn-autopilot-cancel"'), 'index.html must include unified cancel button');
+  for (const id of [
+    'learning-formulas', 'btn-sprint-os', 'btn-sprint-safety', 'btn-sprint-phase3',
+    'chk-sprint-autorun', 'btn-toggle-quick-task', 'btn-run-sprint', 'btn-retry-failed',
+    'btn-preview-pr', 'btn-create-pr', 'git-status-pill', 'sprint-live-panel',
+    'sprint-progress-fill', 'sprint-event-feed', 'btn-sprint-autopilot',
+    'chk-autopilot-pr', 'chk-sprint-schedule', 'sel-schedule-interval',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Studio is missing #${id}`);
+  }
   assert.ok(css.includes('@media (max-width: 768px)') && css.includes('@media (max-width: 480px)'), 'CSS must cover tablet & mobile breakpoints');
   assert.ok(fs.existsSync(path.join(STUDIO_ROOT, 'projects', 'README.md')), 'projects/README.md must exist');
 });
@@ -197,6 +206,10 @@ test('Bridge dynamic RPC parity: discovers live protocol.rs and synthetic 12-RPC
   assert.ok(live.rpc_count >= 5, `Expected at least 5 RPCs from protocol.rs, got ${live.rpc_count}`);
   assert.equal(live.event_count, 3, 'Expected 3 HudVarlinkEvent variants from varlink_events.rs');
   assert.equal(live.parity_status, 'matched');
+  for (const name of ['HudState', 'HudWatch']) {
+    const method = live.rpc_methods.find((rpc) => rpc.name === name);
+    assert.equal(method?.gate, 'read_only', `${name} must be read-only`);
+  }
   assert.equal(live.transport_state, 'dry_run_only', 'Hosted preview must never fake a live Linux socket');
 
   // Synthetic 12-RPC fixture matching G:\ai os next + 1 unknown future RPC

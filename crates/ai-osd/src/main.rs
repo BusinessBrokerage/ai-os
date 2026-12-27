@@ -788,7 +788,8 @@ fn live_hardware_json() -> String {
     #[cfg(target_os = "linux")]
     {
         // Read /proc/meminfo for total RAM
-        let total_ram_mb = read_proc_meminfo_mb().0.unwrap_or(16_384);
+        let measured_ram = read_proc_meminfo_mb().0;
+        let total_ram_mb = measured_ram.unwrap_or(16_384);
 
         // Detect external dGPU display via /sys/class/drm
         let external_dgpu_display = std::fs::read_dir("/sys/class/drm")
@@ -810,7 +811,8 @@ fn live_hardware_json() -> String {
 
         // Detect discrete VRAM via nvidia-smi or AMD sysfs; preserve the
         // reference 6 GB profile in GPU-less containers/CI runners.
-        let discrete_vram_mb = detect_linux_vram_mb().or(Some(6_144));
+        let measured_vram = detect_linux_vram_mb();
+        let discrete_vram_mb = measured_vram.or(Some(6_144));
 
         // CPU topology
         let mut cpu_entries = Vec::new();
@@ -850,7 +852,8 @@ fn live_hardware_json() -> String {
         if profile.ram_ceiling_mb == 0 {
             profile.ram_ceiling_mb = (total_ram_mb * 85 / 100).min(13_500);
         }
-        minify_json(&render_hardware_json(&profile))
+        let simulated = measured_ram.is_none() || measured_vram.is_none() || refs.is_empty();
+        profile_json(&profile, simulated)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -866,7 +869,7 @@ fn live_hardware_json() -> String {
             external_dgpu_display: false,
             on_ac_power: true,
         });
-        minify_json(&render_hardware_json(&profile))
+        profile_json(&profile, true)
     }
 }
 
@@ -1094,27 +1097,16 @@ fn simulated_profile(external_dgpu_display: bool, on_ac_power: bool) -> Hardware
 }
 
 /// Both probe paths must emit a single object inside the newline-delimited RPC frame.
+fn profile_json(profile: &HardwareProfile, simulated: bool) -> String {
+    let json = minify_json(&render_hardware_json(profile));
+    let fields = json.strip_suffix('}').expect("hardware JSON object");
+    format!("{fields},\"simulated\":{simulated}}}")
+}
+
 fn hardware_json_payload(runtime_dir: &str) -> String {
-    let profile = read_hardware_profile(runtime_dir);
-    let simulated = profile.is_none();
-    let profile = profile.unwrap_or_else(|| simulated_profile(false, true));
-    let core_list = |ids: &[u32]| ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    format!(
-        "{{\"topology\":\"{}\",\"total_ram_mb\":{},\"uma_carveout_mb\":{},\"total_vram_mb\":{},\"vram_cap_mb\":{},\"ram_ceiling_mb\":{},\"physical_cores\":{},\"cpu_router_cores\":[{}],\"voice_cores\":[{}],\"external_dgpu_display\":{},\"on_ac_power\":{},\"d3cold_eligible\":{},\"allow_30b_moe\":{},\"simulated\":{simulated}}}",
-        profile.topology.as_str(),
-        profile.total_ram_mb,
-        profile.uma_carveout_mb,
-        profile.total_vram_mb,
-        profile.vram_cap_mb,
-        profile.ram_ceiling_mb,
-        profile.physical_cores,
-        core_list(&profile.cpu_router_cores),
-        core_list(&profile.voice_cores),
-        profile.external_dgpu_display,
-        profile.on_ac_power,
-        profile.d3cold_eligible,
-        profile.allow_30b_moe
-    )
+    read_hardware_profile(runtime_dir)
+        .map(|profile| profile_json(&profile, false))
+        .unwrap_or_else(live_hardware_json)
 }
 
 /// Dispatches a single newline-delimited JSON-RPC frame through `IntentGate`.
@@ -1127,12 +1119,11 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> Stri
             format_response_json(RpcMethod::GetStatus, true, &current_status_payload(runtime_dir))
         }
         m if m == RpcMethod::ProbeHardware.as_str() => {
-            let payload = if read_hardware_profile(runtime_dir).is_some() {
-                hardware_json_payload(runtime_dir)
-            } else {
-                live_hardware_json()
-            };
-            format_response_json(RpcMethod::ProbeHardware, true, &payload)
+            format_response_json(
+                RpcMethod::ProbeHardware,
+                true,
+                &hardware_json_payload(runtime_dir),
+            )
         }
         m if m == RpcMethod::EvaluateIntent.as_str() => {
             let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
@@ -1809,6 +1800,9 @@ mod tests {
             DEFAULT_RUNTIME_DIR,
         );
         assert!(hw.contains("\"ok\":true"));
+        assert_eq!(hw.matches("\"simulated\":").count(), 1);
+        #[cfg(not(target_os = "linux"))]
+        assert!(hw.contains("\"simulated\":true"));
 
         // vram_cap_mb must always be reported as a valid non-negative integer.
         let vram_cap_mb = json_u64(&hw, "vram_cap_mb").expect("vram_cap_mb missing");
@@ -1831,7 +1825,10 @@ mod tests {
 
     #[test]
     fn live_hardware_json_fallback_returns_vram_cap_mb_5300() {
-        let hw = live_hardware_json();
+        let profile = simulated_profile(false, true);
+        let hw = profile_json(&profile, true);
+        assert!(hw.ends_with("\"simulated\":true}"));
+        assert!(profile_json(&profile, false).ends_with("\"simulated\":false}"));
         // The fallback profile (RTX 3060 reference / GPU-less Linux CI) always
         // reports a 6 GB VRAM cap and a non-zero RAM ceiling.
         assert!(hw.contains("\"vram_cap_mb\":5300"), "{hw}");

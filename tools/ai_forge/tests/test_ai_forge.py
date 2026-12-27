@@ -1065,28 +1065,10 @@ class TestAiForge(unittest.TestCase):
                     with opener.open(req, timeout=5) as resp:
                         return json.loads(resp.read().decode("utf-8"))
 
-                # UI exposes 1-click Sprint, Local Agent strip, Math Formulas & Draft PR controls
+                # Headless API banner & zero external URLs (UI converged to studio/)
                 with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as resp:
                     html = resp.read().decode("utf-8")
-                for needle in (
-                    "learning-formulas",
-                    "agent-pipeline-strip",
-                    "btn-sprint-os",
-                    "btn-sprint-safety",
-                    "btn-sprint-phase3",
-                    "chk-sprint-autorun",
-                    "btn-toggle-quick-task",
-                    "btn-run-sprint",
-                    "btn-retry-failed",
-                    "btn-preview-pr",
-                    "btn-create-pr",
-                    "git-status-pill",
-                    "sprint-live-panel",
-                    "sprint-progress-fill",
-                    "sprint-event-feed",
-                    "tech-drawer",
-                ):
-                    self.assertIn(needle, html)
+                self.assertIn("AI-OS Studio", html)
                 self.assertNotIn("http://", html)
                 self.assertNotIn("https://", html)
 
@@ -1406,17 +1388,10 @@ class TestAiForge(unittest.TestCase):
                     with opener.open(req, timeout=5) as resp:
                         return json.loads(resp.read().decode("utf-8"))
 
-                # UI elements & zero external URLs
+                # Headless API banner & zero external URLs (UI converged to studio/)
                 with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as resp:
                     html = resp.read().decode("utf-8")
-                for needle in (
-                    "btn-sprint-autopilot",
-                    "chk-autopilot-pr",
-                    "chk-sprint-schedule",
-                    "sel-schedule-interval",
-                    'data-stage="pr"',
-                ):
-                    self.assertIn(needle, html)
+                self.assertIn("AI-OS Studio", html)
                 self.assertNotIn("http://", html)
                 self.assertNotIn("https://", html)
 

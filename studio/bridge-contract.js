@@ -41,6 +41,8 @@ const RPC_RISK_CATALOG = {
   SystemStatus: { category: 'telemetry', gate: 'read_only', taint_mask: 0x0, summary: 'Read systemd and host runtime summary.' },
   ListContainers: { category: 'telemetry', gate: 'read_only', taint_mask: 0x0, summary: 'List running or staged containers.' },
   InspectContainer: { category: 'telemetry', gate: 'read_only', taint_mask: 0x0, summary: 'Inspect container metadata and mounts.' },
+  HudState: { category: 'telemetry', gate: 'read_only', taint_mask: 0x0, summary: 'Read current Morphogenic HUD state snapshot.' },
+  HudWatch: { category: 'telemetry', gate: 'read_only', taint_mask: 0x0, summary: 'Stream event-driven Morphogenic HUD state updates.' },
   SelectInferencePlan: { category: 'routing', gate: 'read_only', taint_mask: 0x0, summary: 'Choose local/CPU inference plan inside VRAM budget.' },
   EvaluateIntent: { category: 'safety', gate: 'policy_checked', taint_mask: 0x1, summary: 'Run IntentGate taint and privilege check before mutation.' },
   YieldVramForGame: { category: 'hardware', gate: 'policy_checked', taint_mask: 0x0, summary: 'Preempt lower-priority GPU job down to 0 MB VRAM.' },

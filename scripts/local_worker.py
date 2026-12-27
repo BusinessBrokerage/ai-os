@@ -5,10 +5,10 @@ Discovery order:
   1. AI_OS_LOCAL_LLM_URL override (OpenAI-compatible base URL, e.g. http://127.0.0.1:8080/v1)
   2. GameDevAI local GPU-lease filter:
        - GET http://127.0.0.1:12349/health (never /v1/models, never send Origin header)
-       - GET http://127.0.0.1:1234/api/v1/models (verify single requested model in loaded_instances)
+       - Verify one resident model via local `lms ps --json`
        - POST http://127.0.0.1:12349/v1/chat/completions (no Origin header)
   3. Direct OpenAI-compatible fallbacks:
-       http://127.0.0.1:1234/v1 -> http://127.0.0.1:8080/v1 -> http://127.0.0.1:11434/v1
+       http://127.0.0.1:8080/v1 (GPU) -> http://127.0.0.1:8081/v1 (CPU)
 """
 
 from __future__ import annotations
@@ -19,12 +19,19 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from typing import Any
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from tools.ai_forge.backends import gateway_log
+from tools.ai_forge.policy import validate_endpoint
 
 ROLE_MODELS = {
     "scout": "lfm3-1.7b@q4_k_m",
@@ -162,10 +169,28 @@ def build_escalation_capsule(
     return text + "\n"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _request(req: urllib.request.Request, timeout: float, model: str = "") -> dict[str, Any]:
+    validate_endpoint(req.full_url)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    start = time.monotonic()
+    ok = False
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            result = json.load(resp)
+            ok = True
+            return result
+    finally:
+        gateway_log(None, "local_worker", req.full_url, model, ok=ok,
+                    latency_ms=(time.monotonic() - start) * 1000)
+
+
 def _http_get_json(url: str, timeout: float = 3.0) -> dict[str, Any]:
-    req = urllib.request.Request(url, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    return _request(urllib.request.Request(url, method="GET"), timeout)
 
 
 def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 60.0) -> dict[str, Any]:
@@ -177,19 +202,17 @@ def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 60.0) ->
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    return _request(req, timeout, payload.get("model", ""))
 
 
-def _resident_keys_from_lmstudio(lmstudio_api_url: str, timeout: float = 3.0) -> list[str]:
-    data = _http_get_json(f"{lmstudio_api_url.rstrip('/')}/api/v1/models", timeout=timeout)
-    keys: list[str] = []
-    for model in data.get("models", []):
-        if isinstance(model, dict) and model.get("loaded_instances"):
-            key = model.get("key")
-            if isinstance(key, str):
-                keys.append(key)
-    return keys
+def _resident_keys() -> list[str]:
+    try:
+        data = json.loads(subprocess.check_output(["lms", "ps", "--json"], timeout=15))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError("Cannot verify GPU residency via lms ps --json") from exc
+    if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+        raise RuntimeError("Unexpected lms ps response")
+    return [row.get("modelKey") or row.get("identifier") or "" for row in data]
 
 
 def discover_endpoint(
@@ -197,11 +220,9 @@ def discover_endpoint(
     *,
     env_override: str | None = None,
     gamedevai_url: str = "http://127.0.0.1:12349",
-    lmstudio_url: str = "http://127.0.0.1:1234",
     fallbacks: tuple[str, ...] = (
-        "http://127.0.0.1:1234/v1",
         "http://127.0.0.1:8080/v1",
-        "http://127.0.0.1:11434/v1",
+        "http://127.0.0.1:8081/v1",
     ),
     timeout: float = 3.0,
 ) -> dict[str, Any]:
@@ -209,14 +230,18 @@ def discover_endpoint(
     override = env_override if env_override is not None else os.environ.get("AI_OS_LOCAL_LLM_URL", "").strip()
     if override:
         base = override.rstrip("/")
-        _http_get_json(f"{base}/models", timeout=timeout)
-        return {"kind": "openai", "chat_url": f"{base}/chat/completions", "model": desired_model}
+        validate_endpoint(base)
+        if urlsplit(base).port == 12349:
+            gamedevai_url = base.removesuffix("/v1")
+            fallbacks = ()
+        else:
+            return _openai_endpoint(desired_model, (base,), timeout)
 
-    # Preferred: GameDevAI GPU lease gateway (:12349/health + :1234/api/v1/models)
+    # A healthy lease gateway with unverified residency must fail closed.
     try:
         health = _http_get_json(f"{gamedevai_url.rstrip('/')}/health", timeout=timeout)
         if health.get("service") == "GameDevAI":
-            resident = _resident_keys_from_lmstudio(lmstudio_url, timeout=timeout)
+            resident = _resident_keys()
             if len(resident) > 1:
                 raise RuntimeError(
                     f"Single-resident VRAM guardrail triggered: {len(resident)} models loaded ({resident})"
@@ -229,30 +254,33 @@ def discover_endpoint(
                 }
             raise RuntimeError(
                 f"GameDevAI /health is UP, but desired model {desired_model!r} is not single-resident on "
-                f"{lmstudio_url} (loaded={resident}). Warm via G:\\GameDevAI\\tools\\lmstudio_up.ps1 -SingleResident."
+                f"LM Studio (loaded={resident}). Warm via G:\\GameDevAI\\tools\\lmstudio_up.ps1 -SingleResident."
             )
     except urllib.error.URLError:
         pass
     except TimeoutError:
         pass
 
-    # Direct OpenAI-compatible fallbacks
+    return _openai_endpoint(desired_model, fallbacks, timeout)
+
+
+def _openai_endpoint(desired_model: str, fallbacks: tuple[str, ...], timeout: float) -> dict[str, Any]:
     for base in fallbacks:
         try:
             data = _http_get_json(f"{base.rstrip('/')}/models", timeout=timeout)
             ids = [m.get("id") for m in data.get("data", []) if isinstance(m, dict)]
-            if ids:
+            if desired_model in ids:
                 return {
                     "kind": "openai",
                     "chat_url": f"{base.rstrip('/')}/chat/completions",
-                    "model": desired_model if desired_model in ids else str(ids[0]),
+                    "model": desired_model,
                 }
         except (OSError, ValueError, urllib.error.URLError):
             continue
 
     raise RuntimeError(
         f"No reachable local LLM endpoint with {desired_model!r} ready "
-        f"(checked {gamedevai_url}/health, {lmstudio_url}/api/v1/models, and {fallbacks})"
+        f"(OpenAI-compatible endpoints: {fallbacks})"
     )
 
 
@@ -331,18 +359,6 @@ def run_self_test() -> int:
             if self.path == "/health":
                 body = json.dumps({"service": "GameDevAI", "version": 3, "pid": os.getpid()}).encode("utf-8")
                 self._send_json(200, body)
-            elif self.path == "/api/v1/models":
-                body = json.dumps(
-                    {
-                        "models": [
-                            {
-                                "key": "lfm3-1.7b@q4_k_m",
-                                "loaded_instances": [{"id": "inst-1"}],
-                            }
-                        ]
-                    }
-                ).encode("utf-8")
-                self._send_json(200, body)
             elif self.path == "/v1/models":
                 state["v1_models_hit"] = True
                 self.send_error(404)
@@ -389,7 +405,18 @@ def run_self_test() -> int:
     thread.start()
     try:
         base = f"http://127.0.0.1:{port}"
-        ep = discover_endpoint("lfm3-1.7b@q4_k_m", env_override="", gamedevai_url=base, lmstudio_url=base, fallbacks=())
+        from unittest.mock import patch
+        import unittest
+        case = unittest.TestCase()
+        model = ROLE_MODELS["scout"]
+        with case.assertRaisesRegex(ValueError, "forbidden"):
+            discover_endpoint(model, env_override="http://127.0.0.1:1234/v1")
+        with patch.object(subprocess, "check_output") as ps:
+            ps.return_value = json.dumps([{"modelKey": model}] * 2)
+            with case.assertRaisesRegex(RuntimeError, "Single-resident"):
+                discover_endpoint(model, env_override="", gamedevai_url=base, fallbacks=())
+            ps.return_value = json.dumps([{"modelKey": model}])
+            ep = discover_endpoint(model, env_override="", gamedevai_url=base, fallbacks=())
         assert ep["kind"] == "gamedevai", ep
         assert not state["v1_models_hit"], "must never probe /v1/models on GameDevAI"
         assert not state["origin_seen"], "must never send Origin header"
@@ -443,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
     model = ROLE_MODELS[args.role]
     try:
         ep = discover_endpoint(model)
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         print(f"[OFFLINE] {exc}", file=sys.stderr)
         return 2
 
