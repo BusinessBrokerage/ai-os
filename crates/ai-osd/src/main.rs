@@ -2731,7 +2731,7 @@ mod tests {
             "ai-osd-watch-conc-{}-{nonce:x}",
             std::process::id()
         ));
-        std::fs::create_dir(&sock_dir).expect("create socket dir");
+        std::fs::create_dir_all(&sock_dir).expect("create socket dir");
         std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700))
             .expect("chmod socket dir");
         let sock_path = sock_dir.join("ai-osd.sock");
