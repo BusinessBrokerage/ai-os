@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import pathlib
 import re
@@ -45,6 +46,7 @@ from .queue import TaskTicket
 from .research_radar import ResearchRadar
 from .self_upgrade import SelfUpgrader
 
+_LOG = logging.getLogger(__name__)
 _ALLOWED_ORIGIN_HOSTS = ("127.0.0.1", "localhost", "::1")
 _STATIC_ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -1470,7 +1472,7 @@ class _StudioServer(ThreadingHTTPServer):
                 b = str(raw.get("backend", "auto")).strip().lower()
                 data["backend"] = b if b in ("auto", "gpu", "cpu", "dry-run") else "auto"
                 data["last_run_at"] = float(raw.get("last_run_at", 0.0) or 0.0)
-            except (ValueError, TypeError, json.JSONDecodeError):
+            except (ValueError, TypeError):
                 pass
         return data
 
@@ -1478,9 +1480,33 @@ class _StudioServer(ThreadingHTTPServer):
         self.schedule_path.parent.mkdir(parents=True, exist_ok=True)
         self.schedule_path.write_text(json.dumps(cfg_sched, indent=2) + "\n", encoding="utf-8", newline="\n")
 
-    def _schedule_snapshot(self) -> dict[str, Any]:
+    def update_schedule(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Apply the editable schedule fields under the scheduler's lock."""
+        with self.schedule_lock:
+            sched = self._load_schedule()
+            for key in ("enabled", "auto_pr"):
+                if key in changes:
+                    sched[key] = bool(changes[key])
+            if "interval_min" in changes:
+                try:
+                    sched["interval_min"] = max(15, min(1440, int(changes["interval_min"])))
+                except (TypeError, ValueError):
+                    _LOG.debug("Keeping the current sprint interval after an invalid update")
+            backend = str(changes.get("backend", "")).strip().lower()
+            if backend in ("auto", "gpu", "cpu", "dry-run"):
+                sched["backend"] = backend
+            if changes.get("reset_timer"):
+                sched["last_run_at"] = 0.0
+            self._save_schedule(sched)
+        return self._schedule_status(sched)
+
+    def schedule_snapshot(self) -> dict[str, Any]:
         with self.schedule_lock:
             s = self._load_schedule()
+        return self._schedule_status(s)
+
+    @staticmethod
+    def _schedule_status(s: dict[str, Any]) -> dict[str, Any]:
         if s["enabled"]:
             interval_s = s["interval_min"] * 60
             elapsed = max(0.0, time.time() - s["last_run_at"]) if s["last_run_at"] else interval_s
@@ -1529,7 +1555,7 @@ class _StudioServer(ThreadingHTTPServer):
                     "tier": "tier1_scout",
                     "file": "tools/ai_forge/webapp.py",
                     "goal": "Pre-validate gateway health before assigning tasks to avoid backend_error escalation",
-                    "verify": "python -c \"import pathlib; s=pathlib.Path('tools/ai_forge/webapp.py').read_text(); assert '_get_gateway_pair' in s\"",
+                    "verify": "python -m unittest discover -s tools/ai_forge/tests -p test_ai_forge.py -k test_gateway_cache_is_per_listener",
                 }
             )
 
@@ -1579,7 +1605,7 @@ class _StudioServer(ThreadingHTTPServer):
                     )
         return candidates
 
-    def _enqueue_candidates(
+    def enqueue_candidates(
         self, engine: ForgeEngine, candidates: list[dict[str, str]], cap: int,
         *, backlog: bool, allow_wiring: bool = False,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1610,9 +1636,9 @@ class _StudioServer(ThreadingHTTPServer):
             created.append(ticket.to_dict())
         return created, reused
 
-    def _generate_auto_sprint(self, gen_engine: ForgeEngine, limit: int = 3) -> dict[str, Any]:
+    def generate_auto_sprint(self, gen_engine: ForgeEngine, limit: int = 3) -> dict[str, Any]:
         cap = max(1, min(5, int(limit)))
-        created, reused = self._enqueue_candidates(
+        created, reused = self.enqueue_candidates(
             gen_engine, self._auto_candidates(gen_engine), cap, backlog=True, allow_wiring=True,
         )
         already_done = len(created) == 0 and len(reused) == 0
@@ -1632,7 +1658,7 @@ class _StudioServer(ThreadingHTTPServer):
             "queue": [t.to_dict() for t in gen_engine.queue.list_tickets()],
         }
 
-    def _sprint_live_snapshot(self) -> dict[str, Any]:
+    def sprint_live_snapshot(self) -> dict[str, Any]:
         with self.sprint_live_lock:
             snap = dict(self.sprint_live)
             snap["events"] = list(self.sprint_live["events"])
@@ -1649,14 +1675,14 @@ class _StudioServer(ThreadingHTTPServer):
             if len(self.sprint_live["events"]) > 25:
                 self.sprint_live["events"] = self.sprint_live["events"][:25]
 
-    def _sprint_set(self, **updates: Any) -> None:
+    def update_sprint(self, **updates: Any) -> None:
         with self.sprint_live_lock:
             self.sprint_live.update(updates)
 
     def _run_dry_ticket(
         self, engine: ForgeEngine, ticket: TaskTicket, backend: DryRunBackend,
     ) -> dict[str, Any]:
-        self._begin_execution("dry_run")
+        self.begin_execution("dry_run")
         run_status = "error"
         final_route = "dry_run"
         try:
@@ -1666,10 +1692,10 @@ class _StudioServer(ThreadingHTTPServer):
             result["supervisor"] = _supervisor_lf_audit(self.root, ticket.target_files)
             return result
         finally:
-            self._end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+            self.end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
 
     def _run_audit(self, engine: ForgeEngine, ticket: TaskTicket) -> dict[str, Any]:
-        self._sprint_set(
+        self.update_sprint(
             stage="supervisor",
             current_route="tier0_local",
             summary=f"Running free check for {ticket.id}: {ticket.title}",
@@ -1711,7 +1737,7 @@ class _StudioServer(ThreadingHTTPServer):
         sequential = tickets if dry_backend else [t for t in tickets if t.tier == "tier0_audit"]
         label = "Dry-run" if dry_backend else "Tier-0 audit"
         for idx, ticket in enumerate(sequential, 1):
-            self._sprint_set(
+            self.update_sprint(
                 stage="scout",
                 current_ticket_id=ticket.id,
                 current_title=ticket.title,
@@ -1724,21 +1750,21 @@ class _StudioServer(ThreadingHTTPServer):
                 yield self._run_dry_ticket(engine, ticket, dry_backend)
         remaining = len(tickets) - len(sequential)
         if remaining:
-            self._sprint_set(
+            self.update_sprint(
                 stage="builder",
                 summary=f"Executing {remaining} local task(s) with optimal model assignment…",
             )
             yield from engine.run_batch_optimized(limit=remaining, apply_changes=True, **routing)
 
-    def _execute_sprint_batch(
+    def execute_sprint_batch(
         self, pending_tickets: list[TaskTicket], mode: str, dry_mode: str,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         run_engine = _get_engine(self.root)
-        pair = self._get_gateway_pair(timeout_s=0.3)
+        pair = self.get_gateway_pair(timeout_s=0.3)
         route_stats = run_engine.ledger.learning_summary().get("route_stats")
         total = len(pending_tickets)
         t_batch_start = time.time()
-        self._sprint_set(
+        self.update_sprint(
             running=True,
             started_at=t_batch_start,
             elapsed_s=0.0,
@@ -1783,7 +1809,7 @@ class _StudioServer(ThreadingHTTPServer):
                     passed_n += 1
                 else:
                     failed_n += 1
-                self._sprint_set(
+                self.update_sprint(
                     completed_count=len(results), passed_count=passed_n, failed_count=failed_n,
                     tokens_saved_run=saved_total,
                 )
@@ -1795,7 +1821,7 @@ class _StudioServer(ThreadingHTTPServer):
                 if failed_n == 0
                 else f"Finished {processed} tasks in {elapsed:.1f}s: {passed_n} passed, {failed_n} need review."
             )
-            self._sprint_set(
+            self.update_sprint(
                 running=False,
                 elapsed_s=elapsed,
                 stage=done_stage,
@@ -1807,7 +1833,7 @@ class _StudioServer(ThreadingHTTPServer):
         except Exception as exc:  # pragma: no cover - defensive guard
             elapsed = round(max(0.0, time.time() - t_batch_start), 1)
             self._sprint_push_event(f"⚠ Sprint interrupted: {exc}", "warn")
-            self._sprint_set(
+            self.update_sprint(
                 running=False,
                 elapsed_s=elapsed,
                 stage="escalation",
@@ -1819,7 +1845,7 @@ class _StudioServer(ThreadingHTTPServer):
         # Stage 3: Full Local CI Gate (never commit or open a PR if CI fails)
         if skip_ci:
             return None, "CI skipped (preview only)"
-        self._sprint_set(
+        self.update_sprint(
             running=True,
             started_at=t_start,
             stage="supervisor",
@@ -1841,7 +1867,7 @@ class _StudioServer(ThreadingHTTPServer):
         self, t_start: float, pending_tickets: list[TaskTicket], passed_results: list[dict[str, Any]], skip_ci: bool,
     ) -> dict[str, Any]:
         # Stage 4: Draft PR Preview or Auto-Commit + Push + Draft PR
-        self._sprint_set(
+        self.update_sprint(
             running=True,
             started_at=t_start,
             stage="pr",
@@ -1932,7 +1958,7 @@ class _StudioServer(ThreadingHTTPServer):
             return ""
         return pr_url
 
-    def _run_sprint_autopilot(
+    def run_sprint_autopilot(
         self,
         mode: str,
         dry_mode: str,
@@ -1942,7 +1968,7 @@ class _StudioServer(ThreadingHTTPServer):
     ) -> dict[str, Any]:
         ap_engine = _get_engine(self.root)
         t_start = time.time()
-        self._sprint_set(
+        self.update_sprint(
             running=True,
             started_at=t_start,
             elapsed_s=0.0,
@@ -1958,19 +1984,19 @@ class _StudioServer(ThreadingHTTPServer):
         )
         self._sprint_push_event("Auto-Pilot started: generating next sprint tasks", "info")
 
-        gen = self._generate_auto_sprint(ap_engine, limit=limit)
+        gen = self.generate_auto_sprint(ap_engine, limit=limit)
         pending_tickets = ap_engine.queue.next_local_pending(limit)
         if not pending_tickets:
             elapsed = round(max(0.0, time.time() - t_start), 1)
             msg = gen.get("detail") or "All built-in OS backlog tasks are already complete."
             self._sprint_push_event(f"✓ {msg}", "ok")
-            self._sprint_set(
+            self.update_sprint(
                 running=False,
                 elapsed_s=elapsed,
                 stage="done",
                 summary=msg,
             )
-            pair = self._get_gateway_pair(timeout_s=0.3)
+            pair = self.get_gateway_pair(timeout_s=0.3)
             return {
                 "ok": True,
                 "already_done": True,
@@ -1979,15 +2005,15 @@ class _StudioServer(ThreadingHTTPServer):
                 "ci_ok": None,
                 "pr_preview": None,
                 "pr_url": "",
-                "live": self._sprint_live_snapshot(),
+                "live": self.sprint_live_snapshot(),
                 "learning": _apply_online_ucb1(ap_engine.get_learning_state(), pair),
             }
 
-        results, learning_after = self._execute_sprint_batch(pending_tickets, mode, dry_mode)
+        results, learning_after = self.execute_sprint_batch(pending_tickets, mode, dry_mode)
         passed_results = [r for r in results if r.get("status") == "passed"]
         if not passed_results:
             elapsed = round(max(0.0, time.time() - t_start), 1)
-            self._sprint_set(
+            self.update_sprint(
                 running=False,
                 elapsed_s=elapsed,
                 stage="escalation",
@@ -2000,14 +2026,14 @@ class _StudioServer(ThreadingHTTPServer):
                 "ci_ok": False,
                 "pr_preview": None,
                 "pr_url": "",
-                "live": self._sprint_live_snapshot(),
+                "live": self.sprint_live_snapshot(),
                 "learning": learning_after,
             }
 
         ci_ok, ci_detail = self._autopilot_ci(t_start, skip_ci)
         if ci_ok is False:
             elapsed = round(max(0.0, time.time() - t_start), 1)
-            self._sprint_set(
+            self.update_sprint(
                 running=False,
                 elapsed_s=elapsed,
                 stage="escalation",
@@ -2021,7 +2047,7 @@ class _StudioServer(ThreadingHTTPServer):
                 "ci_detail": ci_detail,
                 "pr_preview": None,
                 "pr_url": "",
-                "live": self._sprint_live_snapshot(),
+                "live": self.sprint_live_snapshot(),
                 "learning": learning_after,
             }
 
@@ -2040,7 +2066,7 @@ class _StudioServer(ThreadingHTTPServer):
             if pr_url
             else f"Auto-Pilot complete in {elapsed:.1f}s! {len(passed_results)}/{len(results)} passed • Draft PR preview ready."
         )
-        self._sprint_set(
+        self.update_sprint(
             running=False,
             elapsed_s=elapsed,
             stage="done",
@@ -2056,7 +2082,7 @@ class _StudioServer(ThreadingHTTPServer):
             "ci_skipped": skip_ci,
             "pr_preview": pr_preview,
             "pr_url": pr_url,
-            "live": self._sprint_live_snapshot(),
+            "live": self.sprint_live_snapshot(),
             "learning": learning_after,
         }
 
@@ -2067,19 +2093,19 @@ class _StudioServer(ThreadingHTTPServer):
                     sched = self._load_schedule()
                 if not sched["enabled"]:
                     continue
-                if self._sprint_live_snapshot().get("running"):
+                if self.sprint_live_snapshot().get("running"):
                     continue
                 now = time.time()
                 if sched["last_run_at"] and (now - sched["last_run_at"]) < sched["interval_min"] * 60:
                     continue
-                pair = self._get_gateway_pair(timeout_s=0.3)
+                pair = self.get_gateway_pair(timeout_s=0.3)
                 mode = str(sched["backend"])
                 if mode in ("auto", "gpu") and not (pair["gpu"]["healthy"] or pair["cpu"]["healthy"]):
                     continue
                 with self.schedule_lock:
                     sched["last_run_at"] = now
                     self._save_schedule(sched)
-                res = self._run_sprint_autopilot(
+                res = self.run_sprint_autopilot(
                     mode=mode,
                     dry_mode="pass",
                     limit=3,
@@ -2094,13 +2120,13 @@ class _StudioServer(ThreadingHTTPServer):
             except Exception:  # pragma: no cover - defensive background loop
                 continue
 
-    def _invalidate_health_cache(self) -> None:
+    def invalidate_health_cache(self) -> None:
         with self.health_lock:
             self.health_cache["checked_at"] = 0.0
             self.health_cache["pair"] = None
             self.health_cache["generation"] += 1
 
-    def _get_gateway_pair(self, force: bool = False, timeout_s: float = 0.3) -> dict[str, Any]:
+    def get_gateway_pair(self, force: bool = False, timeout_s: float = 0.3) -> dict[str, Any]:
         now = time.monotonic()
         with self.settings_lock:
             cur_ep = self.state["endpoint"]
@@ -2136,13 +2162,13 @@ class _StudioServer(ThreadingHTTPServer):
             "cpu": dict(fresh["cpu"]),
         }
 
-    def _begin_execution(self, route: str = "") -> None:
+    def begin_execution(self, route: str = "") -> None:
         with self.telemetry_lock:
             self.telemetry_tracker["active_executions"] += 1
             if route:
                 self.telemetry_tracker["last_route"] = route
 
-    def _end_execution(self, route: str = "", status: str = "", ticket_id: str = "") -> None:
+    def end_execution(self, route: str = "", status: str = "", ticket_id: str = "") -> None:
         with self.telemetry_lock:
             self.telemetry_tracker["active_executions"] = max(0, int(self.telemetry_tracker["active_executions"]) - 1)
             self.telemetry_tracker["last_event_ts"] = time.monotonic()
@@ -2153,7 +2179,7 @@ class _StudioServer(ThreadingHTTPServer):
             if ticket_id:
                 self.telemetry_tracker["last_ticket_id"] = ticket_id
 
-    def _pulse_event(self, route: str = "", status: str = "", ticket_id: str = "") -> None:
+    def pulse_event(self, route: str = "", status: str = "", ticket_id: str = "") -> None:
         with self.telemetry_lock:
             self.telemetry_tracker["last_event_ts"] = time.monotonic()
             if route:
@@ -2163,7 +2189,7 @@ class _StudioServer(ThreadingHTTPServer):
             if ticket_id:
                 self.telemetry_tracker["last_ticket_id"] = ticket_id
 
-    def _telemetry_snapshot(self) -> dict[str, Any]:
+    def telemetry_snapshot(self) -> dict[str, Any]:
         with self.telemetry_lock:
             return dict(self.telemetry_tracker)
 
@@ -2171,8 +2197,9 @@ class _StudioServer(ThreadingHTTPServer):
 class _StudioHandler(BaseHTTPRequestHandler):
     server: _StudioServer
 
-    def log_message(self, *args: Any) -> None:  # noqa: A002
-        pass
+    def log_message(self, *_args: Any) -> None:
+        # Keep request URLs, query strings and credentials out of the logs.
+        _LOG.debug("Forge HTTP method: %r", self.command)
 
     def _send_json(self, code: int, payload: dict[str, Any]) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -2352,7 +2379,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         if cached is not None:
             self._send_json(200, cached)
             return
-        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        pair = self.server.get_gateway_pair(timeout_s=0.3)
         gpu_info = pair["gpu"]
         cpu_info = pair["cpu"]
         payload = {
@@ -2420,9 +2447,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         for t in tickets:
             target = (t.get("target_files") or [""])[0]
             tp = _ticket_project(target)
-            if project != "all" and tp != project:
+            if project not in ("all", tp):
                 continue
-            if status_filter != "all" and t.get("status") != status_filter:
+            if status_filter not in ("all", t.get("status")):
                 continue
             result.append(
                 {
@@ -2490,7 +2517,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         radar = ResearchRadar(root)
         host_info = detect_host_capabilities()
         cfg = self._current_settings()
-        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        pair = self.server.get_gateway_pair(timeout_s=0.3)
         gpu_info = pair["gpu"]
         ledger_summary = engine.ledger.summary()
         learning = _apply_online_ucb1(engine.get_learning_state(), pair)
@@ -2513,7 +2540,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             models_runtime=pair,
             all_jobs=all_jobs,
             recommendations=recs,
-            tracker_snapshot=self.server._telemetry_snapshot(),
+            tracker_snapshot=self.server.telemetry_snapshot(),
         )
         payload = {
             "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
@@ -2543,7 +2570,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         radar = ResearchRadar(root)
         host_info = detect_host_capabilities()
         cfg = self._current_settings()
-        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        pair = self.server.get_gateway_pair(timeout_s=0.3)
         gpu_info = pair["gpu"]
         try:
             layers = self.server.profiles.load_layers(profile)
@@ -2593,17 +2620,17 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return
 
         engine = _get_engine(root)
-        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        pair = self.server.get_gateway_pair(timeout_s=0.3)
         learning_payload = _apply_online_ucb1(engine.get_learning_state(), pair)
         # Cache the response for short TTL
         _set_cached_response(cache_key, learning_payload)
         self._send_json(200, learning_payload)
 
     def _get_sprint_live(self, _qs: dict[str, list[str]]) -> None:
-        self._send_json(200, self.server._sprint_live_snapshot())
+        self._send_json(200, self.server.sprint_live_snapshot())
 
     def _get_sprint_schedule(self, _qs: dict[str, list[str]]) -> None:
-        self._send_json(200, self.server._schedule_snapshot())
+        self._send_json(200, self.server.schedule_snapshot())
 
     def _get_git_status(self, _qs: dict[str, list[str]]) -> None:
         root = self.server.root
@@ -2729,7 +2756,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
 
     def _get_doctor(self, _qs: dict[str, list[str]]) -> None:
         root = self.server.root
-        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        pair = self.server.get_gateway_pair(timeout_s=0.3)
         self._send_json(200, _build_doctor_report(root, pair))
 
     def _get_jobs(self, _qs: dict[str, list[str]]) -> None:
@@ -2755,8 +2782,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             summary = json.dumps(self.server.jobs.get_job(job_id).to_summary())
             self.wfile.write(f"event: done\ndata: {summary}\n\n".encode("utf-8"))
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        except OSError:
+            _LOG.debug("Forge job stream disconnected")
 
     def _post_ci_trigger(self, _body: dict[str, Any]) -> None:
         root = self.server.root
@@ -2781,7 +2808,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 },
             )
             return
-        snippet = "\n".join(logs.get("lines") or [])
+        snippet = "\n".join(logs["lines"])
         prompt = (
             "Analyze this GitHub Actions bootc build log tail and reply in 3 concise bullets:\n"
             "1) Root cause\n2) Exact file/line or package involved\n3) Minimal fix\n\n"
@@ -2889,7 +2916,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             cpu_endpoint=cfg["cpu_endpoint"],
             cpu_model=cfg["cpu_model"],
         )
-        self.server._invalidate_health_cache()
+        self.server.invalidate_health_cache()
         self._send_json(
             200,
             {
@@ -2916,8 +2943,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             cpu_endpoint=det_cpu_ep,
             cpu_model=det_cpu_model,
         )
-        self.server._invalidate_health_cache()
-        pair = self.server._get_gateway_pair(force=True, timeout_s=0.75)
+        self.server.invalidate_health_cache()
+        pair = self.server.get_gateway_pair(force=True, timeout_s=0.75)
         gpu_info = pair["gpu"]
         cpu_info = pair["cpu"]
         self._send_json(
@@ -3013,7 +3040,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         recipe = str(body.get("recipe", ""))
         profile = str(body.get("profile", "default"))
         job = self.server.jobs.start_job(recipe=recipe, profile=profile)
-        self.server._pulse_event(route="build_job", status="running")
+        self.server.pulse_event(route="build_job", status="running")
         self._send_json(200, {"ok": True, "job": job.to_summary()})
 
     def _cancel_job(self, path: str) -> None:
@@ -3055,11 +3082,11 @@ class _StudioHandler(BaseHTTPRequestHandler):
         if not ticket_id:
             self._send_json(400, {"ok": False, "error": "missing ticket_id"})
             return
-        self.server._begin_execution("plan")
+        self.server.begin_execution("plan")
         plan_status = "error"
         final_route = "plan"
         try:
-            pair = self.server._get_gateway_pair(timeout_s=0.3)
+            pair = self.server.get_gateway_pair(timeout_s=0.3)
             plan = engine.plan_ticket(
                 ticket_id,
                 gpu_healthy=bool(pair["gpu"]["healthy"]),
@@ -3078,7 +3105,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         except KeyError as exc:
             self._send_json(404, {"ok": False, "error": str(exc)})
         finally:
-            self.server._end_execution(route=final_route, status=plan_status, ticket_id=ticket_id)
+            self.server.end_execution(route=final_route, status=plan_status, ticket_id=ticket_id)
         _invalidate_cache(root)
 
     def _post_run(self, body: dict[str, Any]) -> None:
@@ -3093,7 +3120,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             raise ValueError(f"unsupported backend: {mode!r}")
 
         cfg = self._current_settings()
-        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        pair = self.server.get_gateway_pair(timeout_s=0.3)
         ticket = engine.queue.get(ticket_id)
         route_stats = engine.ledger.learning_summary().get("route_stats")
         vram_cap_mb = _routing_vram_mb()
@@ -3116,7 +3143,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         else:
             # tier3_cloud or no local route available
             if not route_rec.get("available", True):
-                self.server._pulse_event(
+                self.server.pulse_event(
                     route=active_route,
                     status="backend_offline",
                     ticket_id=ticket.id,
@@ -3143,7 +3170,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 role=role,
             )
 
-        self.server._begin_execution(active_route)
+        self.server.begin_execution(active_route)
         run_status = "error"
         final_route = active_route
         try:
@@ -3158,7 +3185,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             res["estimated_tokens"] = route_rec.get("estimated_tokens", 0)
             self._send_json(200, res)
         finally:
-            self.server._end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
+            self.server.end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
         _invalidate_cache(root)
 
     def _post_reset(self, body: dict[str, Any]) -> None:
@@ -3292,7 +3319,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         else:
             raise ValueError(f"unknown sprint preset: {preset!r}")
         backlog = preset == "phase3-build"
-        created, reused = self.server._enqueue_candidates(
+        created, reused = self.server.enqueue_candidates(
             engine, candidates, 3 if backlog else len(candidates), backlog=backlog,
         )
         already_done = backlog and not created and not reused
@@ -3319,28 +3346,10 @@ class _StudioHandler(BaseHTTPRequestHandler):
             limit = max(1, min(5, int(raw_limit)))
         except (TypeError, ValueError):
             limit = 3
-        self._send_json(200, self.server._generate_auto_sprint(engine, limit=limit))
+        self._send_json(200, self.server.generate_auto_sprint(engine, limit=limit))
 
     def _post_sprint_schedule(self, body: dict[str, Any]) -> None:
-        with self.server.schedule_lock:
-            sched = self.server._load_schedule()
-            if "enabled" in body:
-                sched["enabled"] = bool(body["enabled"])
-            if "interval_min" in body:
-                try:
-                    sched["interval_min"] = max(15, min(1440, int(body["interval_min"])))
-                except (TypeError, ValueError):
-                    pass
-            if "auto_pr" in body:
-                sched["auto_pr"] = bool(body["auto_pr"])
-            if "backend" in body:
-                b = str(body["backend"]).strip().lower()
-                if b in ("auto", "gpu", "cpu", "dry-run"):
-                    sched["backend"] = b
-            if body.get("reset_timer"):
-                sched["last_run_at"] = 0.0
-            self.server._save_schedule(sched)
-        self._send_json(200, {"ok": True, **self.server._schedule_snapshot()})
+        self._send_json(200, {"ok": True, **self.server.update_schedule(body)})
 
     def _post_sprint_autopilot(self, body: dict[str, Any]) -> None:
         raw_limit = body.get("limit", 3)
@@ -3355,18 +3364,18 @@ class _StudioHandler(BaseHTTPRequestHandler):
         auto_pr = bool(body.get("auto_pr", False))
         skip_ci = bool(body.get("skip_ci", False))
         run_async = bool(body.get("async", True))
-        if run_async and self.server._sprint_live_snapshot().get("running"):
+        if run_async and self.server.sprint_live_snapshot().get("running"):
             self._send_json(
                 200,
                 {
                     "ok": True,
                     "already_running": True,
-                    "live": self.server._sprint_live_snapshot(),
+                    "live": self.server.sprint_live_snapshot(),
                 },
             )
             return
         if run_async:
-            self.server._sprint_set(
+            self.server.update_sprint(
                 running=True,
                 started_at=time.time(),
                 elapsed_s=0.0,
@@ -3374,7 +3383,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 summary="Auto-Pilot starting…",
             )
             t = threading.Thread(
-                target=self.server._run_sprint_autopilot,
+                target=self.server.run_sprint_autopilot,
                 args=(mode, dry_mode, limit, auto_pr, skip_ci),
                 daemon=True,
             )
@@ -3385,11 +3394,11 @@ class _StudioHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "started": True,
                     "pipeline": ["scout", "builder", "supervisor", "pr", "escalation"],
-                    "live": self.server._sprint_live_snapshot(),
+                    "live": self.server.sprint_live_snapshot(),
                 },
             )
             return
-        ap_res = self.server._run_sprint_autopilot(mode, dry_mode, limit, auto_pr, skip_ci)
+        ap_res = self.server.run_sprint_autopilot(mode, dry_mode, limit, auto_pr, skip_ci)
         self._send_json(200, ap_res)
 
     def _post_sprint_retry_failed(self, _body: dict[str, Any]) -> None:
@@ -3421,20 +3430,20 @@ class _StudioHandler(BaseHTTPRequestHandler):
         dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
         run_async = bool(body.get("async", False))
 
-        if run_async and self.server._sprint_live_snapshot().get("running"):
+        if run_async and self.server.sprint_live_snapshot().get("running"):
             self._send_json(
                 200,
                 {
                     "ok": True,
                     "already_running": True,
-                    "live": self.server._sprint_live_snapshot(),
+                    "live": self.server.sprint_live_snapshot(),
                 },
             )
             return
 
         pending = engine.queue.next_local_pending(limit)
         if not pending:
-            pair = self.server._get_gateway_pair(timeout_s=0.3)
+            pair = self.server.get_gateway_pair(timeout_s=0.3)
             self._send_json(
                 200,
                 {
@@ -3442,14 +3451,14 @@ class _StudioHandler(BaseHTTPRequestHandler):
                     "results": [],
                     "pipeline": list(_SPRINT_PIPELINE),
                     "detail": "no pending local tickets",
-                    "live": self.server._sprint_live_snapshot(),
+                    "live": self.server.sprint_live_snapshot(),
                     "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
                 },
             )
             return
 
         if run_async:
-            self.server._sprint_set(
+            self.server.update_sprint(
                 running=True,
                 started_at=time.time(),
                 elapsed_s=0.0,
@@ -3462,7 +3471,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 summary=f"Queued {len(pending)} task{'s' if len(pending) != 1 else ''}…",
             )
             t = threading.Thread(
-                target=self.server._execute_sprint_batch,
+                target=self.server.execute_sprint_batch,
                 args=(pending, mode, dry_mode),
                 daemon=True,
             )
@@ -3473,19 +3482,19 @@ class _StudioHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "started": True,
                     "pipeline": list(_SPRINT_PIPELINE),
-                    "live": self.server._sprint_live_snapshot(),
+                    "live": self.server.sprint_live_snapshot(),
                 },
             )
             return
 
-        results, learning_after = self.server._execute_sprint_batch(pending, mode, dry_mode)
+        results, learning_after = self.server.execute_sprint_batch(pending, mode, dry_mode)
         self._send_json(
             200,
             {
                 "ok": True,
                 "results": results,
                 "pipeline": list(_SPRINT_PIPELINE),
-                "live": self.server._sprint_live_snapshot(),
+                "live": self.server.sprint_live_snapshot(),
                 "learning": learning_after,
             },
         )
@@ -3893,7 +3902,7 @@ def create_server(
     model: str = "",
     cpu_endpoint: str = "",
     cpu_model: str = "",
-) -> ThreadingHTTPServer:
+) -> _StudioServer:
     return _StudioServer((host, port), repo_root.resolve(), endpoint, model, cpu_endpoint, cpu_model)
 
 

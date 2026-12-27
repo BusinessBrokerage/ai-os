@@ -95,21 +95,82 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(summary["project"], "ai-studio")
         filtered = request(first, "GET", "/api/tasks-by-project?project=ai-studio&status=pending", 200)
         self.assertEqual([t["target_file"] for t in filtered["tickets"]], ["hud/test.qml"])
+        self.assertEqual(request(first, "GET", "/api/tasks-by-project?project=other", 200)["count"], 0)
+        self.assertEqual(request(first, "GET", "/api/tasks-by-project?status=passed", 200)["count"], 0)
         self.assertEqual(request(first, "GET", "/api/ticket-stats", 200)["pending"], 1)
         self.assertEqual(request(second, "GET", "/api/ticket-stats", 200)["total"], 0)
 
+    def test_gateway_cache_is_per_listener(self) -> None:
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first = self.enterContext(create_server(root, port=0, endpoint="http://127.0.0.1:12349"))
+        second = self.enterContext(create_server(root, port=0, endpoint="http://127.0.0.1:8080"))
+        online = {"gpu": {"healthy": True}, "cpu": {"healthy": False}}
+        offline = {"gpu": {"healthy": False}, "cpu": {"healthy": False}}
+        with patch("ai_forge.webapp.probe_gateway_pair", side_effect=[online, offline, offline]) as probe:
+            self.assertTrue(first.get_gateway_pair()["gpu"]["healthy"])
+            self.assertFalse(second.get_gateway_pair()["gpu"]["healthy"])
+            self.assertTrue(first.get_gateway_pair()["gpu"]["healthy"])
+            first.invalidate_health_cache()
+            self.assertFalse(first.get_gateway_pair()["gpu"]["healthy"])
+            self.assertEqual(probe.call_count, 3)
+
+    def _passed_sprint(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = self.enterContext(create_server(root, port=0, endpoint="http://127.0.0.1:8080"))
+        engine = self.enterContext(patch("ai_forge.webapp._get_engine"))
+        engine.return_value.queue.next_local_pending.return_value = [TaskTicket(
+            id="L-01", title="Test", tier="tier2_builder", target_files=["a.txt"],
+            goal="Test", verify_cmd="python -V",
+        )]
+        self.enterContext(patch.object(server, "generate_auto_sprint", return_value={}))
+        batch = ([{"status": "passed", "ticket_id": "L-01"}], {})
+        self.enterContext(patch.object(server, "execute_sprint_batch", return_value=batch))
+        return server
+
+    def test_failed_ci_blocks_draft_and_ends_sprint(self) -> None:
+        server = self._passed_sprint()
+        failed = subprocess.CompletedProcess(["local-ci"], 1, stdout="", stderr="fixture failure")
+        with patch("ai_forge.webapp._run_local_ci_cmd", return_value=failed), \
+                patch("ai_forge.webapp.subprocess.run") as run:
+            result = server.run_sprint_autopilot("dry-run", "pass", 1, auto_pr=True, skip_ci=False)
+            run.assert_not_called()
+        self.assertFalse(result["ok"])
+        self.assertIs(result["ci_ok"], False)
+        self.assertEqual(result["ci_detail"], "fixture failure")
+        self.assertIsNone(result["pr_preview"])
+        self.assertFalse(result["live"]["running"])
+        self.assertEqual(result["live"]["stage"], "escalation")
+
     def test_publication_stops_at_failed_commit(self) -> None:
-        with tempfile.TemporaryDirectory() as work, create_server(
-            pathlib.Path(work), port=0, endpoint="http://127.0.0.1:8080", cpu_endpoint="http://127.0.0.1:8081",
-        ) as server, patch("ai_forge.webapp.subprocess.run") as run:
-            preview = {"branch": "sprint/test", "current_branch": "sprint/test", "files": ["a.txt"], "title": "Test"}
+        server = self._passed_sprint()
+        passed = subprocess.CompletedProcess(["local-ci"], 0, stdout="", stderr="")
+        with patch("ai_forge.webapp._run_local_ci_cmd", return_value=passed), \
+                patch("ai_forge.webapp._read_git_status", return_value={"branch": "sprint/test"}), \
+                patch("ai_forge.webapp._find_gh_bin", return_value="gh"), \
+                patch("ai_forge.webapp.subprocess.run") as run:
             run.side_effect = [
                 subprocess.CompletedProcess(["git", "add"], 0),
                 subprocess.CompletedProcess(["git", "commit"], 1, stderr="commit failed"),
             ]
-            self.assertFalse(server._push_draft_branch(preview))
+            result = server.run_sprint_autopilot("dry-run", "pass", 1, auto_pr=True, skip_ci=False)
+            self.assertEqual(result["pr_url"], "")
             self.assertEqual([call.args[0][1] for call in run.call_args_list], ["add", "commit"])
-            self.assertFalse(server._push_draft_branch({**preview, "branch": "master"}))
+            self.assertEqual(run.call_args_list[0].args[0][2:], ["--", "a.txt"])
+
+    def test_publication_from_protected_branch_requires_new_branch(self) -> None:
+        server = self._passed_sprint()
+        passed = subprocess.CompletedProcess(["local-ci"], 0, stdout="", stderr="")
+        with patch("ai_forge.webapp._run_local_ci_cmd", return_value=passed), \
+                patch("ai_forge.webapp._read_git_status", return_value={"branch": "master"}), \
+                patch("ai_forge.webapp._find_gh_bin", return_value="gh"), \
+                patch("ai_forge.webapp.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(["git", "checkout"], 1, stderr="branch exists")
+            result = server.run_sprint_autopilot("dry-run", "pass", 1, auto_pr=True, skip_ci=False)
+            branch = result["pr_preview"]["branch"]
+            self.assertTrue(branch.startswith("sprint/"))
+            self.assertEqual(result["pr_url"], "")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][1:], ["checkout", "-b", branch])
 
     def _make_engine(self, tmpdir: pathlib.Path) -> ForgeEngine:
         (tmpdir / "llms.txt").write_text("# test invariants\nVRAM_CAP=5300\n", encoding="utf-8")
@@ -1182,7 +1243,6 @@ class TestAiForge(unittest.TestCase):
                 self.assertEqual(c_res["created"][0]["id"], "L-07")
 
                 # tier0_audit permits read-only policy checks on protected paths (intent.rs)
-                from ai_forge.policy import recommend_route_for_ticket, validate_ticket_for_local
                 audit_ticket = {
                     "tier": "tier0_audit",
                     "target_files": ["crates/ai-osd-core/src/intent.rs"],
@@ -1345,7 +1405,6 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(plan["result"]["offload_advisory"], "VRAM_RESIDENT")
 
     def test_compiler_oracle_best_of_n_recovers_on_later_candidate(self) -> None:
-        from ai_forge.backends import WorkerResult
         from ai_forge.engine import ORACLE_RETRY_TEMPS
 
         class SequenceOracleBackend:
@@ -1496,6 +1555,11 @@ class TestAiForge(unittest.TestCase):
                 s_high = post_json("/api/sprint/schedule", {"enabled": False, "interval_min": 9999})
                 self.assertFalse(s_high["enabled"])
                 self.assertEqual(s_high["interval_min"], 1440)
+                updated = post_json("/api/sprint/schedule", {"interval_min": "bad", "backend": "CPU", "last_run_at": 1})
+                self.assertEqual(updated["interval_min"], 1440)
+                self.assertEqual(updated["backend"], "cpu")
+                self.assertEqual(updated["last_run_at"], s_high["last_run_at"])
+                self.assertEqual(srv.schedule_snapshot()["backend"], "cpu")
             finally:
                 srv.shutdown()
                 srv.server_close()
