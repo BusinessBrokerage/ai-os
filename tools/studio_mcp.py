@@ -79,13 +79,17 @@ class _FallbackServer:
     def __init__(self, _name: str, instructions: str = "") -> None:
         self.instructions = instructions
 
-    def tool(self, annotations=None):
+    @staticmethod
+    def tool(annotations=None):
+        _ = annotations
+
         def decorator(fn):
             return fn
 
         return decorator
 
-    def run(self, transport: str = "stdio") -> None:
+    @staticmethod
+    def run(transport: str = "stdio") -> None:
         raise RuntimeError(f"mcp package required to run stdio server ({transport})")
 
 

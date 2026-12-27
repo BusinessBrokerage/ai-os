@@ -15,8 +15,8 @@ import studio_mcp  # noqa: E402
 
 
 class _MockStudioHandler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        return
+    def log_message(self, fmt, *args):
+        _ = (self.address_string(), fmt % args)
 
     def _send_json(self, code: int, payload: dict) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -125,9 +125,8 @@ class StudioMcpTests(unittest.TestCase):
             "file:///etc/passwd",
         ]
         for raw in bad_urls:
-            with self.subTest(raw=raw):
-                with self.assertRaises(ValueError):
-                    studio_mcp.resolve_studio_url(raw)
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                studio_mcp.resolve_studio_url(raw)
 
     def test_get_json_rejects_non_allowlisted_url(self) -> None:
         with self.assertRaises(ValueError):
