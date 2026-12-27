@@ -25,12 +25,16 @@ class TestLayers(unittest.TestCase):
         self.assertEqual([f for f in findings if f["severity"] == "warning"], [])
 
         cf = render_containerfile("default", layers)
-        self.assertIn("FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable", cf)
+        self.assertIn("FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable AS os-final", cf)
+        self.assertIn("FROM docker.io/library/rust:1.100.1-slim-trixie AS rust-builder", cf)
+        self.assertIn("FROM os-final AS verify", cf)
         self.assertIn("/var/lib/ai-os/models", cf)
         self.assertIn("cargo build --release --workspace --locked", cf)
         self.assertIn("strip target/release/ai-osd", cf)
         self.assertIn("--depth 1", cf)
         self.assertIn("-DGGML_NATIVE=OFF", cf)
+        self.assertIn("-DGGML_CUDA_FA_ALL_QUANTS=ON", cf)
+        self.assertIn("ai-os-sigstore.yaml", cf)
         self.assertIn("strip /llama.cpp/build/bin/llama-server", cf)
         self.assertIn("RUN bootc container lint", cf)
 
@@ -143,8 +147,8 @@ class TestLayers(unittest.TestCase):
         ):
             self.assertIn(needle, cf)
 
-        dnf_start = cf.index("RUN dnf5 install")
-        dnf_end = cf.index("dnf5 clean all", dnf_start)
+        dnf_start = cf.index("dnf5 install -y --skip-unavailable")
+        dnf_end = cf.index("rm -rf /tmp/*", dnf_start)
         dnf_block = cf[dnf_start:dnf_end]
         self.assertNotIn("hyprland", dnf_block)
 

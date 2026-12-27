@@ -80,9 +80,9 @@
       "category": "voice",
       "repo_url": "https://github.com/k2-fsa/sherpa-onnx.git",
       "ref": "nightly",
-      "enabled": true,
+      "enabled": false,
       "build_cmd": "Package CPU-only streaming STT + Kokoro-82M / Piper TTS on 2 probed P-cores",
-      "compatibility_notes": "Zero GPU VRAM usage; pushes audio strictly on push-to-talk hotkey.",
+      "compatibility_notes": "Disabled until ai-voice binary is packaged and ref is pinned (ADR/human gate). Zero GPU VRAM usage.",
       "risk_level": "production",
       "upstream_repo": "k2-fsa/sherpa-onnx"
     },

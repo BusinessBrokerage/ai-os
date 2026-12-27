@@ -45,6 +45,16 @@ tools/ai_forge/state/
 .state/
 *.log
 
+# Product B, documentation and non-OS workspace directories
+docs/
+studio/
+tools/
+knowledge/
+workstation/
+README.md
+AGENTS.md
+llms.txt
+
 # Editor/IDE
 .idea/
 .vscode/

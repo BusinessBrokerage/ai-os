@@ -16,6 +16,11 @@ on:
         options:
           - iso
           - raw
+      ssh_pubkey:
+        description: "SSH public key for key-only wheel access (required for raw USB images; optional for interactive ISO)"
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.image_tag || 'canary' }}
@@ -30,7 +35,9 @@ jobs:
       packages: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Free GitHub runner disk space
         run: |
@@ -62,8 +69,10 @@ jobs:
           sudo podman pull "${{ steps.vars.outputs.image }}"
 
       - name: Build direct-boot USB disk image with bootc-image-builder
+        env:
+          ARTIFACT_TYPE: ${{ inputs.artifact_type }}
+          SSH_PUBKEY: ${{ inputs.ssh_pubkey }}
         run: |
-          ARTIFACT_TYPE="${{ inputs.artifact_type }}"
           mkdir -p output
           cat > bib-containers.conf <<'EOF'
           [engine]
@@ -71,12 +80,23 @@ jobs:
           [containers]
           cgroups = "disabled"
           EOF
-          cat > /tmp/bib-config.toml <<'EOF'
-          [[customizations.user]]
-          name = "ai-os"
-          password = "ai-os"
-          groups = ["wheel"]
-          EOF
+          python3 - <<'PY'
+          import json, os, pathlib
+          art = os.environ["ARTIFACT_TYPE"].strip()
+          key = os.environ["SSH_PUBKEY"].strip()
+          if art == "raw" and not key:
+              raise SystemExit("raw USB images require ssh_pubkey input (hardcoded plaintext passwords are forbidden)")
+          cfg = pathlib.Path("/tmp/bib-config.toml")
+          if key:
+              if "\n" in key or "\r" in key or not key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
+                  raise SystemExit("invalid ssh_pubkey format")
+              cfg.write_text(
+                  f'[[customizations.user]]\nname = "ai-os"\nkey = {json.dumps(key)}\ngroups = ["wheel"]\n',
+                  encoding="utf-8",
+              )
+          else:
+              cfg.write_text("# Interactive Anaconda ISO setup provisions user credentials at install time.\n", encoding="utf-8")
+          PY
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo apt-get update -qq && sudo apt-get install -y -qq apparmor-utils >/dev/null 2>&1 || true
           for p in /etc/apparmor.d/*bwrap*; do
@@ -130,7 +150,7 @@ jobs:
           fi
 
       - name: Upload USB image as GitHub Actions artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: ai-os-${{ steps.vars.outputs.tag }}-usb-image
           path: |

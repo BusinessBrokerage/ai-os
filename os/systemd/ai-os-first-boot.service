@@ -1,6 +1,5 @@
 [Unit]
 Description=AI-OS v2.4 First Boot Initialization
-Documentation=file:///usr/share/ai-os/docs/first-boot.md
 After=ai-hw-probe.service systemd-sysusers.service
 Before=ai-osd.service ai-cpu-router.service ai-gpu-router.service
 # Run only once: marker file absent means first boot has not completed

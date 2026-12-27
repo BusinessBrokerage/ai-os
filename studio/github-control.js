@@ -16,13 +16,20 @@ const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
 
 export const WORKFLOW_CATALOG = [
   {
-    id: 'ci-candidate.yml',
-    name: 'AI-OS Isolated Candidate OCI Build',
-    short_name: 'Candidate OCI',
-    description: 'Linux baremetal cargo check/test, preboot fixture gates, and non-pushing candidate container build.',
-    requires_sprint_branch: true,
-    default_ref: 'sprint/',
-    inputs: [],
+    id: 'build-llama-artifact.yml',
+    name: 'Build & Sign Prebuilt llama.cpp CUDA Artifact',
+    short_name: 'llama.cpp Artifact',
+    description: 'Builds and keyless-Cosign signs the pinned CUDA llama-server/llama-bench GHCR artifact.',
+    requires_sprint_branch: false,
+    default_ref: 'main',
+    inputs: [
+      {
+        name: 'cuda_arch',
+        label: 'CUDA Architecture',
+        default: '86',
+        placeholder: '86',
+      },
+    ],
   },
   {
     id: 'ci-bootc.yml',
@@ -1228,7 +1235,7 @@ export function createGithubControl() {
     app.post('/api/github/trigger', checkMutationOrigin, async (req, res) => {
       try {
         const result = await dispatchWorkflow(resolveAuthContext(req), {
-          workflowId: String(req.body?.workflow_id || 'ci-candidate.yml'),
+          workflowId: String(req.body?.workflow_id || 'ci-bootc.yml'),
           ref: String(req.body?.ref || ''),
           inputs: req.body?.inputs || {},
         });

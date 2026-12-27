@@ -448,6 +448,58 @@ pub fn render_voice_affinity_dropin(cores: &[u32]) -> String {
     format!("[Service]\nCPUAffinity={list}\n")
 }
 
+/// Renders a systemd `[Slice]` `AllowedCPUs=` drop-in for `ai-core.slice`.
+///
+/// Parses Linux `core_cpus_list` entries, excludes physical core 0 and all of
+/// its SMT siblings (reserving core 0 for IRQs and the compositor), and emits
+/// a dynamic `AllowedCPUs=` list. On single-core VMs, emits a comment-only
+/// drop-in so the slice remains valid without failing systemd.
+pub fn render_slice_topology_dropin(entries: &[&str]) -> String {
+    let mut cpu0_group = BTreeSet::new();
+    let mut all_cpus = BTreeSet::new();
+
+    for raw in entries {
+        let mut group = BTreeSet::new();
+        for part in raw.trim().split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((start_raw, end_raw)) = part.split_once('-') {
+                if let (Ok(start), Ok(end)) = (
+                    start_raw.trim().parse::<u32>(),
+                    end_raw.trim().parse::<u32>(),
+                ) {
+                    if end >= start && (end - start) <= 4_096 {
+                        for cpu in start..=end {
+                            group.insert(cpu);
+                        }
+                    }
+                }
+            } else if let Ok(cpu) = part.parse::<u32>() {
+                group.insert(cpu);
+            }
+        }
+        if group.contains(&0) {
+            cpu0_group.extend(group.iter().copied());
+        }
+        all_cpus.extend(group);
+    }
+
+    let allowed: Vec<u32> = all_cpus
+        .into_iter()
+        .filter(|cpu| !cpu0_group.contains(cpu))
+        .collect();
+
+    if allowed.is_empty() {
+        return "[Slice]\n# Single-core or empty topology detected; leaving AllowedCPUs unconstrained.\n"
+            .to_string();
+    }
+
+    let list = format_cpu_list(&allowed);
+    format!("[Slice]\nAllowedCPUs={list}\n")
+}
+
 /// Renders `/run/ai-os/hardware.json`.
 pub fn render_hardware_json(profile: &HardwareProfile) -> String {
     format!(
@@ -1143,5 +1195,22 @@ mod tests {
         assert_eq!(parse_smt_sibling_cpus(&["0", "1"]), vec![1]);
         assert_eq!(parse_smt_sibling_cpus(&["0"]), vec![0]);
         assert!(parse_smt_sibling_cpus(&[]).is_empty());
+    }
+
+    #[test]
+    fn render_slice_topology_dropin_excludes_core0_and_handles_single_core() {
+        let tiger_lake = ["0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15"];
+        assert_eq!(
+            render_slice_topology_dropin(&tiger_lake),
+            "[Slice]\nAllowedCPUs=1,2,3,4,5,6,7,9,10,11,12,13,14,15\n"
+        );
+        let interleaved = ["0-1", "2-3", "4-5", "6-7"];
+        assert_eq!(
+            render_slice_topology_dropin(&interleaved),
+            "[Slice]\nAllowedCPUs=2,3,4,5,6,7\n"
+        );
+        let single_core = render_slice_topology_dropin(&["0"]);
+        assert!(single_core.starts_with("[Slice]\n# Single-core"));
+        assert!(!single_core.contains("AllowedCPUs="));
     }
 }

@@ -295,7 +295,7 @@ class TestBootcAndContainerfile(unittest.TestCase):
         for token in (
             "intel_pstate=passive",
             "psi=1",
-            "lsm=lockdown,yama,integrity,selinux,bpf",
+            "lsm=lockdown,yama,landlock,integrity,selinux,bpf",
         ):
             self.assertIn(token, kargs_text)
 
@@ -303,6 +303,7 @@ class TestBootcAndContainerfile(unittest.TestCase):
         for token in (
             "CMAKE_CUDA_ARCHITECTURES=86",
             "GGML_AVX512_VNNI=ON",
+            "GGML_CUDA_FA_ALL_QUANTS=ON",
             "h /var/lib/ai-os/models - - - - +C",
             "/var/lib/ai-os/snapshots",
             "20-ai-os-kargs.toml",

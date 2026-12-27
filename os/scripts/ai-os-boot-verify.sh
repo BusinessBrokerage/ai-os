@@ -3,6 +3,7 @@ set -euo pipefail
 
 check_intel_pstate="warn"
 check_psi="warn"
+check_landlock="warn"
 check_bpf_lsm="warn"
 check_socket="warn"
 overall="pass"
@@ -28,6 +29,12 @@ else
     overall="warn"
 fi
 
+if [[ ",${lsm}," == *",landlock,"* || "${cmdline}" == *"landlock"* ]]; then
+    check_landlock="ok"
+else
+    overall="warn"
+fi
+
 if [[ ",${lsm}," == *",bpf,"* || "${cmdline}" == *"bpf"* ]]; then
     check_bpf_lsm="ok"
 else
@@ -40,5 +47,5 @@ else
     overall="warn"
 fi
 
-printf '{"status":"%s","checks":{"intel_pstate":"%s","psi":"%s","bpf_lsm":"%s","socket":"%s"}}\n' \
-    "${overall}" "${check_intel_pstate}" "${check_psi}" "${check_bpf_lsm}" "${check_socket}"
+printf '{"status":"%s","checks":{"intel_pstate":"%s","psi":"%s","landlock":"%s","bpf_lsm":"%s","socket":"%s"}}\n' \
+    "${overall}" "${check_intel_pstate}" "${check_psi}" "${check_landlock}" "${check_bpf_lsm}" "${check_socket}"

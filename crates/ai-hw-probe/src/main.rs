@@ -3,8 +3,16 @@ use std::path::PathBuf;
 
 use ai_osd_core::hardware::{
     compute_profile, parse_core_cpus_list, render_cpu_affinity_dropin, render_cpu_preset_ini,
-    render_gpu_preset_ini, render_hardware_json, render_voice_affinity_dropin, HardwareProbeInput,
+    render_gpu_preset_ini, render_hardware_json, render_slice_topology_dropin,
+    render_voice_affinity_dropin, HardwareProbeInput,
 };
+
+fn write_atomic(dir: &std::path::Path, name: &str, content: &str) -> Result<(), String> {
+    let path = dir.join(name);
+    let tmp_path = dir.join(format!(".{name}.tmp"));
+    fs::write(&tmp_path, content).map_err(|e| format!("failed to write {name}: {e}"))?;
+    fs::rename(&tmp_path, &path).map_err(|e| format!("failed to rename {name}: {e}"))
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,22 +25,32 @@ fn main() {
         .find(|w| w[0] == "--out-dir")
         .map(|w| PathBuf::from(&w[1]));
 
-    let input = if simulate_rtx3060 || !cfg!(target_os = "linux") {
-        let tiger_lake_entries = [
-            "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
-            "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
+    let (input, raw_cpu_entries) = if simulate_rtx3060 || !cfg!(target_os = "linux") {
+        let tiger_lake_entries = vec![
+            "0,8".to_string(),
+            "1,9".to_string(),
+            "2,10".to_string(),
+            "3,11".to_string(),
+            "4,12".to_string(),
+            "5,13".to_string(),
+            "6,14".to_string(),
+            "7,15".to_string(),
         ];
-        HardwareProbeInput {
-            total_ram_mb: 16_384,
-            uma_carveout_mb: 0,
-            discrete_vram_mb: Some(6_144),
-            physical_core_ids: parse_core_cpus_list(&tiger_lake_entries),
-            external_dgpu_display: external_monitor,
-            on_ac_power: !on_battery,
-        }
+        let refs: Vec<&str> = tiger_lake_entries.iter().map(String::as_str).collect();
+        (
+            HardwareProbeInput {
+                total_ram_mb: 16_384,
+                uma_carveout_mb: 0,
+                discrete_vram_mb: Some(6_144),
+                physical_core_ids: parse_core_cpus_list(&refs),
+                external_dgpu_display: external_monitor,
+                on_ac_power: !on_battery,
+            },
+            tiger_lake_entries,
+        )
     } else {
         match read_linux_sysfs(external_monitor, !on_battery) {
-            Ok(input) => input,
+            Ok(pair) => pair,
             Err(err) => {
                 eprintln!("ai-hw-probe: failed to read hardware topology: {err}");
                 eprintln!("ai-hw-probe: refusing to emit a profile with guessed values (fail-closed)");
@@ -41,12 +59,14 @@ fn main() {
         }
     };
 
+    let cpu_refs: Vec<&str> = raw_cpu_entries.iter().map(String::as_str).collect();
     let profile = compute_profile(&input);
     let hw_json = render_hardware_json(&profile);
     let gpu_ini = render_gpu_preset_ini(&profile);
     let cpu_ini = render_cpu_preset_ini(&profile);
     let cpu_dropin = render_cpu_affinity_dropin(&profile.cpu_router_cores);
     let voice_dropin = render_voice_affinity_dropin(&profile.voice_cores);
+    let slice_dropin = render_slice_topology_dropin(&cpu_refs);
 
     if let Some(dir) = out_dir {
         if let Err(err) = fs::create_dir_all(&dir) {
@@ -59,19 +79,22 @@ fn main() {
             ("cpu_preset.ini", cpu_ini.as_str()),
             ("cpu-router-affinity.conf", cpu_dropin.as_str()),
             ("voice-affinity.conf", voice_dropin.as_str()),
+            ("ai-core-slice-topology.conf", slice_dropin.as_str()),
         ];
         for (name, content) in writes {
-            let path = dir.join(name);
-            // OPT-029: write to .tmp then atomic rename so readers never observe
-            // truncated files during concurrent hotplug probes.
-            let tmp_path = dir.join(format!(".{name}.tmp"));
-            if let Err(err) = fs::write(&tmp_path, content) {
-                eprintln!("failed to write {name}: {err}",);
+            if let Err(err) = write_atomic(&dir, name, content) {
+                eprintln!("{err}");
                 std::process::exit(1);
             }
-            if let Err(err) = fs::rename(&tmp_path, &path) {
-                eprintln!("failed to rename {name}: {err}",);
-                std::process::exit(1);
+        }
+        #[cfg(target_os = "linux")]
+        if !simulate_rtx3060 && dir == std::path::Path::new("/run/ai-os") {
+            let dropin_dir = std::path::Path::new("/run/systemd/system/ai-core.slice.d");
+            if let Err(err) = fs::create_dir_all(dropin_dir)
+                .map_err(|e| format!("cannot create {}: {e}", dropin_dir.display()))
+                .and_then(|()| write_atomic(dropin_dir, "10-topology.conf", &slice_dropin))
+            {
+                eprintln!("ai-hw-probe: warning: unable to install runtime slice drop-in: {err}");
             }
         }
         println!("wrote AI-OS hardware profile to {}", dir.display());
@@ -90,7 +113,10 @@ use std::io::Read as _;
 ///
 /// OPT-028: reuses a single `String` scratch buffer across sysfs reads via
 /// `File::read_to_string(&mut buf)` to cut heap churn during hotplug re-probes.
-fn read_linux_sysfs(external_override: bool, _on_ac_default: bool) -> Result<HardwareProbeInput, String> {
+fn read_linux_sysfs(
+    external_override: bool,
+    _on_ac_default: bool,
+) -> Result<(HardwareProbeInput, Vec<String>), String> {
     // --- CPU topology: required ---
     let mut cpu_entries = Vec::new();
     let read_dir = fs::read_dir("/sys/devices/system/cpu")
@@ -136,14 +162,17 @@ fn read_linux_sysfs(external_override: bool, _on_ac_default: bool) -> Result<Har
     // --- Discrete VRAM: optional (None = integrated graphics / no discrete GPU) ---
     let discrete_vram_mb = detect_linux_vram_mb();
 
-    Ok(HardwareProbeInput {
-        total_ram_mb,
-        uma_carveout_mb: 0,
-        discrete_vram_mb,
-        physical_core_ids,
-        external_dgpu_display,
-        on_ac_power,
-    })
+    Ok((
+        HardwareProbeInput {
+            total_ram_mb,
+            uma_carveout_mb: 0,
+            discrete_vram_mb,
+            physical_core_ids,
+            external_dgpu_display,
+            on_ac_power,
+        },
+        cpu_entries,
+    ))
 }
 
 /// Parses `nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits` output.

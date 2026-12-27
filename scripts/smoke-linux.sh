@@ -128,6 +128,11 @@ done
 # The voice unit references a binary that is not shipped in this profile.
 test ! -e /usr/lib/systemd/system/ai-voice.service
 test -f /etc/nftables/ai-os-airgap.nft
+command -v nft >/dev/null || test -x /usr/sbin/nft
+grep -q 'oifname "lo" accept' /etc/nftables/ai-os-airgap.nft
+grep -q 'landlock' /usr/lib/bootc/kargs.d/20-ai-os.toml
+test -f /etc/containers/registries.d/ai-os-sigstore.yaml
+test -f /usr/share/ai-os/cosign-policy.template.json
 test -f /usr/share/ai-os/lora-adapters.manifest.json
 test -f /etc/skel/.config/pipewire/pipewire.conf.d/90-ai-os-voice-duck.conf
 test -f /usr/lib/bootc/kargs.d/20-ai-os.toml
