@@ -47,6 +47,8 @@ tools/ai_forge/state/
 
 # Product B, documentation and non-OS workspace directories
 docs/
+map/
+_audit_packs/
 studio/
 tools/
 knowledge/

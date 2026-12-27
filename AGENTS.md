@@ -2,6 +2,8 @@
 
 This repository is engineered to be built with **maximum local execution and minimum cloud token spend**. Every human and AI agent working in this repo must follow the 4-tier ladder below before calling a cloud model.
 
+> **Fast Orientation & Multi-Agent Audit:** Start at [`map/AGENTS.md`](map/AGENTS.md) for cold orientation, `live`/`leftover`/`ghost` status, and change-impact waterfalls (`<= 8K` tok). For ChatGPT / Claude / `/swarm` reviews, run `python scripts/audit_pack.py --all --swarm-manifest` (or `--diff master`) and verify returned findings with `python scripts/audit_merge.py`.
+
 ---
 
 ## Hardware Ceiling (Strict Local Guardrail)
@@ -39,7 +41,7 @@ When escalating to Tier 3, **never paste whole files or raw build logs**. Send a
 | `crates/ai-hw-probe/`, `crates/ai-ctl/` | Tier 2 | CLI flags, output formatting, and sysfs readers fit single-file local edits. |
 | `benchmarks/*.py`, `models.manifest.json` | Tier 2 | New gate checks, unit tests, and plotting helpers run cleanly locally. |
 | `os/systemd/*.service`, `os/udev/*.rules` | Tier 2 | Validate with `systemd-analyze verify` (Tier 0) on Linux. |
-| `os/Containerfile`, `.github/workflows/*.yml` | Tier 2 (edits) / Tier 3 (design) | Always keep slowest layers first and `type=gha` caching intact. |
+| `os/Containerfile`, `.github/workflows/*.yml` | Tier 2 (edits) / Tier 3 (design) | Always keep slowest layers first and GHCR `:buildcache` + decoupled `ai-os-llama` caching intact. |
 | `hud/` (QML / Hyprland bindings) | Tier 2 | Styling, layout, and hotkey tweaks are ideal local tasks; verify no business logic leaks into HUD. |
 | `docs/adr/*.md`, `docs/research/*.md` | Tier 3 (decisions) / Tier 1 (digests) | Never accept unverified repo/kernel claims; use `docs/research/source-packet-template.md`. |
 
