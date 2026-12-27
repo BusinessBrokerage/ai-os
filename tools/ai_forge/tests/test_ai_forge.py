@@ -2,12 +2,15 @@
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
@@ -54,6 +57,60 @@ def tearDownModule() -> None:
 
 
 class TestAiForge(unittest.TestCase):
+    def test_api_dispatch_keeps_servers_isolated_and_validates_requests(self) -> None:
+        def listen(directory):
+            directory.mkdir()
+            server = create_server(
+                directory, port=0, endpoint="http://127.0.0.1:8080", cpu_endpoint="http://127.0.0.1:8081",
+            )
+            self.addCleanup(server.server_close)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            return server.server_port
+
+        work = self.enterContext(tempfile.TemporaryDirectory())
+        root = pathlib.Path(work)
+        first = listen(root / "first")
+        second = listen(root / "second")
+
+        def request(port, method, path, status, body=None, origin="http://localhost:3000"):
+            conn = HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request(method, path, body=body, headers={"Origin": origin})
+                response = conn.getresponse()
+                self.assertEqual(response.status, status)
+                return json.loads(response.read())
+            finally:
+                conn.close()
+
+        route = "/api/sprint/create"
+        body = json.dumps({"file": "hud/test.qml", "title": "Sample", "goal": "Test"})
+        request(first, "POST", route, 403, body, origin="https://example.com")
+        request(first, "POST", route, 400, "{")
+        request(first, "GET", route, 404)
+        request(first, "POST", "/api/ticket-stats", 404, "{}")
+        request(first, "GET", "/api/task-summary/missing", 404)
+        ticket = request(first, "POST", route, 200, body)["created"][0]
+        summary = request(first, "GET", f"/api/task-summary/{ticket['id']}", 200)
+        self.assertEqual(summary["project"], "ai-studio")
+        filtered = request(first, "GET", "/api/tasks-by-project?project=ai-studio&status=pending", 200)
+        self.assertEqual([t["target_file"] for t in filtered["tickets"]], ["hud/test.qml"])
+        self.assertEqual(request(first, "GET", "/api/ticket-stats", 200)["pending"], 1)
+        self.assertEqual(request(second, "GET", "/api/ticket-stats", 200)["total"], 0)
+
+    def test_publication_stops_at_failed_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as work, create_server(
+            pathlib.Path(work), port=0, endpoint="http://127.0.0.1:8080", cpu_endpoint="http://127.0.0.1:8081",
+        ) as server, patch("ai_forge.webapp.subprocess.run") as run:
+            preview = {"branch": "sprint/test", "current_branch": "sprint/test", "files": ["a.txt"], "title": "Test"}
+            run.side_effect = [
+                subprocess.CompletedProcess(["git", "add"], 0),
+                subprocess.CompletedProcess(["git", "commit"], 1, stderr="commit failed"),
+            ]
+            self.assertFalse(server._push_draft_branch(preview))
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ["add", "commit"])
+            self.assertFalse(server._push_draft_branch({**preview, "branch": "master"}))
+
     def _make_engine(self, tmpdir: pathlib.Path) -> ForgeEngine:
         (tmpdir / "llms.txt").write_text("# test invariants\nVRAM_CAP=5300\n", encoding="utf-8")
         return ForgeEngine(
@@ -1158,7 +1215,6 @@ class TestAiForge(unittest.TestCase):
                 )
                 self.assertTrue(async_res["ok"])
                 self.assertTrue(async_res["started"])
-                import time
                 deadline = time.monotonic() + 10.0
                 live_end: dict = {}
                 while time.monotonic() < deadline:
@@ -1189,7 +1245,6 @@ class TestAiForge(unittest.TestCase):
                 srv.server_close()
 
     def test_probe_hardware_frames_for_missing_and_saved_profile(self) -> None:
-        import subprocess
 
         root = pathlib.Path(__file__).resolve().parents[3]
         binary = root / "target" / "debug" / ("ai-osd.exe" if os.name == "nt" else "ai-osd")
@@ -1406,18 +1461,22 @@ class TestAiForge(unittest.TestCase):
                 self.assertNotIn("os/systemd/ai-os-thermal-guard.service", gen_files)
 
                 # /api/sprint/autopilot runs L-01 -> LF check -> pr_preview -> stage=done
-                ap = post_json(
-                    "/api/sprint/autopilot",
-                    {
-                        "backend": "dry-run",
-                        "limit": 1,
-                        "auto_pr": False,
-                        "skip_ci": True,
-                        "async": False,
-                    },
-                )
+                with patch.object(srv, "_publish_draft") as publish:
+                    ap = post_json(
+                        "/api/sprint/autopilot",
+                        {
+                            "backend": "dry-run",
+                            "limit": 1,
+                            "auto_pr": True,
+                            "skip_ci": True,
+                            "async": False,
+                        },
+                    )
+                    publish.assert_not_called()
                 self.assertTrue(ap["ok"])
-                self.assertTrue(ap["ci_ok"])
+                self.assertIsNone(ap["ci_ok"])
+                self.assertTrue(ap["ci_skipped"])
+                self.assertIn("**SKIPPED**", ap["pr_preview"]["body"])
                 self.assertEqual(len(ap["results"]), 1)
                 self.assertEqual(ap["results"][0]["status"], "passed")
                 self.assertIsNotNone(ap["pr_preview"])

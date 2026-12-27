@@ -123,6 +123,159 @@ fn format_presets(profile: &HardwareProfile) -> String {
     )
 }
 
+fn print_daemon_response(method: &str, params: &str) {
+    match call_daemon(method, params) {
+        Ok(response) => println!("{response}"),
+        Err(err) => {
+            eprintln!("daemon error: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn require_args(args: &[String], min_len: usize, usage: &str) {
+    if args.len() < min_len {
+        eprintln!("{usage}");
+        std::process::exit(2);
+    }
+}
+
+fn run_probe(args: &[String], presets: bool) {
+    let external = args.iter().any(|arg| arg == "--external-monitor");
+    let battery = args.iter().any(|arg| arg == "--battery");
+    let profile = probe_reference_profile(external, battery);
+    if presets {
+        print!("{}", format_presets(&profile));
+    } else {
+        print!("{}", render_hardware_json(&profile));
+    }
+}
+
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|window| window[0] == flag)
+        .map(|window| window[1].as_str())
+}
+
+fn run_psi(args: &[String]) {
+    if let Some(sample) = flag_value(args, "--sample") {
+        print!("{}", format_psi_report(sample, "sample"));
+    } else if let Ok(content) = std::fs::read_to_string("/proc/pressure/memory") {
+        print!("{}", format_psi_report(&content, "/proc/pressure/memory"));
+    } else {
+        print!("{}", format_psi_report(DEFAULT_PSI_SAMPLE, "demo_sample"));
+    }
+}
+
+fn run_thermal(args: &[String]) {
+    let cpu = parse_flag_f32(&args[1..], "--cpu", 68.0);
+    let gpu = parse_flag_f32(&args[1..], "--gpu", 62.0);
+    let on_ac_power = !args.iter().any(|arg| arg == "--battery");
+    print!("{}", format_thermal_report(cpu, gpu, on_ac_power));
+}
+
+fn run_plan_inference(args: &[String]) {
+    let diff_raw = flag_value(args, "--difficulty").unwrap_or("standard");
+    let difficulty = TaskDifficulty::parse(diff_raw).unwrap_or(TaskDifficulty::Standard);
+    let context_hint = flag_value(args, "--context").unwrap_or("");
+    let external = args.iter().any(|arg| arg == "--external-monitor");
+    let battery = args.iter().any(|arg| arg == "--battery");
+    print!("{}", format_inference_plan(difficulty, context_hint, external, battery));
+}
+
+fn run_eval(args: &[String]) {
+    require_args(args, 3, "usage: ai-ctl eval <verb> <target> [--tainted]");
+    let Some(verb) = IntentVerb::parse(&args[1]) else {
+        eprintln!("unknown intent verb: {}", args[1]);
+        std::process::exit(2);
+    };
+    let target = args[2].clone();
+    let tainted = args.iter().any(|arg| arg == "--tainted");
+    let taints = if tainted {
+        vec![TrustLevel::TrustedUser, TrustLevel::TaintedExternal]
+    } else {
+        vec![TrustLevel::TrustedUser]
+    };
+    let gate = IntentGate::default();
+    let decision = gate.evaluate(&IntentRequest { verb, target }, &taints);
+    let payload = format!(
+        "{{\"verb\":\"{}\",\"decision\":\"{}\",\"tainted\":{}}}",
+        verb.as_str(),
+        decision.as_str(),
+        tainted
+    );
+    println!(
+        "{}",
+        format_response_json(RpcMethod::EvaluateIntent, true, &payload)
+    );
+}
+
+fn run_control_service(args: &[String]) {
+    require_args(
+        args,
+        3,
+        "usage: ai-ctl control-service <verb> <unit> [--tainted]",
+    );
+    let verb = &args[1];
+    let unit = &args[2];
+    let tainted = args.iter().any(|arg| arg == "--tainted");
+    let params = format!(
+        "{{\"verb\":\"{}\",\"unit\":\"{}\",\"tainted\":{}}}",
+        json_escape(verb),
+        json_escape(unit),
+        tainted
+    );
+    print_daemon_response(RpcMethod::ControlService.as_str(), &params);
+}
+
+fn run_inspect_container(args: &[String]) {
+    require_args(args, 2, "usage: ai-ctl inspect-container <name-or-id>");
+    let params = format!("{{\"container\":\"{}\"}}", json_escape(&args[1]));
+    print_daemon_response(RpcMethod::InspectContainer.as_str(), &params);
+}
+
+fn run_scoped_read(args: &[String]) {
+    require_args(args, 2, "usage: ai-ctl scoped-read <path>");
+    let params = format!("{{\"path\":\"{}\"}}", json_escape(&args[1]));
+    print_daemon_response(RpcMethod::ScopedReadFile.as_str(), &params);
+}
+
+fn run_scoped_write(args: &[String]) {
+    require_args(args, 3, "usage: ai-ctl scoped-write <path> <content>");
+    let params = format!(
+        "{{\"path\":\"{}\",\"content\":\"{}\"}}",
+        json_escape(&args[1]),
+        json_escape(&args[2])
+    );
+    print_daemon_response(RpcMethod::ScopedWriteFile.as_str(), &params);
+}
+
+fn run_hud_watch() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    {
+        let socket_path = DEFAULT_SOCKET_PATH;
+        if std::path::Path::new(socket_path).exists() {
+            if let Ok(mut stream) = UnixStream::connect(socket_path) {
+                send_request(&mut stream, RpcMethod::HudWatch.as_str(), "{}")?;
+                let mut reader = BufReader::new(stream);
+                let mut line = String::default();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                        break;
+                    }
+                    print!("{line}");
+                    std::io::stdout().flush().map_err(|e| e.to_string())?;
+                }
+                return Ok(());
+            }
+        }
+    }
+    // Fallback: single-shot via stdio
+    print_daemon_response(RpcMethod::HudWatch.as_str(), "{}");
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("status");
@@ -135,230 +288,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!("{}", format_response_json(RpcMethod::GetStatus, true, &payload));
         }
-        "probe" => {
-            let external = args.iter().any(|a| a == "--external-monitor");
-            let battery = args.iter().any(|a| a == "--battery");
-            let profile = probe_reference_profile(external, battery);
-            print!("{}", render_hardware_json(&profile));
-        }
-        "preset" => {
-            let external = args.iter().any(|a| a == "--external-monitor");
-            let battery = args.iter().any(|a| a == "--battery");
-            let profile = probe_reference_profile(external, battery);
-            print!("{}", format_presets(&profile));
-        }
-        "psi" => {
-            let sample_arg = args
-                .windows(2)
-                .find(|w| w[0] == "--sample")
-                .map(|w| w[1].as_str());
-            if let Some(sample) = sample_arg {
-                print!("{}", format_psi_report(sample, "sample"));
-            } else if let Ok(content) = std::fs::read_to_string("/proc/pressure/memory") {
-                print!("{}", format_psi_report(&content, "/proc/pressure/memory"));
-            } else {
-                print!("{}", format_psi_report(DEFAULT_PSI_SAMPLE, "demo_sample"));
-            }
-        }
-        "thermal" => {
-            let cpu = parse_flag_f32(&args[1..], "--cpu", 68.0);
-            let gpu = parse_flag_f32(&args[1..], "--gpu", 62.0);
-            let on_ac_power = !args.iter().any(|a| a == "--battery");
-            print!("{}", format_thermal_report(cpu, gpu, on_ac_power));
-        }
-        "plan-inference" => {
-            let diff_raw = args
-                .windows(2)
-                .find(|w| w[0] == "--difficulty")
-                .map(|w| w[1].as_str())
-                .unwrap_or("standard");
-            let difficulty = TaskDifficulty::parse(diff_raw).unwrap_or(TaskDifficulty::Standard);
-            let context_hint = args
-                .windows(2)
-                .find(|w| w[0] == "--context")
-                .map(|w| w[1].as_str())
-                .unwrap_or("");
-            let external = args.iter().any(|a| a == "--external-monitor");
-            let battery = args.iter().any(|a| a == "--battery");
-            print!("{}", format_inference_plan(difficulty, context_hint, external, battery));
-        }
-        "eval" => {
-            if args.len() < 3 {
-                eprintln!("usage: ai-ctl eval <verb> <target> [--tainted]");
-                std::process::exit(2);
-            }
-            let Some(verb) = IntentVerb::parse(&args[1]) else {
-                eprintln!("unknown intent verb: {}", args[1]);
-                std::process::exit(2);
-            };
-            let target = args[2].clone();
-            let tainted = args.iter().any(|a| a == "--tainted");
-            let taints = if tainted {
-                vec![TrustLevel::TrustedUser, TrustLevel::TaintedExternal]
-            } else {
-                vec![TrustLevel::TrustedUser]
-            };
-            let gate = IntentGate::default();
-            let decision = gate.evaluate(&IntentRequest { verb, target }, &taints);
-            let payload = format!(
-                "{{\"verb\":\"{}\",\"decision\":\"{}\",\"tainted\":{}}}",
-                verb.as_str(),
-                decision.as_str(),
-                tainted
-            );
-            println!(
-                "{}",
-                format_response_json(RpcMethod::EvaluateIntent, true, &payload)
-            );
-        }
-        "system-status" => {
-            let payload = call_daemon(RpcMethod::SystemStatus.as_str(), "{}");
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "control-service" => {
-            if args.len() < 3 {
-                eprintln!("usage: ai-ctl control-service <verb> <unit> [--tainted]");
-                std::process::exit(2);
-            }
-            let verb = &args[1];
-            let unit = &args[2];
-            let tainted = args.iter().any(|a| a == "--tainted");
-            let params = format!(
-                "{{\"verb\":\"{}\",\"unit\":\"{}\",\"tainted\":{}}}",
-                json_escape(verb),
-                json_escape(unit),
-                tainted
-            );
-            let payload = call_daemon(RpcMethod::ControlService.as_str(), &params);
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
+        "probe" => run_probe(&args, false),
+        "preset" => run_probe(&args, true),
+        "psi" => run_psi(&args),
+        "thermal" => run_thermal(&args),
+        "plan-inference" => run_plan_inference(&args),
+        "eval" => run_eval(&args),
+        "system-status" => print_daemon_response(RpcMethod::SystemStatus.as_str(), "{}"),
+        "control-service" => run_control_service(&args),
         "upgrade-bootc" => {
-            let tainted = args.iter().any(|a| a == "--tainted");
+            let tainted = args.iter().any(|arg| arg == "--tainted");
             let params = format!("{{\"tainted\":{tainted}}}");
-            let payload = call_daemon(RpcMethod::UpgradeBootc.as_str(), &params);
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
+            print_daemon_response(RpcMethod::UpgradeBootc.as_str(), &params);
         }
-        "list-containers" => {
-            let payload = call_daemon(RpcMethod::ListContainers.as_str(), "{}");
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "inspect-container" => {
-            if args.len() < 2 {
-                eprintln!("usage: ai-ctl inspect-container <name-or-id>");
-                std::process::exit(2);
-            }
-            let params = format!("{{\"container\":\"{}\"}}", json_escape(&args[1]));
-            let payload = call_daemon(RpcMethod::InspectContainer.as_str(), &params);
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "scoped-read" => {
-            if args.len() < 2 {
-                eprintln!("usage: ai-ctl scoped-read <path>");
-                std::process::exit(2);
-            }
-            let path = &args[1];
-            let params = format!("{{\"path\":\"{}\"}}", json_escape(path));
-            let payload = call_daemon(RpcMethod::ScopedReadFile.as_str(), &params);
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "scoped-write" => {
-            if args.len() < 3 {
-                eprintln!("usage: ai-ctl scoped-write <path> <content>");
-                std::process::exit(2);
-            }
-            let path = &args[1];
-            let content = &args[2];
-            let params = format!(
-                "{{\"path\":\"{}\",\"content\":\"{}\"}}",
-                json_escape(path),
-                json_escape(content)
-            );
-            let payload = call_daemon(RpcMethod::ScopedWriteFile.as_str(), &params);
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "hud-state" => {
-            let payload = call_daemon(RpcMethod::HudState.as_str(), "{}");
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "hud-watch" => {
-            #[cfg(unix)]
-            {
-                let socket_path = DEFAULT_SOCKET_PATH;
-                if std::path::Path::new(socket_path).exists() {
-                    if let Ok(mut stream) = UnixStream::connect(socket_path) {
-                        send_request(&mut stream, RpcMethod::HudWatch.as_str(), "{}")?;
-                        let mut reader = BufReader::new(stream);
-                        let mut line = String::default();
-                        loop {
-                            line.clear();
-                            if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-                                break;
-                            }
-                            print!("{line}");
-                            std::io::stdout().flush().map_err(|e| e.to_string())?;
-                        }
-                        return Ok(());
-                    }
-                }
-            }
-            // Fallback: single-shot via stdio
-            let payload = call_daemon(RpcMethod::HudWatch.as_str(), "{}");
-            match payload {
-                Ok(p) => println!("{}", p),
-                Err(e) => {
-                    eprintln!("daemon error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
+        "list-containers" => print_daemon_response(RpcMethod::ListContainers.as_str(), "{}"),
+        "inspect-container" => run_inspect_container(&args),
+        "scoped-read" => run_scoped_read(&args),
+        "scoped-write" => run_scoped_write(&args),
+        "hud-state" => print_daemon_response(RpcMethod::HudState.as_str(), "{}"),
+        "hud-watch" => return run_hud_watch(),
         other => {
             eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | thermal [--cpu <c>] [--gpu <c>] [--battery] | plan-inference [--difficulty reflex|standard|architectural|long] [--context <hint>] [--external-monitor] [--battery] | eval <verb> <target> [--tainted] | system-status | upgrade-bootc [--tainted] | control-service <verb> <unit> [--tainted] | list-containers | inspect-container <name-or-id> | scoped-read <path> | scoped-write <path> <content> | hud-state | hud-watch");
             std::process::exit(2);
@@ -438,6 +386,15 @@ fn call_stdio_fallback(method: &str, params_json: &str) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flag_value_uses_first_match_and_ignores_missing_values() {
+        let args = ["plan-inference", "--context", "a b", "--context", "c", "--difficulty"]
+            .map(String::from);
+        assert_eq!(flag_value(&args, "--context"), Some("a b"));
+        assert_eq!(flag_value(&args, "--difficulty"), None);
+        assert_eq!(flag_value(&args, "--sample"), None);
+    }
 
     #[cfg(unix)]
     #[test]

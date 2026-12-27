@@ -26,6 +26,7 @@ class GamingYield(unittest.TestCase):
         import subprocess
         smoke = (ROOT / "scripts/smoke-linux.sh").read_text(encoding="utf-8")
         fixture = smoke.split("=== Installed yield helper:", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        self.assertIn("/usr/libexec/ai-os/gaming_yield.py", fixture)
         fixture = fixture.replace("/usr/libexec/ai-os/gaming_yield.py", "os/scripts/gaming_yield.py")
         subprocess.run([sys.executable, "-B", "-c", fixture], cwd=ROOT, check=True, timeout=10)
 
@@ -51,7 +52,7 @@ class GamingYield(unittest.TestCase):
                 patch.object(gaming.subprocess, "call", return_value=0) as service:
             clear.side_effect = [False, True, False, False]
             self.assertEqual(gaming.main("start"), 0)
-            service.assert_called_once_with(["systemctl", "stop", "ai-gpu-router.service"])
+            service.assert_called_once_with(["/usr/bin/systemctl", "stop", "ai-gpu-router.service"])
             self.assertEqual(gaming.main("start"), 1)
             unload.side_effect = TimeoutError()
             service.return_value = 1
@@ -61,6 +62,7 @@ class GamingYield(unittest.TestCase):
         with patch.object(gaming.subprocess, "check_output") as smi:
             smi.return_value = "game, 2000\nllama-server, 0\n"
             self.assertTrue(gaming.clear())
+            self.assertEqual(smi.call_args.args[0][0], "/usr/bin/nvidia-smi")
             smi.return_value = "llama-server, N/A\n"
             self.assertFalse(gaming.clear())
             smi.side_effect = ["llama-server, 211\n", ""]

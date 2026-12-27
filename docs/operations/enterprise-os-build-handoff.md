@@ -6,7 +6,8 @@
 - **Baseline commit:** `7f7446af9b8a7d2464d51f31411c956763a7b8cc` (for the documentation/archive pass; the commit containing these docs is recorded in the recovery checkpoint and git log)
 - **Open PR:** draft [PR #5](https://github.com/BusinessBrokerage/ai-os/pull/5) (not merged; do not merge to `master`/`main` without required approvals and evidence)
 - **Recovery checkpoint:** `C:\Users\G_mou\.opencode\plan\ai-os-phase2-checkpoint.md`
-- **Scope of this pass:** archive and screen imported research, propose ADR-005, update roadmap/architecture/index pointers, and record build handoff. **No production image, runtime, workflow, systemd, or signing changes.**
+- **Research checkpoint:** `3b81c8d` contains the archive, comparative review, proposed ADR-005 and initial handoff.
+- **Antigravity:** Start with [the pickup sequence](#8-immediate-next-pickup-sequence). The current commit, check results and open work are recorded beside `PLAN.md` in `C:\Users\G_mou\.gemini\antigravity\brain\8d374426-cc42-45d3-a6e7-22d81e027ec8\AI-OS-HANDOFF.md`.
 
 > **Evidence rule:** Local deterministic runs are not Linux kernel, VM boot, GPU, or bare-metal proof. Do not create `gate-2-passed`, publish stable images, or record human approval without the required evidence and named human. Never fabricate receipts.
 
@@ -19,7 +20,8 @@
 | Local Phase 0/1 gates | Passed at `77daad3` (`gate-0-passed`, `gate-1-passed`) |
 | Phase 2 implementation (D2-D6 + follow-ups) | Pushed at `05fb1f4`, `ab02b6`, `5c66eba`, `7f7446a` |
 | PR #5 CI | `test-engine`, `Clippy, Ruff & ShellCheck`, `test-windows`, all four CodeQL checks, and `Build and smoke-test unpublished bootc image` **passed** (run `52050966860` / workflow runs around `7f7446a`) |
-| PR #5 DeepSource | **Failing** on run `353cdc45-c464-497d-ac6b-667be88ae95d`: JavaScript, Python, Rust failed ("Blocking issues or failing metrics found"); Docker and Shell passed; CSS/PowerShell skipped. Latest known counts from that run: 0 critical, 1 major (`PYL-R0201` at `scripts/test_phase2.py:24`), 264 minor; analyzer split: Python 17 (1 major + 16 minor), JavaScript 245 minor, Rust 3 minor. Repository severity settings do not ignore minor issues in check status, so clearing only the major may not turn DeepSource green. Re-check live before acting. |
+| PR #5 DeepSource baseline | Run `8f09aa4c-4b0d-40d0-ad49-13f4b1b50be9` on `3b81c8d` reported 265 findings (245 JavaScript, 17 Python, 3 Rust). Check the PR head for the result of the cleanup. |
+| Cleanup scope | Rust CLI/RPC and scoped writes, Studio rendering and telemetry, Forge routing and sprint execution, absolute tool paths, benchmark sampling and validation. Forge skipped CI now returns `ci_ok: null`, `ci_skipped: true` and a preview only. Git failures stop publication. |
 | `gate-2-passed` | **Not created.** Phase 2 remains open. |
 | Linux VM/OCI/GPU evidence | **BLOCKED** (not executed in this Windows environment) |
 | Imported research archive | Saved as `TAINTED_EXTERNAL` under `knowledge/packs/pack-custom-drop/enterprise-os-bazzite/` |
@@ -84,9 +86,9 @@
 
 | Priority | Pickup | Location | Acceptance / evidence required |
 | :---: | :--- | :--- | :--- |
-| **P0** | Fix DeepSource major `PYL-R0201` | `scripts/test_phase2.py:24` (`test_cpu_limits_are_service_directives(self)` does not use `self`) | Make it a `@staticmethod` or module-level helper; run `python -m unittest scripts.test_phase2 -v`, full local CI, push, confirm DeepSource Python clears the major. Then review the remaining 16 Python, 245 JavaScript, and 3 Rust minor findings (address without suppression; many may be pre-existing/frozen modules, so triage against cleanup scope and check-status settings). Update `ERROR_LEDGER.md` + `knowledge/lessons.jsonl` if classified as a bug fix. |
-| **P0** | Unix socket peer identity | `crates/ai-osd/src/main.rs:1590` `serve_unix` | Add Linux peer credential check (`SO_PEERCRED` or equivalent) with explicit non-Linux behavior; tests for authorized/unauthorized peers; verify on Linux. Never trust user-supplied attestation. |
-| **P0** | Server-derived taint | `crates/ai-osd/src/main.rs:1116,1157,1195,1400,1448` (`extract_json_bool(..., "tainted"/"secret_read").unwrap_or(false)`) | Derive taint/secret_read from trusted server state, not request JSON defaults; add RPC/SDK regression tests proving client booleans cannot understate taint. |
+| **P0** | Verify PR #5 head | `gh pr view 5 --json headRefOid,statusCheckRollup` | Match the commit to local `HEAD`. Inspect any failing analyzer on that commit. Keep thresholds and issue visibility intact. |
+| **P0** | Unix socket peer identity | `crates/ai-osd/src/main.rs` `serve_unix` | Add Linux peer credential check (`SO_PEERCRED` or equivalent) with explicit non-Linux behavior; tests for authorized/unauthorized peers; verify on Linux. Never trust user-supplied attestation. |
+| **P0** | Server-derived taint | `crates/ai-osd/src/main.rs` (`extract_json_bool` for `tainted` and `secret_read` in RPC handlers) | Derive taint and secret-read state from trusted server context. Add RPC/SDK regression tests proving client booleans cannot understate taint. |
 | **P0** | Production sandbox invocation | `crates/ai-osd-core/src/sandbox.rs:13` `confine_ephemeral_worker()` | Has only a test caller today. Wire into the real worker execution path and add Linux enforcement tests; Windows stub remains honest. |
 | **P0** | State-root mismatch | `crates/ai-osd-core/src/intent.rs:233-248` allows `/var/lib/aios`; image/systemd/tmpfiles use `/var/lib/ai-os` | Reconcile policy with canonical `/var/lib/ai-os` root, with compatibility decision and tests (including existing `is_scoped_path_allows_only_jailed_roots`). |
 | **P1** | Resolve Studio/Forge/MCP endpoint mismatch | `tools/studio_mcp.py:14` (`STUDIO = "http://127.0.0.1:8795"`); `studio/server.js:24` (`:3000`); `tools/ai_forge/webapp.py:58,1257,4106` (`:8795` legacy API) | Decide whether MCP reads legacy Forge `:8795` or Studio `:3000`; make target explicit/configurable-safe, add integration tests for fixed endpoints, preserve read-only/no-credentials/no-mutation guarantees. |
@@ -183,7 +185,7 @@ git push origin feat/unify-ai-os-v3
 ### UNVERIFIED / OUTSTANDING AUDIT
 
 - Full audit of all 272 references and visual interpretation of four embedded diagrams.
-- DeepSource counts are a snapshot from run `353cdc45-c464-497d-ac6b-667be88ae95d`; re-check live before acting.
+- The DeepSource baseline above predates the cleanup. Re-check the current PR head before acting.
 - All imported research performance/VRAM/RSS/latency claims remain untrusted external claims unless independently measured on target hardware.
 
 ### AWAITING_HUMAN
@@ -209,7 +211,7 @@ git push origin feat/unify-ai-os-v3
 ## 8. Immediate Next Pickup Sequence
 
 1. **Read** `docs/adr/005-enterprise-os-reference-architecture.md` and the comparative review packet; obtain named human acceptance for ADR-005 if moving from proposed to accepted.
-2. **Fix** `scripts/test_phase2.py:24` `PYL-R0201` without suppression; run targeted test + `scripts/local-ci.ps1`; commit/push and re-check DeepSource on PR #5.
+2. **Verify the checkout and PR head.** Run `git status --short --branch`, `git rev-parse HEAD`, `gh pr view 5 --json headRefName,headRefOid,isDraft`, and `gh pr checks 5`. For changed code rerun `scripts/local-ci.ps1`. Keep the branch in draft while the remaining gates are open.
 3. **Implement P0 security fixes** in small tested increments (peer identity, server-derived taint, production sandbox call, state root). For each: run offline tests, update `docs/ERROR_LEDGER.md` + `knowledge/lessons.jsonl`, and record evidence.
 4. **Resolve MCP endpoint ownership** (`tools/studio_mcp.py` `:8795` vs Studio `:3000`) before any MCP protocol migration.
 5. **Provision disposable Bazzite VM/GPU environment** for blocked evidence (OCI boot, Greenboot rollback, sysext timing, gaming yield, live benchmarks, kernel enforcement) and update the recovery checkpoint with receipts.

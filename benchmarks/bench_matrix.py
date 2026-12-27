@@ -18,6 +18,7 @@ import http.client
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import time
@@ -560,6 +561,28 @@ def router_request(port: int, path: str, model: str | None = None):
         conn.close()
 
 
+def _wait_for_router_model(port: int, model: str, started: float) -> None:
+    while True:
+        rows = router_request(port, "/models")["data"]
+        if any(row["id"] == model and row["status"]["value"] == "loaded" for row in rows):
+            return
+        if time.monotonic() - started > 120:
+            raise MeasurementError("Model did not become ready")
+        time.sleep(0.05)
+
+
+def _collect_stream_samples(port: int, model: str, pid: int, samples: list[TelemetrySample]):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(stream_completion, port, model)
+        while True:
+            samples.append(sample_all(pid))
+            try:
+                return request.result(timeout=SAMPLING_INTERVAL_MS / 1000)
+            except TimeoutError:
+                if request.done():
+                    raise
+
+
 def sample_router(port: int, model: str, pid: int):
     """Route by file, time cold load separately and leave preloaded models alone."""
     started = time.monotonic()
@@ -583,31 +606,81 @@ def sample_router(port: int, model: str, pid: int):
             started = time.monotonic()
             router_request(port, "/models/load", model)
             requested = True
-            while True:
-                rows = router_request(port, "/models")["data"]
-                if any(r["id"] == model and r["status"]["value"] == "loaded" for r in rows):
-                    break
-                if time.monotonic() - started > 120:
-                    raise MeasurementError("Model did not become ready")
-                time.sleep(0.05)
+            _wait_for_router_model(port, model, started)
             load_ms = (time.monotonic() - started) * 1000
         start_ms = int(time.time() * 1000)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            request = pool.submit(stream_completion, port, model)
-            while True:
-                samples.append(sample_all(pid))
-                try:
-                    ttft, speed = request.result(timeout=SAMPLING_INTERVAL_MS / 1000)
-                    break
-                except TimeoutError:
-                    if request.done():
-                        raise
+        ttft, speed = _collect_stream_samples(port, model, pid, samples)
         series = TelemetrySeries(samples=samples, interval_ms=SAMPLING_INTERVAL_MS,
                                  start_ts=start_ms, end_ts=int(time.time() * 1000))
         return series, ttft, speed, load_ms, routing_ms
     finally:
         if requested:
             router_request(port, "/models/unload", model)
+
+
+def _executable(name: str, fallback: str) -> str:
+    found = shutil.which(name)
+    return found if found and os.path.isabs(found) else fallback
+
+
+def _prepare_live_scenario(
+    models_dir: pathlib.Path,
+    scenario: dict[str, Any],
+    host_ram_mb: int,
+    external_monitor: bool,
+) -> tuple[pathlib.Path, str, int, str, Provenance] | None:
+    model_path = models_dir / scenario["model_file"]
+    if host_ram_mb < scenario["min_host_ram_mb"]:
+        print(f"[SKIP] insufficient RAM for {scenario['id']}", file=sys.stderr)
+        return None
+    if not model_path.exists():
+        print(f"[SKIP] missing model file: {model_path}", file=sys.stderr)
+        return None
+
+    device = "cpu" if scenario["device"] == "cpu" else "gpu"
+    port = 8081 if device == "cpu" else 8080
+    service = f"ai-{device}-router.service"
+    provenance = Provenance(
+        model_sha256=sample_model_sha256(model_path),
+        model_filename=scenario["model_file"],
+        command_line=[service, f"http://127.0.0.1:{port}/completion", str(model_path)],
+        scenario_id=scenario["id"],
+        kernel_version=sample_kernel_version(),
+        driver_version=sample_driver_version(),
+        bazzite_release=sample_bazzite_release(),
+        host_identifier=sample_host_identifier(),
+        external_monitor=external_monitor,
+    )
+    return model_path, device, port, service, provenance
+
+
+def _failed_live_gate(
+    scenario: dict[str, Any],
+    manifest: dict[str, Any],
+    host_ram_mb: int,
+    external_monitor: bool,
+    provenance: Provenance,
+    error: Exception,
+) -> GateResult:
+    print(f"[ERROR] {scenario['id']}: {error}", file=sys.stderr)
+    measurement = Measurement(
+        scenario_id=scenario["id"],
+        peak_vram_mb=0,
+        peak_rss_mb=0,
+        peak_host_ram_mb=0,
+        peak_temp_c=None,
+        peak_power_w=None,
+        sampling_interval_ms=SAMPLING_INTERVAL_MS,
+        sample_count=0,
+        ttft_ms=0.0,
+        decode_tok_s=0.0,
+        external_monitor=external_monitor,
+        provenance=provenance,
+    )
+    result = evaluate_gate(measurement, scenario, manifest["hardware_target"], host_ram_mb)
+    result.status = "ERROR"
+    result.reasons.insert(0, str(error))
+    return result
 
 
 def run_live_benchmark(
@@ -626,42 +699,18 @@ def run_live_benchmark(
 
     measurements = {}
     results: list[GateResult] = []
+    systemctl = _executable("systemctl", "/usr/bin/systemctl")
     for scenario in manifest.get("scenarios", []):
-        model_path = models_dir / scenario["model_file"]
-        if host_ram_mb < scenario["min_host_ram_mb"]:
-            print(f"[SKIP] insufficient RAM for {scenario['id']}", file=sys.stderr)
+        prepared = _prepare_live_scenario(models_dir, scenario, host_ram_mb, external_monitor)
+        if prepared is None:
             continue
-        if not model_path.exists():
-            print(f"[SKIP] missing model file: {model_path}", file=sys.stderr)
-            continue
-
-        # Compute provenance
-        model_sha = sample_model_sha256(model_path)
-        kernel = sample_kernel_version()
-        driver = sample_driver_version()
-        bazzite = sample_bazzite_release()
-        host_id = sample_host_identifier()
-
-        device = "cpu" if scenario["device"] == "cpu" else "gpu"
-        port = 8081 if device == "cpu" else 8080
-        service = f"ai-{device}-router.service"
-        provenance = Provenance(
-            model_sha256=model_sha,
-            model_filename=scenario["model_file"],
-            command_line=[service, f"http://127.0.0.1:{port}/completion", str(model_path)],
-            scenario_id=scenario["id"],
-            kernel_version=kernel,
-            driver_version=driver,
-            bazzite_release=bazzite,
-            host_identifier=host_id,
-            external_monitor=external_monitor,
-        )
+        model_path, device, port, service, provenance = prepared
 
         print(f"[RUN] {scenario['id']}: {scenario['model_file']}")
 
         try:
             pid = int(subprocess.check_output(
-                ["systemctl", "show", "-p", "MainPID", "--value", service], timeout=5))
+                [systemctl, "show", "-p", "MainPID", "--value", service], timeout=5))
             if pid <= 0:
                 raise MeasurementError(f"{service} inactive")
             preset = scenario["id"].split("-", 2)[2]
@@ -672,26 +721,8 @@ def run_live_benchmark(
             series, ttft_ms, tok_s, load_ms, routing_ms = sample_router(port, preset, pid)
         except (MeasurementError, OSError, ValueError, KeyError, TypeError, configparser.Error,
                 subprocess.SubprocessError, http.client.HTTPException) as exc:
-            print(f"[ERROR] {scenario['id']}: {exc}", file=sys.stderr)
-            # Record a failed measurement
-            m = Measurement(
-                scenario_id=scenario["id"],
-                peak_vram_mb=0,
-                peak_rss_mb=0,
-                peak_host_ram_mb=0,
-                peak_temp_c=None,
-                peak_power_w=None,
-                sampling_interval_ms=SAMPLING_INTERVAL_MS,
-                sample_count=0,
-                ttft_ms=0.0,
-                decode_tok_s=0.0,
-                external_monitor=external_monitor,
-                provenance=provenance,
-            )
-            r = evaluate_gate(m, scenario, manifest["hardware_target"], host_ram_mb)
-            r.status = "ERROR"
-            r.reasons.insert(0, str(exc))
-            results.append(r)
+            results.append(_failed_live_gate(scenario, manifest, host_ram_mb,
+                                             external_monitor, provenance, exc))
             continue
 
         m = Measurement(

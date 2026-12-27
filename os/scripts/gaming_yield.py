@@ -47,7 +47,7 @@ def clear():
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             rows = subprocess.check_output(
-                ["nvidia-smi", "--query-compute-apps=process_name,used_memory",
+                ["/usr/bin/nvidia-smi", "--query-compute-apps=process_name,used_memory",
                  "--format=csv,noheader,nounits"], text=True, timeout=remaining)
             held = 0
             for row in rows.splitlines():
@@ -66,7 +66,7 @@ def clear():
 
 def main(mode):
     if mode in ("restore", "end"):
-        return subprocess.call(["systemctl", "start", "ai-gpu-router.service"])
+        return subprocess.call(["/usr/bin/systemctl", "start", "ai-gpu-router.service"])
     if mode not in ("unload", "start"):
         return 2
     try:
@@ -83,7 +83,7 @@ def main(mode):
     else:
         if clear():
             return 0
-    if subprocess.call(["systemctl", "stop", "ai-gpu-router.service"]):
+    if subprocess.call(["/usr/bin/systemctl", "stop", "ai-gpu-router.service"]):
         print("GPU router stop failed", file=sys.stderr)
         return 1
     if not clear():

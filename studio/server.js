@@ -35,7 +35,7 @@ function logStudioWarn(scope, err) {
 }
 
 function readJsonObject(req) {
-  return req && req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  return req?.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
 }
 
 function readTrimmedStr(obj, key, fallback = '', maxLen = 256) {
@@ -45,12 +45,12 @@ function readTrimmedStr(obj, key, fallback = '', maxLen = 256) {
 }
 
 function safeHttpUrl(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return '';
+  const rawText = String(raw || '').trim();
+  if (!rawText) return '';
   try {
-    const u = new URL(s);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
-    return u.toString();
+    const parsedUrl = new URL(rawText);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') return '';
+    return parsedUrl.toString();
   } catch {
     return '';
   }
@@ -430,7 +430,7 @@ const SPRINT_PRESETS = {
 
 function readJsonSafe(filePath, fallback) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/u, ''));
   } catch (err) {
     if (err && err.code !== 'ENOENT') logStudioWarn(`json-parse:${path.basename(filePath)}`, err);
     return fallback;
@@ -439,8 +439,8 @@ function readJsonSafe(filePath, fallback) {
 
 function readMdTitle(filePath, text) {
   for (const line of text.split(/\r?\n/)) {
-    const s = line.trim();
-    if (s.startsWith('# ')) return s.slice(2).trim();
+    const trimmedLine = line.trim();
+    if (trimmedLine.startsWith('# ')) return trimmedLine.slice(2).trim();
   }
   return path.basename(filePath, '.md').replace(/[-_]/g, ' ');
 }
@@ -592,8 +592,8 @@ function loadInitialProjects() {
 }
 
 function loadInitialTickets() {
-  const q = readJsonSafe(path.join(ROOT, 'tasks', 'queue.json'), { tickets: [] });
-  return Array.isArray(q.tickets) ? q.tickets.map((t) => ({ ...t })) : [];
+  const queue = readJsonSafe(path.join(ROOT, 'tasks', 'queue.json'), { tickets: [] });
+  return Array.isArray(queue.tickets) ? queue.tickets.map((t) => ({ ...t })) : [];
 }
 
 function loadModelsManifest() {
@@ -679,7 +679,7 @@ const jobsMap = new Map();
 let jobSeq = 1;
 
 const githubControl = createGithubControl();
-let sprintSchedule = { enabled: false, interval_min: 60, auto_pr: false, backend: 'auto', last_run_at: 0 };
+const sprintSchedule = { enabled: false, interval_min: 60, auto_pr: false, backend: 'auto', last_run_at: 0 };
 let sprintLive = {
   running: false,
   started_at: 0,
@@ -697,7 +697,7 @@ let sprintLive = {
   pr_url: '',
 };
 const recentEpisodes = [];
-let tracker = { active_executions: 0, last_event_ts: 0, last_route: '', last_status: 'idle', last_ticket_id: '' };
+const tracker = { active_executions: 0, last_event_ts: 0, last_route: '', last_status: 'idle', last_ticket_id: '' };
 
 function getModelsRuntime() {
   return {
@@ -774,14 +774,14 @@ function getRecommendations(externalMonitor = false) {
       max_vram_external_mb: s.est_vram_mb,
     };
     const effectiveMinRam = s.min_host_ram_mb === 16384 ? 15000 : s.min_host_ram_mb;
-    let fit;
+    let fit = '';
     if (s.target_device !== 'cpu' && (hostInfo.vram_mb <= 0 || hostInfo.vram_mb < s.est_vram_mb)) {
       fit = hostInfo.ram_mb < effectiveMinRam ? 'GATED_RAM' : 'OVER_VRAM_CAP';
     } else {
       fit = classifyFit(scenarioLike, hostInfo.vram_mb, hostInfo.ram_mb, externalMonitor);
     }
 
-    let fitReason;
+    let fitReason = '';
     if (fit === 'GATED_RAM') {
       fitReason = `Requires >=${s.min_host_ram_mb} MB host RAM (detected ${hostInfo.ram_mb} MB); upgrade host RAM to >=24 GB before downloading.`;
     } else if (fit === 'OVER_VRAM_CAP') {
@@ -793,10 +793,7 @@ function getRecommendations(externalMonitor = false) {
     }
 
     const rawSha = shaMap.get(s.model_file) || s.sha256 || PENDING_SHA256;
-    const downloadCommand =
-      `hf download ${s.hf_repo} ${s.model_file}` +
-      (s.companion_file ? ` ${s.companion_file}` : '') +
-      ' --local-dir /var/lib/ai-os/models';
+    const downloadCommand = `hf download ${s.hf_repo} ${s.model_file}${s.companion_file ? ` ${s.companion_file}` : ''} --local-dir /var/lib/ai-os/models`;
 
     return {
       id: s.id,
@@ -890,31 +887,8 @@ function getLearningState() {
   };
 }
 
-function buildTelemetry(recommendations) {
-  const ledger = getLedgerSummary();
-  const learning = getLearningState();
-  const runtime = getModelsRuntime();
-  const allJobs = [...jobsMap.values()];
-  const runningJobs = allJobs.filter((j) => j.status === 'running').length;
-  const recentPulse = tracker.last_event_ts > 0 && Date.now() - tracker.last_event_ts < 10000;
-  const isActive = tracker.active_executions > 0 || runningJobs > 0 || recentPulse;
-  const activityLevel = isActive ? Math.min(1, 0.7 + 0.15 * (tracker.active_executions + runningJobs)) : 0.15;
-
-  const pendingCnt = ticketsList.filter((t) => t.status === 'pending').length;
-  const passedCnt = ticketsList.filter((t) => t.status === 'passed').length;
-  const failedCnt = ticketsList.filter((t) => t.status === 'failed').length;
-  const escalatedCnt = ticketsList.filter((t) => t.status === 'escalated').length;
-
-  const updatesCnt = [...radarState.values()].filter((r) => r.status === 'UPDATE_AVAILABLE').length;
-  const recFitting = recommendations.filter((r) => String(r.fit || '').startsWith('FITS_')).length;
-  const recGated = recommendations.filter((r) => r.fit === 'GATED_RAM').length;
-  const recOver = recommendations.filter((r) => r.fit === 'OVER_VRAM_CAP').length;
-  const ghSummary = githubControl.getTelemetrySummary();
-  const ciStatusStr = ghSummary.latest_conclusion && ghSummary.latest_conclusion !== 'none'
-    ? ghSummary.latest_conclusion
-    : ghSummary.latest_status || 'unknown';
-
-  const nodes = [
+function sensorNodes({ isActive, pendingCnt, passedCnt, failedCnt, escalatedCnt, updatesCnt, runningJobs, allJobs, ghSummary, ciStatusStr }) {
+  return [
     {
       id: 'sensor-hw',
       label: 'Host Hardware',
@@ -959,6 +933,11 @@ function buildTelemetry(recommendations) {
         codeql_alerts: ghSummary.codeql_open_alerts === null ? 'needs_token' : ghSummary.codeql_open_alerts,
       },
     },
+  ];
+}
+
+function planningNodes({ isActive, escalatedCnt, ghSummary, learning, ledger }) {
+  return [
     {
       id: 'plan-graph',
       label: 'Planning Graph',
@@ -995,6 +974,11 @@ function buildTelemetry(recommendations) {
       activation: ledger.total_runs > 0 ? 0.55 : 0.25,
       metrics: ledger,
     },
+  ];
+}
+
+function gatewayNodes({ runtime, escalatedCnt }) {
+  return [
     {
       id: 'gw-gpu',
       label: 'GPU Gateway :8080',
@@ -1019,6 +1003,11 @@ function buildTelemetry(recommendations) {
       activation: escalatedCnt > 0 ? 0.45 : 0.15,
       metrics: { escalated: escalatedCnt, max_pack_tokens: 1500, last_route: tracker.last_route || 'none' },
     },
+  ];
+}
+
+function executionNodes({ isActive, ledger, runningJobs, recommendations, recFitting, recGated, recOver }) {
+  return [
     {
       id: 'exec-forge',
       label: 'Forge Execution',
@@ -1044,9 +1033,11 @@ function buildTelemetry(recommendations) {
       metrics: { total_recommendations: recommendations.length, fitting: recFitting, gated: recGated, over_vram: recOver, auto_download: false },
     },
   ];
+}
 
+function telemetryEdges({ isActive, updatesCnt, runningJobs, escalatedCnt }) {
   const idleFlow = 0.2;
-  const edges = [
+  return [
     { source: 'sensor-hw', target: 'policy-gate', weight: 0.7, active: isActive, flow: isActive ? 0.75 : idleFlow },
     { source: 'sensor-hw', target: 'model-rec', weight: 0.75, active: false, flow: isActive ? 0.35 : idleFlow },
     { source: 'sensor-queue', target: 'plan-graph', weight: 0.85, active: isActive, flow: isActive ? 0.85 : idleFlow },
@@ -1068,6 +1059,40 @@ function buildTelemetry(recommendations) {
     { source: 'exec-forge', target: 'verify-t0', weight: 0.9, active: isActive, flow: isActive ? 0.88 : idleFlow },
     { source: 'verify-t0', target: 'ledger-mem', weight: 0.85, active: isActive, flow: isActive ? 0.82 : idleFlow },
   ];
+}
+
+function buildTelemetry(recommendations) {
+  const ledger = getLedgerSummary();
+  const learning = getLearningState();
+  const runtime = getModelsRuntime();
+  const allJobs = [...jobsMap.values()];
+  const runningJobs = allJobs.filter((j) => j.status === 'running').length;
+  const recentPulse = tracker.last_event_ts > 0 && Date.now() - tracker.last_event_ts < 10000;
+  const isActive = tracker.active_executions > 0 || runningJobs > 0 || recentPulse;
+  const activityLevel = isActive ? Math.min(1, 0.7 + 0.15 * (tracker.active_executions + runningJobs)) : 0.15;
+
+  const pendingCnt = ticketsList.filter((t) => t.status === 'pending').length;
+  const passedCnt = ticketsList.filter((t) => t.status === 'passed').length;
+  const failedCnt = ticketsList.filter((t) => t.status === 'failed').length;
+  const escalatedCnt = ticketsList.filter((t) => t.status === 'escalated').length;
+
+  const updatesCnt = [...radarState.values()].filter((r) => r.status === 'UPDATE_AVAILABLE').length;
+  const recFitting = recommendations.filter((r) => String(r.fit || '').startsWith('FITS_')).length;
+  const recGated = recommendations.filter((r) => r.fit === 'GATED_RAM').length;
+  const recOver = recommendations.filter((r) => r.fit === 'OVER_VRAM_CAP').length;
+  const ghSummary = githubControl.getTelemetrySummary();
+  const ciStatusStr = ghSummary.latest_conclusion && ghSummary.latest_conclusion !== 'none'
+    ? ghSummary.latest_conclusion
+    : ghSummary.latest_status || 'unknown';
+
+  const nodes = [
+    ...sensorNodes({ isActive, pendingCnt, passedCnt, failedCnt, escalatedCnt, updatesCnt, runningJobs, allJobs, ghSummary, ciStatusStr }),
+    ...planningNodes({ isActive, escalatedCnt, ghSummary, learning, ledger }),
+    ...gatewayNodes({ runtime, escalatedCnt }),
+    ...executionNodes({ isActive, ledger, runningJobs, recommendations, recFitting, recGated, recOver }),
+  ];
+
+  const edges = telemetryEdges({ isActive, updatesCnt, runningJobs, escalatedCnt });
 
   return {
     mode: isActive ? 'active' : 'ambient',
@@ -1081,8 +1106,8 @@ function buildTelemetry(recommendations) {
 function nextTicketId() {
   let maxNum = 0;
   for (const t of ticketsList) {
-    const m = /^L-(\d+)$/.exec(String(t.id || '').trim());
-    if (m) maxNum = Math.max(maxNum, Number(m[1]));
+    const match = /^L-(\d+)$/.exec(String(t.id || '').trim());
+    if (match) maxNum = Math.max(maxNum, Number(match[1]));
   }
   return `L-${String(maxNum + 1).padStart(2, '0')}`;
 }
@@ -1454,9 +1479,9 @@ app.post('/api/models/search-online', async (req, res) => {
         ...fitInfo,
       };
     });
-    res.json({ ok: true, query, source: 'huggingface', items });
+    return res.json({ ok: true, query, source: 'huggingface', items });
   } catch (err) {
-    res.json({ ok: false, items: [], error: `Online model search unavailable: ${err?.message || 'network timeout'}` });
+    return res.json({ ok: false, items: [], error: `Online model search unavailable: ${err?.message || 'network timeout'}` });
   }
 });
 
@@ -1522,22 +1547,22 @@ function getCachedOsReadiness(forceRefresh = false) {
 
 function formatReadinessMarkdown(data) {
   const lines = [
-    `# AI-OS Studio Readiness Snapshot`,
-    ``,
+    '# AI-OS Studio Readiness Snapshot',
+    '',
     `- **Generated:** ${data.generated_at}`,
     `- **Overall:** ${data.overall_pct}% (Before Boot: ${data.phases?.before_boot?.pct ?? 0}% ┬╖ After Boot: ${data.phases?.after_boot?.pct ?? 0}%)`,
     `- **Repo Boundary:** ${data.separation?.clean ? 'Clean (0 Studio files in Containerfile)' : `Leak detected (${(data.separation?.leaked_refs || []).join(', ')})`}`,
     `- **Summary:** ${data.live_summary}`,
-    ``,
-    `## Pillars`,
+    '',
+    '## Pillars',
     ...(data.pillars || []).map((p) => `- [${p.phase}] **${p.title}**: ${p.pct}% (${p.metric}) — ${p.status_label}`),
-    ``,
-    `## Background Services`,
+    '',
+    '## Background Services',
     ...(data.services_inventory || []).map((s) => `- \`${s.name}\` (${s.type}) — Packaged: ${s.copied ? 'Yes' : 'No'} ┬╖ Boot: ${s.boot_label || (s.enabled ? 'Auto-start' : 'Off')}`),
-    ``,
-    `## Capabilities`,
+    '',
+    '## Capabilities',
     ...(data.capabilities || []).map((c) => `- [${c.phase}] **${c.name}** — ${c.status_label}`),
-    ``,
+    '',
   ];
   return lines.join('\n');
 }
@@ -1629,7 +1654,7 @@ app.get('/api/layers', (req, res) => {
     return res.status(400).json({ ok: false, error: `profile manifest not found: ${profile}` });
   }
   const layers = profilesMap.get(profile);
-  res.json({ profile, layers, warnings: validateLayers(layers) });
+  return res.json({ profile, layers, warnings: validateLayers(layers) });
 });
 
 app.get('/api/layers/containerfile', (req, res) => {
@@ -1638,7 +1663,7 @@ app.get('/api/layers/containerfile', (req, res) => {
     return res.status(400).json({ ok: false, error: `profile manifest not found: ${profile}` });
   }
   const layers = profilesMap.get(profile);
-  res.json({ ok: true, profile, containerfile: renderContainerfile(profile, layers, hostInfo.vram_mb) });
+  return res.json({ ok: true, profile, containerfile: renderContainerfile(profile, layers, hostInfo.vram_mb) });
 });
 
 app.get('/api/models', (req, res) => {
@@ -1702,7 +1727,7 @@ app.get('/api/task-summary/:ticketId', (req, res) => {
   if (/^(os|crates|benchmarks|sdk)\//.test(target)) project = 'ai-os-iso';
   else if (/^(tools\/ai_forge|hud)\//.test(target)) project = 'ai-studio';
   const goal = String(ticket.goal || '');
-  res.json({
+  return res.json({
     id: ticket.id,
     title: ticket.title,
     tier: ticket.tier,
@@ -1725,7 +1750,10 @@ app.get('/api/jobs', (_req, res) => {
 
 app.get('/api/jobs/:jobId/stream', (req, res) => {
   const job = jobsMap.get(req.params.jobId);
-  if (!job) return res.status(404).json({ ok: false, error: `job not found: ${req.params.jobId}` });
+  if (!job) {
+    res.status(404).json({ ok: false, error: `job not found: ${req.params.jobId}` });
+    return;
+  }
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
@@ -1799,7 +1827,7 @@ app.post('/api/profiles', (req, res) => {
   }
   const base = profilesMap.get(baseProfile) || profilesMap.get('default') || [];
   profilesMap.set(name, base.map((l) => ({ ...l })));
-  res.json({ ok: true, profile: name });
+  return res.json({ ok: true, profile: name });
 });
 
 app.post('/api/layers/toggle', (req, res) => {
@@ -1812,8 +1840,16 @@ app.post('/api/layers/toggle', (req, res) => {
   if (typeof req.body?.enabled === 'boolean') target.enabled = req.body.enabled;
   if (typeof req.body?.ref === 'string') target.ref = req.body.ref.trim() || target.ref;
   tracker.last_event_ts = Date.now();
-  res.json({ ok: true, profile, layers, warnings: validateLayers(layers) });
+  return res.json({ ok: true, profile, layers, warnings: validateLayers(layers) });
 });
+
+function githubUpstream(repoUrl) {
+  if (!repoUrl) return '';
+  const parsed = new URL(repoUrl);
+  if (parsed.hostname.toLowerCase() !== 'github.com') return '';
+  const parts = parsed.pathname.replace(/^\/+|\/+$/gu, '').replace(/\.git$/u, '').split('/');
+  return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : '';
+}
 
 app.post('/api/layers/add', (req, res) => {
   const profile = String(req.body?.profile || 'default');
@@ -1828,18 +1864,6 @@ app.post('/api/layers/add', (req, res) => {
   if (rawRepoUrl && !repoUrl) {
     return res.status(400).json({ ok: false, error: 'repo_url must be a valid http(s) URL' });
   }
-  let upstream = '';
-  if (repoUrl) {
-    try {
-      const parsed = new URL(repoUrl);
-      if (parsed.hostname.toLowerCase() === 'github.com') {
-        const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '').split('/');
-        if (parts.length >= 2) upstream = `${parts[0]}/${parts[1]}`;
-      }
-    } catch {
-      upstream = '';
-    }
-  }
   layers.push({
     id,
     name: String(req.body?.name || id).trim(),
@@ -1850,9 +1874,9 @@ app.post('/api/layers/add', (req, res) => {
     build_cmd: '',
     compatibility_notes: String(req.body?.compatibility_notes || '').trim(),
     risk_level: String(req.body?.risk_level || 'production').trim(),
-    upstream_repo: upstream,
+    upstream_repo: githubUpstream(repoUrl),
   });
-  res.json({ ok: true, profile, layers });
+  return res.json({ ok: true, profile, layers });
 });
 
 app.post('/api/layers/upgrade-pin', (req, res) => {
@@ -1867,10 +1891,10 @@ app.post('/api/layers/upgrade-pin', (req, res) => {
     return res.status(400).json({ ok: false, error: 'llama.cpp requires a reviewed 40-char commit SHA' });
   }
   target.ref = newRef;
-  res.json({ ok: true, layer_id: layerId, new_ref: newRef });
+  return res.json({ ok: true, layer_id: layerId, new_ref: newRef });
 });
 
-app.post('/api/research/scan', async (req, res) => {
+app.post('/api/research/scan', (req, res) => {
   const profile = String(req.body?.profile || 'default');
   const layers = profilesMap.get(profile) || [];
   radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false };
@@ -1942,9 +1966,9 @@ app.post('/api/discover', async (req, res) => {
       risk_level: /cache_ext|gpu_ext/i.test(`${item.full_name} ${item.description}`) ? 'lab_warning' : 'production',
       source: 'github',
     }));
-    res.json({ ok: true, items });
+    return res.json({ ok: true, items });
   } catch (err) {
-    res.json({ ok: false, error: `Discovery failed: ${err.message || err}` });
+    return res.json({ ok: false, error: `Discovery failed: ${err.message || err}` });
   }
 });
 
@@ -2001,7 +2025,7 @@ app.post('/api/jobs/start', (req, res) => {
   const job = { id, recipe, profile, status: 'running', cancelled: false, started_at: Date.now() };
   jobsMap.set(id, job);
   tracker.last_event_ts = Date.now();
-  res.json({ ok: true, job });
+  return res.json({ ok: true, job });
 });
 
 app.post('/api/jobs/:jobId/cancel', (req, res) => {
@@ -2022,7 +2046,7 @@ app.post('/api/check-policy', (req, res) => {
   if (!ticket) return res.status(404).json({ ok: false, error: 'ticket not found' });
   const route = routeTicketTier(ticket);
   const isCloud = route.tier === 'tier3' || route.security_gated;
-  res.json({
+  return res.json({
     ok: true,
     ticket_id: ticket.id,
     policy_status: isCloud ? 'ESCALATE_CLOUD' : 'LOCAL_SAFE',
@@ -2047,7 +2071,7 @@ app.post('/api/learning/plan', (req, res) => {
     steps: plan.steps,
     notes: plan.route_reason,
   });
-  res.json({ ok: true, plan, learning: getLearningState() });
+  return res.json({ ok: true, plan, learning: getLearningState() });
 });
 
 app.post('/api/run', (req, res) => {
@@ -2059,7 +2083,7 @@ app.post('/api/run', (req, res) => {
   tracker.last_route = backend === 'dry-run' ? 'dry_run' : 'gpu_gateway';
 
   if (backend === 'dry-run') {
-    res.json({
+    return res.json({
       ok: true,
       ticket_id: ticket.id,
       status: 'passed',
@@ -2069,10 +2093,9 @@ app.post('/api/run', (req, res) => {
       local_tokens_used: 0,
       verify_cmd: ticket.verify_cmd || '',
     });
-    return;
   }
 
-  res.json({
+  return res.json({
     ok: false,
     ticket_id: ticket.id,
     status: 'backend_offline',
@@ -2087,7 +2110,7 @@ app.post('/api/reset', (req, res) => {
   ticket.status = 'pending';
   ticket.attempts = 0;
   ticket.last_error = '';
-  res.json({ ok: true, ticket_id: ticket.id, status: 'pending' });
+  return res.json({ ok: true, ticket_id: ticket.id, status: 'pending' });
 });
 
 app.post('/api/sprint/create', (req, res) => {
@@ -2144,7 +2167,7 @@ app.post('/api/sprint/create', (req, res) => {
   } else {
     return res.status(400).json({ ok: false, error: `unknown sprint preset: ${preset}` });
   }
-  res.json({ ok: true, preset, created, reused, already_done: false, detail: '', queue: ticketsList });
+  return res.json({ ok: true, preset, created, reused, already_done: false, detail: '', queue: ticketsList });
 });
 
 app.post('/api/sprint/retry-failed', (_req, res) => {
@@ -2187,7 +2210,7 @@ app.post('/api/sprint/run', (req, res) => {
         : 'Local GPU/CPU gateways are offline in this hosted preview. Switch Worker to Dry-Run to simulate.',
   };
   pushSprintEvent(backend === 'dry-run' ? 'ok' : 'warn', sprintLive.summary);
-  res.json({
+  return res.json({
     ok: true,
     started: false,
     pipeline: ['scout', 'builder', 'supervisor', 'escalation'],
@@ -2208,11 +2231,11 @@ app.post('/api/sprint/autopilot', (_req, res) => {
 });
 
 app.post('/api/sprint/schedule', (req, res) => {
-  const b = readJsonObject(req);
-  if ('enabled' in b) sprintSchedule.enabled = Boolean(b.enabled);
-  if ('interval_min' in b) sprintSchedule.interval_min = Math.max(15, Math.min(1440, Number(b.interval_min) || 60));
-  if ('auto_pr' in b) sprintSchedule.auto_pr = Boolean(b.auto_pr);
-  const backend = readTrimmedStr(b, 'backend', '', 24);
+  const body = readJsonObject(req);
+  if ('enabled' in body) sprintSchedule.enabled = Boolean(body.enabled);
+  if ('interval_min' in body) sprintSchedule.interval_min = Math.max(15, Math.min(1440, Number(body.interval_min) || 60));
+  if ('auto_pr' in body) sprintSchedule.auto_pr = Boolean(body.auto_pr);
+  const backend = readTrimmedStr(body, 'backend', '', 24);
   if (backend && ['auto', 'gpu', 'cpu', 'dry-run'].includes(backend)) {
     sprintSchedule.backend = backend;
   }
@@ -2241,7 +2264,7 @@ app.post('/api/git/pr', (req, res) => {
       detail: 'dry-run preview (no git or network changes made)',
     });
   }
-  res.status(400).json({ ok: false, dry_run: false, branch: targetBranch, url: '', detail: 'gh CLI unavailable in hosted preview' });
+  return res.status(400).json({ ok: false, dry_run: false, branch: targetBranch, url: '', detail: 'gh CLI unavailable in hosted preview' });
 });
 
 app.post('/api/local-ci', (_req, res) => {
@@ -2269,7 +2292,7 @@ app.post('/api/projects/create', (req, res) => {
     return res.status(409).json({ ok: false, error: 'Project already exists' });
   }
   projectsList.push({ slug: name, name, description: String(req.body?.description || 'Custom project').slice(0, 240) });
-  res.json({ ok: true, project: name });
+  return res.json({ ok: true, project: name });
 });
 
 // Fallback 501 for any unmigrated /api/* route (Express 5 compatible)
@@ -2281,7 +2304,7 @@ app.use('/api', (_req, res) => {
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   res.setHeader('Cache-Control', 'no-store, must-revalidate');
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 
 const server = app.listen(PORT, HOST, () => {

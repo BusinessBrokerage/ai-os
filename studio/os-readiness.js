@@ -56,7 +56,7 @@ function safeReadText(filePath) {
 
 function safeReadJson(filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/u, ''));
   } catch {
     return null;
   }
@@ -112,9 +112,9 @@ function parseContainerfile(cfText) {
     if (!line || line.startsWith('#')) continue;
     if (line.startsWith('COPY ')) copyLines.push(line);
     if (line.includes('systemctl enable')) {
-      const m = line.match(/systemctl\s+enable\s+(.+)/);
-      if (m) {
-        const tokens = m[1].split(/&&|;|\\/)[0].trim().split(/\s+/);
+      const enableMatch = line.match(/systemctl\s+enable\s+(.+)/);
+      if (enableMatch) {
+        const tokens = enableMatch[1].split(/&&|;|\\/)[0].trim().split(/\s+/);
         for (const t of tokens) {
           if (t && !t.startsWith('-') && (t.endsWith('.service') || t.endsWith('.timer') || t.endsWith('.slice'))) {
             enabledUnits.push(t);
@@ -146,7 +146,7 @@ function statusFromPct(pct, hasBlocker = false) {
   return { key: 'open', label: 'In progress' };
 }
 
-export function buildOsReadiness(rootDir, runtimeCtx = {}) {
+function scanReadinessFiles(rootDir) {
   const repoRoot = path.resolve(__dirname, '..');
   const cfPath = path.join(repoRoot, 'os', 'Containerfile');
   const cfText = safeReadText(cfPath);
@@ -231,7 +231,19 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
   const hasFirstBootCheck = exists(path.join(repoRoot, 'os', 'scripts', 'ai-os-first-boot-check.sh'));
   const hasLocalCi = exists(path.join(repoRoot, 'scripts', 'local-ci.sh')) && exists(path.join(repoRoot, 'scripts', 'local-ci.ps1'));
   const osScripts = listFiles(path.join(repoRoot, 'os', 'scripts'), ['.sh']);
+  return {
+    repoRoot, cf, osEntries, studioEntries, osFileTotal, studioFileTotal, studioInOsImage,
+    systemdServices, systemdTimers, systemdSlices, systemdConfs, allSystemdUnits, copiedServices,
+    enabledOsServices, hudFiles, shaderFiles, packagedHudFiles, hasMorphogenicQml, hasGhostPill,
+    hasHyprlandConf, hasTaintBadge, crateDirs, coreModules, sdkPyFiles, sdkCFiles, scenarios,
+    auxModels, allManifestModels, pinnedShaCount, cocktailCount, hasIntentGate, hasSandbox,
+    hasSecurityRs, hasAirgapNft, hasThermalGuard, hasEbpfCheck, hasCodeRabbit, hasDeepSource,
+    hasKargs, workflowFiles, hasCgroupnsHost, hasBibConf, hasGreenbootHealth, hasFirstBootCheck,
+    hasLocalCi, osScripts,
+  };
+}
 
+function readRuntimeSignals(runtimeCtx) {
   // --- Live task & CI context ---
   const tickets = Array.isArray(runtimeCtx.tickets) ? runtimeCtx.tickets : [];
   const ticketsTotal = tickets.length;
@@ -244,7 +256,13 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
   const activeJobs = Array.isArray(runtimeCtx.activeJobs) ? runtimeCtx.activeJobs.length : 0;
   const gpuHealthy = Boolean(runtimeCtx.modelsRuntime?.gpu?.healthy);
   const cpuHealthy = Boolean(runtimeCtx.modelsRuntime?.cpu?.healthy);
+  return {
+    ticketsTotal, ticketsPassed, ticketsRunning, ticketsPending, ticketsFailed, ticketsEscalated,
+    activeJobs, gpuHealthy, cpuHealthy,
+  };
+}
 
+function readGithubSignals(runtimeCtx) {
   // Latest GitHub CI summary (synchronous snapshot from github-control)
   const ghSummary = runtimeCtx.githubSummary || null;
   const ghOk = Boolean(ghSummary?.ok);
@@ -254,6 +272,18 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
   const ghActiveCount = ghOk && (ghLatestStatus === 'in_progress' || ghLatestStatus === 'queued') ? 1 : 0;
   const ghSuccessCount = ghOk && ghLatestConclusion === 'success' ? 1 : 0;
   const ghLatestRun = ghOk ? { conclusion: ghLatestConclusion === 'none' ? null : ghLatestConclusion, status: ghLatestStatus } : null;
+  return { ghFailingCount, ghActiveCount, ghSuccessCount, ghLatestRun };
+}
+
+function scoreReadinessChecks(repo, github) {
+  const {
+    repoRoot, cf, studioInOsImage, hasMorphogenicQml, hasGhostPill, hasHyprlandConf,
+    hasTaintBadge, crateDirs, sdkPyFiles, sdkCFiles, allManifestModels, pinnedShaCount,
+    cocktailCount, hasIntentGate, hasSandbox, hasSecurityRs, hasAirgapNft, hasThermalGuard,
+    hasEbpfCheck, hasCodeRabbit, hasDeepSource, hasKargs, workflowFiles, hasCgroupnsHost,
+    hasBibConf, hasGreenbootHealth, hasFirstBootCheck, hasLocalCi, osScripts,
+  } = repo;
+  const { ghFailingCount, ghLatestRun } = github;
 
   // --- Compute 6 real, honest pillar readiness scores ---
   // 1. Desktop UI & UX
@@ -341,6 +371,15 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
   const sepPassed = sepChecks.filter((c) => c.ok).length;
   const sepPct = Math.round((sepPassed / sepChecks.length) * 100);
   const sepStatus = statusFromPct(sepPct, studioInOsImage);
+  return {
+    uiChecks, uiPct, uiStatus, coreSvcChecks, optionalSvcChecks, svcPassed, svcPct, svcStatus,
+    aiChecks, aiPct, aiStatus, secChecks, secPassed, secPct, secStatus, isoChecks, isoPct,
+    isoHasBlocker, isoStatus, sdkReady, sepChecks, sepPct, sepStatus,
+  };
+}
+
+function serviceInventory(repo) {
+  const { cf, allSystemdUnits, copiedServices, hasGreenbootHealth } = repo;
 
   const SERVICE_ROLES = {
     'ai-osd.service': 'Core Rust daemon serving local hardware & intent RPCs',
@@ -363,7 +402,7 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
     'ai-os-thermal-guard.service': 'Triggered by timer',
   };
 
-  const servicesInventory = [
+  return [
     ...allSystemdUnits.map((name) => {
       const enabled = cf.enabledUnits.includes(name);
       const isOptional = OPTIONAL_UNITS.has(name);
@@ -389,8 +428,21 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       source: 'os/greenboot/20-ai-os-health.sh',
     },
   ];
+}
 
-  const pillars = [
+function buildReadinessPillars(repo, github, checks) {
+  const {
+    cf, studioInOsImage, shaderFiles, packagedHudFiles, hasMorphogenicQml, allManifestModels,
+    pinnedShaCount, hasCodeRabbit, hasDeepSource, workflowFiles, hasLocalCi,
+  } = repo;
+  const { ghFailingCount } = github;
+  const {
+    uiChecks, uiPct, uiStatus, coreSvcChecks, optionalSvcChecks, svcPassed, svcPct, svcStatus,
+    aiChecks, aiPct, aiStatus, secChecks, secPassed, secPct, secStatus, isoChecks, isoPct,
+    isoHasBlocker, isoStatus, sepChecks, sepPct, sepStatus,
+  } = checks;
+
+  return [
     // BEFORE BOOT (Building, verifying & packaging the ISO)
     {
       id: 'iso-ci',
@@ -529,6 +581,16 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       action_label: 'View After Boot',
     },
   ];
+}
+
+function scoreBootPhases(repo, runtime, github, checks, pillars) {
+  const {
+    studioInOsImage, shaderFiles, packagedHudFiles, allManifestModels, pinnedShaCount,
+    workflowFiles,
+  } = repo;
+  const { ticketsPending } = runtime;
+  const { ghLatestRun } = github;
+  const { coreSvcChecks, optionalSvcChecks, svcPassed, isoHasBlocker } = checks;
 
   const beforePillars = pillars.filter((p) => p.phase === 'before_boot');
   const afterPillars = pillars.filter((p) => p.phase === 'after_boot');
@@ -574,9 +636,13 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       action_label: 'Open After Boot',
     },
   };
+  return { beforePct, afterPct, overallPct, phases };
+}
 
-  // --- Expected OS Capabilities (plain-English catalog backed by real files) ---
-  const capabilities = [
+function systemCapabilities(repo) {
+  const { repoRoot, cf, hasMorphogenicQml, allManifestModels, pinnedShaCount, hasGreenbootHealth } = repo;
+
+  return [
     {
       id: 'cap-immutable',
       phase: 'before_boot',
@@ -627,6 +693,14 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       status_label: cf.enabledUnits.includes('ai-voice.service') ? 'Enabled' : 'Defined ┬╖ Not enabled in ISO',
       evidence: ['os/systemd/ai-voice.service', 'os/pipewire/ai-os-voice-duck.conf', 'os/scripts/ai-os-voice-ctl.sh'],
     },
+  ];
+}
+
+function securityAndBuildCapabilities(repo, checks) {
+  const { cf, hasIntentGate, hasSandbox, hasSecurityRs, workflowFiles, hasCgroupnsHost, hasBibConf } = repo;
+  const { isoHasBlocker, sdkReady } = checks;
+
+  return [
     {
       id: 'cap-taint',
       phase: 'after_boot',
@@ -668,10 +742,15 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       evidence: ['.github/workflows/ci-bootc.yml', '.github/workflows/build-iso.yml', '.github/workflows/code-quality.yml'],
     },
   ];
+}
 
-  // --- Self-explanatory 3-column Neural Architecture Graph ---
-  // Column 0: Before Boot (Build & ISO)  |  Column 1: Boot Hand-off  |  Column 2: After Boot (Running OS)
-  const nodes = [
+function beforeBootNodes(repo, runtime, github, checks) {
+  const { cf, osFileTotal, studioFileTotal, studioInOsImage, workflowFiles } = repo;
+  const { ticketsTotal, ticketsPassed, ticketsRunning, ticketsPending, ticketsFailed, ticketsEscalated } = runtime;
+  const { ghLatestRun } = github;
+  const { isoChecks, isoPct, isoStatus, sepPct, sepStatus } = checks;
+
+  return [
     // Column 0 — Before Boot (Build, CI & Tasks)
     {
       id: 'bf-ci',
@@ -722,7 +801,15 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       target_step: 2,
       action_label: 'Review Before Boot',
     },
+  ];
+}
 
+function handoffNodes(repo, checks, phaseScores) {
+  const { scenarios, auxModels, allManifestModels, pinnedShaCount } = repo;
+  const { isoHasBlocker } = checks;
+  const { beforePct, afterPct, overallPct } = phaseScores;
+
+  return [
     // Column 1 — Boot Hand-off (The Artifact)
     {
       id: 'ho-iso',
@@ -754,7 +841,19 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       target_step: 4,
       action_label: 'Open Models',
     },
+  ];
+}
 
+function afterBootNodes(repo, runtime, github, checks) {
+  const { shaderFiles, packagedHudFiles } = repo;
+  const { activeJobs, gpuHealthy, cpuHealthy } = runtime;
+  const { ghActiveCount } = github;
+  const {
+    uiChecks, uiPct, uiStatus, coreSvcChecks, optionalSvcChecks, svcPassed, svcPct, svcStatus,
+    secChecks, secPassed, secPct, secStatus,
+  } = checks;
+
+  return [
     // Column 2 — After Boot (Running OS Features & Engine)
     {
       id: 'af-services',
@@ -817,8 +916,14 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
       action_label: 'Open Models',
     },
   ];
+}
 
-  const edges = [
+function readinessEdges(repo, runtime, github) {
+  const { studioInOsImage } = repo;
+  const { ticketsRunning, activeJobs, gpuHealthy, cpuHealthy } = runtime;
+  const { ghActiveCount } = github;
+
+  return [
     { source: 'bf-ci', target: 'ho-iso', active: ghActiveCount > 0 },
     { source: 'bf-tasks', target: 'bf-ci', active: ticketsRunning > 0 || activeJobs > 0 },
     { source: 'bf-boundary', target: 'ho-iso', active: !studioInOsImage },
@@ -829,8 +934,14 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
     { source: 'ho-iso', target: 'af-security', active: true },
     { source: 'af-services', target: 'af-health', active: gpuHealthy || cpuHealthy },
   ];
+}
 
-  const openItemsCount = pillars.reduce((s, p) => s + p.open.length, 0);
+function liveSummary(repo, runtime, github, phaseScores) {
+  const { studioInOsImage } = repo;
+  const { ticketsRunning, ticketsPending } = runtime;
+  const { ghFailingCount, ghActiveCount, ghSuccessCount, ghLatestRun } = github;
+  const { beforePct, afterPct } = phaseScores;
+
   const liveParts = [];
   liveParts.push(`Before Boot ${beforePct}% ┬╖ After Boot ${afterPct}%`);
   if (ghActiveCount > 0) liveParts.push(`${ghActiveCount} GitHub build${ghActiveCount === 1 ? '' : 's'} running`);
@@ -840,36 +951,70 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
   else if (ticketsPending > 0) liveParts.push(`${ticketsPending} task${ticketsPending === 1 ? '' : 's'} waiting`);
   else liveParts.push('task queue clear');
   liveParts.push(studioInOsImage ? 'warning: Studio reference found in Containerfile' : 'Studio cleanly separated from ISO');
+  return `${liveParts.join(' ┬╖ ')}.`;
+}
+
+function readinessCounts(repo, runtime, openItemsCount) {
+  const {
+    osFileTotal, studioFileTotal, systemdServices, systemdTimers, systemdSlices, systemdConfs,
+    enabledOsServices, hudFiles, packagedHudFiles, crateDirs, coreModules, allManifestModels,
+    pinnedShaCount, workflowFiles, osScripts,
+  } = repo;
+  const { ticketsTotal, ticketsPassed, ticketsPending, ticketsFailed, ticketsEscalated } = runtime;
+
+  return {
+    os_files: osFileTotal,
+    studio_files: studioFileTotal,
+    systemd_services: systemdServices.length,
+    systemd_enabled: enabledOsServices.length,
+    systemd_timers: systemdTimers.length,
+    systemd_slices: systemdSlices.length,
+    systemd_confs: systemdConfs.length,
+    hud_files: hudFiles.length,
+    hud_packaged: packagedHudFiles.length,
+    crates: crateDirs.length,
+    core_modules: coreModules.length,
+    os_scripts: osScripts.length,
+    workflows: workflowFiles.length,
+    manifest_models: allManifestModels.length,
+    pinned_sha: pinnedShaCount,
+    open_items: openItemsCount,
+    tickets_total: ticketsTotal,
+    tickets_passed: ticketsPassed,
+    tickets_pending: ticketsPending,
+    tickets_failed: ticketsFailed,
+    tickets_escalated: ticketsEscalated,
+  };
+}
+
+export function buildOsReadiness(rootDir, runtimeCtx = {}) {
+  const repo = scanReadinessFiles(rootDir);
+  const runtime = readRuntimeSignals(runtimeCtx);
+  const github = readGithubSignals(runtimeCtx);
+  const checks = scoreReadinessChecks(repo, github);
+  const pillars = buildReadinessPillars(repo, github, checks);
+  const phaseScores = scoreBootPhases(repo, runtime, github, checks, pillars);
+  const { overallPct, phases } = phaseScores;
+  const { studioInOsImage, cf, osFileTotal, studioFileTotal, osEntries, studioEntries } = repo;
+  const openItemsCount = pillars.reduce((s, p) => s + p.open.length, 0);
+
+  const capabilities = [
+    ...systemCapabilities(repo),
+    ...securityAndBuildCapabilities(repo, checks),
+  ];
+  const nodes = [
+    ...beforeBootNodes(repo, runtime, github, checks),
+    ...handoffNodes(repo, checks, phaseScores),
+    ...afterBootNodes(repo, runtime, github, checks),
+  ];
 
   return {
     generated_at: new Date().toISOString(),
     overall_pct: overallPct,
-    live_summary: `${liveParts.join(' ┬╖ ')}.`,
+    live_summary: liveSummary(repo, runtime, github, phaseScores),
     phases,
-    services_inventory: servicesInventory,
-    counts: {
-      os_files: osFileTotal,
-      studio_files: studioFileTotal,
-      systemd_services: systemdServices.length,
-      systemd_enabled: enabledOsServices.length,
-      systemd_timers: systemdTimers.length,
-      systemd_slices: systemdSlices.length,
-      systemd_confs: systemdConfs.length,
-      hud_files: hudFiles.length,
-      hud_packaged: packagedHudFiles.length,
-      crates: crateDirs.length,
-      core_modules: coreModules.length,
-      os_scripts: osScripts.length,
-      workflows: workflowFiles.length,
-      manifest_models: allManifestModels.length,
-      pinned_sha: pinnedShaCount,
-      open_items: openItemsCount,
-      tickets_total: ticketsTotal,
-      tickets_passed: ticketsPassed,
-      tickets_pending: ticketsPending,
-      tickets_failed: ticketsFailed,
-      tickets_escalated: ticketsEscalated,
-    },
+    services_inventory: serviceInventory(repo),
+    counts: readinessCounts(repo, runtime, openItemsCount),
     separation: {
       clean: !studioInOsImage,
       studio_in_os_image: studioInOsImage,
@@ -884,7 +1029,7 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
     graph: {
       columns: ['Before Boot ┬╖ Build & ISO', 'Boot Hand-off', 'After Boot ┬╖ Running OS'],
       nodes,
-      edges,
+      edges: readinessEdges(repo, runtime, github),
     },
   };
 }

@@ -104,24 +104,24 @@ function getToken() {
 }
 
 function isValidRef(ref) {
-  const s = String(ref || '').trim();
-  if (!SAFE_REF_RE.test(s)) return false;
-  return !(s.includes('..') || s.includes('//') || s.endsWith('/') || s.endsWith('.lock') || s.endsWith('.'));
+  const trimmedRef = String(ref || '').trim();
+  if (!SAFE_REF_RE.test(trimmedRef)) return false;
+  return !(trimmedRef.includes('..') || trimmedRef.includes('//') || trimmedRef.endsWith('/') || trimmedRef.endsWith('.lock') || trimmedRef.endsWith('.'));
 }
 
 function parsePositiveInt(val) {
-  const s = String(val ?? '').trim();
-  if (!POSITIVE_INT_RE.test(s)) return null;
-  const n = Number(s);
+  const trimmedVal = String(val ?? '').trim();
+  if (!POSITIVE_INT_RE.test(trimmedVal)) return null;
+  const n = Number(trimmedVal);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 function safeGithubUrl(rawUrl) {
   try {
-    const u = new URL(String(rawUrl || ''));
-    if (u.protocol !== 'https:') return '';
-    const host = u.hostname.toLowerCase();
-    if (host === 'github.com' || host.endsWith('.github.com')) return u.toString();
+    const parsedUrl = new URL(String(rawUrl || ''));
+    if (parsedUrl.protocol !== 'https:') return '';
+    const host = parsedUrl.hostname.toLowerCase();
+    if (host === 'github.com' || host.endsWith('.github.com')) return parsedUrl.toString();
     return '';
   } catch {
     return '';
@@ -130,9 +130,9 @@ function safeGithubUrl(rawUrl) {
 
 function isAllowedLogRedirect(rawUrl) {
   try {
-    const u = new URL(String(rawUrl || ''));
-    if (u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase();
+    const parsedUrl = new URL(String(rawUrl || ''));
+    if (parsedUrl.protocol !== 'https:') return false;
+    const host = parsedUrl.hostname.toLowerCase();
     return (
       host === 'github.com' ||
       host.endsWith('.githubusercontent.com') ||
@@ -146,7 +146,7 @@ function isAllowedLogRedirect(rawUrl) {
 
 function resolveAuthContext(req) {
   const sess = req ? getSessionFromRequest(req) : null;
-  if (sess && sess.accessToken) {
+  if (sess?.accessToken) {
     return {
       token: sess.accessToken,
       mode: 'oauth',
@@ -226,13 +226,13 @@ function classifyCheckSource(item) {
 }
 
 function normalizeCheckState(status, conclusion) {
-  const c = String(conclusion || '').toLowerCase();
-  const s = String(status || '').toLowerCase();
-  if (['success', 'neutral', 'skipped'].includes(c)) return c === 'skipped' ? 'skipped' : 'success';
-  if (['failure', 'timed_out', 'action_required', 'startup_failure', 'cancelled'].includes(c)) return 'failure';
-  if (s === 'in_progress' || s === 'queued' || s === 'waiting' || s === 'pending') return 'pending';
-  if (s === 'error' || s === 'failure') return 'failure';
-  if (s === 'success') return 'success';
+  const normalizedConclusion = String(conclusion || '').toLowerCase();
+  const normalizedStatus = String(status || '').toLowerCase();
+  if (['success', 'neutral', 'skipped'].includes(normalizedConclusion)) return normalizedConclusion === 'skipped' ? 'skipped' : 'success';
+  if (['failure', 'timed_out', 'action_required', 'startup_failure', 'cancelled'].includes(normalizedConclusion)) return 'failure';
+  if (normalizedStatus === 'in_progress' || normalizedStatus === 'queued' || normalizedStatus === 'waiting' || normalizedStatus === 'pending') return 'pending';
+  if (normalizedStatus === 'error' || normalizedStatus === 'failure') return 'failure';
+  if (normalizedStatus === 'success') return 'success';
   return 'pending';
 }
 
@@ -247,7 +247,7 @@ function mapGithubError(status, fallbackMsg, scopeHint) {
     return `GitHub denied access (403 Forbidden). Ensure your signed-in account has ${scopeHint || 'the required repository permission'}.`;
   }
   if (status === 404) {
-    return `Not found or inaccessible (404). Verify repository access and sign in with GitHub.`;
+    return 'Not found or inaccessible (404). Verify repository access and sign in with GitHub.';
   }
   if (status === 422) {
     return `GitHub rejected the request (422): ${fallbackMsg || 'check branch name or workflow inputs.'}`;
@@ -583,18 +583,7 @@ export function createGithubControl() {
     return setCached(cacheKey, { ok: true, repo: getRepoSlug(), branches });
   }
 
-  async function fetchCommitChecks(auth, ref) {
-    const safeRef = String(ref || '').trim();
-    if (!safeRef || (!/^[0-9a-f]{7,40}$/i.test(safeRef) && !isValidRef(safeRef))) {
-      return { grouped: emptyGroupedChecks(), items: [], error: 'Invalid commit ref.' };
-    }
-    const cacheKey = `${auth.scope}:checks:${safeRef}`;
-    const cached = getCached(cacheKey, 30000);
-    if (cached) return cached;
-
-    const items = [];
-    const errors = [];
-
+  async function collectCheckRuns(auth, safeRef, items, errors) {
     try {
       const { data } = await ghRequest(`/commits/${encodeURIComponent(safeRef)}/check-runs?per_page=50`, {
         auth,
@@ -621,7 +610,9 @@ export function createGithubControl() {
       if (err.status === 403 || err.status === 404) capabilities.checks_read = false;
       errors.push(String(err.message || err));
     }
+  }
 
+  async function collectCommitStatuses(auth, safeRef, items, errors) {
     try {
       const { data } = await ghRequest(`/commits/${encodeURIComponent(safeRef)}/status`, {
         auth,
@@ -647,6 +638,23 @@ export function createGithubControl() {
     } catch (err) {
       errors.push(String(err.message || err));
     }
+  }
+
+  async function fetchCommitChecks(auth, ref) {
+    const safeRef = String(ref || '').trim();
+    if (!safeRef || (!/^[0-9a-f]{7,40}$/i.test(safeRef) && !isValidRef(safeRef))) {
+      return { grouped: emptyGroupedChecks(), items: [], error: 'Invalid commit ref.' };
+    }
+    const cacheKey = `${auth.scope}:checks:${safeRef}`;
+    const cached = getCached(cacheKey, 30000);
+    if (cached) return cached;
+
+    const items = [];
+    const errors = [];
+
+    await collectCheckRuns(auth, safeRef, items, errors);
+
+    await collectCommitStatuses(auth, safeRef, items, errors);
 
     const grouped = emptyGroupedChecks();
     for (const item of items) {

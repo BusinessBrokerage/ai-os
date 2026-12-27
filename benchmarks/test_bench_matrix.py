@@ -202,6 +202,14 @@ class TestBenchMatrix(unittest.TestCase):
             self.assertIsNone(bench_matrix.sample_router(8080, "daily-flow", 77)[3])
             self.assertEqual(call.call_count, 5)
 
+    def test_router_load_timeout_still_unloads_requested_model(self):
+        cold = {"data": [{"id": "daily-flow", "status": {"value": "unloaded"}}]}
+        with patch.object(bench_matrix, "router_request", side_effect=[cold, None, cold, None]) as request, \
+                patch.object(bench_matrix.time, "monotonic", side_effect=[0, 0, 0, 121]):
+            with self.assertRaisesRegex(bench_matrix.MeasurementError, "did not become ready"):
+                bench_matrix.sample_router(8080, "daily-flow", 77)
+            request.assert_called_with(8080, "/models/unload", "daily-flow")
+
     def test_parse_llama_bench_json_invalid(self) -> None:
         with self.assertRaises(bench_matrix.MeasurementError):
             bench_matrix.parse_llama_bench_json("not json")

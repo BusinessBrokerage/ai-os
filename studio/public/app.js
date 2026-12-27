@@ -48,7 +48,7 @@
   try {
     const saved = Number(localStorage.getItem('ai-os-active-step') || 1);
     if (saved >= 1 && saved <= 4) currentStep = saved;
-  } catch (_) {}
+  } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
   let activeProfile = 'default';
   let activeJobId = null;
   let activeSSE = null;
@@ -58,15 +58,17 @@
   let kbCache = null;
   let capFilter = 'all';
   let currentTaskFilter = 'open';
-  try {
-    const savedKb = localStorage.getItem('ai-os-kb-filter');
-    if (savedKb && ['all', 'installed', 'available', 'research', 'docs'].includes(savedKb)) kbFilter = savedKb;
-    const savedCap = localStorage.getItem('ai-os-cap-filter');
-    if (savedCap && ['all', 'sorted', 'needs_verify', 'optional'].includes(savedCap)) capFilter = savedCap;
-    const savedTf = localStorage.getItem('ai-os-task-filter');
-    if (savedTf && ['open', 'all', 'pending', 'passed', 'escalated'].includes(savedTf)) currentTaskFilter = savedTf;
-  } catch (_) {}
-  let ciPollTimer = null;
+  function restoreFilters() {
+    try {
+      const savedKb = localStorage.getItem('ai-os-kb-filter');
+      if (savedKb && ['all', 'installed', 'available', 'research', 'docs'].includes(savedKb)) kbFilter = savedKb;
+      const savedCap = localStorage.getItem('ai-os-cap-filter');
+      if (savedCap && ['all', 'sorted', 'needs_verify', 'optional'].includes(savedCap)) capFilter = savedCap;
+      const savedTf = localStorage.getItem('ai-os-task-filter');
+      if (savedTf && ['open', 'all', 'pending', 'passed', 'escalated'].includes(savedTf)) currentTaskFilter = savedTf;
+    } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
+  }
+  restoreFilters();
   let readinessPollTimer = null;
   let autoScannedThisSession = false;
 
@@ -96,8 +98,8 @@
     if (!val) return '';
     if (val.startsWith('/') && !val.startsWith('//')) return val;
     try {
-      const u = new URL(val);
-      return (u.protocol === 'https:' || u.protocol === 'http:') ? u.toString() : '';
+      const parsedUrl = new URL(val);
+      return (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:') ? parsedUrl.toString() : '';
     } catch {
       return '';
     }
@@ -129,13 +131,13 @@
     return hit ? { label: hit[0], cls: hit[1] } : { label: String(status || 'Unknown'), cls: 'info' };
   }
   const stripScheme = (url) => {
-    const s = String(url || '');
-    const idx = s.indexOf('://');
-    return idx >= 0 ? s.slice(idx + 3) : s;
+    const endpoint = String(url || '');
+    const idx = endpoint.indexOf('://');
+    return idx >= 0 ? endpoint.slice(idx + 3) : endpoint;
   };
   const portFromUrl = (url, fallback) => {
-    const m = String(url || '').match(/:(\d+)(?:\/|$)/);
-    return m ? m[1] : String(fallback);
+    const portMatch = String(url || '').match(/:(\d+)(?:\/|$)/);
+    return portMatch ? portMatch[1] : String(fallback);
   };
   // Client-side API cache with short TTL for frequently-polled endpoints
   const API_CACHE_TTL_MS = 2000;
@@ -203,10 +205,10 @@
 
   function fmtDur(sec) {
     if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return '';
-    const s = Math.max(0, Math.floor(Number(sec)));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    const totalSeconds = Math.max(0, Math.floor(Number(sec)));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   }
 
   function applyProVisibility() {
@@ -215,10 +217,10 @@
 
   function gotoStep(n, skipHash = false) {
     currentStep = Math.max(1, Math.min(4, Number(n)));
-    try { localStorage.setItem('ai-os-active-step', String(currentStep)); } catch (_) {}
+    try { localStorage.setItem('ai-os-active-step', String(currentStep)); } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
     document.querySelectorAll('.nav-tab').forEach((b) => {
-      const s = Number(b.dataset.step);
-      const isActive = s === currentStep;
+      const stepNumber = Number(b.dataset.step);
+      const isActive = stepNumber === currentStep;
       b.classList.toggle('active', isActive);
       b.setAttribute('aria-current', isActive ? 'page' : 'false');
     });
@@ -261,7 +263,7 @@
   });
   function setSubTab(group, tab) {
     if (!group || !tab) return;
-    try { localStorage.setItem(`ai-os-subtab-${group}`, tab); } catch (_) {}
+    try { localStorage.setItem(`ai-os-subtab-${group}`, tab); } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
     document.querySelectorAll(`.subtab[data-subtab-group="${group}"]`).forEach((b) => {
       const on = b.dataset.subtab === tab;
       b.classList.toggle('active', on);
@@ -289,61 +291,48 @@
     }
   });
 
-  try {
-    const savedBefore = localStorage.getItem('ai-os-subtab-before');
-    if (savedBefore && ['ci', 'tasks', 'updates'].includes(savedBefore)) setSubTab('before', savedBefore);
-    const savedAfter = localStorage.getItem('ai-os-subtab-after');
-    if (savedAfter && ['runtime', 'profiles'].includes(savedAfter)) setSubTab('after', savedAfter);
-  } catch (_) {}
+  function restoreSubTabs() {
+    try {
+      const savedBefore = localStorage.getItem('ai-os-subtab-before');
+      if (savedBefore && ['ci', 'tasks', 'updates'].includes(savedBefore)) setSubTab('before', savedBefore);
+      const savedAfter = localStorage.getItem('ai-os-subtab-after');
+      if (savedAfter && ['runtime', 'profiles'].includes(savedAfter)) setSubTab('after', savedAfter);
+    } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
+  }
+  restoreSubTabs();
 
   function applyHashRoute() {
-    const h = (window.location.hash || '').replace(/^#/, '').toLowerCase();
-    if (!h) return;
-    if (h === 'overview') return gotoStep(1, true);
-    if (h.startsWith('before')) {
-      const sub = h.split('/')[1];
+    const route = (window.location.hash || '').replace(/^#/, '').toLowerCase();
+    if (!route) return;
+    if (route === 'overview') {
+      gotoStep(1, true);
+    } else if (route.startsWith('before')) {
+      const sub = route.split('/')[1];
       if (['ci', 'tasks', 'updates'].includes(sub)) setSubTab('before', sub);
-      return gotoStep(2, true);
-    }
-    if (h.startsWith('after')) {
-      const sub = h.split('/')[1];
+      gotoStep(2, true);
+    } else if (route.startsWith('after')) {
+      const sub = route.split('/')[1];
       if (['runtime', 'profiles'].includes(sub)) setSubTab('after', sub);
-      return gotoStep(3, true);
+      gotoStep(3, true);
+    } else if (route === 'models') {
+      gotoStep(4, true);
     }
-    if (h === 'models') return gotoStep(4, true);
   }
   window.addEventListener('hashchange', applyHashRoute);
   if (window.location.hash) setTimeout(applyHashRoute, 0);
 
   /* --- Overview & Mission Control Top Bar --- */
-  async function loadOverview() {
-    const data = await api('/api/overview');
-    const sel = document.getElementById('profile-select');
-    sel.innerHTML = (data.profiles || ['default']).map(
-      (p) => `<option value="${esc(p)}" ${p === activeProfile ? 'selected' : ''}>${esc(p)}</option>`
-    ).join('');
-
-    const aiPill = document.getElementById('ai-pill');
-    if (aiPill) {
-      aiPill.textContent = data.health.healthy ? `Local AI: ${data.model}` : 'Local AI: Standby';
-      aiPill.className = 'meta-item ' + (data.health.healthy ? 'ok' : '');
-    }
-    const footAi = document.getElementById('foot-ai');
-    if (footAi && aiPill) footAi.textContent = aiPill.textContent;
-    const footProf = document.getElementById('foot-profile');
-    if (footProf) footProf.textContent = `Profile: ${activeProfile}`;
-
-    const h = data.host;
-    const ramGb = Math.round(h.ram_mb / 1024);
-    const vramGb = (h.vram_mb / 1024).toFixed(1).replace(/\.0$/, '');
-    const vramUsedPct = Math.min(100, Math.round((Number(h.vram_mb) / 6144) * 100));
+  function renderHostOverview(host) {
+    const ramGb = Math.round(host.ram_mb / 1024);
+    const vramGb = (host.vram_mb / 1024).toFixed(1).replace(/\.0$/, '');
+    const vramUsedPct = Math.min(100, Math.round((Number(host.vram_mb) / 6144) * 100));
     const hwEl = document.getElementById('top-hw-pill');
     if (hwEl) {
       hwEl.textContent = `${ramGb} GB RAM ┬╖ ${vramGb} GB GPU`;
       hwEl.className = 'meta-item tnum';
     }
     const pcTitle = document.querySelector('.pc-title');
-    if (pcTitle) pcTitle.textContent = `Your PC: ${ramGb} GB RAM ┬╖ ${h.cpu_threads} threads ┬╖ ${vramGb} GB GPU (${h.gpu_name})`;
+    if (pcTitle) pcTitle.textContent = `Your PC: ${ramGb} GB RAM ┬╖ ${host.cpu_threads} threads ┬╖ ${vramGb} GB GPU (${host.gpu_name})`;
     const pcChips = document.getElementById('pc-chips');
     if (pcChips) {
       pcChips.innerHTML = [
@@ -364,14 +353,34 @@
       gpuFill.style.width = `${vramUsedPct}%`;
       gpuFill.className = `meter-fill ${vramUsedPct >= 86 ? 'bad' : vramUsedPct >= 72 ? 'warn' : 'ok'}`;
     }
-    if (gpuSub) gpuSub.textContent = `${h.gpu_name || 'RTX 3060'} ┬╖ ${vramUsedPct >= 86 ? 'Near 5.3 GB cap' : 'Within safe ceiling'}`;
+    if (gpuSub) gpuSub.textContent = `${host.gpu_name || 'RTX 3060'} ┬╖ ${vramUsedPct >= 86 ? 'Near 5.3 GB cap' : 'Within safe ceiling'}`;
     if (gpuChips) gpuChips.textContent = 'Internal cap 5,300 MB ┬╖ External cap 4,800 MB';
 
     const toolEl = document.getElementById('toolchain-chips');
     if (toolEl) {
-      toolEl.innerHTML = Object.entries(h.tools || {})
+      toolEl.innerHTML = Object.entries(host.tools || {})
         .map(([name, ok]) => `<span class="chip ${ok ? 'ok' : ''}">${ok ? 'Γ£ô' : 'Γùï'} ${esc(name)}</span>`).join('');
     }
+  }
+
+  async function loadOverview() {
+    const data = await api('/api/overview');
+    const sel = document.getElementById('profile-select');
+    sel.innerHTML = (data.profiles || ['default']).map(
+      (p) => `<option value="${esc(p)}" ${p === activeProfile ? 'selected' : ''}>${esc(p)}</option>`
+    ).join('');
+
+    const aiPill = document.getElementById('ai-pill');
+    if (aiPill) {
+      aiPill.textContent = data.health.healthy ? `Local AI: ${data.model}` : 'Local AI: Standby';
+      aiPill.className = `meta-item ${data.health.healthy ? 'ok' : ''}`;
+    }
+    const footAi = document.getElementById('foot-ai');
+    if (footAi && aiPill) footAi.textContent = aiPill.textContent;
+    const footProf = document.getElementById('foot-profile');
+    if (footProf) footProf.textContent = `Profile: ${activeProfile}`;
+
+    renderHostOverview(data.host);
 
     const epEl = document.getElementById('set-endpoint');
     const modEl = document.getElementById('set-model');
@@ -531,12 +540,12 @@
 
   document.getElementById('settings-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const f = new FormData(ev.target);
+    const formData = new FormData(ev.target);
     const payload = {
-      endpoint: f.get('endpoint'),
-      model: f.get('model'),
-      cpu_endpoint: f.get('cpu_endpoint'),
-      cpu_model: f.get('cpu_model'),
+      endpoint: formData.get('endpoint'),
+      model: formData.get('model'),
+      cpu_endpoint: formData.get('cpu_endpoint'),
+      cpu_model: formData.get('cpu_model'),
     };
     const res = await api('/api/settings', payload);
     document.getElementById('settings-status').textContent = res.ok
@@ -618,10 +627,10 @@
 
   document.getElementById('add-layer-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const f = new FormData(ev.target);
+    const formData = new FormData(ev.target);
     const res = await api('/api/layers/add', {
-      profile: activeProfile, id: f.get('id'), name: f.get('name'),
-      category: f.get('category'), repo_url: f.get('repo_url'), ref: f.get('ref'),
+      profile: activeProfile, id: formData.get('id'), name: formData.get('name'),
+      category: formData.get('category'), repo_url: formData.get('repo_url'), ref: formData.get('ref'),
     });
     if (res.ok) {
       ev.target.reset();
@@ -765,7 +774,7 @@
     if (resLbl) resLbl.textContent = `${resMb.toLocaleString()} MB reserved for compositor & desktop`;
     if (fill) {
       fill.style.width = `${capPct}%`;
-      fill.className = 'vram-bar-fill' + (ext ? ' warn' : '');
+      fill.className = `vram-bar-fill${ext ? ' warn' : ''}`;
     }
     if (resBar) resBar.style.width = `${100 - capPct}%`;
 
@@ -797,7 +806,7 @@
       recs = recRes.recommendations || [];
     }
     renderUpgradeRecommendations(recs);
-    if (latestState && latestState.models_runtime) {
+    if (latestState?.models_runtime) {
       renderModelsRuntime(latestState.models_runtime);
     }
   }
@@ -807,7 +816,7 @@
     try {
       await api('/api/bridge/vram/monitor', { external_monitor: Boolean(ev.target.checked) });
       await loadBridgeOverview(true);
-    } catch (_) {}
+    } catch (_) { /* The model list can still render while the bridge is offline. */ }
   });
   document.getElementById('models-grid').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('button[data-verify]');
@@ -863,11 +872,11 @@
 
   document.getElementById('download-model-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const f = new FormData(ev.target);
+    const formData = new FormData(ev.target);
     document.getElementById('model-console').textContent = 'Validating & queueing in Promotion Gate (dry-run)ΓÇª';
-    const res = await api('/api/models/download', { filename: f.get('filename'), url: f.get('url'), sha256: f.get('sha256') });
+    const res = await api('/api/models/download', { filename: formData.get('filename'), url: formData.get('url'), sha256: formData.get('sha256') });
     document.getElementById('model-console').textContent = JSON.stringify(res, null, 2);
-    toast(res && res.ok ? 'Model download queued in Promotion Gate.' : (res?.error || 'Download validation failed.'));
+    toast(res?.ok ? 'Model download queued in Promotion Gate.' : (res?.error || 'Download validation failed.'));
     await loadBridgeOverview(true);
     await loadModels();
     await pollState();
@@ -891,7 +900,7 @@
 
   function renderKnowledgeList() {
     if (!kbCache) return;
-    const q = (document.getElementById('kb-search').value || '').trim().toLowerCase();
+    const searchTerm = (document.getElementById('kb-search').value || '').trim().toLowerCase();
     const items = [];
 
     if (kbFilter === 'all' || kbFilter === 'installed') {
@@ -899,7 +908,7 @@
         items.push({
           kind: 'installed',
           title: l.name,
-          sub: `${CATEGORY_LABELS[l.category] || l.category} ┬╖ ref: ${l.ref}${l.upstream_repo ? ' ┬╖ ' + l.upstream_repo : ''}`,
+          sub: `${CATEGORY_LABELS[l.category] || l.category} ┬╖ ref: ${l.ref}${l.upstream_repo ? ` ┬╖ ${l.upstream_repo}` : ''}`,
           badge: ['Installed Γ£ô', 'ok'],
           body: l.compatibility_notes || '',
           layerId: l.id,
@@ -943,8 +952,8 @@
       });
     }
 
-    const filtered = q
-      ? items.filter((it) => (it.title + ' ' + it.sub + ' ' + it.body).toLowerCase().includes(q))
+    const filtered = searchTerm
+      ? items.filter((it) => `${it.title} ${it.sub} ${it.body}`.toLowerCase().includes(searchTerm))
       : items;
 
     const listEl = document.getElementById('kb-list');
@@ -968,7 +977,7 @@
           <div class="radar-row">
             <div class="radar-main">
               <div class="radar-title">${esc(it.title)}</div>
-              <div class="radar-sub">${esc(it.sub)}${it.body ? ' — ' + esc(it.body) : ''}</div>
+              <div class="radar-sub">${esc(it.sub)}${it.body ? ` — ${esc(it.body)}` : ''}</div>
             </div>
             <div class="inline-group">
               <span class="pill ${esc(it.badge[1])}">${esc(it.badge[0])}</span>
@@ -994,7 +1003,7 @@
     const btn = ev.target.closest('button[data-kb-filter]');
     if (!btn) return;
     kbFilter = btn.dataset.kbFilter;
-    try { localStorage.setItem('ai-os-kb-filter', kbFilter); } catch (_) {}
+    try { localStorage.setItem('ai-os-kb-filter', kbFilter); } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
     document.querySelectorAll('#kb-filters .seg-btn').forEach((p) => p.classList.toggle('active', p === btn));
     renderKnowledgeList();
   });
@@ -1005,7 +1014,7 @@
     if (emp) {
       if (emp.dataset.emptyAct === 'clear') {
         kbFilter = 'all';
-        try { localStorage.setItem('ai-os-kb-filter', 'all'); } catch (_) {}
+        try { localStorage.setItem('ai-os-kb-filter', 'all'); } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
         document.getElementById('kb-search').value = '';
         document.querySelectorAll('#kb-filters .seg-btn').forEach((p) => p.classList.toggle('active', p.dataset.kbFilter === 'all'));
         renderKnowledgeList();
@@ -1031,24 +1040,24 @@
       autoScannedThisSession = true;
       api('/api/research/scan', { profile: activeProfile }).then(() => {
         if (currentStep === 3) loadResearch();
-      }).catch(() => {});
+      }).catch(() => { /* Keep the previous radar results if the background scan fails. */ });
     }
     const byId = {};
     (data.state || []).forEach((s) => { byId[s.layer_id] = s; });
 
     document.getElementById('radar-list').innerHTML = (data.layers || []).filter((l) => l.upstream_repo).map((l) => {
-      const s = byId[l.id] || {};
-      const st = s.status || 'NOT_CHECKED';
+      const radarEntry = byId[l.id] || {};
+      const st = radarEntry.status || 'NOT_CHECKED';
       const friendly = st === 'UP_TO_DATE' ? ['Up to date', 'ok'] : (st === 'UPDATE_AVAILABLE' ? ['Update available', 'warn'] : (st === 'UNREACHABLE' ? ['Offline', ''] : ['Not checked', '']));
       return `
         <div class="radar-row">
           <div class="radar-main">
             <div class="radar-title">${esc(l.name)}</div>
-            <div class="radar-sub">${esc(l.upstream_repo)} ┬╖ pinned: ${esc(l.ref)}${s.latest_ref ? ` ΓåÆ latest: ${esc(s.latest_ref)}` : ''}</div>
+            <div class="radar-sub">${esc(l.upstream_repo)} ┬╖ pinned: ${esc(l.ref)}${radarEntry.latest_ref ? ` ΓåÆ latest: ${esc(radarEntry.latest_ref)}` : ''}</div>
           </div>
           <span class="pill ${friendly[1]}">${esc(friendly[0])}</span>
           <div class="inline-group">
-            ${st === 'UPDATE_AVAILABLE' && s.latest_ref ? `<button type="button" class="btn-primary" data-upgrade-pin="${esc(l.id)}" data-new-ref="${esc(s.latest_ref)}">Safe Update</button>` : ''}
+            ${st === 'UPDATE_AVAILABLE' && radarEntry.latest_ref ? `<button type="button" class="btn-primary" data-upgrade-pin="${esc(l.id)}" data-new-ref="${esc(radarEntry.latest_ref)}">Safe Update</button>` : ''}
             <button type="button" class="btn-soft" data-distill="${esc(l.id)}">Summarize (Local AI)</button>
           </div>
         </div>`;
@@ -1111,20 +1120,20 @@
   // Smart Online Discovery
   document.getElementById('discover-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const f = new FormData(ev.target);
+    const formData = new FormData(ev.target);
     const useAi = document.getElementById('discover-ai').checked;
     const recBox = document.getElementById('discover-rec');
     const out = document.getElementById('discover-results');
     recBox.classList.add('hidden');
     out.innerHTML = '<div class="hint">Searching onlineΓÇª</div>';
     const res = await api('/api/discover', {
-      query: f.get('query'), source: f.get('source'), use_ai: useAi,
+      query: formData.get('query'), source: formData.get('source'), use_ai: useAi,
     });
     if (!res.ok) {
       out.innerHTML = `<div class="alert error">${esc(res.error || 'Discovery failed')}</div>`;
       return;
     }
-    if (res.recommendation && res.recommendation.ok) {
+    if (res.recommendation?.ok) {
       recBox.textContent = `Local AI Pick (${res.recommendation.model}): ${res.recommendation.text}`;
       recBox.classList.remove('hidden');
     }
@@ -1192,7 +1201,7 @@
     const box = document.getElementById('scheduler-box');
     const res = await api('/api/research/scheduler');
     if (box) {
-      box.textContent = res.windows + '\n---\n' + res.linux;
+      box.textContent = `${res.windows}\n---\n${res.linux}`;
       box.classList.remove('hidden');
     }
   });
@@ -1210,8 +1219,9 @@
   }
 
   async function loadCiStatus() {
-    if (window.__aiOsGithubPanel && typeof window.__aiOsGithubPanel.refreshOverview === 'function') {
-      return window.__aiOsGithubPanel.refreshOverview();
+    if (typeof window.__aiOsGithubPanel?.refreshOverview === 'function') {
+      await window.__aiOsGithubPanel.refreshOverview();
+      return;
     }
     try {
       const data = await api('/api/ci-status');
@@ -1224,7 +1234,7 @@
         const latest = data.runs[0];
         const [label, cls] = ciPillInfo(latest.status, latest.conclusion);
         topPill.textContent = `Cloud Build: ${label}`;
-        topPill.className = 'pill ' + cls;
+        topPill.className = `pill ${cls}`;
       }
     } catch (_) {
       // handled by github-panel.js
@@ -1232,21 +1242,20 @@
   }
 
   function startCiPolling() {
-    clearInterval(ciPollTimer);
-    if (window.__aiOsGithubPanel && typeof window.__aiOsGithubPanel.startPolling === 'function') {
+    if (typeof window.__aiOsGithubPanel?.startPolling === 'function') {
       window.__aiOsGithubPanel.startPolling();
     }
   }
 
   async function loadGitHubReady() {
-    if (window.__aiOsGithubPanel && typeof window.__aiOsGithubPanel.loadReadyTickets === 'function') {
-      return window.__aiOsGithubPanel.loadReadyTickets();
+    if (typeof window.__aiOsGithubPanel?.loadReadyTickets === 'function') {
+      await window.__aiOsGithubPanel.loadReadyTickets();
     }
   }
 
   async function loadGitHubRuns() {
-    if (window.__aiOsGithubPanel && typeof window.__aiOsGithubPanel.refreshRuns === 'function') {
-      return window.__aiOsGithubPanel.refreshRuns();
+    if (typeof window.__aiOsGithubPanel?.refreshRuns === 'function') {
+      await window.__aiOsGithubPanel.refreshRuns();
     }
   }
 
@@ -1268,7 +1277,7 @@
       btnDiag.disabled = true;
       api('/api/jobs/start', { recipe, profile: activeProfile }).then((res) => {
         if (!res.ok) {
-          term.textContent += JSON.stringify(res, null, 2) + '\n';
+          term.textContent += `${JSON.stringify(res, null, 2)}\n`;
           resolve(false);
           return;
         }
@@ -1280,7 +1289,7 @@
         if (activeSSE) activeSSE.close();
         activeSSE = new EventSource(`/api/jobs/${encodeURIComponent(activeJobId)}/stream`);
         activeSSE.onmessage = (e) => {
-          term.textContent += e.data + '\n';
+          term.textContent += `${e.data}\n`;
           term.scrollTop = term.scrollHeight;
         };
         activeSSE.addEventListener('done', (e) => {
@@ -1289,7 +1298,7 @@
           const summary = JSON.parse(e.data);
           const ok = summary.status === 'passed';
           pill.textContent = ok ? 'Done Γ£ô' : (summary.status === 'needs_linux_toolchain' ? 'Needs Linux / WSL2' : 'Failed');
-          pill.className = 'pill ' + (ok ? 'ok' : (summary.status === 'needs_linux_toolchain' ? 'warn' : 'bad'));
+          pill.className = `pill ${ok ? 'ok' : (summary.status === 'needs_linux_toolchain' ? 'warn' : 'bad')}`;
           btnCancel.disabled = true;
           btnDiag.disabled = ok;
           pollState();
@@ -1415,7 +1424,7 @@
     if (activeJobId) {
       try {
         await api(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, {});
-      } catch (_) {}
+      } catch (_) { /* The local job stream is already closed. */ }
     }
     stopSprintLivePolling();
     stopApTimer(true);
@@ -1490,7 +1499,7 @@
         setAutoStep('cloud', 'skipped', 'Cancelled');
         return;
       }
-      term.textContent += (trig.ok ? trig.message : (trig.error || 'Cloud trigger skipped')) + '\n';
+      term.textContent += `${trig.ok ? trig.message : (trig.error || 'Cloud trigger skipped')}\n`;
       term.scrollTop = term.scrollHeight;
       setAutoStep('cloud', trig.ok ? 'done' : 'skipped', trig.ok ? 'Triggered' : 'Skipped');
       setAutoStatusLine(trig.ok ? 'Pipeline complete ┬╖ Cloud triggered' : 'Local & Export passed ┬╖ Cloud skipped');
@@ -1519,7 +1528,7 @@
     const term = document.getElementById('build-console');
     term.textContent += '\n--- Asking Local AI ---\n';
     const res = await api(`/api/jobs/${encodeURIComponent(activeJobId)}/diagnose`, {});
-    term.textContent += (res.diagnosis || JSON.stringify(res, null, 2)) + '\n';
+    term.textContent += `${res.diagnosis || JSON.stringify(res, null, 2)}\n`;
     term.scrollTop = term.scrollHeight;
   });
 
@@ -1565,11 +1574,7 @@
 
   let recentEpisodesCache = [];
 
-  function renderLearningPanel(learning, ledger = null) {
-    if (!learning) return;
-    const prefEl = document.getElementById('learn-pref-pill');
-    if (prefEl) prefEl.textContent = `Preferred Route: ${learning.preferred_route || 'gpu_gateway'}`;
-
+  function renderLearningMetrics(learning, ledger) {
     const kpisEl = document.getElementById('learning-kpis');
     if (kpisEl) {
       const fprPct = `${Math.round(Number(learning.first_pass_rate || 0) * 100)}%`;
@@ -1594,7 +1599,9 @@
         ['Cloud Saved', cloudSaved],
       ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
     }
+  }
 
+  function renderLearningFormulas(learning) {
     const formEl = document.getElementById('learning-formulas');
     if (formEl) {
       const ucb = learning.ucb1_scores || {};
@@ -1610,7 +1617,9 @@
         ['Leverage Ratio', eff.local_leverage_ratio !== undefined ? `${Number(eff.local_leverage_ratio).toFixed(2)}x` : '-', fm.ema || ''],
       ].map(([l, v, sub]) => `<div class="formula-card"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div><div class="hint">${esc(sub)}</div></div>`).join('');
     }
+  }
 
+  function renderLearningEfficiency(learning) {
     const efficiencyEl = document.getElementById('learning-efficiency');
     if (efficiencyEl) {
       const eff = learning.efficiency || {};
@@ -1634,17 +1643,17 @@
       ];
       const routeOrder = Array.from(new Set([...Object.keys(routeLabels), ...Object.keys(recent)]));
       routeOrder.forEach((route) => {
-        const r = recent[route];
-        if (!r || !Number(r.runs || 0)) {
+        const stats = recent[route];
+        if (!stats || !Number(stats.runs || 0)) {
           if (route === 'gpu_gateway' || route === 'cpu_router') {
             items.push({ label: routeLabels[route] || route, val: '—', sub: 'No recent runs', pct: 0, cls: '' });
           }
           return;
         }
-        const runs = Number(r.runs || 0);
-        const pct = Math.max(0, Math.min(100, Math.round(Number(r.pass_rate || 0) * 100)));
-        const tokens = Number(r.avg_local_tokens || 0);
-        const sub = `${runs} run${runs === 1 ? '' : 's'} ┬╖ ${tokens ? `${fmtInt(tokens)} tok ┬╖ ` : ''}${fmtSec(r.avg_duration_ms)} avg`;
+        const runs = Number(stats.runs || 0);
+        const pct = Math.max(0, Math.min(100, Math.round(Number(stats.pass_rate || 0) * 100)));
+        const tokens = Number(stats.avg_local_tokens || 0);
+        const sub = `${runs} run${runs === 1 ? '' : 's'} ┬╖ ${tokens ? `${fmtInt(tokens)} tok ┬╖ ` : ''}${fmtSec(stats.avg_duration_ms)} avg`;
         items.push({ label: routeLabels[route] || route, val: `${pct}% pass`, sub, pct, cls: pct >= 70 ? 'ok' : pct >= 40 ? 'warn' : 'bad' });
       });
       efficiencyEl.innerHTML = items.map((it) => `
@@ -1654,6 +1663,16 @@
           <span class="hint">${esc(it.sub)}</span>
         </div>`).join('');
     }
+  }
+
+  function renderLearningPanel(learning, ledger = null) {
+    if (!learning) return;
+    const prefEl = document.getElementById('learn-pref-pill');
+    if (prefEl) prefEl.textContent = `Preferred Route: ${learning.preferred_route || 'gpu_gateway'}`;
+
+    renderLearningMetrics(learning, ledger);
+    renderLearningFormulas(learning);
+    renderLearningEfficiency(learning);
 
     const taxEl = document.getElementById('learning-taxonomy');
     if (taxEl) {
@@ -1752,8 +1771,8 @@
   }
 
   function ticketNumericId(id) {
-    const m = String(id || '').match(/(\d+)$/);
-    return m ? Number(m[1]) : 0;
+    const suffix = String(id || '').match(/(\d+)$/);
+    return suffix ? Number(suffix[1]) : 0;
   }
 
   function renderTasksFromState(s) {
@@ -1809,7 +1828,7 @@
       retryBtn.disabled = reviewCount === 0;
     }
 
-    const q = taskSearchQuery.trim().toLowerCase();
+    const searchTerm = taskSearchQuery.trim().toLowerCase();
     const filtered = tickets
       .filter((t) => {
         if (currentTaskFilter === 'open') {
@@ -1819,9 +1838,9 @@
         } else if (currentTaskFilter !== 'all' && t.status !== currentTaskFilter) {
           return false;
         }
-        if (!q) return true;
+        if (!searchTerm) return true;
         const hay = `${t.id || ''} ${t.title || ''} ${(t.target_files || []).join(' ')}`.toLowerCase();
-        return hay.includes(q);
+        return hay.includes(searchTerm);
       })
       .slice()
       .sort((a, b) => {
@@ -1885,7 +1904,7 @@
         <tr class="${rowCls}">
           <td class="task-id-cell"><code>${esc(t.id)}</code></td>
           <td><span class="task-status-txt ${st.cls}">${esc(st.label)}</span></td>
-          <td class="task-main-cell" tabindex="0" role="button" aria-expanded="${isExpanded ? 'true' : 'false'}" data-toggle-scope="${esc(t.id)}" title="${esc(t.title)}${fileShort ? ' — ' + esc(fileShort) : ''} (click for details)">
+          <td class="task-main-cell" tabindex="0" role="button" aria-expanded="${isExpanded ? 'true' : 'false'}" data-toggle-scope="${esc(t.id)}" title="${esc(t.title)}${fileShort ? ` — ${esc(fileShort)}` : ''} (click for details)">
             ${isBlocker ? '<span class="task-prio-tag">Blocker</span>' : ''}<span class="task-title-txt">${esc(cleanTitle)}</span>${fileBase ? `<span class="task-file-dim">${esc(fileBase)}</span>` : ''}
           </td>
           <td class="task-actions-cell">
@@ -1909,18 +1928,11 @@
     }
   }
 
-  function renderSprintLive(live) {
-    if (!live) return;
-    activeTicketId = live.running ? (live.current_ticket_id || '') : '';
-    const panelEl = document.getElementById('sprint-live-panel');
-    const hasActivity = Boolean(live.running || (Array.isArray(live.events) && live.events.length > 0));
-    if (panelEl) panelEl.classList.toggle('hidden', !hasActivity);
+  function renderSprintProgress(live) {
     const summaryEl = document.getElementById('sprint-live-summary');
     const counterEl = document.getElementById('sprint-live-counter');
     const timerEl = document.getElementById('sprint-live-timer');
     const fillEl = document.getElementById('sprint-progress-fill');
-    const feedEl = document.getElementById('sprint-event-feed');
-
     if (summaryEl) summaryEl.textContent = live.summary || 'Ready.';
     const total = Number(live.total_count || 0);
     const done = Number(live.completed_count || 0);
@@ -1931,7 +1943,17 @@
       fillEl.style.width = `${live.running && pct === 0 ? 12 : pct}%`;
       fillEl.classList.toggle('is-running', Boolean(live.running));
     }
+  }
 
+  function renderSprintLive(live) {
+    if (!live) return;
+    activeTicketId = live.running ? (live.current_ticket_id || '') : '';
+    const panelEl = document.getElementById('sprint-live-panel');
+    const hasActivity = Boolean(live.running || (Array.isArray(live.events) && live.events.length > 0));
+    if (panelEl) panelEl.classList.toggle('hidden', !hasActivity);
+    renderSprintProgress(live);
+
+    const feedEl = document.getElementById('sprint-event-feed');
     if (feedEl) {
       const events = live.events || [];
       feedEl.innerHTML = events.length
@@ -2010,8 +2032,8 @@
   }
 
   async function loadTasks() {
-    const s = await api('/api/state');
-    applyStateSnapshot(s);
+    const snapshot = await api('/api/state');
+    applyStateSnapshot(snapshot);
     await loadGitStatus();
   }
 
@@ -2028,7 +2050,7 @@
       if (!btn) return;
       currentTaskFilter = btn.dataset.tfilter || 'all';
       showAllTasks = false;
-      try { localStorage.setItem('ai-os-task-filter', currentTaskFilter); } catch (_) {}
+      try { localStorage.setItem('ai-os-task-filter', currentTaskFilter); } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
       filterPillsEl.querySelectorAll('button[data-tfilter]').forEach((b) => b.classList.toggle('active', b === btn));
       if (lastTasksSnapshot) renderTasksFromState(lastTasksSnapshot);
     });
@@ -2110,120 +2132,123 @@
     }
   }
 
-  const btnSprintOs = document.getElementById('btn-sprint-os');
-  if (btnSprintOs) btnSprintOs.addEventListener('click', () => createSprintPreset('os-layering'));
-  const btnSprintSafety = document.getElementById('btn-sprint-safety');
-  if (btnSprintSafety) btnSprintSafety.addEventListener('click', () => createSprintPreset('safety-audit'));
-  const btnSprintPhase3 = document.getElementById('btn-sprint-phase3');
-  if (btnSprintPhase3) btnSprintPhase3.addEventListener('click', () => createSprintPreset('phase3-build'));
+  function bindSprintActions() {
+    const btnSprintOs = document.getElementById('btn-sprint-os');
+    if (btnSprintOs) btnSprintOs.addEventListener('click', () => createSprintPreset('os-layering'));
+    const btnSprintSafety = document.getElementById('btn-sprint-safety');
+    if (btnSprintSafety) btnSprintSafety.addEventListener('click', () => createSprintPreset('safety-audit'));
+    const btnSprintPhase3 = document.getElementById('btn-sprint-phase3');
+    if (btnSprintPhase3) btnSprintPhase3.addEventListener('click', () => createSprintPreset('phase3-build'));
 
-  const quickTaskForm = document.getElementById('quick-task-form');
-  const btnToggleQuick = document.getElementById('btn-toggle-quick-task');
-  if (btnToggleQuick && quickTaskForm) {
-    btnToggleQuick.addEventListener('click', () => {
-      quickTaskForm.classList.toggle('hidden');
-    });
-    quickTaskForm.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const fd = new FormData(quickTaskForm);
-      const payload = {
-        preset: 'custom',
-        title: String(fd.get('title') || '').trim(),
-        file: String(fd.get('file') || '').trim(),
-        goal: String(fd.get('goal') || '').trim(),
-        verify: String(fd.get('verify') || '').trim(),
-      };
-      try {
-        const res = await api('/api/sprint/create', payload);
-        taskConsole.textContent = JSON.stringify(res, null, 2);
-        quickTaskForm.reset();
-        quickTaskForm.classList.add('hidden');
-        const created = (res.created || [])[0] || (res.reused || [])[0];
-        toast(`Added task ${created?.id || ''}`);
-        await loadTasks();
-        if (Boolean(document.getElementById('chk-sprint-autorun')?.checked)) {
-          await launchAsyncSprint(1);
+    const quickTaskForm = document.getElementById('quick-task-form');
+    const btnToggleQuick = document.getElementById('btn-toggle-quick-task');
+    if (btnToggleQuick && quickTaskForm) {
+      btnToggleQuick.addEventListener('click', () => {
+        quickTaskForm.classList.toggle('hidden');
+      });
+      quickTaskForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(quickTaskForm);
+        const payload = {
+          preset: 'custom',
+          title: String(fd.get('title') || '').trim(),
+          file: String(fd.get('file') || '').trim(),
+          goal: String(fd.get('goal') || '').trim(),
+          verify: String(fd.get('verify') || '').trim(),
+        };
+        try {
+          const res = await api('/api/sprint/create', payload);
+          taskConsole.textContent = JSON.stringify(res, null, 2);
+          quickTaskForm.reset();
+          quickTaskForm.classList.add('hidden');
+          const created = (res.created || [])[0] || (res.reused || [])[0];
+          toast(`Added task ${created?.id || ''}`);
+          await loadTasks();
+          if (document.getElementById('chk-sprint-autorun')?.checked) {
+            await launchAsyncSprint(1);
+          }
+        } catch (err) {
+          toast(`Add task failed: ${err.message || err}`);
         }
-      } catch (err) {
-        toast(`Add task failed: ${err.message || err}`);
-      }
-    });
-  }
+      });
+    }
 
-  const btnRunSprint = document.getElementById('btn-run-sprint');
-  if (btnRunSprint) {
-    btnRunSprint.addEventListener('click', async () => {
-      try {
-        await launchAsyncSprint(3);
-      } catch (err) {
-        toast(`Run failed: ${err.message || err}`);
-      }
-    });
-  }
+    const btnRunSprint = document.getElementById('btn-run-sprint');
+    if (btnRunSprint) {
+      btnRunSprint.addEventListener('click', async () => {
+        try {
+          await launchAsyncSprint(3);
+        } catch (err) {
+          toast(`Run failed: ${err.message || err}`);
+        }
+      });
+    }
 
-  const btnRetryFailed = document.getElementById('btn-retry-failed');
-  if (btnRetryFailed) {
-    btnRetryFailed.addEventListener('click', async () => {
-      try {
-        const res = await api('/api/sprint/retry-failed', {});
-        taskConsole.textContent = JSON.stringify(res, null, 2);
-        const n = (res.reset_ids || []).length;
-        toast(n ? `Ready to retry ${n} task(s)` : 'Nothing needs review');
-        await loadTasks();
-      } catch (err) {
-        toast(`Retry failed: ${err.message || err}`);
-      }
-    });
-  }
+    const btnRetryFailed = document.getElementById('btn-retry-failed');
+    if (btnRetryFailed) {
+      btnRetryFailed.addEventListener('click', async () => {
+        try {
+          const res = await api('/api/sprint/retry-failed', {});
+          taskConsole.textContent = JSON.stringify(res, null, 2);
+          const n = (res.reset_ids || []).length;
+          toast(n ? `Ready to retry ${n} task(s)` : 'Nothing needs review');
+          await loadTasks();
+        } catch (err) {
+          toast(`Retry failed: ${err.message || err}`);
+        }
+      });
+    }
 
-  const btnPreviewPr = document.getElementById('btn-preview-pr');
-  if (btnPreviewPr) {
-    btnPreviewPr.addEventListener('click', async () => {
-      try {
-        const res = await api('/api/git/pr', { draft: true, dry_run: true });
-        taskConsole.textContent = JSON.stringify(res, null, 2);
-        const drawer = document.querySelector('.tech-drawer');
-        if (drawer) drawer.open = true;
-        toast(`Draft PR preview ready (${res.branch || ''})`);
-      } catch (err) {
-        toast(`PR preview failed: ${err.message || err}`);
-      }
-    });
-  }
+    const btnPreviewPr = document.getElementById('btn-preview-pr');
+    if (btnPreviewPr) {
+      btnPreviewPr.addEventListener('click', async () => {
+        try {
+          const res = await api('/api/git/pr', { draft: true, dry_run: true });
+          taskConsole.textContent = JSON.stringify(res, null, 2);
+          const drawer = document.querySelector('.tech-drawer');
+          if (drawer) drawer.open = true;
+          toast(`Draft PR preview ready (${res.branch || ''})`);
+        } catch (err) {
+          toast(`PR preview failed: ${err.message || err}`);
+        }
+      });
+    }
 
-  const btnCreatePr = document.getElementById('btn-create-pr');
-  if (btnCreatePr) {
-    btnCreatePr.addEventListener('click', async () => {
-      btnCreatePr.disabled = true;
-      try {
-        const res = await api('/api/git/pr', { draft: true, dry_run: false });
-        taskConsole.textContent = JSON.stringify(res, null, 2);
-        toast(res.ok ? `Draft PR opened: ${res.url || res.branch}` : `PR failed: ${res.detail || ''}`);
-        await loadGitStatus();
-      } catch (err) {
-        toast(`PR failed: ${err.message || err}`);
-      } finally {
-        btnCreatePr.disabled = false;
-      }
-    });
-  }
+    const btnCreatePr = document.getElementById('btn-create-pr');
+    if (btnCreatePr) {
+      btnCreatePr.addEventListener('click', async () => {
+        btnCreatePr.disabled = true;
+        try {
+          const res = await api('/api/git/pr', { draft: true, dry_run: false });
+          taskConsole.textContent = JSON.stringify(res, null, 2);
+          toast(res.ok ? `Draft PR opened: ${res.url || res.branch}` : `PR failed: ${res.detail || ''}`);
+          await loadGitStatus();
+        } catch (err) {
+          toast(`PR failed: ${err.message || err}`);
+        } finally {
+          btnCreatePr.disabled = false;
+        }
+      });
+    }
 
-  const btnSprintCi = document.getElementById('btn-sprint-local-ci');
-  if (btnSprintCi) {
-    btnSprintCi.addEventListener('click', async () => {
-      btnSprintCi.disabled = true;
-      toast('Running local check (0 tokens)ΓÇª');
-      try {
-        const res = await api('/api/local-ci', {});
-        taskConsole.textContent = res.output || JSON.stringify(res, null, 2);
-        toast(res.ok ? 'All local checks passed (0 tokens)' : `Local check failed (exit ${res.exit_code})`);
-      } catch (err) {
-        toast(`Local check error: ${err.message || err}`);
-      } finally {
-        btnSprintCi.disabled = false;
-      }
-    });
+    const btnSprintCi = document.getElementById('btn-sprint-local-ci');
+    if (btnSprintCi) {
+      btnSprintCi.addEventListener('click', async () => {
+        btnSprintCi.disabled = true;
+        toast('Running local check (0 tokens)ΓÇª');
+        try {
+          const res = await api('/api/local-ci', {});
+          taskConsole.textContent = res.output || JSON.stringify(res, null, 2);
+          toast(res.ok ? 'All local checks passed (0 tokens)' : `Local check failed (exit ${res.exit_code})`);
+        } catch (err) {
+          toast(`Local check error: ${err.message || err}`);
+        } finally {
+          btnSprintCi.disabled = false;
+        }
+      });
+    }
   }
+  bindSprintActions();
 
   function renderSprintSchedule(sched) {
     if (!sched) return;
@@ -2273,51 +2298,54 @@
     }
   }
 
-  const btnAutopilotSprint = document.getElementById('btn-sprint-autopilot');
-  if (btnAutopilotSprint) {
-    btnAutopilotSprint.addEventListener('click', async () => {
-      setSubTab('before', 'tasks');
-      btnAutopilotSprint.disabled = true;
-      const routeSel = document.getElementById('run-backend-select');
-      const chkPr = document.getElementById('chk-autopilot-pr');
-      const backend = routeSel ? routeSel.value : 'auto';
-      const autoPr = Boolean(chkPr?.checked);
-      toast(`Auto-Pilot started (${backend}, ${autoPr ? 'Draft PR ON' : 'PR Preview'})ΓÇª`);
-      try {
-        const res = await api('/api/sprint/autopilot', {
-          backend,
-          limit: 3,
-          auto_pr: autoPr,
-          async: true,
-        });
-        taskConsole.textContent = JSON.stringify(res, null, 2);
-        if (res.live) renderSprintLive(res.live);
-        if (res.started || res.already_running) {
-          startSprintLivePolling();
+  function bindSprintSchedule() {
+    const btnAutopilotSprint = document.getElementById('btn-sprint-autopilot');
+    if (btnAutopilotSprint) {
+      btnAutopilotSprint.addEventListener('click', async () => {
+        setSubTab('before', 'tasks');
+        btnAutopilotSprint.disabled = true;
+        const routeSel = document.getElementById('run-backend-select');
+        const chkPr = document.getElementById('chk-autopilot-pr');
+        const backend = routeSel ? routeSel.value : 'auto';
+        const autoPr = Boolean(chkPr?.checked);
+        toast(`Auto-Pilot started (${backend}, ${autoPr ? 'Draft PR ON' : 'PR Preview'})ΓÇª`);
+        try {
+          const res = await api('/api/sprint/autopilot', {
+            backend,
+            limit: 3,
+            auto_pr: autoPr,
+            async: true,
+          });
+          taskConsole.textContent = JSON.stringify(res, null, 2);
+          if (res.live) renderSprintLive(res.live);
+          if (res.started || res.already_running) {
+            startSprintLivePolling();
+          }
+        } catch (err) {
+          toast(`Auto-Pilot failed: ${err.message || err}`);
+        } finally {
+          btnAutopilotSprint.disabled = false;
         }
-      } catch (err) {
-        toast(`Auto-Pilot failed: ${err.message || err}`);
-      } finally {
-        btnAutopilotSprint.disabled = false;
-      }
-    });
-  }
+      });
+    }
 
-  const chkScheduleEl = document.getElementById('chk-sprint-schedule');
-  const selScheduleEl = document.getElementById('sel-schedule-interval');
-  const chkAutopilotPrEl = document.getElementById('chk-autopilot-pr');
-  const btnNightlyEl = document.getElementById('btn-preset-nightly');
-  if (chkScheduleEl) chkScheduleEl.addEventListener('change', saveSprintSchedule);
-  if (selScheduleEl) selScheduleEl.addEventListener('change', saveSprintSchedule);
-  if (chkAutopilotPrEl) chkAutopilotPrEl.addEventListener('change', saveSprintSchedule);
-  if (btnNightlyEl) {
-    btnNightlyEl.addEventListener('click', async () => {
-      if (chkScheduleEl) chkScheduleEl.checked = true;
-      if (selScheduleEl) selScheduleEl.value = '1440';
-      await saveSprintSchedule();
-      toast('Nightly Auto-Check preset enabled (24h)');
-    });
+    const chkScheduleEl = document.getElementById('chk-sprint-schedule');
+    const selScheduleEl = document.getElementById('sel-schedule-interval');
+    const chkAutopilotPrEl = document.getElementById('chk-autopilot-pr');
+    const btnNightlyEl = document.getElementById('btn-preset-nightly');
+    if (chkScheduleEl) chkScheduleEl.addEventListener('change', saveSprintSchedule);
+    if (selScheduleEl) selScheduleEl.addEventListener('change', saveSprintSchedule);
+    if (chkAutopilotPrEl) chkAutopilotPrEl.addEventListener('change', saveSprintSchedule);
+    if (btnNightlyEl) {
+      btnNightlyEl.addEventListener('click', async () => {
+        if (chkScheduleEl) chkScheduleEl.checked = true;
+        if (selScheduleEl) selScheduleEl.value = '1440';
+        await saveSprintSchedule();
+        toast('Nightly Auto-Check preset enabled (24h)');
+      });
+    }
   }
+  bindSprintSchedule();
 
   loadGitStatus();
   loadSprintSchedule();
@@ -2351,15 +2379,15 @@
     }
     btn.disabled = true;
     try {
-      let res;
+      let res = null;
       if (btn.dataset.tact === 'escalation') {
-        res = await api('/api/bridge/escalation/' + encodeURIComponent(id) + '?log=1');
-        if (res && res.ok && res.text) {
+        res = await api(`/api/bridge/escalation/${encodeURIComponent(id)}?log=1`);
+        if (res?.ok && res.text) {
           let copied = false;
           try {
             await navigator.clipboard.writeText(res.text);
             copied = true;
-          } catch (_) {}
+          } catch (_) { /* The preview still supports manual copying. */ }
           const box = document.getElementById('bridge-escalation-preview');
           const titleEl = document.getElementById('bridge-esc-title');
           const textEl = document.getElementById('bridge-esc-text');
@@ -2398,22 +2426,7 @@
   let lastJsonResponse = null;
   let lastJsonTicketId = null;
 
-  function translateJsonToPlainEnglish(res) {
-    if (!res || typeof res !== 'object') {
-      return '<div class="hint">No JSON data to translate.</div>';
-    }
-
-    const status = res.status || 'unknown';
-    const ticketId = res.ticket_id || lastJsonTicketId || 'unknown';
-    const reason = res.reason || '';
-    const route = res.route || '';
-    const cloudTokensSaved = res.cloud_tokens_saved || 0;
-    const localTokensUsed = res.local_tokens_used || 0;
-    const verifyCmd = res.verify_cmd || '';
-    const rollback = res.rollback || false;
-
-    let html = '';
-
+  function renderResultStatus(status) {
     // Status translation
     let statusMsg = '';
     let statusCls = 'info';
@@ -2449,7 +2462,37 @@
       default:
         statusMsg = `ΓÇó <strong>Status:</strong> ${esc(status)}`;
     }
-    html += `<div class="result-status ${statusCls}">${statusMsg}</div>`;
+    return `<div class="result-status ${statusCls}">${statusMsg}</div>`;
+  }
+
+  function renderResultRoute(route) {
+    if (!route) return '';
+    let routeDesc = '';
+    switch (route) {
+      case 'gpu_gateway': routeDesc = 'GPU model (uses VRAM)'; break;
+      case 'cpu_router': routeDesc = 'CPU model (0 MB VRAM)'; break;
+      case 'dry_run': routeDesc = 'Dry run (no actual changes)'; break;
+      case 'tier3_cloud': routeDesc = 'Cloud model (requires human approval)'; break;
+      default: routeDesc = esc(route);
+    }
+    return `<div class="result-route"><strong>Route:</strong> ${routeDesc}</div>`;
+  }
+
+  function translateJsonToPlainEnglish(res) {
+    if (!res || typeof res !== 'object') {
+      return '<div class="hint">No JSON data to translate.</div>';
+    }
+
+    const status = res.status || 'unknown';
+    const ticketId = res.ticket_id || lastJsonTicketId || 'unknown';
+    const reason = res.reason || '';
+    const route = res.route || '';
+    const cloudTokensSaved = res.cloud_tokens_saved || 0;
+    const localTokensUsed = res.local_tokens_used || 0;
+    const verifyCmd = res.verify_cmd || '';
+    const rollback = res.rollback || false;
+
+    let html = renderResultStatus(status);
 
     // Ticket info
     if (ticketId) {
@@ -2461,18 +2504,7 @@
       html += `<div class="result-reason"><strong>Why:</strong> ${esc(reason)}</div>`;
     }
 
-    // Route
-    if (route) {
-      let routeDesc = '';
-      switch (route) {
-        case 'gpu_gateway': routeDesc = 'GPU model (uses VRAM)'; break;
-        case 'cpu_router': routeDesc = 'CPU model (0 MB VRAM)'; break;
-        case 'dry_run': routeDesc = 'Dry run (no actual changes)'; break;
-        case 'tier3_cloud': routeDesc = 'Cloud model (requires human approval)'; break;
-        default: routeDesc = esc(route);
-      }
-      html += `<div class="result-route"><strong>Route:</strong> ${routeDesc}</div>`;
-    }
+    html += renderResultRoute(route);
 
     // Token info
     if (cloudTokensSaved > 0) {
@@ -2489,11 +2521,11 @@
 
     // Rollback notice
     if (rollback) {
-      html += `<div class="result-rollback"><strong>Rollback:</strong> Changes were automatically undone.</div>`;
+      html += '<div class="result-rollback"><strong>Rollback:</strong> Changes were automatically undone.</div>';
     }
 
     // Raw JSON note
-    html += `<div class="result-note"><em>See the raw JSON above for full technical details.</em></div>`;
+    html += '<div class="result-note"><em>See the raw JSON above for full technical details.</em></div>';
 
     return html;
   }
@@ -2532,7 +2564,7 @@
     btn.disabled = true;
     const tid = btn.dataset.tid;
     try {
-      const res = await api('/api/task-summary/' + encodeURIComponent(tid));
+      const res = await api(`/api/task-summary/${encodeURIComponent(tid)}`);
       document.getElementById('task-console').textContent = JSON.stringify(res, null, 2);
       renderJsonTranslator(res, tid);
     } catch (_) {
@@ -2569,8 +2601,8 @@
   }
 
   function renderCmdk() {
-    const q = (cmdkInput.value || '').trim().toLowerCase();
-    cmdkActions = buildCmdkActions().filter((a) => !q || a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q));
+    const searchTerm = (cmdkInput.value || '').trim().toLowerCase();
+    cmdkActions = buildCmdkActions().filter((a) => !searchTerm || a.label.toLowerCase().includes(searchTerm) || a.hint.toLowerCase().includes(searchTerm));
     cmdkIndex = Math.min(cmdkIndex, Math.max(0, cmdkActions.length - 1));
     cmdkList.innerHTML = cmdkActions.length
       ? cmdkActions.map((a, i) => `<button type="button" class="cmdk-item ${i === cmdkIndex ? 'active' : ''}" data-cmdk-idx="${i}"><span>${esc(a.label)}</span><span class="cmdk-kbd">${esc(a.hint)}</span></button>`).join('')
@@ -2601,6 +2633,13 @@
     if (act) act.run();
   });
 
+  function handleCommandKey(ev) {
+    if (ev.key === 'Escape') { closeCmdk(); return; }
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); cmdkIndex = Math.min(cmdkActions.length - 1, cmdkIndex + 1); renderCmdk(); return; }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); cmdkIndex = Math.max(0, cmdkIndex - 1); renderCmdk(); return; }
+    if (ev.key === 'Enter' && cmdkActions[cmdkIndex]) { ev.preventDefault(); const act = cmdkActions[cmdkIndex]; closeCmdk(); act.run(); }
+  }
+
   document.addEventListener('keydown', (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault();
@@ -2623,10 +2662,7 @@
       return;
     }
     if (!cmdkBackdrop.classList.contains('hidden')) {
-      if (ev.key === 'Escape') { closeCmdk(); return; }
-      if (ev.key === 'ArrowDown') { ev.preventDefault(); cmdkIndex = Math.min(cmdkActions.length - 1, cmdkIndex + 1); renderCmdk(); return; }
-      if (ev.key === 'ArrowUp') { ev.preventDefault(); cmdkIndex = Math.max(0, cmdkIndex - 1); renderCmdk(); return; }
-      if (ev.key === 'Enter' && cmdkActions[cmdkIndex]) { ev.preventDefault(); const act = cmdkActions[cmdkIndex]; closeCmdk(); act.run(); return; }
+      handleCommandKey(ev);
       return;
     }
     if (ev.key === 'Escape') {
@@ -2636,7 +2672,7 @@
         return;
       }
     }
-    const tag = (ev.target && ev.target.tagName) || '';
+    const tag = (ev.target?.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (['1', '2', '3', '4'].includes(ev.key)) gotoStep(Number(ev.key));
   });
@@ -2657,14 +2693,14 @@
   }
 
   function bezierPoint(p0, p1, p2, p3, t) {
-    const u = 1 - t;
+    const complement = 1 - t;
     const tt = t * t;
-    const uu = u * u;
-    const uuu = uu * u;
+    const uu = complement * complement;
+    const uuu = uu * complement;
     const ttt = tt * t;
     return {
-      x: uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
-      y: uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y,
+      x: uuu * p0.x + 3 * uu * t * p1.x + 3 * complement * tt * p2.x + ttt * p3.x,
+      y: uuu * p0.y + 3 * uu * t * p1.y + 3 * complement * tt * p2.y + ttt * p3.y,
     };
   }
 
@@ -2685,7 +2721,7 @@
   }
 
   function getReadinessGraph() {
-    if (latestReadiness && latestReadiness.graph && Array.isArray(latestReadiness.graph.nodes)) {
+    if (Array.isArray(latestReadiness?.graph?.nodes)) {
       return latestReadiness.graph;
     }
     return {
@@ -2760,8 +2796,8 @@
 
     const byLayer = [[], [], []];
     nodes.forEach((n) => {
-      const l = Math.max(0, Math.min(2, Number(n.layer || 0)));
-      byLayer[l].push(n);
+      const layerIndex = Math.max(0, Math.min(2, Number(n.layer || 0)));
+      byLayer[layerIndex].push(n);
     });
 
     const nodeMap = {};
@@ -2794,24 +2830,24 @@
     }
     nodeHitBoxes = boxes;
 
-    const reduceMotion = !!(reducedMotionQuery && reducedMotionQuery.matches);
+    const reduceMotion = Boolean(reducedMotionQuery?.matches);
     const activeInspectId = selectedNodeId || hoveredNodeId;
 
     // Draw smooth connecting edges + subtle signal pulses
     edges.forEach((e, idx) => {
-      const s = nodeMap[e.source];
-      const d = nodeMap[e.target];
-      if (!s || !d) return;
-      const focused = isNodeFocused(s.id) && isNodeFocused(d.id);
-      const isHighlighted = activeInspectId && (s.id === activeInspectId || d.id === activeInspectId);
+      const source = nodeMap[e.source];
+      const destination = nodeMap[e.target];
+      if (!source || !destination) return;
+      const focused = isNodeFocused(source.id) && isNodeFocused(destination.id);
+      const isHighlighted = activeInspectId && (source.id === activeInspectId || destination.id === activeInspectId);
       const alpha = !focused ? 0.12 : (isHighlighted ? 0.92 : (e.active ? 0.52 : 0.25));
-      const p0 = { x: s.right, y: s.y };
-      const p3 = { x: d.left, y: d.y };
+      const p0 = { x: source.right, y: source.y };
+      const p3 = { x: destination.left, y: destination.y };
       const dx = p3.x - p0.x;
       const p1 = { x: p0.x + dx * 0.48, y: p0.y };
       const p2 = { x: p3.x - dx * 0.48, y: p3.y };
 
-      const colorHex = nodeColorForStatus(d.node.status);
+      const colorHex = nodeColorForStatus(destination.node.status);
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = isHighlighted ? '#38bdf8' : (e.active ? colorHex : 'rgba(148, 163, 184, 0.55)');
@@ -2823,8 +2859,8 @@
 
       if (!reduceMotion && focused && (e.active || isHighlighted)) {
         const speed = isHighlighted ? 0.42 : 0.22;
-        const t = (animPhase * speed + idx * 0.19) % 1;
-        const pt = bezierPoint(p0, p1, p2, p3, t);
+        const progress = (animPhase * speed + idx * 0.19) % 1;
+        const pt = bezierPoint(p0, p1, p2, p3, progress);
         ctx.fillStyle = isHighlighted ? '#7dd3fc' : colorHex;
         ctx.globalAlpha = isHighlighted ? 1 : 0.85;
         ctx.beginPath();
@@ -2884,7 +2920,7 @@
       ctx.font = '600 12px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       let label = String(n.label || n.id);
       if (ctx.measureText(label).width > maxTextW) {
-        while (label.length > 4 && ctx.measureText(label + 'ΓÇª').width > maxTextW) label = label.slice(0, -1);
+        while (label.length > 4 && ctx.measureText(`${label}ΓÇª`).width > maxTextW) label = label.slice(0, -1);
         label += 'ΓÇª';
       }
       ctx.fillText(label, tx, b.y - 4);
@@ -2893,7 +2929,7 @@
       ctx.font = '500 10.5px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       let sub = String(n.short || n.status_label || '');
       if (ctx.measureText(sub).width > maxTextW) {
-        while (sub.length > 4 && ctx.measureText(sub + 'ΓÇª').width > maxTextW) sub = sub.slice(0, -1);
+        while (sub.length > 4 && ctx.measureText(`${sub}ΓÇª`).width > maxTextW) sub = sub.slice(0, -1);
         sub += 'ΓÇª';
       }
       ctx.fillText(sub, tx, b.y + 12);
@@ -2908,7 +2944,7 @@
   const NEURAL_IDLE_INTERVAL_MS = 66;     // ~15fps when idle
 
   function neuralStep(ts) {
-    if (document.hidden || neuralPaused || (reducedMotionQuery && reducedMotionQuery.matches)) {
+    if (document.hidden || neuralPaused || reducedMotionQuery?.matches) {
       rafId = null;
       return;
     }
@@ -2917,7 +2953,7 @@
     lastAnimTs = ts;
     animPhase += dt;
     // Frame rate limiting: skip drawing if not enough time has elapsed
-    const hasActivity = latestState && latestState.telemetry && latestState.telemetry.mode === 'active';
+    const hasActivity = latestState?.telemetry?.mode === 'active';
     const minInterval = hasActivity ? NEURAL_ACTIVE_INTERVAL_MS : NEURAL_IDLE_INTERVAL_MS;
     if (ts - lastNeuralFrameTs >= minInterval) {
       drawNeuralMesh();
@@ -2927,7 +2963,7 @@
   }
 
   function syncNeuralAnimation() {
-    const blocked = document.hidden || neuralPaused || (reducedMotionQuery && reducedMotionQuery.matches);
+    const blocked = document.hidden || neuralPaused || reducedMotionQuery?.matches;
     if (blocked) {
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
@@ -2943,6 +2979,12 @@
     }
   }
 
+  function inspectorClasses(node) {
+    const statusCls = node.status === 'sorted' ? 'sorted' : (node.status === 'active' ? 'active' : (node.status === 'attention' ? 'attention' : 'partial'));
+    const barCls = node.status === 'sorted' ? 'ok' : (node.status === 'attention' ? 'bad' : (node.status === 'active' ? '' : 'warn'));
+    return { statusCls, barCls };
+  }
+
   function renderNodeInspector() {
     const el = document.getElementById('neural-inspector');
     if (!el) return;
@@ -2950,13 +2992,12 @@
     const nodes = graph.nodes || [];
     if (!nodes.length) return;
     const targetId = selectedNodeId || hoveredNodeId;
-    let node = nodes.find((n) => n.id === targetId) || nodes.find((n) => n.id === 'out-boot') || nodes[0];
+    const node = nodes.find((n) => n.id === targetId) || nodes.find((n) => n.id === 'out-boot') || nodes[0];
     if (!node) return;
 
     const pct = Math.max(0, Math.min(100, Math.round(Number(node.pct || 0))));
-    const statusCls = node.status === 'sorted' ? 'sorted' : (node.status === 'active' ? 'active' : (node.status === 'attention' ? 'attention' : 'partial'));
-    const barCls = node.status === 'sorted' ? 'ok' : (node.status === 'attention' ? 'bad' : (node.status === 'active' ? '' : 'warn'));
-    const colLabel = (graph.columns && graph.columns[Number(node.layer || 0)]) || 'System';
+    const { statusCls, barCls } = inspectorClasses(node);
+    const colLabel = graph.columns?.[Number(node.layer || 0)] || 'System';
     const doneItems = Array.isArray(node.done) ? node.done : [];
     const openItems = Array.isArray(node.open) ? node.open : [];
 
@@ -3041,7 +3082,7 @@
           <span class="pillar-metric">${esc(p.metric)}</span>
           <span class="hint tnum">${Number(p.pct || 0)}%</span>
         </div>
-        <span class="pillar-note">${esc(p.open && p.open.length ? `Next: ${p.open[0]}` : p.summary)}</span>
+        <span class="pillar-note">${esc(p.open?.length ? `Next: ${p.open[0]}` : p.summary)}</span>
       </button>`;
     }).join('');
     grid.querySelectorAll('.pillar-card').forEach((card) => {
@@ -3086,12 +3127,12 @@
   }
 
   function renderSeparationPanel(data) {
-    const sep = data && data.separation;
+    const sep = data?.separation;
     if (!sep) return;
     const st = document.getElementById('sep-status-label');
     if (st) {
       st.textContent = sep.clean ? 'Cleanly separated' : 'Leak detected';
-      st.className = 'meta-item ' + (sep.clean ? 'ok' : 'bad');
+      st.className = `meta-item ${sep.clean ? 'ok' : 'bad'}`;
     }
     const osCnt = document.getElementById('sep-os-count');
     if (osCnt) osCnt.textContent = `${sep.os_files_total} files`;
@@ -3118,7 +3159,7 @@
     const bPill = document.getElementById('boundary-pill');
     if (bPill) {
       bPill.textContent = sep.clean ? 'Studio Separate ┬╖ Not in ISO' : 'Warning: Studio in OS Image';
-      bPill.className = 'meta-item ' + (sep.clean ? 'ok' : 'bad');
+      bPill.className = `meta-item ${sep.clean ? 'ok' : 'bad'}`;
     }
   }
 
@@ -3207,15 +3248,18 @@
     if (valEl) valEl.textContent = `${Math.round(pct)}%`;
     const wrap = document.getElementById('pulse-activity-spark');
     if (!wrap) return;
-    const w = 240;
-    const h = 44;
+    const width = 240;
+    const height = 44;
     const pts = activityHistory.length === 1 ? [activityHistory[0], activityHistory[0]] : activityHistory;
-    const step = w / Math.max(1, pts.length - 1);
-    const coords = pts.map((v, i) => [+(i * step).toFixed(1), +(h - 4 - (v / 100) * (h - 8)).toFixed(1)]);
+    const step = width / Math.max(1, pts.length - 1);
+    const coords = pts.map((value, index) => [
+      Number((index * step).toFixed(1)),
+      Number((height - 4 - (value / 100) * (height - 8)).toFixed(1)),
+    ]);
     const line = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x},${y}`).join(' ');
-    const area = `${line} L${w},${h} L0,${h} Z`;
+    const area = `${line} L${width},${height} L0,${height} Z`;
     const last = coords[coords.length - 1];
-    wrap.innerHTML = `<svg class="spark-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    wrap.innerHTML = `<svg class="spark-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
       <defs><linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
         <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
@@ -3224,6 +3268,36 @@
       <path d="${line}" fill="none" stroke="#38bdf8" stroke-width="1.8" vector-effect="non-scaling-stroke"/>
       <circle cx="${last[0]}" cy="${last[1]}" r="2.6" fill="#38bdf8"/>
     </svg>`;
+  }
+
+  function renderRuntimePills(snapshot) {
+    const rt = snapshot.models_runtime || {};
+    const gpu = rt.gpu || {};
+    const cpu = rt.cpu || {};
+    const gpuPill = document.getElementById('rt-gpu-pill');
+    const cpuPill = document.getElementById('rt-cpu-pill');
+    const learnPill = document.getElementById('rt-learn-pill');
+    const jobsPill = document.getElementById('rt-jobs-pill');
+
+    if (gpuPill) {
+      gpuPill.textContent = `GPU: ${gpu.healthy ? (gpu.busy ? 'Busy' : 'Ready') : 'Standby'}`;
+      gpuPill.className = `meta-item ${gpu.busy ? 'warn' : (gpu.healthy ? 'ok' : '')}`;
+    }
+    if (cpuPill) {
+      cpuPill.textContent = `CPU: ${cpu.healthy ? 'Ready' : 'Standby'}`;
+      cpuPill.className = `meta-item ${cpu.healthy ? 'ok' : ''}`;
+    }
+    if (learnPill && snapshot.learning) {
+      const fpr = Math.round(Number(snapshot.learning.first_pass_rate || 0) * 100);
+      learnPill.textContent = `Success: ${fpr}%`;
+      learnPill.className = 'meta-item tnum';
+    }
+    if (jobsPill) {
+      const pending = (snapshot.tickets || []).filter((t) => t.status === 'pending').length;
+      const activeJ = (snapshot.active_jobs || []).length;
+      jobsPill.textContent = activeJ > 0 ? `Tasks: ${pending} waiting ┬╖ ${activeJ} running` : `Tasks: ${pending} waiting`;
+      jobsPill.className = `meta-item tnum ${activeJ > 0 ? 'warn' : ''}`;
+    }
   }
 
   function renderTelemetryUI(s) {
@@ -3235,7 +3309,7 @@
     const pct = Math.round(Number(tel.activity_level || 0.15) * 100);
     if (modePill) {
       modePill.textContent = isLive ? 'Status: Active' : 'Status: Ready';
-      modePill.className = 'meta-item ' + (isLive ? 'ok' : '');
+      modePill.className = `meta-item ${isLive ? 'ok' : ''}`;
     }
     if (actPill) {
       actPill.textContent = `Activity: ${pct}%`;
@@ -3243,33 +3317,7 @@
     }
     renderActivitySparkline(pct);
 
-    const rt = s.models_runtime || {};
-    const gpu = rt.gpu || {};
-    const cpu = rt.cpu || {};
-    const gpuPill = document.getElementById('rt-gpu-pill');
-    const cpuPill = document.getElementById('rt-cpu-pill');
-    const learnPill = document.getElementById('rt-learn-pill');
-    const jobsPill = document.getElementById('rt-jobs-pill');
-
-    if (gpuPill) {
-      gpuPill.textContent = `GPU: ${gpu.healthy ? (gpu.busy ? 'Busy' : 'Ready') : 'Standby'}`;
-      gpuPill.className = 'meta-item ' + (gpu.busy ? 'warn' : (gpu.healthy ? 'ok' : ''));
-    }
-    if (cpuPill) {
-      cpuPill.textContent = `CPU: ${cpu.healthy ? 'Ready' : 'Standby'}`;
-      cpuPill.className = 'meta-item ' + (cpu.healthy ? 'ok' : '');
-    }
-    if (learnPill && s.learning) {
-      const fpr = Math.round(Number(s.learning.first_pass_rate || 0) * 100);
-      learnPill.textContent = `Success: ${fpr}%`;
-      learnPill.className = 'meta-item tnum';
-    }
-    if (jobsPill) {
-      const pending = (s.tickets || []).filter((t) => t.status === 'pending').length;
-      const activeJ = (s.active_jobs || []).length;
-      jobsPill.textContent = activeJ > 0 ? `Tasks: ${pending} waiting ┬╖ ${activeJ} running` : `Tasks: ${pending} waiting`;
-      jobsPill.className = 'meta-item tnum ' + (activeJ > 0 ? 'warn' : '');
-    }
+    renderRuntimePills(s);
 
     renderNodePills();
     renderNodeInspector();
@@ -3282,7 +3330,7 @@
     const aiPill = document.getElementById('ai-pill');
     if (aiPill && s.health) {
       aiPill.textContent = s.health.healthy ? `Local AI: ${s.model}` : 'Local AI: Standby';
-      aiPill.className = 'meta-item ' + (s.health.healthy ? 'ok' : '');
+      aiPill.className = `meta-item ${s.health.healthy ? 'ok' : ''}`;
       const footAi = document.getElementById('foot-ai');
       if (footAi) footAi.textContent = aiPill.textContent;
     }
@@ -3298,9 +3346,9 @@
     if (statePollInFlight && !force) return null;
     statePollInFlight = true;
     try {
-      const s = await api('/api/state' + (force ? '?_=' + Date.now() : ''));
-      applyStateSnapshot(s);
-      return s;
+      const snapshot = await api(`/api/state${force ? `?_=${Date.now()}` : ''}`);
+      applyStateSnapshot(snapshot);
+      return snapshot;
     } catch (_) {
       // ignore transient poll errors when shutting down
       return null;
@@ -3321,7 +3369,6 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearInterval(statePollTimer);
-      clearInterval(ciPollTimer);
       syncNeuralAnimation();
     } else {
       pollState();
@@ -3331,105 +3378,108 @@
     }
   });
 
-  // Click GPU banner to force-refresh live trackers
-  const gpuBanner = document.getElementById('gpu-banner');
-  if (gpuBanner) {
-    gpuBanner.style.cursor = 'pointer';
-    gpuBanner.title = 'Click to refresh live status';
-    gpuBanner.addEventListener('click', async () => {
-      gpuBanner.classList.add('refreshing');
-      const s = await pollState(true);
-      if (s) {
-        gpuBanner.classList.remove('refreshing');
-        gpuBanner.classList.add('refreshed');
-        setTimeout(() => gpuBanner.classList.remove('refreshed'), 1000);
-      }
-    });
-  }
+  function bindReadinessControls() {
+    // Click GPU banner to force-refresh live trackers
+    const gpuBanner = document.getElementById('gpu-banner');
+    if (gpuBanner) {
+      gpuBanner.style.cursor = 'pointer';
+      gpuBanner.title = 'Click to refresh live status';
+      gpuBanner.addEventListener('click', async () => {
+        gpuBanner.classList.add('refreshing');
+        const snapshot = await pollState(true);
+        if (snapshot) {
+          gpuBanner.classList.remove('refreshing');
+          gpuBanner.classList.add('refreshed');
+          setTimeout(() => gpuBanner.classList.remove('refreshed'), 1000);
+        }
+      });
+    }
 
-  // Neural controls: filter, pause, canvas hit-testing, and keyboard node pills
-  const neuralFilterEl = document.getElementById('neural-filter-pills');
-  if (neuralFilterEl) {
-    neuralFilterEl.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('button[data-neural-filter]');
-      if (!btn) return;
-      neuralFilter = btn.dataset.neuralFilter;
-      neuralFilterEl.querySelectorAll('.seg-btn').forEach((p) => p.classList.toggle('active', p === btn));
-      renderNodePills();
-      drawNeuralMesh();
-    });
-  }
+    // Neural controls: filter, pause, canvas hit-testing, and keyboard node pills
+    const neuralFilterEl = document.getElementById('neural-filter-pills');
+    if (neuralFilterEl) {
+      neuralFilterEl.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-neural-filter]');
+        if (!btn) return;
+        neuralFilter = btn.dataset.neuralFilter;
+        neuralFilterEl.querySelectorAll('.seg-btn').forEach((p) => p.classList.toggle('active', p === btn));
+        renderNodePills();
+        drawNeuralMesh();
+      });
+    }
 
-  const refreshReadinessBtn = document.getElementById('btn-refresh-readiness');
-  if (refreshReadinessBtn) {
-    refreshReadinessBtn.addEventListener('click', async () => {
-      refreshReadinessBtn.disabled = true;
-      await loadOsReadiness(true);
-      refreshReadinessBtn.disabled = false;
-      toast('OS readiness refreshed.');
-    });
-  }
+    const refreshReadinessBtn = document.getElementById('btn-refresh-readiness');
+    if (refreshReadinessBtn) {
+      refreshReadinessBtn.addEventListener('click', async () => {
+        refreshReadinessBtn.disabled = true;
+        await loadOsReadiness(true);
+        refreshReadinessBtn.disabled = false;
+        toast('OS readiness refreshed.');
+      });
+    }
 
-  document.getElementById('btn-export-readiness')?.addEventListener('click', () => {
-    const a = document.createElement('a');
-    a.href = '/api/os-readiness/export?format=md';
-    a.download = 'ai-os-readiness.md';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    toast('Readiness snapshot downloaded (ai-os-readiness.md).');
-  });
+    document.getElementById('btn-export-readiness')?.addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.href = '/api/os-readiness/export?format=md';
+      link.download = 'ai-os-readiness.md';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      toast('Readiness snapshot downloaded (ai-os-readiness.md).');
+    });
 
-  const capFilterEl = document.getElementById('cap-filter-pills');
-  if (capFilterEl) {
-    capFilterEl.querySelectorAll('.seg-btn').forEach((p) => p.classList.toggle('active', p.dataset.capFilter === capFilter));
-    capFilterEl.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('button[data-cap-filter]');
-      if (!btn) return;
-      capFilter = btn.dataset.capFilter;
-      try { localStorage.setItem('ai-os-cap-filter', capFilter); } catch (_) {}
-      capFilterEl.querySelectorAll('.seg-btn').forEach((p) => p.classList.toggle('active', p === btn));
-      if (latestReadiness) renderCapabilitiesGrid(latestReadiness);
-    });
-  }
+    const capFilterEl = document.getElementById('cap-filter-pills');
+    if (capFilterEl) {
+      capFilterEl.querySelectorAll('.seg-btn').forEach((p) => p.classList.toggle('active', p.dataset.capFilter === capFilter));
+      capFilterEl.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-cap-filter]');
+        if (!btn) return;
+        capFilter = btn.dataset.capFilter;
+        try { localStorage.setItem('ai-os-cap-filter', capFilter); } catch (_) { /* Storage is optional; keep the in-memory selection. */ }
+        capFilterEl.querySelectorAll('.seg-btn').forEach((p) => p.classList.toggle('active', p === btn));
+        if (latestReadiness) renderCapabilitiesGrid(latestReadiness);
+      });
+    }
 
-  const neuralPauseBtn = document.getElementById('btn-neural-pause');
-  if (neuralPauseBtn) {
-    neuralPauseBtn.addEventListener('click', () => {
-      neuralPaused = !neuralPaused;
-      neuralPauseBtn.textContent = neuralPaused ? 'Resume' : 'Pause';
-      neuralPauseBtn.setAttribute('aria-pressed', String(neuralPaused));
-      syncNeuralAnimation();
-    });
-  }
+    const neuralPauseBtn = document.getElementById('btn-neural-pause');
+    if (neuralPauseBtn) {
+      neuralPauseBtn.addEventListener('click', () => {
+        neuralPaused = !neuralPaused;
+        neuralPauseBtn.textContent = neuralPaused ? 'Resume' : 'Pause';
+        neuralPauseBtn.setAttribute('aria-pressed', String(neuralPaused));
+        syncNeuralAnimation();
+      });
+    }
 
-  const neuralPillsEl = document.getElementById('neural-node-pills');
-  if (neuralPillsEl) {
-    neuralPillsEl.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('button[data-nid]');
-      if (!btn) return;
-      const nid = btn.dataset.nid;
-      selectedNodeId = selectedNodeId === nid ? null : nid;
-      renderNodePills();
-      renderNodeInspector();
-      drawNeuralMesh();
-    });
-    neuralPillsEl.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
-      const buttons = [...neuralPillsEl.querySelectorAll('button[data-nid]')];
-      if (!buttons.length) return;
-      const idx = buttons.indexOf(document.activeElement);
-      const nextIdx = ev.key === 'ArrowRight'
-        ? (idx + 1) % buttons.length
-        : (idx - 1 + buttons.length) % buttons.length;
-      ev.preventDefault();
-      buttons[nextIdx].focus();
-      selectedNodeId = buttons[nextIdx].dataset.nid;
-      renderNodePills();
-      renderNodeInspector();
-      drawNeuralMesh();
-    });
+    const neuralPillsEl = document.getElementById('neural-node-pills');
+    if (neuralPillsEl) {
+      neuralPillsEl.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-nid]');
+        if (!btn) return;
+        const nid = btn.dataset.nid;
+        selectedNodeId = selectedNodeId === nid ? null : nid;
+        renderNodePills();
+        renderNodeInspector();
+        drawNeuralMesh();
+      });
+      neuralPillsEl.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
+        const buttons = [...neuralPillsEl.querySelectorAll('button[data-nid]')];
+        if (!buttons.length) return;
+        const idx = buttons.indexOf(document.activeElement);
+        const nextIdx = ev.key === 'ArrowRight'
+          ? (idx + 1) % buttons.length
+          : (idx - 1 + buttons.length) % buttons.length;
+        ev.preventDefault();
+        buttons[nextIdx].focus();
+        selectedNodeId = buttons[nextIdx].dataset.nid;
+        renderNodePills();
+        renderNodeInspector();
+        drawNeuralMesh();
+      });
+    }
   }
+  bindReadinessControls();
 
   function findHitNode(canvas, clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
@@ -3443,46 +3493,49 @@
     return null;
   }
 
-  const neuralCanvasEl = document.getElementById('neural-canvas');
-  if (neuralCanvasEl) {
-    neuralCanvasEl.addEventListener('mousemove', (ev) => {
-      const hit = findHitNode(neuralCanvasEl, ev.clientX, ev.clientY);
-      const nextId = hit ? hit.id : null;
-      neuralCanvasEl.style.cursor = hit ? 'pointer' : 'default';
-      if (nextId !== hoveredNodeId) {
-        hoveredNodeId = nextId;
+  function bindNeuralCanvas() {
+    const neuralCanvasEl = document.getElementById('neural-canvas');
+    if (neuralCanvasEl) {
+      neuralCanvasEl.addEventListener('mousemove', (ev) => {
+        const hit = findHitNode(neuralCanvasEl, ev.clientX, ev.clientY);
+        const nextId = hit ? hit.id : null;
+        neuralCanvasEl.style.cursor = hit ? 'pointer' : 'default';
+        if (nextId !== hoveredNodeId) {
+          hoveredNodeId = nextId;
+          renderNodeInspector();
+          renderNodePills();
+          drawNeuralMesh();
+        }
+      });
+      neuralCanvasEl.addEventListener('mouseleave', () => {
+        if (hoveredNodeId !== null) {
+          hoveredNodeId = null;
+          neuralCanvasEl.style.cursor = 'default';
+          renderNodeInspector();
+          renderNodePills();
+          drawNeuralMesh();
+        }
+      });
+      neuralCanvasEl.addEventListener('click', (ev) => {
+        const hit = findHitNode(neuralCanvasEl, ev.clientX, ev.clientY);
+        selectedNodeId = hit ? (selectedNodeId === hit.id ? null : hit.id) : null;
         renderNodeInspector();
         renderNodePills();
         drawNeuralMesh();
-      }
-    });
-    neuralCanvasEl.addEventListener('mouseleave', () => {
-      if (hoveredNodeId !== null) {
-        hoveredNodeId = null;
-        neuralCanvasEl.style.cursor = 'default';
-        renderNodeInspector();
-        renderNodePills();
-        drawNeuralMesh();
-      }
-    });
-    neuralCanvasEl.addEventListener('click', (ev) => {
-      const hit = findHitNode(neuralCanvasEl, ev.clientX, ev.clientY);
-      selectedNodeId = hit ? (selectedNodeId === hit.id ? null : hit.id) : null;
-      renderNodeInspector();
-      renderNodePills();
-      drawNeuralMesh();
-    });
-  }
+      });
+    }
 
-  const neuralWrapEl = document.getElementById('neural-canvas-wrap');
-  if (neuralWrapEl && window.ResizeObserver) {
-    new ResizeObserver(() => drawNeuralMesh()).observe(neuralWrapEl);
-  } else {
-    window.addEventListener('resize', drawNeuralMesh);
+    const neuralWrapEl = document.getElementById('neural-canvas-wrap');
+    if (neuralWrapEl && window.ResizeObserver) {
+      new ResizeObserver(() => drawNeuralMesh()).observe(neuralWrapEl);
+    } else {
+      window.addEventListener('resize', drawNeuralMesh);
+    }
+    if (reducedMotionQuery?.addEventListener) {
+      reducedMotionQuery.addEventListener('change', syncNeuralAnimation);
+    }
   }
-  if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
-    reducedMotionQuery.addEventListener('change', syncNeuralAnimation);
-  }
+  bindNeuralCanvas();
 
   const GOAL_TEMPLATES = {
     'new-repo': { title: 'Create a New Software Repo', prompt: 'Scaffold a new local Git repository with AGENTS.md, llms.txt, starter queue.json, and optional GitHub remote via POST /api/projects/create.' },
@@ -3519,8 +3572,8 @@
       if (!resp.ok) return;
       const data = await resp.json();
       const projectPill = document.getElementById('project-pill');
-      if (projectPill && data.default) projectPill.textContent = 'Project: ' + data.default;
-    } catch (_) {}
+      if (projectPill && data.default) projectPill.textContent = `Project: ${data.default}`;
+    } catch (_) { /* Leave the current project label intact. */ }
   }
 
   async function loadDoctor() {
@@ -3531,9 +3584,9 @@
       const healthPill = document.getElementById('health-pill');
       if (healthPill) {
         healthPill.textContent = data.ok ? 'Health: Healthy' : 'Health: Check Needed';
-        healthPill.className = 'meta-item ' + (data.ok ? 'ok' : 'warn');
+        healthPill.className = `meta-item ${data.ok ? 'ok' : 'warn'}`;
       }
-    } catch (_) {}
+    } catch (_) { /* Keep the last known health state. */ }
   }
 
   /* --- OS <-> AI Bridge Contract Strip, Promotion Gate, Receipts & VRAM Guardrail --- */
@@ -3551,52 +3604,52 @@
     else if (tone === 'bad') el.classList.add('bridge-msg-bad');
   }
 
-  function renderBridgeOverview(ov) {
-    if (!ov || !ov.ok) return;
-    bridgeOverviewCache = ov;
-    const c = ov.contract || {};
-    const v = ov.vram || {};
-    const g = ov.gate || { pending_count: 0, proposals: [] };
-    const rc = ov.receipts || { total: 0, chain_valid: true, items: [] };
-
+  function renderBridgeContract(contract) {
     // 1. Live Contract Strip
     const sigC = document.getElementById('bridge-sig-contract');
     if (sigC) {
-      const paritySuffix = c.parity_status === 'drift' ? ' ┬╖ Drift' : c.parity_status === 'review' ? ' ┬╖ Review' : '';
-      sigC.textContent = `Contract: ${c.rpc_count || 0} RPC ┬╖ ${c.event_count || 0} Events${paritySuffix}`;
-      sigC.className = 'bridge-sig ' + (c.parity_status === 'drift' ? 'bad' : c.parity_status === 'review' ? 'warn' : 'ok');
+      const paritySuffix = contract.parity_status === 'drift' ? ' ┬╖ Drift' : contract.parity_status === 'review' ? ' ┬╖ Review' : '';
+      sigC.textContent = `Contract: ${contract.rpc_count || 0} RPC ┬╖ ${contract.event_count || 0} Events${paritySuffix}`;
+      sigC.className = `bridge-sig ${contract.parity_status === 'drift' ? 'bad' : contract.parity_status === 'review' ? 'warn' : 'ok'}`;
     }
     const sigM = document.getElementById('bridge-sig-mode');
     if (sigM) {
-      sigM.textContent = c.transport_state === 'live_socket' ? 'Mode: Live Socket' : 'Mode: Dry-Run Default';
-      sigM.className = 'bridge-sig ' + (c.transport_state === 'live_socket' ? 'ok' : '');
+      sigM.textContent = contract.transport_state === 'live_socket' ? 'Mode: Live Socket' : 'Mode: Dry-Run Default';
+      sigM.className = `bridge-sig ${contract.transport_state === 'live_socket' ? 'ok' : ''}`;
     }
+  }
+
+  function renderBridgeLimits(vram, gate) {
     const sigV = document.getElementById('bridge-sig-vram');
     if (sigV) {
-      const capFmt = Number(v.cap_mb || 5300).toLocaleString();
-      sigV.textContent = `VRAM Guard: ${v.resident_count || 0}/1 ┬╖ ${capFmt} MB cap`;
-      sigV.className = 'bridge-sig tnum ' + ((v.used_mb || 0) > (v.cap_mb || 5300) ? 'bad' : (v.resident_count || 0) > 0 ? 'warn' : '');
+      const capFmt = Number(vram.cap_mb || 5300).toLocaleString();
+      sigV.textContent = `VRAM Guard: ${vram.resident_count || 0}/1 ┬╖ ${capFmt} MB cap`;
+      sigV.className = `bridge-sig tnum ${(vram.used_mb || 0) > (vram.cap_mb || 5300) ? 'bad' : (vram.resident_count || 0) > 0 ? 'warn' : ''}`;
     }
     const sigG = document.getElementById('bridge-sig-gate');
     if (sigG) {
-      sigG.textContent = `Gate: ${g.pending_count || 0} Pending`;
-      sigG.className = 'bridge-sig tnum ' + ((g.pending_count || 0) > 0 ? 'warn' : 'ok');
+      sigG.textContent = `Gate: ${gate.pending_count || 0} Pending`;
+      sigG.className = `bridge-sig tnum ${(gate.pending_count || 0) > 0 ? 'warn' : 'ok'}`;
     }
+  }
 
+  function renderRpcOptions(contract) {
     // 2. Dynamic RPC method selector in Proposal Form
     const rpcSel = document.getElementById('bridge-rpc-select');
-    if (rpcSel && Array.isArray(c.rpc_methods)) {
+    if (rpcSel && Array.isArray(contract.rpc_methods)) {
       const curVal = rpcSel.value;
-      rpcSel.innerHTML = '<option value="">RPC: None</option>' + c.rpc_methods
+      rpcSel.innerHTML = `<option value="">RPC: None</option>${contract.rpc_methods
         .map((m) => `<option value="${esc(m.method)}">${esc(m.name)} (${esc(m.gate === 'approval_gated' ? 'Gated' : m.gate === 'policy_checked' ? 'Policy' : 'Read')})</option>`)
-        .join('');
+        .join('')}`;
       if (curVal) rpcSel.value = curVal;
     }
+  }
 
+  function renderBridgeProposals(gate) {
     // 3. Promotion Gate list
     const listEl = document.getElementById('bridge-proposals-list');
     if (listEl) {
-      const props = Array.isArray(g.proposals) ? g.proposals : [];
+      const props = Array.isArray(gate.proposals) ? gate.proposals : [];
       if (!props.length) {
         listEl.innerHTML = '<div class="bridge-prop-row"><span class="hint">No pending promotions. Queue a dry-run proposal or click Check Contract.</span></div>';
       } else {
@@ -3628,18 +3681,20 @@
         }).join('');
       }
     }
+  }
 
+  function renderBridgeReceipts(receipts) {
     // 4. Receipt Audit Log
     const sumEl = document.getElementById('bridge-receipts-summary');
-    if (sumEl) sumEl.textContent = `${rc.total || 0} entries`;
+    if (sumEl) sumEl.textContent = `${receipts.total || 0} entries`;
     const chainEl = document.getElementById('bridge-chain-status');
     if (chainEl) {
-      chainEl.textContent = rc.chain_valid ? `Chain: Valid (${rc.chain_checked || 0})` : 'Chain: Check Required';
-      chainEl.className = 'hint tnum ' + (rc.chain_valid ? 'bridge-msg-ok' : 'bridge-msg-bad');
+      chainEl.textContent = receipts.chain_valid ? `Chain: Valid (${receipts.chain_checked || 0})` : 'Chain: Check Required';
+      chainEl.className = `hint tnum ${receipts.chain_valid ? 'bridge-msg-ok' : 'bridge-msg-bad'}`;
     }
     const rBody = document.getElementById('bridge-receipts-rows');
     if (rBody) {
-      const allItems = Array.isArray(rc.items) ? rc.items : [];
+      const allItems = Array.isArray(receipts.items) ? receipts.items : [];
       const filtered = allItems.filter((item) => {
         if (receiptFilter === 'all') return true;
         if (receiptFilter === 'blocked') return item.decision === 'blocked' || item.decision === 'vram_blocked' || item.decision === 'rejected';
@@ -3660,195 +3715,222 @@
         }).join('')
         : '<tr><td colspan="6" class="hint">No receipts match the selected filter.</td></tr>';
     }
+  }
 
+  function renderBridgeSlots(vram) {
     // 5. VRAM & Dual-Use CPU Guardrail in Models tab
     const slotEl = document.getElementById('vram-guard-slot');
     if (slotEl) {
-      slotEl.textContent = v.active_model
-        ? `Slot: 1/1 Active (${v.active_model.name} ┬╖ ${Number(v.active_model.vram_mb).toLocaleString()} MB)`
+      slotEl.textContent = vram.active_model
+        ? `Slot: 1/1 Active (${vram.active_model.name} ┬╖ ${Number(vram.active_model.vram_mb).toLocaleString()} MB)`
         : 'Slot: 0/1 Active';
     }
     const cpuEl = document.getElementById('cpu-companion-slot');
     if (cpuEl) {
-      cpuEl.textContent = v.cpu_companion
-        ? `CPU Companion: 1/1 (${v.cpu_companion.name} ┬╖ ${Number(v.cpu_companion.rss_mb).toLocaleString()} MB RAM ┬╖ 0 MB VRAM)`
+      cpuEl.textContent = vram.cpu_companion
+        ? `CPU Companion: 1/1 (${vram.cpu_companion.name} ┬╖ ${Number(vram.cpu_companion.rss_mb).toLocaleString()} MB RAM ┬╖ 0 MB VRAM)`
         : 'CPU Companion: 0/1 Active (0 MB VRAM)';
     }
     const modeEl = document.getElementById('vram-guard-mode');
-    if (modeEl) modeEl.textContent = `Mode: ${v.mode === 'measured' ? 'Measured' : v.mode === 'configured' ? 'Configured' : v.mode === 'cpu_only' ? 'CPU Only' : 'Standby'}`;
+    if (modeEl) modeEl.textContent = `Mode: ${vram.mode === 'measured' ? 'Measured' : vram.mode === 'configured' ? 'Configured' : vram.mode === 'cpu_only' ? 'CPU Only' : 'Standby'}`;
     const hrEl = document.getElementById('vram-guard-headroom');
-    if (hrEl) hrEl.textContent = `Headroom: ${Number(v.headroom_mb || 0).toLocaleString()} MB`;
+    if (hrEl) hrEl.textContent = `Headroom: ${Number(vram.headroom_mb || 0).toLocaleString()} MB`;
     const extToggle = document.getElementById('model-ext-toggle');
-    if (extToggle && typeof v.external_monitor === 'boolean' && extToggle.checked !== v.external_monitor) {
-      extToggle.checked = v.external_monitor;
+    if (extToggle && typeof vram.external_monitor === 'boolean' && extToggle.checked !== vram.external_monitor) {
+      extToggle.checked = vram.external_monitor;
     }
+  }
+
+  function renderBridgeOverview(ov) {
+    if (!ov || !ov.ok) return;
+    bridgeOverviewCache = ov;
+    const contract = ov.contract || {};
+    const vram = ov.vram || {};
+    const gate = ov.gate || { pending_count: 0, proposals: [] };
+    const rc = ov.receipts || { total: 0, chain_valid: true, items: [] };
+
+    renderBridgeContract(contract);
+    renderBridgeLimits(vram, gate);
+    renderRpcOptions(contract);
+    renderBridgeProposals(gate);
+    renderBridgeReceipts(rc);
+    renderBridgeSlots(vram);
   }
 
   async function loadBridgeOverview(force = false) {
     try {
-      const ov = await api('/api/bridge/overview' + (force ? '?_=' + Date.now() : ''));
+      const ov = await api(`/api/bridge/overview${force ? `?_=${Date.now()}` : ''}`);
       renderBridgeOverview(ov);
-    } catch (_) {}
+    } catch (_) { /* Retain the cached overview until the next refresh. */ }
   }
 
-  // Contract Strip click navigation
-  document.getElementById('bridge-sig-contract')?.addEventListener('click', () => {
-    gotoStep(2);
-    setSubTab('before', 'tasks');
-    document.getElementById('bridge-gate-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  });
-  document.getElementById('bridge-sig-mode')?.addEventListener('click', () => {
-    gotoStep(2);
-    setSubTab('before', 'tasks');
-    document.getElementById('bridge-gate-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  });
-  document.getElementById('bridge-sig-vram')?.addEventListener('click', () => gotoStep(4));
-  document.getElementById('bridge-sig-gate')?.addEventListener('click', () => {
-    gotoStep(2);
-    setSubTab('before', 'tasks');
-    document.getElementById('bridge-gate-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  });
-
-  // Promotion Gate actions
-  document.getElementById('btn-bridge-new-proposal')?.addEventListener('click', () => {
-    document.getElementById('bridge-proposal-form')?.classList.toggle('hidden');
-  });
-  document.getElementById('btn-bridge-check')?.addEventListener('click', async (ev) => {
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    try {
-      const res = await api('/api/bridge/check', {});
-      if (res && res.ok) {
-        renderBridgeOverview(res.overview);
-        setInlineBridgeMsg('bridge-gate-msg', `Checked ${res.contract.rpc_count} RPC ┬╖ ${res.contract.event_count} Events (${res.contract.parity_status}, ${res.contract.transport_label}).`, 'ok');
-        toast('Contract parity check recorded.');
-      } else {
-        setInlineBridgeMsg('bridge-gate-msg', res?.error || 'Contract check failed.', 'bad');
-      }
-    } finally {
-      btn.disabled = false;
-    }
-  });
-  document.getElementById('bridge-proposal-form')?.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const f = new FormData(ev.currentTarget);
-    const res = await api('/api/bridge/proposals', {
-      kind: f.get('kind'),
-      title: f.get('title'),
-      target: f.get('target'),
-      rpc_method: f.get('rpc_method'),
-      proposed_by: 'ai_proposal',
+  function bindBridgeActions() {
+    // Contract Strip click navigation
+    document.getElementById('bridge-sig-contract')?.addEventListener('click', () => {
+      gotoStep(2);
+      setSubTab('before', 'tasks');
+      document.getElementById('bridge-gate-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
-    if (res && res.ok) {
-      ev.currentTarget.reset();
-      ev.currentTarget.classList.add('hidden');
-      setInlineBridgeMsg('bridge-gate-msg', `Queued dry-run proposal ${res.proposal.id} for independent approval.`, 'ok');
-      await loadBridgeOverview(true);
-    } else {
-      setInlineBridgeMsg('bridge-gate-msg', res?.error || 'Could not queue proposal.', 'bad');
-    }
-  });
-  document.getElementById('bridge-proposals-list')?.addEventListener('click', async (ev) => {
-    const btn = ev.target.closest('button[data-prop-act]');
-    if (!btn) return;
-    btn.disabled = true;
-    try {
-      const res = await api('/api/bridge/proposals/' + encodeURIComponent(btn.dataset.pid) + '/decide', {
-        decision: btn.dataset.propAct,
-        actor: 'human_operator',
-        human_confirmed: true,
+    document.getElementById('bridge-sig-mode')?.addEventListener('click', () => {
+      gotoStep(2);
+      setSubTab('before', 'tasks');
+      document.getElementById('bridge-gate-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    document.getElementById('bridge-sig-vram')?.addEventListener('click', () => gotoStep(4));
+    document.getElementById('bridge-sig-gate')?.addEventListener('click', () => {
+      gotoStep(2);
+      setSubTab('before', 'tasks');
+      document.getElementById('bridge-gate-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+
+    // Promotion Gate actions
+    document.getElementById('btn-bridge-new-proposal')?.addEventListener('click', () => {
+      document.getElementById('bridge-proposal-form')?.classList.toggle('hidden');
+    });
+    document.getElementById('btn-bridge-check')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api('/api/bridge/check', {});
+        if (res?.ok) {
+          renderBridgeOverview(res.overview);
+          setInlineBridgeMsg('bridge-gate-msg', `Checked ${res.contract.rpc_count} RPC ┬╖ ${res.contract.event_count} Events (${res.contract.parity_status}, ${res.contract.transport_label}).`, 'ok');
+          toast('Contract parity check recorded.');
+        } else {
+          setInlineBridgeMsg('bridge-gate-msg', res?.error || 'Contract check failed.', 'bad');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('bridge-proposal-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const formData = new FormData(ev.currentTarget);
+      const res = await api('/api/bridge/proposals', {
+        kind: formData.get('kind'),
+        title: formData.get('title'),
+        target: formData.get('target'),
+        rpc_method: formData.get('rpc_method'),
+        proposed_by: 'ai_proposal',
       });
-      if (res && res.ok) {
-        setInlineBridgeMsg('bridge-gate-msg', `${btn.dataset.propAct === 'approved' ? 'Approved' : 'Rejected'} ${res.proposal.id} (receipt ${res.receipt.receipt_id}).`, 'ok');
-        toast(`Proposal ${btn.dataset.propAct}.`);
+      if (res?.ok) {
+        ev.currentTarget.reset();
+        ev.currentTarget.classList.add('hidden');
+        setInlineBridgeMsg('bridge-gate-msg', `Queued dry-run proposal ${res.proposal.id} for independent approval.`, 'ok');
         await loadBridgeOverview(true);
       } else {
-        setInlineBridgeMsg('bridge-gate-msg', res?.error || 'Decision blocked.', 'bad');
+        setInlineBridgeMsg('bridge-gate-msg', res?.error || 'Could not queue proposal.', 'bad');
       }
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // Receipt Audit Log filters & exports
-  document.getElementById('bridge-receipt-filters')?.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('button[data-rfilter]');
-    if (!btn) return;
-    receiptFilter = btn.dataset.rfilter || 'all';
-    document.querySelectorAll('#bridge-receipt-filters .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.rfilter === receiptFilter);
     });
-    if (bridgeOverviewCache) renderBridgeOverview(bridgeOverviewCache);
-  });
-  function triggerBridgeExport(fmt) {
-    const a = document.createElement('a');
-    a.href = `/api/bridge/export?format=${encodeURIComponent(fmt)}`;
-    a.download = `ai-os-bridge-audit.${fmt === 'json' ? 'json' : 'md'}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    document.getElementById('bridge-proposals-list')?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('button[data-prop-act]');
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/bridge/proposals/${encodeURIComponent(btn.dataset.pid)}/decide`, {
+          decision: btn.dataset.propAct,
+          actor: 'human_operator',
+          human_confirmed: true,
+        });
+        if (res?.ok) {
+          setInlineBridgeMsg('bridge-gate-msg', `${btn.dataset.propAct === 'approved' ? 'Approved' : 'Rejected'} ${res.proposal.id} (receipt ${res.receipt.receipt_id}).`, 'ok');
+          toast(`Proposal ${btn.dataset.propAct}.`);
+          await loadBridgeOverview(true);
+        } else {
+          setInlineBridgeMsg('bridge-gate-msg', res?.error || 'Decision blocked.', 'bad');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
-  document.getElementById('btn-bridge-export-md')?.addEventListener('click', () => triggerBridgeExport('md'));
-  document.getElementById('btn-bridge-export-json')?.addEventListener('click', () => triggerBridgeExport('json'));
-  document.getElementById('btn-bridge-esc-close')?.addEventListener('click', () => {
-    document.getElementById('bridge-escalation-preview')?.classList.add('hidden');
-  });
+  bindBridgeActions();
 
-  // VRAM single-model guardrail buttons (Models tab)
-  document.getElementById('btn-vram-reserve')?.addEventListener('click', async () => {
-    const sel = document.getElementById('vram-test-model');
-    const [model, mbStr] = String(sel?.value || 'Qwen3.5-4B Q4_K_M|3200').split('|');
-    const ext = Boolean(document.getElementById('model-ext-toggle')?.checked);
-    const res = await api('/api/bridge/vram/reserve', {
-      id: model,
-      model,
-      vram_mb: Number(mbStr || 0),
-      external_monitor: ext,
-      priority: 'InteractiveUser',
-      mode: 'configured',
+  function bindReceiptControls() {
+    // Receipt Audit Log filters & exports
+    document.getElementById('bridge-receipt-filters')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-rfilter]');
+      if (!btn) return;
+      receiptFilter = btn.dataset.rfilter || 'all';
+      document.querySelectorAll('#bridge-receipt-filters .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.rfilter === receiptFilter);
+      });
+      if (bridgeOverviewCache) renderBridgeOverview(bridgeOverviewCache);
     });
-    if (res && res.ok) {
-      setInlineBridgeMsg('vram-guard-msg', `Reserved 1 GPU slot for ${model} (${Number(mbStr).toLocaleString()} MB).`, 'ok');
-      await loadBridgeOverview(true);
-    } else {
-      setInlineBridgeMsg('vram-guard-msg', res?.error || 'VRAM reservation blocked.', 'warn');
-      await loadBridgeOverview(true);
+    function triggerBridgeExport(fmt) {
+      const link = document.createElement('a');
+      link.href = `/api/bridge/export?format=${encodeURIComponent(fmt)}`;
+      link.download = `ai-os-bridge-audit.${fmt === 'json' ? 'json' : 'md'}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
     }
-  });
-  document.getElementById('btn-vram-yield')?.addEventListener('click', async () => {
-    const res = await api('/api/bridge/vram/yield', { reason: 'GameYield' });
-    if (res && res.ok) {
-      setInlineBridgeMsg('vram-guard-msg', res.released ? `Released ${res.released} ΓåÆ 0 MB AI VRAM.` : 'Confirmed 0 MB AI VRAM reserved.', 'ok');
-      await loadBridgeOverview(true);
-    }
-  });
+    document.getElementById('btn-bridge-export-md')?.addEventListener('click', () => triggerBridgeExport('md'));
+    document.getElementById('btn-bridge-export-json')?.addEventListener('click', () => triggerBridgeExport('json'));
+    document.getElementById('btn-bridge-esc-close')?.addEventListener('click', () => {
+      document.getElementById('bridge-escalation-preview')?.classList.add('hidden');
+    });
+  }
+  bindReceiptControls();
 
-  // Dual-Use CPU Companion controls (strictly 0 MB GPU VRAM)
-  document.getElementById('btn-cpu-reserve')?.addEventListener('click', async () => {
-    const sel = document.getElementById('cpu-companion-model');
-    const [model, rssStr, rolesStr] = String(sel?.value || 'Qwen3.5-0.8B-Q8_0.gguf|1100|scout,log-filter').split('|');
-    const res = await api('/api/bridge/vram/cpu', {
-      id: model,
-      model,
-      rss_mb: Number(rssStr || 1100),
-      roles: (rolesStr || 'scout').split(','),
+  function bindReservationControls() {
+    // VRAM single-model guardrail buttons (Models tab)
+    document.getElementById('btn-vram-reserve')?.addEventListener('click', async () => {
+      const sel = document.getElementById('vram-test-model');
+      const [model, mbStr] = String(sel?.value || 'Qwen3.5-4B Q4_K_M|3200').split('|');
+      const ext = Boolean(document.getElementById('model-ext-toggle')?.checked);
+      const res = await api('/api/bridge/vram/reserve', {
+        id: model,
+        model,
+        vram_mb: Number(mbStr || 0),
+        external_monitor: ext,
+        priority: 'InteractiveUser',
+        mode: 'configured',
+      });
+      if (res?.ok) {
+        setInlineBridgeMsg('vram-guard-msg', `Reserved 1 GPU slot for ${model} (${Number(mbStr).toLocaleString()} MB).`, 'ok');
+        await loadBridgeOverview(true);
+      } else {
+        setInlineBridgeMsg('vram-guard-msg', res?.error || 'VRAM reservation blocked.', 'warn');
+        await loadBridgeOverview(true);
+      }
     });
-    if (res && res.ok) {
-      setInlineBridgeMsg('vram-guard-msg', `Paired dual-use CPU companion ${model} (${Number(rssStr).toLocaleString()} MB RAM ┬╖ 0 MB VRAM).`, 'ok');
-    } else {
-      setInlineBridgeMsg('vram-guard-msg', res?.error || 'Could not reserve CPU companion.', 'warn');
-    }
-    await loadBridgeOverview(true);
-  });
-  document.getElementById('btn-cpu-release')?.addEventListener('click', async () => {
-    const res = await api('/api/bridge/vram/cpu/release', {});
-    if (res && res.ok) {
-      setInlineBridgeMsg('vram-guard-msg', 'CPU companion slot released.', 'ok');
-    } else {
-      setInlineBridgeMsg('vram-guard-msg', res?.error || 'Could not release CPU companion.', 'warn');
-    }
-    await loadBridgeOverview(true);
-  });
+    document.getElementById('btn-vram-yield')?.addEventListener('click', async () => {
+      const res = await api('/api/bridge/vram/yield', { reason: 'GameYield' });
+      if (res?.ok) {
+        setInlineBridgeMsg('vram-guard-msg', res.released ? `Released ${res.released} ΓåÆ 0 MB AI VRAM.` : 'Confirmed 0 MB AI VRAM reserved.', 'ok');
+        await loadBridgeOverview(true);
+      }
+    });
+
+    // Dual-Use CPU Companion controls (strictly 0 MB GPU VRAM)
+    document.getElementById('btn-cpu-reserve')?.addEventListener('click', async () => {
+      const sel = document.getElementById('cpu-companion-model');
+      const [model, rssStr, rolesStr] = String(sel?.value || 'Qwen3.5-0.8B-Q8_0.gguf|1100|scout,log-filter').split('|');
+      const res = await api('/api/bridge/vram/cpu', {
+        id: model,
+        model,
+        rss_mb: Number(rssStr || 1100),
+        roles: (rolesStr || 'scout').split(','),
+      });
+      if (res?.ok) {
+        setInlineBridgeMsg('vram-guard-msg', `Paired dual-use CPU companion ${model} (${Number(rssStr).toLocaleString()} MB RAM ┬╖ 0 MB VRAM).`, 'ok');
+      } else {
+        setInlineBridgeMsg('vram-guard-msg', res?.error || 'Could not reserve CPU companion.', 'warn');
+      }
+      await loadBridgeOverview(true);
+    });
+    document.getElementById('btn-cpu-release')?.addEventListener('click', async () => {
+      const res = await api('/api/bridge/vram/cpu/release', {});
+      if (res?.ok) {
+        setInlineBridgeMsg('vram-guard-msg', 'CPU companion slot released.', 'ok');
+      } else {
+        setInlineBridgeMsg('vram-guard-msg', res?.error || 'Could not release CPU companion.', 'warn');
+      }
+      await loadBridgeOverview(true);
+    });
+  }
+  bindReservationControls();
 
   // Studio Self-Check panel
   async function executeSelfCheck(logReceipt = true) {
@@ -3863,7 +3945,7 @@
       if (res && Array.isArray(res.checks)) {
         if (sumEl) {
           sumEl.textContent = `${res.summary} (${res.duration_ms}ms)`;
-          sumEl.className = 'hint tnum ' + (res.failed > 0 ? 'bridge-msg-bad' : res.warned > 0 ? 'bridge-msg-warn' : 'bridge-msg-ok');
+          sumEl.className = `hint tnum ${res.failed > 0 ? 'bridge-msg-bad' : res.warned > 0 ? 'bridge-msg-warn' : 'bridge-msg-ok'}`;
         }
         if (rowsEl) {
           rowsEl.innerHTML = res.checks.map((c) => {
@@ -3894,26 +3976,18 @@
       if (rowsEl) rowsEl.innerHTML = '<tr><td colspan="3" class="hint bridge-msg-bad">Could not reach /api/self-check.</td></tr>';
     }
   }
-  document.getElementById('btn-self-check')?.addEventListener('click', () => executeSelfCheck(true));
-  document.getElementById('btn-self-check-rerun')?.addEventListener('click', () => executeSelfCheck(true));
-  document.getElementById('btn-self-check-close')?.addEventListener('click', () => {
-    document.getElementById('self-check-panel')?.classList.add('hidden');
-  });
+  function bindSelfCheckControls() {
+    document.getElementById('btn-self-check')?.addEventListener('click', () => executeSelfCheck(true));
+    document.getElementById('btn-self-check-rerun')?.addEventListener('click', () => executeSelfCheck(true));
+    document.getElementById('btn-self-check-close')?.addEventListener('click', () => {
+      document.getElementById('self-check-panel')?.classList.add('hidden');
+    });
+  }
+  bindSelfCheckControls();
 
   // Smart Model Finder (Local Knowledge + Live Hugging Face GGUF Search)
-  async function runLocalModelMatch() {
-    const q = document.getElementById('model-finder-query')?.value.trim() || '';
-    const ext = Boolean(document.getElementById('model-ext-toggle')?.checked);
-    const out = document.getElementById('model-finder-rec');
-    if (!out) return;
-    out.classList.remove('hidden');
-    out.innerHTML = '<div class="hint">Matching local knowledge packs &amp; SHA256-pinned modelsΓÇª</div>';
-    const res = await api('/api/models/recommend-for-task', { query: q, external_monitor: ext });
-    if (!res || !res.ok) {
-      out.innerHTML = `<div class="hint bridge-msg-bad">${esc(res?.error || 'Could not compute recommendation.')}</div>`;
-      return;
-    }
-    const p = res.primary;
+  function renderModelMatch(out, res) {
+    const primary = res.primary;
     const cpu = res.cpu_companion;
     const kList = (res.knowledge_matches || []).map((k) => esc(k.title)).join(', ') || 'All default packs';
     const dList = (res.doc_matches || []).map((d) => `<code>${esc(d)}</code>`).join(' ┬╖ ');
@@ -3924,20 +3998,35 @@
       </div>
       <div class="hint mt-xs">${esc(res.rationale || '')}</div>
       <div class="meta-line mt-xs tnum">
-        ${p ? `<span><strong>Primary (${esc(p.device.toUpperCase())}):</strong> <code>${esc(p.model_file)}</code> (${p.est_vram_mb ? `~${Number(p.est_vram_mb).toLocaleString()} / ${Number(p.max_vram_mb).toLocaleString()} MB cap` : '0 MB VRAM'} ┬╖ roles: ${esc((p.dual_use_roles || []).join(', '))})</span>` : ''}
+        ${primary ? `<span><strong>Primary (${esc(primary.device.toUpperCase())}):</strong> <code>${esc(primary.model_file)}</code> (${primary.est_vram_mb ? `~${Number(primary.est_vram_mb).toLocaleString()} / ${Number(primary.max_vram_mb).toLocaleString()} MB cap` : '0 MB VRAM'} ┬╖ roles: ${esc((primary.dual_use_roles || []).join(', '))})</span>` : ''}
       </div>
       ${cpu ? `<div class="meta-line mt-xs tnum"><span><strong>CPU Companion (0 MB VRAM):</strong> <code>${esc(cpu.model_file)}</code> (${Number(cpu.max_rss_mb).toLocaleString()} MB RAM ┬╖ roles: ${esc((cpu.dual_use_roles || []).join(', '))})</span></div>` : ''}
       <div class="hint mt-xs"><strong>Knowledge:</strong> ${kList}${dList ? ` ┬╖ ${dList}` : ''}</div>
       <div class="inline-group mt-xs">
         <button type="button" class="btn-soft" id="btn-finder-pair-now"
-          data-p-model="${esc(p?.model_file || '')}"
-          data-p-dev="${esc(p?.device || 'gpu')}"
-          data-p-vram="${esc(p?.est_vram_mb ?? 3200)}"
+          data-p-model="${esc(primary?.model_file || '')}"
+          data-p-dev="${esc(primary?.device || 'gpu')}"
+          data-p-vram="${esc(primary?.est_vram_mb ?? 3200)}"
           data-c-model="${esc(cpu?.model_file || '')}"
           data-c-rss="${esc(cpu?.max_rss_mb || 1100)}"
           data-c-roles="${esc((cpu?.dual_use_roles || ['scout']).join(','))}">Reserve Dual-Use Pair</button>
       </div>
     </div>`;
+  }
+
+  async function runLocalModelMatch() {
+    const query = document.getElementById('model-finder-query')?.value.trim() || '';
+    const ext = Boolean(document.getElementById('model-ext-toggle')?.checked);
+    const out = document.getElementById('model-finder-rec');
+    if (!out) return;
+    out.classList.remove('hidden');
+    out.innerHTML = '<div class="hint">Matching local knowledge packs &amp; SHA256-pinned modelsΓÇª</div>';
+    const res = await api('/api/models/recommend-for-task', { query, external_monitor: ext });
+    if (!res || !res.ok) {
+      out.innerHTML = `<div class="hint bridge-msg-bad">${esc(res?.error || 'Could not compute recommendation.')}</div>`;
+      return;
+    }
+    renderModelMatch(out, res);
     out.querySelector('#btn-finder-use-hf')?.addEventListener('click', (ev) => {
       const inp = document.getElementById('model-finder-query');
       if (inp) inp.value = ev.currentTarget.dataset.hfQ || 'Qwen3.5-4B GGUF';
@@ -3994,13 +4083,13 @@
   }
 
   async function runOnlineHfSearch() {
-    const q = document.getElementById('model-finder-query')?.value.trim() || 'Qwen3.5-4B GGUF';
+    const query = document.getElementById('model-finder-query')?.value.trim() || 'Qwen3.5-4B GGUF';
     const ext = Boolean(document.getElementById('model-ext-toggle')?.checked);
     const out = document.getElementById('model-finder-online');
     if (!out) return;
     out.classList.remove('hidden');
     out.innerHTML = '<div class="hint">Searching Hugging Face Hub for GGUF modelsΓÇª</div>';
-    const res = await api('/api/models/search-online', { query: q, external_monitor: ext });
+    const res = await api('/api/models/search-online', { query, external_monitor: ext });
     if (!res || !res.ok) {
       out.innerHTML = `<div class="hint bridge-msg-warn">${esc(res?.error || 'Online search unavailable.')}</div>`;
       return;
@@ -4028,33 +4117,36 @@
     </table></div>`;
   }
 
-  document.getElementById('btn-model-match-local')?.addEventListener('click', runLocalModelMatch);
-  document.getElementById('btn-model-search-online')?.addEventListener('click', runOnlineHfSearch);
-  document.getElementById('model-finder-query')?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') { ev.preventDefault(); runLocalModelMatch(); }
-  });
-  document.getElementById('model-finder-online')?.addEventListener('click', async (ev) => {
-    const btn = ev.target.closest('button[data-queue-hf-file]');
-    if (!btn) return;
-    btn.disabled = true;
-    try {
-      const res = await api('/api/models/download', {
-        filename: btn.dataset.queueHfFile,
-        url: btn.dataset.queueHfUrl,
-        sha256: '',
-      });
-      if (res && res.ok) {
-        toast(`Queued ${btn.dataset.queueHfFile} in Promotion Gate.`);
-        setInlineBridgeMsg('model-finder-msg', res.message || 'Queued in Promotion Gate (attach exact .gguf link & SHA256 before local fetch).', 'ok');
-        await loadBridgeOverview(true);
-      } else {
-        setInlineBridgeMsg('model-finder-msg', res?.error || 'Could not queue download.', 'warn');
-        toast(res?.error || 'Could not queue download.');
+  function bindModelFinderControls() {
+    document.getElementById('btn-model-match-local')?.addEventListener('click', runLocalModelMatch);
+    document.getElementById('btn-model-search-online')?.addEventListener('click', runOnlineHfSearch);
+    document.getElementById('model-finder-query')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); runLocalModelMatch(); }
+    });
+    document.getElementById('model-finder-online')?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('button[data-queue-hf-file]');
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        const res = await api('/api/models/download', {
+          filename: btn.dataset.queueHfFile,
+          url: btn.dataset.queueHfUrl,
+          sha256: '',
+        });
+        if (res?.ok) {
+          toast(`Queued ${btn.dataset.queueHfFile} in Promotion Gate.`);
+          setInlineBridgeMsg('model-finder-msg', res.message || 'Queued in Promotion Gate (attach exact .gguf link & SHA256 before local fetch).', 'ok');
+          await loadBridgeOverview(true);
+        } else {
+          setInlineBridgeMsg('model-finder-msg', res?.error || 'Could not queue download.', 'warn');
+          toast(res?.error || 'Could not queue download.');
+        }
+      } finally {
+        btn.disabled = false;
       }
-    } finally {
-      btn.disabled = false;
-    }
-  });
+    });
+  }
+  bindModelFinderControls();
 
   loadOsReadiness();
   loadBridgeOverview(true);

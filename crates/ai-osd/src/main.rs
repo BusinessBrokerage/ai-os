@@ -971,19 +971,15 @@ fn resolve_scoped_read_path(raw: &str) -> Result<std::path::PathBuf, String> {
 /// The nearest existing ancestor (using symlink_metadata so dangling links are
 /// not skipped) is canonicalized and checked against the jail before creating
 /// missing parent directories, then the final path is re-checked.
-fn resolve_scoped_write_path(raw: &str) -> Result<std::path::PathBuf, String> {
-    if !is_scoped_path(raw) {
-        return Err(format!("path outside scoped jail: {raw}"));
-    }
-    if is_sensitive_path(raw) {
-        return Err(format!("sensitive path blocked: {raw}"));
-    }
-    let path = std::path::Path::new(raw);
+fn find_existing_write_ancestor(
+    path: &Path,
+    raw: &str,
+) -> Result<(std::path::PathBuf, Vec<std::ffi::OsString>), String> {
     let mut existing = path;
-    let mut suffix = Vec::new();
+    let mut suffix = Vec::default();
     loop {
         match std::fs::symlink_metadata(existing) {
-            Ok(_) => break,
+            Ok(_) => return Ok((existing.to_path_buf(), suffix)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 let Some(name) = existing.file_name() else {
                     return Err(format!("path outside scoped jail: {raw}"));
@@ -997,6 +993,40 @@ fn resolve_scoped_write_path(raw: &str) -> Result<std::path::PathBuf, String> {
             Err(err) => return Err(format!("metadata failed: {err}")),
         }
     }
+}
+
+fn prepare_write_parent(parent: &Path) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    let canonical_parent =
+        std::fs::canonicalize(parent).map_err(|e| format!("canonicalize failed: {e}"))?;
+    let parent_str = canonical_parent.to_string_lossy().to_string();
+    if !is_scoped_path(&parent_str) || is_sensitive_path(&parent_str) {
+        return Err(format!("canonical path outside scoped jail: {parent_str}"));
+    }
+    Ok(canonical_parent)
+}
+
+fn ensure_overwrite_target_is_regular(target: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("refusing to overwrite non-regular file".to_string());
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("metadata failed: {err}")),
+    }
+}
+
+fn resolve_scoped_write_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    if !is_scoped_path(raw) {
+        return Err(format!("path outside scoped jail: {raw}"));
+    }
+    if is_sensitive_path(raw) {
+        return Err(format!("sensitive path blocked: {raw}"));
+    }
+    let (existing, suffix) = find_existing_write_ancestor(Path::new(raw), raw)?;
     let mut planned = existing
         .canonicalize()
         .map_err(|e| format!("canonicalize failed: {e}"))?;
@@ -1016,27 +1046,13 @@ fn resolve_scoped_write_path(raw: &str) -> Result<std::path::PathBuf, String> {
     let Some(parent) = planned.parent() else {
         return Err(format!("path outside scoped jail: {raw}"));
     };
-    std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
-    let canonical_parent =
-        std::fs::canonicalize(parent).map_err(|e| format!("canonicalize failed: {e}"))?;
-    let parent_str = canonical_parent.to_string_lossy().to_string();
-    if !is_scoped_path(&parent_str) || is_sensitive_path(&parent_str) {
-        return Err(format!("canonical path outside scoped jail: {parent_str}"));
-    }
+    let canonical_parent = prepare_write_parent(parent)?;
     let target = canonical_parent.join(file_name);
     let target_str = target.to_string_lossy().to_string();
     if is_sensitive_path(&target_str) {
         return Err(format!("sensitive path blocked: {target_str}"));
     }
-    match std::fs::symlink_metadata(&target) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err("refusing to overwrite non-regular file".to_string());
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("metadata failed: {err}")),
-    }
+    ensure_overwrite_target_is_regular(&target)?;
     Ok(target)
 }
 
@@ -1087,6 +1103,414 @@ fn hardware_json_payload(runtime_dir: &str) -> String {
         .map_or_else(live_hardware_json, |profile| profile_json(&profile, false))
 }
 
+fn handle_evaluate_intent(trimmed: &str, gate: &IntentGate) -> String {
+    let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
+    let Some(verb) = IntentVerb::parse(&verb_str) else {
+        return format_response_json(
+            RpcMethod::EvaluateIntent,
+            false,
+            "{\"error\":\"unknown_verb\"}",
+        );
+    };
+    let target = extract_json_str(trimmed, "target").unwrap_or_default();
+    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
+    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
+    let taints = taint_vector(tainted, secret_read);
+    let decision = gate.evaluate(&IntentRequest { verb, target }, &taints);
+    let payload = format!(
+        "{{\"verb\":\"{}\",\"decision\":\"{}\",\"tainted\":{},\"secret_read\":{}}}",
+        verb.as_str(),
+        decision.as_str(),
+        tainted,
+        secret_read
+    );
+    format_response_json(RpcMethod::EvaluateIntent, true, &payload)
+}
+
+fn handle_system_status() -> String {
+    // Run fixed-argv `bootc status --json` (graceful container fallback)
+    let bootc_json = run_fixed_argv("bootc", &["status", "--json"])
+        .ok()
+        .filter(|s| is_valid_json_container(s))
+        .unwrap_or_else(|| "{}".to_string());
+    let (mem_total_mb, mem_available_mb) = read_proc_meminfo_mb();
+    let [load1, load5, load15] = read_proc_loadavg_fields();
+    let payload = format!(
+        "{{\"bootc_status\":{},\"uptime_s\":\"{}\",\"loadavg_1m\":\"{}\",\"loadavg_5m\":\"{}\",\"loadavg_15m\":\"{}\",\"mem_total_mb\":{},\"mem_available_mb\":{}}}",
+        bootc_json,
+        read_proc_uptime(),
+        load1,
+        load5,
+        load15,
+        opt_u64_json(mem_total_mb),
+        opt_u64_json(mem_available_mb)
+    );
+    format_response_json(RpcMethod::SystemStatus, true, &payload)
+}
+
+fn handle_upgrade_bootc(trimmed: &str, gate: &IntentGate) -> String {
+    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
+    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
+    let taints = taint_vector(tainted, secret_read);
+    let decision = gate.evaluate(
+        &IntentRequest {
+            verb: IntentVerb::UpgradeBootc,
+            target: "bootc".to_string(),
+        },
+        &taints,
+    );
+    if let Some(code) = gate_denial_error(decision) {
+        return format_response_json(
+            RpcMethod::UpgradeBootc,
+            false,
+            &format!("{{\"error\":\"{code}\"}}"),
+        );
+    }
+    match run_fixed_argv("bootc", &["upgrade"]) {
+        Ok(output) => {
+            let payload = format!(
+                "{{\"action\":\"upgrade\",\"ok\":true,\"output\":\"{}\"}}",
+                json_escape(&output)
+            );
+            format_response_json(RpcMethod::UpgradeBootc, true, &payload)
+        }
+        Err(err) => {
+            let payload = format!(
+                "{{\"action\":\"upgrade\",\"ok\":false,\"error\":\"{}\"}}",
+                json_escape(&err)
+            );
+            format_response_json(RpcMethod::UpgradeBootc, false, &payload)
+        }
+    }
+}
+
+fn control_service_decision_error(
+    decision: IntentDecision,
+    is_mutating: bool,
+) -> Option<&'static str> {
+    if decision == IntentDecision::DenyCircuitBreakerLocked {
+        return Some("circuit_breaker_locked");
+    }
+    if decision == IntentDecision::DenySecretExfiltration {
+        return Some("deny_secret_exfiltration");
+    }
+    if is_mutating && decision == IntentDecision::RequireHumanApproval {
+        return Some("require_human_approval");
+    }
+    None
+}
+
+fn handle_control_service(trimmed: &str, gate: &IntentGate) -> String {
+    let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
+    let unit = extract_json_str(trimmed, "unit").unwrap_or_default();
+    // IntentGate: block tainted/external on mutating actions
+    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
+    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
+    let taints = taint_vector(tainted, secret_read);
+
+    let is_mutating = matches!(verb_str.as_str(), "start" | "stop" | "restart");
+    let intent_verb = if is_mutating {
+        IntentVerb::RestartSystemService
+    } else {
+        IntentVerb::QueryStatus
+    };
+    let intent_req = IntentRequest {
+        verb: intent_verb,
+        target: unit.clone(),
+    };
+    let decision = gate.evaluate(&intent_req, &taints);
+
+    if let Some(code) = control_service_decision_error(decision, is_mutating) {
+        return format_response_json(
+            RpcMethod::ControlService,
+            false,
+            &format!("{{\"error\":\"{code}\"}}"),
+        );
+    }
+    if !is_allowed_service(&unit) {
+        return format_response_json(
+            RpcMethod::ControlService,
+            false,
+            "{\"error\":\"service_not_allowlisted\"}",
+        );
+    }
+    if !is_safe_target(&unit) {
+        return format_response_json(
+            RpcMethod::ControlService,
+            false,
+            "{\"error\":\"invalid_service_name\"}",
+        );
+    }
+
+    let systemctl_verb = match verb_str.as_str() {
+        "status" => "status",
+        "start" => "start",
+        "stop" => "stop",
+        "restart" => "restart",
+        _ => {
+            return format_response_json(
+                RpcMethod::ControlService,
+                false,
+                "{\"error\":\"unknown_verb\"}",
+            );
+        }
+    };
+    match run_fixed_argv("systemctl", &["--no-pager", systemctl_verb, &unit]) {
+        Ok(output) => {
+            let payload = format!(
+                "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":true,\"output\":\"{}\"}}",
+                json_escape(&unit),
+                systemctl_verb,
+                json_escape(&output)
+            );
+            format_response_json(RpcMethod::ControlService, true, &payload)
+        }
+        Err(err) => {
+            let payload = format!(
+                "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
+                json_escape(&unit),
+                systemctl_verb,
+                json_escape(&err)
+            );
+            format_response_json(RpcMethod::ControlService, false, &payload)
+        }
+    }
+}
+
+fn handle_list_containers() -> String {
+    match run_fixed_argv("podman", &["ps", "--format", "json"]) {
+        Ok(output) => {
+            let containers = if is_json_array(&output) {
+                output.trim()
+            } else {
+                "[]"
+            };
+            let payload = format!("{{\"containers\":{containers}}}");
+            format_response_json(RpcMethod::ListContainers, true, &payload)
+        }
+        Err(_) => {
+            // Podman absent or not running -- return empty list gracefully
+            format_response_json(RpcMethod::ListContainers, true, "{\"containers\":[]}")
+        }
+    }
+}
+
+fn handle_inspect_container(trimmed: &str) -> String {
+    let container = extract_json_str(trimmed, "container")
+        .or_else(|| extract_json_str(trimmed, "id"))
+        .or_else(|| extract_json_str(trimmed, "name"))
+        .unwrap_or_default();
+    if !is_allowed_container(&container) {
+        return format_response_json(
+            RpcMethod::InspectContainer,
+            false,
+            "{\"error\":\"invalid_container\"}",
+        );
+    }
+    match run_fixed_argv("podman", &["container", "inspect", &container]) {
+        Ok(output) if is_valid_json_container(&output) => {
+            let payload = format!(
+                "{{\"container\":\"{}\",\"inspect\":{}}}",
+                json_escape(&container),
+                output.trim()
+            );
+            format_response_json(RpcMethod::InspectContainer, true, &payload)
+        }
+        Ok(_) => format_response_json(
+            RpcMethod::InspectContainer,
+            false,
+            "{\"error\":\"invalid_podman_json\"}",
+        ),
+        Err(err) => {
+            let payload = format!(
+                "{{\"container\":\"{}\",\"error\":\"{}\"}}",
+                json_escape(&container),
+                json_escape(&err)
+            );
+            format_response_json(RpcMethod::InspectContainer, false, &payload)
+        }
+    }
+}
+
+fn scoped_read_response(
+    path: &str,
+    canonical: Option<&str>,
+    ok: bool,
+    content_or_error: &str,
+) -> String {
+    let payload = match canonical {
+        Some(target) if ok => format!(
+            "{{\"path\":\"{}\",\"ok\":true,\"content\":\"{}\"}}",
+            json_escape(target),
+            json_escape(content_or_error)
+        ),
+        Some(target) => format!(
+            "{{\"path\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(target),
+            json_escape(content_or_error)
+        ),
+        None => format!(
+            "{{\"path\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
+            json_escape(path),
+            json_escape(content_or_error)
+        ),
+    };
+    format_response_json(RpcMethod::ScopedReadFile, ok, &payload)
+}
+
+fn handle_scoped_read_file(trimmed: &str) -> String {
+    let path = extract_json_str(trimmed, "path").unwrap_or_default();
+    let canonical = match resolve_scoped_read_path(&path) {
+        Ok(canonical) => canonical,
+        Err(err) => return scoped_read_response(&path, None, false, &err),
+    };
+    let target = canonical.to_string_lossy();
+    match std::fs::read_to_string(&canonical) {
+        Ok(content) => {
+            if content.len() > MAX_SCOPED_FILE_BYTES {
+                return format_response_json(
+                    RpcMethod::ScopedReadFile,
+                    false,
+                    &format!(
+                        "{{\"path\":\"{}\",\"ok\":false,\"error\":\"file_too_large\"}}",
+                        json_escape(&target)
+                    ),
+                );
+            }
+            scoped_read_response(&path, Some(&target), true, &content)
+        }
+        Err(err) => scoped_read_response(&path, Some(&target), false, &err.to_string()),
+    }
+}
+
+fn scoped_path_error(path: &str, code: &str) -> String {
+    let payload = format!(
+        "{{\"path\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
+        json_escape(path),
+        json_escape(code)
+    );
+    format_response_json(RpcMethod::ScopedWriteFile, false, &payload)
+}
+
+fn handle_scoped_write_file(trimmed: &str, gate: &IntentGate) -> String {
+    let path = extract_json_str(trimmed, "path").unwrap_or_default();
+    let content = extract_json_str(trimmed, "content").unwrap_or_default();
+    // Path must be inside scoped jail first (file paths contain '/' which
+    // is invalid for systemd unit name validation in IntentGate).
+    if !is_scoped_path(&path) || is_sensitive_path(&path) {
+        return scoped_path_error(&path, "invalid_path");
+    }
+    if content.len() > MAX_SCOPED_FILE_BYTES {
+        return scoped_path_error(&path, "content_too_large");
+    }
+    // Write is a mutating action: gate taint via IntentGate using a
+    // safe target (path syntax and size were validated separately).
+    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
+    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
+    let taints = taint_vector(tainted, secret_read);
+    let intent_req = IntentRequest {
+        verb: IntentVerb::WriteScopedFile,
+        target: "scoped-write".to_string(),
+    };
+    let decision = gate.evaluate(&intent_req, &taints);
+    if let Some(code) = gate_denial_error(decision) {
+        return format_response_json(
+            RpcMethod::ScopedWriteFile,
+            false,
+            &format!("{{\"error\":\"{code}\"}}"),
+        );
+    }
+
+    let canonical = match resolve_scoped_write_path(&path) {
+        Ok(target) => target,
+        Err(err) => return scoped_path_error(&path, &err),
+    };
+    let target = canonical.to_string_lossy();
+    if let Err(err) = std::fs::write(&canonical, &content) {
+        return scoped_path_error(&target, &err.to_string());
+    }
+    let payload = format!(
+        "{{\"path\":\"{}\",\"ok\":true,\"bytes_written\":{}}}",
+        json_escape(&target),
+        content.len()
+    );
+    format_response_json(RpcMethod::ScopedWriteFile, true, &payload)
+}
+
+fn handle_yield_vram(trimmed: &str, gate: &IntentGate) -> String {
+    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
+    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
+    let taints = taint_vector(tainted, secret_read);
+    let decision = gate.evaluate(
+        &IntentRequest {
+            verb: IntentVerb::YieldVramForGame,
+            target: "gpu-router".to_string(),
+        },
+        &taints,
+    );
+    if let Some(code) = gate_denial_error(decision) {
+        return format_response_json(
+            RpcMethod::YieldVramForGame,
+            false,
+            &format!("{{\"error\":\"{code}\"}}"),
+        );
+    }
+    let (verified, elapsed_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
+    let payload = yield_payload(verified, elapsed_ms);
+    format_response_json(RpcMethod::YieldVramForGame, verified && elapsed_ms <= 300, &payload)
+}
+
+fn topology_label(topology: ai_osd_core::hardware::MemoryTopology) -> &'static str {
+    if topology == ai_osd_core::hardware::MemoryTopology::Tier0SafeFloor {
+        "tier0-safe-floor"
+    } else if topology == ai_osd_core::hardware::MemoryTopology::UnifiedMem {
+        "unified-mem"
+    } else {
+        "discrete-vram"
+    }
+}
+
+fn handle_select_inference_plan(trimmed: &str, runtime_dir: &str) -> String {
+    let diff_str = extract_json_str(trimmed, "difficulty").unwrap_or_else(|| "standard".to_string());
+    let difficulty = TaskDifficulty::parse(&diff_str).unwrap_or(TaskDifficulty::Standard);
+    let ctx = extract_json_str(trimmed, "context").unwrap_or_default();
+    let external = extract_json_bool(trimmed, "external_display").unwrap_or(false);
+    let on_ac = extract_json_bool(trimmed, "on_ac_power").unwrap_or(true);
+
+    let profile = read_hardware_profile(runtime_dir)
+        .unwrap_or_else(|| simulated_profile(external, on_ac));
+    let preset = select_quant_preset(&profile, difficulty);
+    let model_est_mb = match preset {
+        "deep-architect" => if external { 4_200 } else { 3_700 },
+        "battery-cpu" => 0,
+        _ => 2_600,
+    };
+    let manifest = std::fs::read_to_string("/usr/share/ai-os/models.manifest.json")
+        .or_else(|_| std::fs::read_to_string("benchmarks/models.manifest.json"))
+        .unwrap_or_default();
+    let kv_32k_q4_mb = preset_kv_32k_mb(preset, &manifest);
+    let margin_mb = profile.vram_cap_mb.saturating_sub(model_est_mb).saturating_sub(kv_32k_q4_mb);
+    let lora = select_lora_for_context(&ctx, margin_mb);
+    let (lora_id_json, lora_name_json) = match lora {
+        Some(selected) => (selected.id.to_string(), format!("\"{}\"", selected.name)),
+        None => ("null".to_string(), "null".to_string()),
+    };
+    let spec = select_speculative_mode(preset == "daily-flow", None, margin_mb, false);
+    let offload = estimate_offload_advisory(model_est_mb, kv_32k_q4_mb, profile.vram_cap_mb, 34.0);
+    let payload = format!(
+        "{{\"preset\":\"{}\",\"vram_cap_mb\":{},\"lora_id\":{},\"lora_name\":{},\"spec_mode\":\"{}\",\"kv_32k_q4_mb\":{},\"offload_advisory\":\"{}\",\"hardware_profile\":\"{}\"}}",
+        preset,
+        profile.vram_cap_mb,
+        lora_id_json,
+        lora_name_json,
+        spec.as_str(),
+        kv_32k_q4_mb,
+        offload.advisory,
+        topology_label(profile.topology)
+    );
+    format_response_json(RpcMethod::SelectInferencePlan, true, &payload)
+}
+
 /// Dispatches a single newline-delimited JSON-RPC frame through `IntentGate`.
 pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> String {
     let trimmed = line.trim();
@@ -1103,419 +1527,28 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> Stri
                 &hardware_json_payload(runtime_dir),
             )
         }
-        m if m == RpcMethod::EvaluateIntent.as_str() => {
-            let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
-            let Some(verb) = IntentVerb::parse(&verb_str) else {
-                return format_response_json(
-                    RpcMethod::EvaluateIntent,
-                    false,
-                    "{\"error\":\"unknown_verb\"}",
-                );
-            };
-            let target = extract_json_str(trimmed, "target").unwrap_or_default();
-            let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-            let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-
-            let mut taints = vec![TrustLevel::TrustedUser];
-            if tainted {
-                taints.push(TrustLevel::TaintedExternal);
-            }
-            if secret_read {
-                taints.push(TrustLevel::TaintedSecretRead);
-            }
-            let decision = gate.evaluate(&IntentRequest { verb, target }, &taints);
-            let payload = format!(
-                "{{\"verb\":\"{}\",\"decision\":\"{}\",\"tainted\":{},\"secret_read\":{}}}",
-                verb.as_str(),
-                decision.as_str(),
-                tainted,
-                secret_read
-            );
-            format_response_json(RpcMethod::EvaluateIntent, true, &payload)
-        }
-        m if m == RpcMethod::SystemStatus.as_str() => {
-            // Run fixed-argv `bootc status --json` (graceful container fallback)
-            let bootc_json = run_fixed_argv("bootc", &["status", "--json"])
-                .ok()
-                .filter(|s| is_valid_json_container(s))
-                .unwrap_or_else(|| "{}".to_string());
-            let (mem_total_mb, mem_available_mb) = read_proc_meminfo_mb();
-            let [load1, load5, load15] = read_proc_loadavg_fields();
-            let payload = format!(
-                "{{\"bootc_status\":{},\"uptime_s\":\"{}\",\"loadavg_1m\":\"{}\",\"loadavg_5m\":\"{}\",\"loadavg_15m\":\"{}\",\"mem_total_mb\":{},\"mem_available_mb\":{}}}",
-                bootc_json,
-                read_proc_uptime(),
-                load1,
-                load5,
-                load15,
-                opt_u64_json(mem_total_mb),
-                opt_u64_json(mem_available_mb)
-            );
-            format_response_json(RpcMethod::SystemStatus, true, &payload)
-        }
-        m if m == RpcMethod::UpgradeBootc.as_str() => {
-            let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-            let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-            let taints = taint_vector(tainted, secret_read);
-            let decision = gate.evaluate(
-                &IntentRequest {
-                    verb: IntentVerb::UpgradeBootc,
-                    target: "bootc".to_string(),
-                },
-                &taints,
-            );
-            if let Some(code) = gate_denial_error(decision) {
-                return format_response_json(
-                    RpcMethod::UpgradeBootc,
-                    false,
-                    &format!("{{\"error\":\"{code}\"}}"),
-                );
-            }
-            match run_fixed_argv("bootc", &["upgrade"]) {
-                Ok(output) => {
-                    let payload = format!(
-                        "{{\"action\":\"upgrade\",\"ok\":true,\"output\":\"{}\"}}",
-                        json_escape(&output)
-                    );
-                    format_response_json(RpcMethod::UpgradeBootc, true, &payload)
-                }
-                Err(err) => {
-                    let payload = format!(
-                        "{{\"action\":\"upgrade\",\"ok\":false,\"error\":\"{}\"}}",
-                        json_escape(&err)
-                    );
-                    format_response_json(RpcMethod::UpgradeBootc, false, &payload)
-                }
-            }
-        }
-        m if m == RpcMethod::ControlService.as_str() => {
-            let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
-            let unit = extract_json_str(trimmed, "unit").unwrap_or_default();
-            // IntentGate: block tainted/external on mutating actions
-            let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-            let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-            let taints = taint_vector(tainted, secret_read);
-
-            let is_mutating = matches!(verb_str.as_str(), "start" | "stop" | "restart");
-            let intent_verb = if is_mutating {
-                IntentVerb::RestartSystemService
-            } else {
-                IntentVerb::QueryStatus
-            };
-            let intent_req = IntentRequest {
-                verb: intent_verb,
-                target: unit.clone(),
-            };
-            let decision = gate.evaluate(&intent_req, &taints);
-
-            if decision == IntentDecision::DenyCircuitBreakerLocked {
-                return format_response_json(
-                    RpcMethod::ControlService,
-                    false,
-                    "{\"error\":\"circuit_breaker_locked\"}",
-                );
-            }
-            if decision == IntentDecision::DenySecretExfiltration {
-                return format_response_json(
-                    RpcMethod::ControlService,
-                    false,
-                    "{\"error\":\"deny_secret_exfiltration\"}",
-                );
-            }
-            if is_mutating && decision == IntentDecision::RequireHumanApproval {
-                return format_response_json(
-                    RpcMethod::ControlService,
-                    false,
-                    "{\"error\":\"require_human_approval\"}",
-                );
-            }
-            if !is_allowed_service(&unit) {
-                return format_response_json(
-                    RpcMethod::ControlService,
-                    false,
-                    "{\"error\":\"service_not_allowlisted\"}",
-                );
-            }
-            if !is_safe_target(&unit) {
-                return format_response_json(
-                    RpcMethod::ControlService,
-                    false,
-                    "{\"error\":\"invalid_service_name\"}",
-                );
-            }
-
-            let systemctl_verb = match verb_str.as_str() {
-                "status" => "status",
-                "start" => "start",
-                "stop" => "stop",
-                "restart" => "restart",
-                _ => {
-                    return format_response_json(
-                        RpcMethod::ControlService,
-                        false,
-                        "{\"error\":\"unknown_verb\"}",
-                    );
-                }
-            };
-            let result = run_fixed_argv("systemctl", &["--no-pager", systemctl_verb, &unit]);
-            match result {
-                Ok(output) => {
-                    let payload = format!(
-                        "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":true,\"output\":\"{}\"}}",
-                        json_escape(&unit),
-                        systemctl_verb,
-                        json_escape(&output)
-                    );
-                    format_response_json(RpcMethod::ControlService, true, &payload)
-                }
-                Err(err) => {
-                    let payload = format!(
-                        "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
-                        json_escape(&unit),
-                        systemctl_verb,
-                        json_escape(&err)
-                    );
-                    format_response_json(RpcMethod::ControlService, false, &payload)
-                }
-            }
-        }
-        m if m == RpcMethod::ListContainers.as_str() => {
-            let result = run_fixed_argv("podman", &["ps", "--format", "json"]);
-            match result {
-                Ok(output) => {
-                    let containers = if is_json_array(&output) {
-                        output.trim()
-                    } else {
-                        "[]"
-                    };
-                    let payload = format!("{{\"containers\":{containers}}}");
-                    format_response_json(RpcMethod::ListContainers, true, &payload)
-                }
-                Err(_) => {
-                    // Podman absent or not running — return empty list gracefully
-                    format_response_json(RpcMethod::ListContainers, true, "{\"containers\":[]}")
-                }
-            }
-        }
-        m if m == RpcMethod::InspectContainer.as_str() => {
-            let container = extract_json_str(trimmed, "container")
-                .or_else(|| extract_json_str(trimmed, "id"))
-                .or_else(|| extract_json_str(trimmed, "name"))
-                .unwrap_or_default();
-            if !is_allowed_container(&container) {
-                return format_response_json(
-                    RpcMethod::InspectContainer,
-                    false,
-                    "{\"error\":\"invalid_container\"}",
-                );
-            }
-            let result = run_fixed_argv("podman", &["container", "inspect", &container]);
-            match result {
-                Ok(output) if is_valid_json_container(&output) => {
-                    let payload = format!(
-                        "{{\"container\":\"{}\",\"inspect\":{}}}",
-                        json_escape(&container),
-                        output.trim()
-                    );
-                    format_response_json(RpcMethod::InspectContainer, true, &payload)
-                }
-                Ok(_) => format_response_json(
-                    RpcMethod::InspectContainer,
-                    false,
-                    "{\"error\":\"invalid_podman_json\"}",
-                ),
-                Err(err) => {
-                    let payload = format!(
-                        "{{\"container\":\"{}\",\"error\":\"{}\"}}",
-                        json_escape(&container),
-                        json_escape(&err)
-                    );
-                    format_response_json(RpcMethod::InspectContainer, false, &payload)
-                }
-            }
-        }
-        m if m == RpcMethod::ScopedReadFile.as_str() => {
-            let path = extract_json_str(trimmed, "path").unwrap_or_default();
-            match resolve_scoped_read_path(&path) {
-                Ok(canonical) => match std::fs::read_to_string(&canonical) {
-                    Ok(content) => {
-                        if content.len() > MAX_SCOPED_FILE_BYTES {
-                            let payload = format!(
-                                "{{\"path\":\"{}\",\"ok\":false,\"error\":\"file_too_large\"}}",
-                                json_escape(&canonical.to_string_lossy())
-                            );
-                            return format_response_json(
-                                RpcMethod::ScopedReadFile,
-                                false,
-                                &payload,
-                            );
-                        }
-                        let payload = format!(
-                            "{{\"path\":\"{}\",\"ok\":true,\"content\":\"{}\"}}",
-                            json_escape(&canonical.to_string_lossy()),
-                            json_escape(&content)
-                        );
-                        format_response_json(RpcMethod::ScopedReadFile, true, &payload)
-                    }
-                    Err(err) => {
-                        let payload = format!(
-                            "{{\"path\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
-                            json_escape(&canonical.to_string_lossy()),
-                            json_escape(&err.to_string())
-                        );
-                        format_response_json(RpcMethod::ScopedReadFile, false, &payload)
-                    }
-                },
-                Err(err) => {
-                    let payload = format!(
-                        "{{\"path\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
-                        json_escape(&path),
-                        json_escape(&err)
-                    );
-                    format_response_json(RpcMethod::ScopedReadFile, false, &payload)
-                }
-            }
-        }
-        m if m == RpcMethod::ScopedWriteFile.as_str() => {
-            let path = extract_json_str(trimmed, "path").unwrap_or_default();
-            let content = extract_json_str(trimmed, "content").unwrap_or_default();
-            // Path must be inside scoped jail first (file paths contain '/' which
-            // is invalid for systemd unit name validation in IntentGate).
-            if !is_scoped_path(&path) || is_sensitive_path(&path) {
-                let payload = format!(
-                    "{{\"path\":\"{}\",\"ok\":false,\"error\":\"invalid_path\"}}",
-                    json_escape(&path)
-                );
-                return format_response_json(RpcMethod::ScopedWriteFile, false, &payload);
-            }
-            if content.len() > MAX_SCOPED_FILE_BYTES {
-                let payload = format!(
-                    "{{\"path\":\"{}\",\"ok\":false,\"error\":\"content_too_large\"}}",
-                    json_escape(&path)
-                );
-                return format_response_json(RpcMethod::ScopedWriteFile, false, &payload);
-            }
-            // Write is a mutating action: gate taint via IntentGate using a
-            // safe target (path syntax and size were validated separately).
-            let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-            let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-            let taints = taint_vector(tainted, secret_read);
-            let intent_req = IntentRequest {
-                verb: IntentVerb::WriteScopedFile,
-                target: "scoped-write".to_string(),
-            };
-            let decision = gate.evaluate(&intent_req, &taints);
-            if let Some(code) = gate_denial_error(decision) {
-                return format_response_json(
-                    RpcMethod::ScopedWriteFile,
-                    false,
-                    &format!("{{\"error\":\"{code}\"}}"),
-                );
-            }
-
-            match resolve_scoped_write_path(&path) {
-                Ok(canonical) => {
-                    match std::fs::write(&canonical, &content) {
-                        Ok(()) => {
-                            let payload = format!(
-                                "{{\"path\":\"{}\",\"ok\":true,\"bytes_written\":{}}}",
-                                json_escape(&canonical.to_string_lossy()),
-                                content.len()
-                            );
-                            format_response_json(RpcMethod::ScopedWriteFile, true, &payload)
-                        }
-                        Err(err) => {
-                            let payload = format!(
-                                "{{\"path\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
-                                json_escape(&canonical.to_string_lossy()),
-                                json_escape(&err.to_string())
-                            );
-                            format_response_json(RpcMethod::ScopedWriteFile, false, &payload)
-                        }
-                    }
-                }
-                Err(err) => {
-                    let payload = format!(
-                        "{{\"path\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
-                        json_escape(&path),
-                        json_escape(&err)
-                    );
-                    format_response_json(RpcMethod::ScopedWriteFile, false, &payload)
-                }
-            }
-        }
-        m if m == RpcMethod::YieldVramForGame.as_str() => {
-            let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-            let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-            let taints = taint_vector(tainted, secret_read);
-            let decision = gate.evaluate(
-                &IntentRequest {
-                    verb: IntentVerb::YieldVramForGame,
-                    target: "gpu-router".to_string(),
-                },
-                &taints,
-            );
-            if let Some(code) = gate_denial_error(decision) {
-                return format_response_json(
-                    RpcMethod::YieldVramForGame,
-                    false,
-                    &format!("{{\"error\":\"{code}\"}}"),
-                );
-            }
-            let (verified, elapsed_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
-            let payload = yield_payload(verified, elapsed_ms);
-            format_response_json(RpcMethod::YieldVramForGame, verified && elapsed_ms <= 300, &payload)
-        }
+        m if m == RpcMethod::EvaluateIntent.as_str() => handle_evaluate_intent(trimmed, gate),
+        m if m == RpcMethod::YieldVramForGame.as_str() => handle_yield_vram(trimmed, gate),
         m if m == RpcMethod::SelectInferencePlan.as_str() => {
-            let diff_str = extract_json_str(trimmed, "difficulty").unwrap_or_else(|| "standard".to_string());
-            let difficulty = TaskDifficulty::parse(&diff_str).unwrap_or(TaskDifficulty::Standard);
-            let ctx = extract_json_str(trimmed, "context").unwrap_or_default();
-            let external = extract_json_bool(trimmed, "external_display").unwrap_or(false);
-            let on_ac = extract_json_bool(trimmed, "on_ac_power").unwrap_or(true);
-
-            let profile = read_hardware_profile(runtime_dir)
-                .unwrap_or_else(|| simulated_profile(external, on_ac));
-            let preset = select_quant_preset(&profile, difficulty);
-            let model_est_mb = match preset {
-                "deep-architect" => if external { 4_200 } else { 3_700 },
-                "battery-cpu" => 0,
-                _ => 2_600,
-            };
-            let manifest = std::fs::read_to_string("/usr/share/ai-os/models.manifest.json")
-                .or_else(|_| std::fs::read_to_string("benchmarks/models.manifest.json"))
-                .unwrap_or_default();
-            let kv_32k_q4_mb = preset_kv_32k_mb(preset, &manifest);
-            let margin_mb = profile.vram_cap_mb.saturating_sub(model_est_mb).saturating_sub(kv_32k_q4_mb);
-            let lora = select_lora_for_context(&ctx, margin_mb);
-            let (lora_id_json, lora_name_json) = match lora {
-                Some(l) => (l.id.to_string(), format!("\"{}\"", l.name)),
-                None => ("null".to_string(), "null".to_string()),
-            };
-            let spec = select_speculative_mode(preset == "daily-flow", None, margin_mb, false);
-            let offload = estimate_offload_advisory(model_est_mb, kv_32k_q4_mb, profile.vram_cap_mb, 34.0);
-            let payload = format!(
-                "{{\"preset\":\"{}\",\"vram_cap_mb\":{},\"lora_id\":{},\"lora_name\":{},\"spec_mode\":\"{}\",\"kv_32k_q4_mb\":{},\"offload_advisory\":\"{}\",\"hardware_profile\":\"{}\"}}",
-                preset,
-                profile.vram_cap_mb,
-                lora_id_json,
-                lora_name_json,
-                spec.as_str(),
-                kv_32k_q4_mb,
-                offload.advisory,
-                if profile.topology == ai_osd_core::hardware::MemoryTopology::Tier0SafeFloor {
-                    "tier0-safe-floor"
-                } else if profile.topology == ai_osd_core::hardware::MemoryTopology::UnifiedMem {
-                    "unified-mem"
-                } else {
-                    "discrete-vram"
-                }
-            );
-            format_response_json(RpcMethod::SelectInferencePlan, true, &payload)
+            handle_select_inference_plan(trimmed, runtime_dir)
         }
         m if m == RpcMethod::HudState.as_str() => {
             let state = recompute_hud_state_if_changed();
             format_response_json(RpcMethod::HudState, true, &state.to_json())
         }
+        _ => handle_system_rpc(&method, trimmed, gate),
+    }
+}
+
+fn handle_system_rpc(method: &str, trimmed: &str, gate: &IntentGate) -> String {
+    match method {
+        m if m == RpcMethod::SystemStatus.as_str() => handle_system_status(),
+        m if m == RpcMethod::UpgradeBootc.as_str() => handle_upgrade_bootc(trimmed, gate),
+        m if m == RpcMethod::ControlService.as_str() => handle_control_service(trimmed, gate),
+        m if m == RpcMethod::ListContainers.as_str() => handle_list_containers(),
+        m if m == RpcMethod::InspectContainer.as_str() => handle_inspect_container(trimmed),
+        m if m == RpcMethod::ScopedReadFile.as_str() => handle_scoped_read_file(trimmed),
+        m if m == RpcMethod::ScopedWriteFile.as_str() => handle_scoped_write_file(trimmed, gate),
         _ => format_response_json(
             RpcMethod::GetStatus,
             false,
@@ -1754,6 +1787,15 @@ mod tests {
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or_else(|| json.len() - start);
         json[start..start + end].parse::<u64>().ok()
+    }
+
+    #[test]
+    fn scoped_write_errors_escape_path_and_detail_in_one_frame() {
+        let response = scoped_path_error("tmp/\"bad\"", "line one\nline two");
+        assert_eq!(response.lines().count(), 1);
+        assert!(response.contains(r#""path":"tmp/\"bad\"""#));
+        assert!(response.contains(r#""error":"line one\nline two""#));
+        assert!(response.contains(RpcMethod::ScopedWriteFile.as_str()));
     }
 
     #[test]

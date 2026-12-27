@@ -19,6 +19,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -207,7 +208,10 @@ def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 60.0) ->
 
 def _resident_keys() -> list[str]:
     try:
-        data = json.loads(subprocess.check_output(["lms", "ps", "--json"], timeout=15))
+        lms_bin = shutil.which("lms")
+        if not lms_bin or not os.path.isabs(lms_bin):
+            raise FileNotFoundError("lms")
+        data = json.loads(subprocess.check_output([lms_bin, "ps", "--json"], timeout=15))
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise RuntimeError("Cannot verify GPU residency via lms ps --json") from exc
     if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):

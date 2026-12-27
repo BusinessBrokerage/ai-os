@@ -58,7 +58,7 @@ const DISALLOWED_SELF_APPROVAL_ACTORS = new Set(['model', 'ai', 'ai_proposal', '
 
 function safeReadText(filePath) {
   try {
-    return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/u, '');
   } catch {
     return '';
   }
@@ -69,8 +69,8 @@ function sha256Hex(str) {
 }
 
 export function estimateTokens(text) {
-  const s = String(text || '');
-  return Math.ceil(s.length / 4);
+  const textValue = String(text || '');
+  return Math.ceil(textValue.length / 4);
 }
 
 export function classifyRpcRisk(shortName) {
@@ -392,7 +392,7 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
   let state = defaultBridgeState();
   try {
     if (fs.existsSync(persistPath)) {
-      const parsed = JSON.parse(fs.readFileSync(persistPath, 'utf8').replace(/^\uFEFF/, ''));
+      const parsed = JSON.parse(fs.readFileSync(persistPath, 'utf8').replace(/^\uFEFF/u, ''));
       if (parsed && typeof parsed === 'object') {
         state = {
           ...defaultBridgeState(),
@@ -486,8 +486,8 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
     const tickets = typeof getTickets === 'function' ? getTickets() : [];
     const tierCounts = { tier0: 0, tier1: 0, tier2: 0, tier3: 0 };
     for (const t of tickets) {
-      const r = routeTicketTier(t);
-      tierCounts[r.tier] = (tierCounts[r.tier] || 0) + 1;
+      const route = routeTicketTier(t);
+      tierCounts[route.tier] = (tierCounts[route.tier] || 0) + 1;
     }
 
     return {
@@ -823,7 +823,7 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
       `- Schema: v${ov.schema_version}`,
       `- Contract: ${ov.contract.rpc_count} RPC ┬╖ ${ov.contract.event_count} Events (${ov.contract.parity_status})`,
       `- Transport: ${ov.contract.transport_label}`,
-      `- Mode: Dry-Run Default`,
+      '- Mode: Dry-Run Default',
       `- Repo Boundary: ${ov.contract.separation_clean ? 'Clean (0 Studio refs in OS)' : 'Check Required'}`,
       `- VRAM Guard: ${ov.vram.used_mb} / ${ov.vram.cap_mb} MB (${ov.vram.resident_count}/1 GPU slot)`,
       `- CPU Companion: ${ov.vram.cpu_companion ? `${ov.vram.cpu_companion.name} (${ov.vram.cpu_companion.rss_mb} MB RAM ┬╖ 0 MB VRAM)` : 'Idle (0/1)'}`,
@@ -865,7 +865,7 @@ export function validateModelDownloadRequest(input = {}) {
   if (!SAFE_GGUF_NAME_RE.test(filename) || filename.includes('..')) {
     return { ok: false, status: 400, error: 'Filename must be a safe .gguf basename with no path separators.' };
   }
-  let parsedUrl;
+  let parsedUrl = null;
   try {
     parsedUrl = new URL(rawUrl);
   } catch {
@@ -900,8 +900,8 @@ export function classifyHfModelForLaptop(item = {}, externalMonitor = false) {
   const hay = `${id} ${(item.tags || []).join(' ')}`.toLowerCase();
   const capMb = externalMonitor ? VRAM_EXTERNAL_CAP_MB : VRAM_INTERNAL_CAP_MB;
   // Heuristic parameter size from model name
-  const m = id.match(/(\d+(?:\.\d+)?)\s*[bB](?![a-zA-Z])/);
-  const billions = m ? Number(m[1]) : null;
+  const match = id.match(/(\d+(?:\.\d+)?)\s*[bB](?![a-zA-Z])/);
+  const billions = match ? Number(match[1]) : null;
   if (/embed|bge|nomic|minilm|rerank/i.test(hay)) {
     return { fit: 'cpu_companion', slot: 'cpu', est_vram_mb: 0, fit_label: 'CPU Companion (0 MB VRAM)' };
   }
@@ -924,27 +924,29 @@ export function classifyHfModelForLaptop(item = {}, externalMonitor = false) {
 
 function readJsonSafeLocal(filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/u, ''));
   } catch {
     return null;
   }
 }
 
-export function recommendModelsForTask({ rootDir, query = '', ticket = null, externalMonitor = false } = {}) {
+function loadRecommendationCatalog(rootDir) {
   const manifest = readJsonSafeLocal(path.join(rootDir, 'benchmarks', 'models.manifest.json')) || {};
   const packsData = readJsonSafeLocal(path.join(rootDir, 'knowledge', 'packs.manifest.json')) || {};
   const scenarios = Array.isArray(manifest.scenarios) ? manifest.scenarios : [];
   const aux = Array.isArray(manifest.auxiliary_models) ? manifest.auxiliary_models : [];
   const packs = Array.isArray(packsData.packs) ? packsData.packs : Array.isArray(packsData) ? packsData : [];
+  return { scenarios, aux, packs };
+}
 
-  const text = `${query || ''} ${ticket?.title || ''} ${ticket?.goal || ''} ${(ticket?.target_files || []).join(' ')}`.toLowerCase();
+function selectTaskModels(text, scenarios, aux, externalMonitor) {
   const isVision = /\b(vision|image|screenshot|ui|hud|qml|screen|css|layout)\b/i.test(text);
   const isCodeDeep = /\b(rust|kernel|bpf|ebpf|landlock|refactor|arch|architecture|security|intent\.rs|hardware\.rs|bootc)\b/i.test(text);
   const isEmbedOrSearch = /\b(search|embed|embedding|knowledge|memory|rrf|fsrs|digest|summary|log|logs|doc|docs)\b/i.test(text);
   const capMb = externalMonitor ? VRAM_EXTERNAL_CAP_MB : VRAM_INTERNAL_CAP_MB;
 
-  let primaryScenario;
-  let rationale;
+  let primaryScenario = null;
+  let rationale = '';
   if (isVision) {
     primaryScenario = scenarios.find((s) => s.id === 'scenario-3-vision-copilot') || scenarios[0];
     rationale = 'Vision/UI task matches Qwen3.5-4B + mmproj inside 6 GB VRAM (can dual-use for text + layout checks).';
@@ -962,7 +964,17 @@ export function recommendModelsForTask({ rootDir, query = '', ticket = null, ext
   const watcher = aux.find((a) => a.id === 'cpu-watcher') || null;
   const embedder = aux.find((a) => a.id === 'cpu-embed') || null;
   const companion = isEmbedOrSearch ? (embedder || watcher) : (watcher || embedder);
+  const suggestedHfQuery = isVision
+    ? 'Qwen3.5-4B GGUF'
+    : isCodeDeep
+      ? 'Qwen3.5-9B IQ3 GGUF'
+      : isEmbedOrSearch
+        ? 'nomic-embed-text GGUF'
+        : 'Qwen3.5-4B Q4_K_M GGUF';
+  return { primaryScenario, rationale, companion, capMb, suggestedHfQuery };
+}
 
+function matchLocalKnowledge(rootDir, packs, text) {
   // Local knowledge matches
   const qTokens = text.split(/[^a-z0-9_.-]+/).filter((w) => w.length >= 3).slice(0, 8);
   const knowledgeMatches = packs
@@ -988,41 +1000,48 @@ export function recommendModelsForTask({ rootDir, query = '', ticket = null, ext
         .slice(0, 4)
         .map((f) => `docs/${f}`);
     }
-  } catch {}
+  } catch {
+    // Ignore docs scan failures; local doc matching is best-effort.
+  }
+  return { knowledgeMatches, docMatches };
+}
 
-  const suggestedHfQuery = isVision
-    ? 'Qwen3.5-4B GGUF'
-    : isCodeDeep
-      ? 'Qwen3.5-9B IQ3 GGUF'
-      : isEmbedOrSearch
-        ? 'nomic-embed-text GGUF'
-        : 'Qwen3.5-4B Q4_K_M GGUF';
+function describePrimaryModel(primaryScenario, externalMonitor) {
+  if (!primaryScenario) return null;
+  return {
+    id: primaryScenario.id,
+    name: primaryScenario.name,
+    model_file: primaryScenario.model_file,
+    device: primaryScenario.device,
+    sha256: primaryScenario.sha256 || null,
+    max_vram_mb: primaryScenario.device === 'cpu' ? 0 : (externalMonitor ? primaryScenario.max_vram_external_mb : primaryScenario.max_vram_internal_mb),
+    est_vram_mb: primaryScenario.device === 'cpu'
+      ? 0
+      : /9B/i.test(primaryScenario.model_file || '')
+        ? 4650
+        : /mmproj/i.test(primaryScenario.mmproj_file || '')
+          ? 4000
+          : 3200,
+    target_tok_s: primaryScenario.target_tok_s || null,
+    dual_use_roles: primaryScenario.device === 'cpu' ? ['scout', 'digest', 'fallback'] : ['builder', 'reviewer', 'scout-reuse'],
+    notes: primaryScenario.notes || '',
+  };
+}
+
+export function recommendModelsForTask({ rootDir, query = '', ticket = null, externalMonitor = false } = {}) {
+  const { scenarios, aux, packs } = loadRecommendationCatalog(rootDir);
+
+  const text = `${query || ''} ${ticket?.title || ''} ${ticket?.goal || ''} ${(ticket?.target_files || []).join(' ')}`.toLowerCase();
+  const { primaryScenario, rationale, companion, capMb, suggestedHfQuery } = selectTaskModels(text, scenarios, aux, externalMonitor);
+
+  const { knowledgeMatches, docMatches } = matchLocalKnowledge(rootDir, packs, text);
 
   return {
     ok: true,
     query: query || ticket?.id || 'general-local-task',
     vram_cap_mb: capMb,
     dual_use_strategy: '1 GPU primary model + 1 tiny CPU companion (0 MB GPU VRAM) — zero concurrent GPU jobs.',
-    primary: primaryScenario
-      ? {
-          id: primaryScenario.id,
-          name: primaryScenario.name,
-          model_file: primaryScenario.model_file,
-          device: primaryScenario.device,
-          sha256: primaryScenario.sha256 || null,
-          max_vram_mb: primaryScenario.device === 'cpu' ? 0 : (externalMonitor ? primaryScenario.max_vram_external_mb : primaryScenario.max_vram_internal_mb),
-          est_vram_mb: primaryScenario.device === 'cpu'
-            ? 0
-            : /9B/i.test(primaryScenario.model_file || '')
-              ? 4650
-              : /mmproj/i.test(primaryScenario.mmproj_file || '')
-                ? 4000
-                : 3200,
-          target_tok_s: primaryScenario.target_tok_s || null,
-          dual_use_roles: primaryScenario.device === 'cpu' ? ['scout', 'digest', 'fallback'] : ['builder', 'reviewer', 'scout-reuse'],
-          notes: primaryScenario.notes || '',
-        }
-      : null,
+    primary: describePrimaryModel(primaryScenario, externalMonitor),
     cpu_companion: companion
       ? {
           id: companion.id,
@@ -1039,6 +1058,64 @@ export function recommendModelsForTask({ rootDir, query = '', ticket = null, ext
     knowledge_matches: knowledgeMatches,
     doc_matches: docMatches,
     download_policy: 'Dry-run default: downloads queue a Promotion Gate proposal requiring HTTPS allowlist + SHA256 review.',
+  };
+}
+
+function queueIntegrityCheck(tickets) {
+  // 5. Task queue integrity
+  const allowedStatuses = new Set(['passed', 'pending', 'running', 'failed', 'escalated', 'skipped', 'blocked']);
+  const badTickets = tickets.filter((t) => !t?.id || !allowedStatuses.has(t.status));
+  const ids = new Set();
+  let dupCount = 0;
+  for (const t of tickets) {
+    if (ids.has(t.id)) dupCount += 1;
+    ids.add(t.id);
+  }
+  return {
+    id: 'queue',
+    name: 'Task Queue Integrity',
+    status: tickets.length > 0 && badTickets.length === 0 && dupCount === 0 ? 'pass' : 'fail',
+    detail: `${tickets.length} tickets ┬╖ ${badTickets.length} invalid status ┬╖ ${dupCount} duplicates`,
+  };
+}
+
+function modelManifestCheck(rootDir) {
+  // 6. Models manifest SHA256 pins
+  const manifest = readJsonSafeLocal(path.join(rootDir, 'benchmarks', 'models.manifest.json'));
+  const allModels = [
+    ...(Array.isArray(manifest?.scenarios) ? manifest.scenarios : []),
+    ...(Array.isArray(manifest?.auxiliary_models) ? manifest.auxiliary_models : []),
+  ];
+  const pinnedCount = allModels.filter((m) => SHA256_RE.test(String(m?.sha256 || ''))).length;
+  return {
+    id: 'models_manifest',
+    name: 'Models Manifest & SHA256 Pins',
+    status: allModels.length > 0 && pinnedCount === allModels.length ? 'pass' : allModels.length > 0 ? 'warn' : 'fail',
+    detail: allModels.length > 0 ? `${pinnedCount}/${allModels.length} model entries pinned with SHA256` : 'Manifest missing or unreadable',
+  };
+}
+
+function knowledgeIndexCheck(rootDir) {
+  // 7. Knowledge pack index (BOM-safe)
+  const packsData = readJsonSafeLocal(path.join(rootDir, 'knowledge', 'packs.manifest.json'));
+  const packCount = Array.isArray(packsData?.packs) ? packsData.packs.length : Array.isArray(packsData) ? packsData.length : 0;
+  return {
+    id: 'knowledge',
+    name: 'Knowledge Index (BOM-Safe)',
+    status: packsData ? 'pass' : 'warn',
+    detail: packsData ? `Readable ┬╖ ${packCount} pack(s) indexed` : 'knowledge/packs.manifest.json unreadable',
+  };
+}
+
+function vramGuardCheck(bridge) {
+  // 8. Dual-use VRAM invariant
+  const vram = bridge.getVramStatus();
+  const vramOk = vram.resident_count <= 1 && vram.used_mb <= vram.cap_mb && (!vram.cpu_companion || vram.cpu_companion.vram_mb === 0);
+  return {
+    id: 'vram_guard',
+    name: 'Dual-Use VRAM Invariant',
+    status: vramOk ? 'pass' : 'fail',
+    detail: `GPU ${vram.resident_count}/1 (${vram.used_mb}/${vram.cap_mb} MB) ┬╖ CPU companion ${vram.cpu_resident_count}/1 (0 MB VRAM)`,
   };
 }
 
@@ -1081,55 +1158,13 @@ export function runStudioSelfCheck({ rootDir, bridge, tickets = [], profilesCoun
     detail: chain.valid ? `Valid (${chain.checked} receipt(s) verified)` : `Broken at ${chain.broken_at}`,
   });
 
-  // 5. Task queue integrity
-  const allowedStatuses = new Set(['passed', 'pending', 'running', 'failed', 'escalated', 'skipped', 'blocked']);
-  const badTickets = tickets.filter((t) => !t?.id || !allowedStatuses.has(t.status));
-  const ids = new Set();
-  let dupCount = 0;
-  for (const t of tickets) {
-    if (ids.has(t.id)) dupCount += 1;
-    ids.add(t.id);
-  }
-  checks.push({
-    id: 'queue',
-    name: 'Task Queue Integrity',
-    status: tickets.length > 0 && badTickets.length === 0 && dupCount === 0 ? 'pass' : 'fail',
-    detail: `${tickets.length} tickets ┬╖ ${badTickets.length} invalid status ┬╖ ${dupCount} duplicates`,
-  });
+  checks.push(queueIntegrityCheck(tickets));
 
-  // 6. Models manifest SHA256 pins
-  const manifest = readJsonSafeLocal(path.join(rootDir, 'benchmarks', 'models.manifest.json'));
-  const allModels = [
-    ...(Array.isArray(manifest?.scenarios) ? manifest.scenarios : []),
-    ...(Array.isArray(manifest?.auxiliary_models) ? manifest.auxiliary_models : []),
-  ];
-  const pinnedCount = allModels.filter((m) => SHA256_RE.test(String(m?.sha256 || ''))).length;
-  checks.push({
-    id: 'models_manifest',
-    name: 'Models Manifest & SHA256 Pins',
-    status: allModels.length > 0 && pinnedCount === allModels.length ? 'pass' : allModels.length > 0 ? 'warn' : 'fail',
-    detail: allModels.length > 0 ? `${pinnedCount}/${allModels.length} model entries pinned with SHA256` : 'Manifest missing or unreadable',
-  });
+  checks.push(modelManifestCheck(rootDir));
 
-  // 7. Knowledge pack index (BOM-safe)
-  const packsData = readJsonSafeLocal(path.join(rootDir, 'knowledge', 'packs.manifest.json'));
-  const packCount = Array.isArray(packsData?.packs) ? packsData.packs.length : Array.isArray(packsData) ? packsData.length : 0;
-  checks.push({
-    id: 'knowledge',
-    name: 'Knowledge Index (BOM-Safe)',
-    status: packsData ? 'pass' : 'warn',
-    detail: packsData ? `Readable ┬╖ ${packCount} pack(s) indexed` : 'knowledge/packs.manifest.json unreadable',
-  });
+  checks.push(knowledgeIndexCheck(rootDir));
 
-  // 8. Dual-use VRAM invariant
-  const vram = bridge.getVramStatus();
-  const vramOk = vram.resident_count <= 1 && vram.used_mb <= vram.cap_mb && (!vram.cpu_companion || vram.cpu_companion.vram_mb === 0);
-  checks.push({
-    id: 'vram_guard',
-    name: 'Dual-Use VRAM Invariant',
-    status: vramOk ? 'pass' : 'fail',
-    detail: `GPU ${vram.resident_count}/1 (${vram.used_mb}/${vram.cap_mb} MB) ┬╖ CPU companion ${vram.cpu_resident_count}/1 (0 MB VRAM)`,
-  });
+  checks.push(vramGuardCheck(bridge));
 
   // 9. Profiles & GitHub OAuth readiness
   const hasOauth = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);

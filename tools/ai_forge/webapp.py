@@ -13,6 +13,8 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from collections import Counter
+from collections.abc import Iterator
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -231,7 +233,7 @@ def _read_git_status(repo_root: pathlib.Path) -> dict[str, Any]:
     """Offline-safe read-only git repository status summary."""
     def _git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["git", *args],
+            [_git_bin(), *args],
             cwd=repo_root,
             capture_output=True,
             text=True,
@@ -322,7 +324,7 @@ def _detect_github_repo(root: pathlib.Path) -> str | None:
     """Extracts `owner/repo` from the git `origin` remote URL, if it points to GitHub."""
     try:
         res = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
+            [_git_bin(), "remote", "get-url", "origin"],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -1016,16 +1018,33 @@ def _build_telemetry(
     }
 
 
-def _build_doctor_report(root: pathlib.Path, pair: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Beginner System Doctor — plain-English health checks with 1-click fix commands."""
-    checks: list[dict[str, Any]] = []
+def _resolve_binary(name: str, fallback: str) -> str:
+    found = shutil.which(name)
+    return found if found and os.path.isabs(found) else fallback
 
-    # 1. Git / GitHub
+
+def _powershell_bin() -> str:
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    fallback = str(pathlib.Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    found = shutil.which("powershell.exe") or shutil.which("powershell")
+    return found if found and os.path.isabs(found) else fallback
+
+
+def _git_bin() -> str:
+    if os.name == "nt":
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        fallback = str(pathlib.Path(program_files) / "Git" / "cmd" / "git.exe")
+    else:
+        fallback = "/usr/bin/git"
+    return _resolve_binary("git", fallback)
+
+
+def _doctor_git_check(root: pathlib.Path) -> dict[str, Any]:
     git_ok = False
     git_detail = "Not configured"
     try:
         res = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
+            [_git_bin(), "rev-parse", "--is-inside-work-tree"],
             cwd=root,
             capture_output=True,
             text=True,
@@ -1036,54 +1055,62 @@ def _build_doctor_report(root: pathlib.Path, pair: dict[str, Any] | None = None)
         git_detail = "Git repository detected" if git_ok else "Not a Git repository"
     except (OSError, subprocess.SubprocessError):
         git_detail = "Git not available"
-    checks.append(
-        {
-            "id": "git",
-            "title": "Git & GitHub",
-            "ok": git_ok,
-            "summary": git_detail,
-            "fix_command": 'git config --global user.name "Your Name" && git config --global user.email "you@example.com"',
-            "plain_english": "Git tracks your changes locally. GitHub backs them up to the cloud so you never lose work.",
-        }
+    return {
+        "id": "git",
+        "title": "Git & GitHub",
+        "ok": git_ok,
+        "summary": git_detail,
+        "fix_command": 'git config --global user.name "Your Name" && git config --global user.email "you@example.com"',
+        "plain_english": "Git tracks your changes locally. GitHub backs them up to the cloud so you never lose work.",
+    }
+
+
+def _run_local_ci_cmd(root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    if os.name == "nt":
+        command = [
+            _powershell_bin(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            str(root / "scripts" / "local-ci.ps1"),
+        ]
+    else:
+        command = [_resolve_binary("sh", "/bin/sh"), str(root / "scripts" / "local-ci.sh")]
+    return subprocess.run(
+        command,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
     )
 
-    # 2. Rust / Python CI
+
+def _doctor_ci_check(root: pathlib.Path) -> dict[str, Any]:
     ci_ok = False
     ci_detail = "Not run yet"
     try:
-        if os.name == "nt":
-            res = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                 str(root / "scripts" / "local-ci.ps1")],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                timeout=180,
-                check=False,
-            )
-        else:
-            res = subprocess.run(
-                ["sh", str(root / "scripts" / "local-ci.sh")],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                timeout=180,
-                check=False,
-            )
+        res = _run_local_ci_cmd(root)
         ci_ok = res.returncode == 0
         ci_detail = "All local CI checks passed" if ci_ok else f"CI failed (exit {res.returncode})"
     except (OSError, subprocess.SubprocessError) as exc:
         ci_detail = f"CI could not run: {exc}"
-    checks.append(
-        {
-            "id": "rust-ci",
-            "title": "Rust / Python CI",
-            "ok": ci_ok,
-            "summary": ci_detail,
-            "fix_command": "powershell -ExecutionPolicy Bypass -File scripts\\local-ci.ps1",
-            "plain_english": "Local CI compiles the Rust engine and runs Python tests using zero cloud tokens.",
-        }
-    )
+    return {
+        "id": "rust-ci",
+        "title": "Rust / Python CI",
+        "ok": ci_ok,
+        "summary": ci_detail,
+        "fix_command": "powershell -ExecutionPolicy Bypass -File scripts\\local-ci.ps1",
+        "plain_english": "Local CI compiles the Rust engine and runs Python tests using zero cloud tokens.",
+    }
+
+
+def _build_doctor_report(root: pathlib.Path, pair: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Beginner System Doctor — plain-English health checks with 1-click fix commands."""
+    checks: list[dict[str, Any]] = []
+
+    # 1. Git / GitHub
+    checks.append(_doctor_git_check(root))
+
+    # 2. Rust / Python CI
+    checks.append(_doctor_ci_check(root))
 
     # 3. VRAM & RAM budgets
     host_info = detect_host_capabilities() or {}
@@ -1128,7 +1155,7 @@ def _build_doctor_report(root: pathlib.Path, pair: dict[str, Any] | None = None)
             docling_detail = "workstation ctl script present"
         else:
             docling_detail = "workstation ctl script missing"
-    except (OSError,):
+    except OSError:
         docling_detail = "workstation check failed"
     checks.append(
         {
@@ -1212,7 +1239,7 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
     try:
         if os.name == "nt":
             proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                [_powershell_bin(), "-NoProfile", "-ExecutionPolicy", "Bypass",
                  "-File", str(ctl_script), "--dry-run"],
                 cwd=root,
                 capture_output=True,
@@ -1222,7 +1249,7 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
             )
         else:
             proc = subprocess.run(
-                ["bash", str(ctl_script), "--dry-run"],
+                [_resolve_binary("bash", "/bin/bash"), str(ctl_script), "--dry-run"],
                 cwd=root,
                 capture_output=True,
                 text=True,
@@ -1251,23 +1278,9 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
         }
 
 
-def create_server(
-    repo_root: pathlib.Path,
-    host: str = "127.0.0.1",
-    port: int = 8795,
-    endpoint: str = "",
-    model: str = "",
-    cpu_endpoint: str = "",
-    cpu_model: str = "",
-) -> ThreadingHTTPServer:
-    root = repo_root.resolve()
-    settings_path = root / "tools" / "ai_forge" / "state" / "settings.json"
-    saved = _load_saved_settings(settings_path)
+def _initial_gpu(saved: dict[str, str], endpoint: str, model: str) -> tuple[str, str]:
     env_ep = os.environ.get("AI_OS_LLM_ENDPOINT") or os.environ.get("AI_FORGE_ENDPOINT")
     env_model = os.environ.get("AI_OS_LLM_MODEL") or os.environ.get("AI_FORGE_MODEL")
-    env_cpu_ep = os.environ.get("AI_OS_CPU_ENDPOINT")
-    env_cpu_model = os.environ.get("AI_OS_CPU_MODEL")
-
     if endpoint or env_ep or saved.get("endpoint"):
         init_ep = endpoint or env_ep or str(saved["endpoint"])
         init_model = model or env_model or str(saved.get("model") or "daily-flow")
@@ -1275,46 +1288,168 @@ def create_server(
         init_ep, init_model = _autodetect_local_llm()
         if model or env_model:
             init_model = model or str(env_model)
+    return init_ep, init_model
 
+
+def _initial_cpu(saved: dict[str, str], cpu_endpoint: str, cpu_model: str) -> tuple[str, str]:
+    env_cpu_ep = os.environ.get("AI_OS_CPU_ENDPOINT")
+    env_cpu_model = os.environ.get("AI_OS_CPU_MODEL")
     if cpu_endpoint or env_cpu_ep or saved.get("cpu_endpoint"):
         init_cpu_ep = cpu_endpoint or env_cpu_ep or str(saved["cpu_endpoint"])
         init_cpu_model = cpu_model or env_cpu_model or str(saved.get("cpu_model") or "LFM3-1.7B-Q4_K_M")
     else:
         init_cpu_ep, det_cpu_model = _autodetect_cpu_llm()
         init_cpu_model = cpu_model or env_cpu_model or str(saved.get("cpu_model") or det_cpu_model)
+    return init_cpu_ep, init_cpu_model
 
-    settings_lock = threading.Lock()
-    state = {
-        "endpoint": init_ep,
-        "model": init_model,
-        "cpu_endpoint": init_cpu_ep,
-        "cpu_model": init_cpu_model,
-    }
 
-    sprint_live_lock = threading.Lock()
-    sprint_live: dict[str, Any] = {
-        "running": False,
-        "started_at": 0.0,
-        "stage": "idle",
-        "current_ticket_id": "",
-        "current_title": "",
-        "current_file": "",
-        "current_route": "",
-        "completed_count": 0,
-        "total_count": 0,
-        "passed_count": 0,
-        "failed_count": 0,
-        "tokens_saved_run": 0,
-        "pr_preview": None,
-        "pr_url": "",
-        "summary": "Ready — pick a 1-click action above or click Run on any task.",
-        "events": [],
-    }
+def _ticket_project(target: str) -> str:
+    if target.startswith(("os/", "crates/", "benchmarks/", "sdk/")):
+        return "ai-os-iso"
+    if target.startswith(("tools/ai_forge/", "hud/")):
+        return "ai-studio"
+    return "shared"
 
-    schedule_path = root / "tools" / "ai_forge" / "state" / "sprint_schedule.json"
-    schedule_lock = threading.Lock()
-    sched_stop = threading.Event()
 
+def _matching_ticket(tickets: list[TaskTicket], item: dict[str, str], status: str) -> TaskTicket | None:
+    return next(
+        (ticket for ticket in tickets
+         if ticket.status == status and ticket.title == item["title"] and ticket.target_files == [item["file"]]),
+        None,
+    )
+
+
+def _custom_task(body: dict[str, Any]) -> dict[str, str]:
+    title = str(body.get("title", "")).strip()
+    rel_file = str(body.get("file", "")).strip()
+    goal = str(body.get("goal", "")).strip()
+    if not title or not rel_file or not goal:
+        raise ValueError("title, file, and goal are required")
+    tier = str(body.get("tier", "tier2_builder")).strip() or "tier2_builder"
+    verify = str(body.get("verify", "")).strip()
+    if not verify:
+        if rel_file.endswith(".rs"):
+            verify = "cargo test --workspace"
+        elif rel_file.endswith(".py"):
+            verify = "python -m unittest discover -s tools/ai_forge/tests"
+        else:
+            verify = "python -c \"import pathlib; assert pathlib.Path('" + rel_file.replace("\\", "/") + "').exists()\""
+    return {"title": title, "file": rel_file, "tier": tier, "goal": goal, "verify": verify}
+
+
+def _local_backend(
+    mode: str, route_rec: dict[str, Any], cfg: dict[str, str]
+) -> tuple[str, LocalGatewayBackend]:
+    active_route = str(route_rec["route"])
+    # Respect explicit mode selection over tier preferences.
+    # When mode="cpu" or mode="gpu", force that route.
+    # When mode="auto" or "local", use route_rec from policy.
+    if mode == "cpu":
+        active_route = "cpu_router"
+        route_rec["route"] = "cpu_router"
+    elif mode == "gpu":
+        active_route = "gpu_gateway"
+        route_rec["route"] = "gpu_gateway"
+    # mode="auto"/"local": keep route_rec's route
+
+    # Use per-task model assignment from route_rec.
+    # Prefer explicitly configured endpoints (may point to mock/test servers)
+    # over capability matrix defaults.
+    model_id = str(route_rec.get("model_id", cfg["model"]))
+    role = "cpu" if active_route == "cpu_router" else "gpu"
+    if role == "cpu" and cfg.get("cpu_endpoint"):
+        endpoint = str(cfg["cpu_endpoint"])
+        # Only override model_id if route_rec didn't explicitly select a CPU model
+        if not route_rec.get("model_id") or route_rec["model_id"] == "LFM3-1.7B-Q4_K_M":
+            model_id = str(cfg.get("cpu_model", model_id))
+    else:
+        endpoint = str(cfg["endpoint"])
+        model_id = str(cfg.get("model", model_id))
+    backend = LocalGatewayBackend(
+        endpoint=endpoint,
+        model=model_id,
+        role=role,
+        reasoning_effort="none",
+    )
+    return active_route, backend
+
+
+def _routing_vram_mb() -> int | None:
+    host_info = detect_host_capabilities()
+    return int(host_info.get("vram_mb", 6144)) - 800 if host_info else None
+
+
+class _StudioServer(ThreadingHTTPServer):
+    """Own settings, locks, worker state and the scheduler for one Forge listener."""
+
+    def __init__(
+        self, address: tuple[str, int], root: pathlib.Path, endpoint: str, model: str,
+        cpu_endpoint: str, cpu_model: str,
+    ) -> None:
+        self.root = root
+        self.settings_path = root / "tools" / "ai_forge" / "state" / "settings.json"
+        saved = _load_saved_settings(self.settings_path)
+        init_ep, init_model = _initial_gpu(saved, endpoint, model)
+        init_cpu_ep, init_cpu_model = _initial_cpu(saved, cpu_endpoint, cpu_model)
+        self.settings_lock = threading.Lock()
+        self.state = {
+            "endpoint": init_ep,
+            "model": init_model,
+            "cpu_endpoint": init_cpu_ep,
+            "cpu_model": init_cpu_model,
+        }
+
+        self.sprint_live_lock = threading.Lock()
+        self.sprint_live: dict[str, Any] = {
+            "running": False,
+            "started_at": 0.0,
+            "stage": "idle",
+            "current_ticket_id": "",
+            "current_title": "",
+            "current_file": "",
+            "current_route": "",
+            "completed_count": 0,
+            "total_count": 0,
+            "passed_count": 0,
+            "failed_count": 0,
+            "tokens_saved_run": 0,
+            "pr_preview": None,
+            "pr_url": "",
+            "summary": "Ready — pick a 1-click action above or click Run on any task.",
+            "events": [],
+        }
+
+        self.schedule_path = self.root / "tools" / "ai_forge" / "state" / "sprint_schedule.json"
+        self.schedule_lock = threading.Lock()
+        self.sched_stop = threading.Event()
+        self.health_lock = threading.Lock()
+        self.health_cache: dict[str, Any] = {
+            "checked_at": 0.0,
+            "generation": 0,
+            "pair": None,
+        }
+
+        self.telemetry_lock = threading.Lock()
+        self.telemetry_tracker: dict[str, Any] = {
+            "active_executions": 0,
+            "last_event_ts": 0.0,
+            "last_route": "",
+            "last_status": "",
+            "last_ticket_id": "",
+        }
+        self.profiles = ProfileManager(self.root)
+        self.jobs = JobManager(self.root)
+        self.models = ModelManager(self.root)
+        super().__init__(address, _StudioHandler)
+        # A failed bind must not leave a scheduler behind.
+        self.scheduler = threading.Thread(target=self._scheduler_loop, daemon=True)
+        self.scheduler.start()
+
+    def server_close(self) -> None:
+        self.sched_stop.set()
+        super().server_close()
+
+    @staticmethod
     def _default_schedule() -> dict[str, Any]:
         return {
             "enabled": False,
@@ -1324,11 +1459,11 @@ def create_server(
             "last_run_at": 0.0,
         }
 
-    def _load_schedule() -> dict[str, Any]:
-        data = _default_schedule()
-        if schedule_path.exists():
+    def _load_schedule(self) -> dict[str, Any]:
+        data = self._default_schedule()
+        if self.schedule_path.exists():
             try:
-                raw = json.loads(schedule_path.read_text(encoding="utf-8"))
+                raw = json.loads(self.schedule_path.read_text(encoding="utf-8"))
                 data["enabled"] = bool(raw.get("enabled", False))
                 data["interval_min"] = max(15, min(1440, int(raw.get("interval_min", 60))))
                 data["auto_pr"] = bool(raw.get("auto_pr", False))
@@ -1339,13 +1474,13 @@ def create_server(
                 pass
         return data
 
-    def _save_schedule(cfg_sched: dict[str, Any]) -> None:
-        schedule_path.parent.mkdir(parents=True, exist_ok=True)
-        schedule_path.write_text(json.dumps(cfg_sched, indent=2) + "\n", encoding="utf-8", newline="\n")
+    def _save_schedule(self, cfg_sched: dict[str, Any]) -> None:
+        self.schedule_path.parent.mkdir(parents=True, exist_ok=True)
+        self.schedule_path.write_text(json.dumps(cfg_sched, indent=2) + "\n", encoding="utf-8", newline="\n")
 
-    def _schedule_snapshot() -> dict[str, Any]:
-        with schedule_lock:
-            s = _load_schedule()
+    def _schedule_snapshot(self) -> dict[str, Any]:
+        with self.schedule_lock:
+            s = self._load_schedule()
         if s["enabled"]:
             interval_s = s["interval_min"] * 60
             elapsed = max(0.0, time.time() - s["last_run_at"]) if s["last_run_at"] else interval_s
@@ -1354,31 +1489,7 @@ def create_server(
             s["next_run_in_s"] = 0
         return s
 
-    def _run_local_ci_cmd() -> subprocess.CompletedProcess[str]:
-        if os.name == "nt":
-            cmd = [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(root / "scripts" / "local-ci.ps1"),
-            ]
-        else:
-            cmd = ["sh", str(root / "scripts" / "local-ci.sh")]
-        return subprocess.run(
-            cmd,
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-
-    def _generate_auto_sprint(gen_engine: ForgeEngine, limit: int = 3) -> dict[str, Any]:
-        created: list[dict[str, Any]] = []
-        reused: list[dict[str, Any]] = []
-        cap = max(1, min(5, int(limit)))
+    def _auto_candidates(self, gen_engine: ForgeEngine) -> list[dict[str, str]]:
         candidates = list(_SPRINT_PRESETS["phase3-build"])
 
         # ── Learning-driven task generation from failure signals ──
@@ -1447,7 +1558,7 @@ def create_server(
             )
 
         # Auto-detect wiring gaps in os/Containerfile for newly built OS files.
-        cf_path = root / "os" / "Containerfile"
+        cf_path = self.root / "os" / "Containerfile"
         if cf_path.exists():
             cf_text = cf_path.read_text(encoding="utf-8")
             wiring_checks = [
@@ -1456,7 +1567,7 @@ def create_server(
                 ("hud/ai-os-taint-badge.sh", "ai-os-taint-badge"),
             ]
             for rel_src, dest_name in wiring_checks:
-                if (root / rel_src).exists() and rel_src not in cf_text:
+                if (self.root / rel_src).exists() and rel_src not in cf_text:
                     candidates.append(
                         {
                             "title": f"Wire {dest_name} into os/Containerfile",
@@ -1466,32 +1577,26 @@ def create_server(
                             "verify": f"python -c \"import pathlib; s=pathlib.Path('os/Containerfile').read_text(encoding='utf-8'); assert '{dest_name}' in s\"",
                         }
                     )
+        return candidates
 
+    def _enqueue_candidates(
+        self, engine: ForgeEngine, candidates: list[dict[str, str]], cap: int,
+        *, backlog: bool, allow_wiring: bool = False,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        created: list[dict[str, Any]] = []
+        reused: list[dict[str, Any]] = []
         for item in candidates:
             if len(created) + len(reused) >= cap:
                 break
-            existing_tickets = gen_engine.queue.list_tickets()
-            dup = next(
-                (
-                    t
-                    for t in existing_tickets
-                    if t.status == "pending"
-                    and t.title == item["title"]
-                    and t.target_files == [item["file"]]
-                ),
-                None,
-            )
+            existing_tickets = engine.queue.list_tickets()
+            dup = _matching_ticket(existing_tickets, item, "pending")
             if dup is not None:
                 reused.append(dup.to_dict())
                 continue
-            done_match = any(
-                t.status == "passed"
-                and t.title == item["title"]
-                and t.target_files == [item["file"]]
-                for t in existing_tickets
-            )
-            if done_match or (item["file"] != "os/Containerfile" and (root / item["file"]).exists()):
-                continue
+            if backlog:
+                wiring = allow_wiring and item["file"] == "os/Containerfile"
+                if _matching_ticket(existing_tickets, item, "passed") or (not wiring and (self.root / item["file"]).exists()):
+                    continue
             tid = _next_ticket_id(existing_tickets)
             ticket = TaskTicket(
                 id=tid,
@@ -1501,9 +1606,15 @@ def create_server(
                 goal=item["goal"],
                 verify_cmd=item["verify"],
             )
-            gen_engine.queue.add(ticket)
+            engine.queue.add(ticket)
             created.append(ticket.to_dict())
+        return created, reused
 
+    def _generate_auto_sprint(self, gen_engine: ForgeEngine, limit: int = 3) -> dict[str, Any]:
+        cap = max(1, min(5, int(limit)))
+        created, reused = self._enqueue_candidates(
+            gen_engine, self._auto_candidates(gen_engine), cap, backlog=True, allow_wiring=True,
+        )
         already_done = len(created) == 0 and len(reused) == 0
         detail_msg = (
             "All built-in OS backlog tasks are already done — click + Custom Task or run a free check!"
@@ -1521,39 +1632,113 @@ def create_server(
             "queue": [t.to_dict() for t in gen_engine.queue.list_tickets()],
         }
 
-    def _sprint_live_snapshot() -> dict[str, Any]:
-        with sprint_live_lock:
-            snap = dict(sprint_live)
-            snap["events"] = list(sprint_live["events"])
+    def _sprint_live_snapshot(self) -> dict[str, Any]:
+        with self.sprint_live_lock:
+            snap = dict(self.sprint_live)
+            snap["events"] = list(self.sprint_live["events"])
         if snap["running"] and snap["started_at"]:
             snap["elapsed_s"] = round(max(0.0, time.time() - float(snap["started_at"])), 1)
         else:
             snap["elapsed_s"] = float(snap.get("elapsed_s", 0.0))
         return snap
 
-    def _sprint_push_event(text: str, kind: str = "info") -> None:
+    def _sprint_push_event(self, text: str, kind: str = "info") -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
-        with sprint_live_lock:
-            sprint_live["events"].insert(0, {"time": stamp, "kind": kind, "text": text})
-            if len(sprint_live["events"]) > 25:
-                sprint_live["events"] = sprint_live["events"][:25]
+        with self.sprint_live_lock:
+            self.sprint_live["events"].insert(0, {"time": stamp, "kind": kind, "text": text})
+            if len(self.sprint_live["events"]) > 25:
+                self.sprint_live["events"] = self.sprint_live["events"][:25]
 
-    def _sprint_set(**updates: Any) -> None:
-        with sprint_live_lock:
-            sprint_live.update(updates)
+    def _sprint_set(self, **updates: Any) -> None:
+        with self.sprint_live_lock:
+            self.sprint_live.update(updates)
+
+    def _run_dry_ticket(
+        self, engine: ForgeEngine, ticket: TaskTicket, backend: DryRunBackend,
+    ) -> dict[str, Any]:
+        self._begin_execution("dry_run")
+        run_status = "error"
+        final_route = "dry_run"
+        try:
+            result = engine.run_ticket(ticket.id, backend)
+            run_status = str(result.get("status", ""))
+            final_route = str(result.get("route", "dry_run"))
+            result["supervisor"] = _supervisor_lf_audit(self.root, ticket.target_files)
+            return result
+        finally:
+            self._end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
+
+    def _run_audit(self, engine: ForgeEngine, ticket: TaskTicket) -> dict[str, Any]:
+        self._sprint_set(
+            stage="supervisor",
+            current_route="tier0_local",
+            summary=f"Running free check for {ticket.id}: {ticket.title}",
+        )
+        # Use the same policy and deterministic verification as the single-ticket API.
+        result = engine.run_ticket_optimized(ticket.id, {"route": "tier0_local"}, apply_changes=False)
+        result.update(complexity=ticket.complexity, task_type=ticket.task_type)
+        return result
+
+    def _report_result(self, result: dict[str, Any], *, dry_run: bool) -> None:
+        ticket_id = result.get("ticket_id", "")
+        status = result.get("status", "")
+        saved = int(result.get("cloud_tokens_saved", 0) or 0)
+        if result.get("route") == "tier0_local":
+            secs = result["duration_ms"] / 1000.0
+            if status == "passed":
+                self._sprint_push_event(
+                    f"✓ {ticket_id} passed in {secs:.1f}s (0 AI tokens • {saved:,} cloud tokens saved)", "ok"
+                )
+            else:
+                self._sprint_push_event(
+                    f"⚠ {ticket_id} failed check in {secs:.1f}s — open Technical Details to inspect", "warn"
+                )
+        elif status == "passed":
+            route = "dry_run" if dry_run else result.get("route", "")
+            self._sprint_push_event(f"✓ {ticket_id} passed via {route} ({saved:,} cloud tokens saved)", "ok")
+        elif status == "backend_offline" and not dry_run:
+            self._sprint_push_event(f"⚠ {ticket_id} skipped — {result.get('reason', 'backend offline')}", "warn")
+        else:
+            reason = result.get("reason") or result.get("error_kind") or status
+            self._sprint_push_event(f"⚠ {ticket_id} needs review ({reason})", "warn")
+
+    def _batch_results(
+        self, engine: ForgeEngine, tickets: list[TaskTicket], dry_backend: DryRunBackend | None,
+        routing: dict[str, Any],
+    ) -> Iterator[dict[str, Any]]:
+        # The dry backend preserves queue order. Live runs audit first, then let the
+        # engine group pending work by CPU / serialized GPU and report offline routes.
+        sequential = tickets if dry_backend else [t for t in tickets if t.tier == "tier0_audit"]
+        label = "Dry-run" if dry_backend else "Tier-0 audit"
+        for idx, ticket in enumerate(sequential, 1):
+            self._sprint_set(
+                stage="scout",
+                current_ticket_id=ticket.id,
+                current_title=ticket.title,
+                current_file=(ticket.target_files or [""])[0],
+                summary=f"{label} {ticket.id} ({idx}/{len(sequential)}): {ticket.title}",
+            )
+            if ticket.tier == "tier0_audit":
+                yield self._run_audit(engine, ticket)
+            elif dry_backend:
+                yield self._run_dry_ticket(engine, ticket, dry_backend)
+        remaining = len(tickets) - len(sequential)
+        if remaining:
+            self._sprint_set(
+                stage="builder",
+                summary=f"Executing {remaining} local task(s) with optimal model assignment…",
+            )
+            yield from engine.run_batch_optimized(limit=remaining, apply_changes=True, **routing)
 
     def _execute_sprint_batch(
-        pending_tickets: list[TaskTicket],
-        mode: str,
-        dry_mode: str,
-        cfg: dict[str, str],
+        self, pending_tickets: list[TaskTicket], mode: str, dry_mode: str,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        run_engine = _get_engine(root)
-        pair = _get_gateway_pair(timeout_s=0.3)
+        run_engine = _get_engine(self.root)
+        pair = self._get_gateway_pair(timeout_s=0.3)
         route_stats = run_engine.ledger.learning_summary().get("route_stats")
         total = len(pending_tickets)
         t_batch_start = time.time()
-        _sprint_set(
+        self._sprint_set(
             running=True,
             started_at=t_batch_start,
             elapsed_s=0.0,
@@ -1565,35 +1750,21 @@ def create_server(
             tokens_saved_run=0,
             summary=f"Starting {total} task{'s' if total != 1 else ''}…",
         )
-        _sprint_push_event(f"Started {total} task{'s' if total != 1 else ''} ({mode} mode)", "info")
+        self._sprint_push_event(f"Started {total} task{'s' if total != 1 else ''} ({mode} mode)", "info")
         results: list[dict[str, Any]] = []
         passed_n = 0
         failed_n = 0
         saved_total = 0
 
         try:
-            host_info = detect_host_capabilities()
-            vram_cap_mb = None
-            if host_info:
-                vram_cap_mb = int(host_info.get("vram_mb", 6144)) - 800
-
-            gpu_healthy = bool(pair["gpu"]["healthy"])
-            cpu_healthy = bool(pair["cpu"]["healthy"])
-
-            # Split tickets by execution class for optimized batch processing
-            tier0_tickets: list[TaskTicket] = []
-            local_tickets: list[TaskTicket] = []
-            skipped_tickets: list[TaskTicket] = []
-
+            routing = {
+                "gpu_healthy": bool(pair["gpu"]["healthy"]),
+                "cpu_healthy": bool(pair["cpu"]["healthy"]),
+                "route_stats": route_stats,
+                "vram_cap_mb": _routing_vram_mb(),
+            }
             for ticket in pending_tickets:
-                target_file = (ticket.target_files or [""])[0]
-                rec = recommend_route_for_ticket(
-                    ticket.to_dict(),
-                    gpu_healthy=gpu_healthy,
-                    cpu_healthy=cpu_healthy,
-                    route_stats=route_stats,
-                    vram_cap_mb=vram_cap_mb,
-                )
+                rec = recommend_route_for_ticket(ticket.to_dict(), **routing)
                 # Attach routing metadata to ticket for observability
                 ticket.complexity = rec.get("complexity", "")
                 ticket.task_type = rec.get("task_type", "")
@@ -1603,310 +1774,20 @@ def create_server(
                 ticket.route_hint = rec.get("route", "")
                 run_engine.queue.update(ticket)
 
-                if ticket.tier == "tier0_audit":
-                    tier0_tickets.append(ticket)
-                elif rec.get("route") == "tier3_cloud" and not rec.get("available", True):
-                    skipped_tickets.append(ticket)
+            dry_backend = DryRunBackend(simulate_mode=dry_mode) if mode == "dry-run" else None
+            for result in self._batch_results(run_engine, pending_tickets, dry_backend, routing):
+                results.append(result)
+                self._report_result(result, dry_run=dry_backend is not None)
+                saved_total += int(result.get("cloud_tokens_saved", 0) or 0)
+                if result.get("status") == "passed":
+                    passed_n += 1
                 else:
-                    local_tickets.append(ticket)
-
-            # ── Phase 1: Process tickets in original order ──
-            # tier0_audit tickets run deterministically (0 AI tokens)
-            # Local tickets use per-task optimal model assignment (run_batch_optimized)
-            # Dry-run mode processes all tickets sequentially to preserve order
-            if mode == "dry-run":
-                # Dry-run: sequential processing preserving original ticket order
-                dry_backend: Any = DryRunBackend(simulate_mode=dry_mode)
-                for idx, ticket in enumerate(pending_tickets, 1):
-                    target_file = (ticket.target_files or [""])[0]
-                    _sprint_set(
-                        stage="scout",
-                        current_ticket_id=ticket.id,
-                        current_title=ticket.title,
-                        current_file=target_file,
-                        summary=f"Dry-run {ticket.id} ({idx}/{total}): {ticket.title}",
-                    )
-
-                    if ticket.tier == "tier0_audit":
-                        _sprint_set(
-                            stage="supervisor",
-                            current_route="tier0_local",
-                            summary=f"Running free check for {ticket.id}: {ticket.title}",
-                        )
-                        t0 = time.monotonic()
-                        proc = subprocess.run(
-                            ticket.verify_cmd,
-                            cwd=root,
-                            shell=True,
-                            capture_output=True,
-                            text=True,
-                            timeout=120,
-                            check=False,
-                        )
-                        dur_ms = int((time.monotonic() - t0) * 1000)
-                        supervisor = _supervisor_lf_audit(root, ticket.target_files)
-                        ok = proc.returncode == 0 and bool(supervisor["ok"])
-                        ticket.attempts += 1
-                        ticket.status = "passed" if ok else "failed"
-                        if ok:
-                            ticket.last_error = ""
-                            passed_n += 1
-                        else:
-                            failed_n += 1
-                            err_txt = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
-                            if not supervisor["ok"]:
-                                err_txt = f"CR bytes detected in: {supervisor['crlf_found']}\n{err_txt}".strip()
-                            ticket.last_error = err_txt[-400:]
-                        run_engine.queue.update(ticket)
-                        saved = 1500 if ok else 0
-                        saved_total += saved
-                        run_engine.ledger.record_run(
-                            ticket_id=ticket.id,
-                            tier="tier0_audit",
-                            backend="tier0_local",
-                            model="deterministic",
-                            attempt=ticket.attempts,
-                            status=ticket.status,
-                            prompt_tokens=0,
-                            output_tokens=0,
-                            cloud_tokens_saved=saved,
-                            duration_ms=dur_ms,
-                        )
-                        secs = dur_ms / 1000.0
-                        if ok:
-                            _sprint_push_event(
-                                f"✓ {ticket.id} passed in {secs:.1f}s (0 AI tokens • {saved:,} cloud tokens saved)",
-                                "ok",
-                            )
-                        else:
-                            _sprint_push_event(
-                                f"⚠ {ticket.id} failed check in {secs:.1f}s — open Technical Details to inspect",
-                                "warn",
-                            )
-                        _sprint_set(
-                            completed_count=idx,
-                            passed_count=passed_n,
-                            failed_count=failed_n,
-                            tokens_saved_run=saved_total,
-                        )
-                        results.append(
-                            {
-                                "ticket_id": ticket.id,
-                                "status": ticket.status,
-                                "attempts": ticket.attempts,
-                                "route": "tier0_local",
-                                "exit_code": proc.returncode,
-                                "duration_ms": dur_ms,
-                                "cloud_tokens_saved": saved,
-                                "supervisor": supervisor,
-                                "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
-                                "complexity": ticket.complexity,
-                                "task_type": ticket.task_type,
-                            }
-                        )
-                    else:
-                        _begin_execution("dry_run")
-                        run_status = "error"
-                        try:
-                            res = run_engine.run_ticket(ticket.id, dry_backend)
-                            run_status = str(res.get("status", ""))
-                            final_route = str(res.get("route", "dry_run"))
-                            saved = int(res.get("cloud_tokens_saved", 0) or 0)
-                            saved_total += saved
-                            # Add supervisor check for consistency with tier0_audit path
-                            supervisor = _supervisor_lf_audit(root, ticket.target_files)
-                            res["supervisor"] = supervisor
-                            if run_status == "passed":
-                                passed_n += 1
-                                _sprint_push_event(
-                                    f"✓ {ticket.id} passed via dry_run ({saved:,} cloud tokens saved)",
-                                    "ok",
-                                )
-                            else:
-                                failed_n += 1
-                                reason = str(res.get("reason") or res.get("error_kind") or run_status)
-                                _sprint_push_event(
-                                    f"⚠ {ticket.id} needs review ({reason})",
-                                    "warn",
-                                )
-                            _sprint_set(
-                                completed_count=idx,
-                                passed_count=passed_n,
-                                failed_count=failed_n,
-                                tokens_saved_run=saved_total,
-                            )
-                            results.append(res)
-                        finally:
-                            _end_execution(route=final_route, status=run_status, ticket_id=ticket.id)
-            else:
-                # Non-dry-run: optimized batch processing with per-task model assignment
-                # Split by execution class
-                tier0_tickets: list[TaskTicket] = []
-                local_tickets: list[TaskTicket] = []
-                skipped_tickets: list[TaskTicket] = []
-
-                for ticket in pending_tickets:
-                    if ticket.tier == "tier0_audit":
-                        tier0_tickets.append(ticket)
-                    elif ticket.route_hint == "tier3_cloud" and not ticket.route_hint:
-                        # route_hint already set by recommend_route_for_ticket above
-                        skipped_tickets.append(ticket)
-                    else:
-                        local_tickets.append(ticket)
-
-                # Phase 1a: Tier 0 deterministic audits
-                for idx, ticket in enumerate(tier0_tickets, 1):
-                    target_file = (ticket.target_files or [""])[0]
-                    _sprint_set(
-                        stage="scout",
-                        current_ticket_id=ticket.id,
-                        current_title=ticket.title,
-                        current_file=target_file,
-                        summary=f"Tier-0 audit {ticket.id} ({idx}/{len(tier0_tickets)}): {ticket.title}",
-                    )
-                    _sprint_set(
-                        stage="supervisor",
-                        current_route="tier0_local",
-                        summary=f"Running free check for {ticket.id}: {ticket.title}",
-                    )
-                    t0 = time.monotonic()
-                    proc = subprocess.run(
-                        ticket.verify_cmd,
-                        cwd=root,
-                        shell=True,
-                        capture_output=True,
-                        text=True,
-                        timeout=120,
-                        check=False,
-                    )
-                    dur_ms = int((time.monotonic() - t0) * 1000)
-                    supervisor = _supervisor_lf_audit(root, ticket.target_files)
-                    ok = proc.returncode == 0 and bool(supervisor["ok"])
-                    ticket.attempts += 1
-                    ticket.status = "passed" if ok else "failed"
-                    if ok:
-                        ticket.last_error = ""
-                        passed_n += 1
-                    else:
-                        failed_n += 1
-                        err_txt = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
-                        if not supervisor["ok"]:
-                            err_txt = f"CR bytes detected in: {supervisor['crlf_found']}\n{err_txt}".strip()
-                        ticket.last_error = err_txt[-400:]
-                    run_engine.queue.update(ticket)
-                    saved = 1500 if ok else 0
-                    saved_total += saved
-                    run_engine.ledger.record_run(
-                        ticket_id=ticket.id,
-                        tier="tier0_audit",
-                        backend="tier0_local",
-                        model="deterministic",
-                        attempt=ticket.attempts,
-                        status=ticket.status,
-                        prompt_tokens=0,
-                        output_tokens=0,
-                        cloud_tokens_saved=saved,
-                        duration_ms=dur_ms,
-                    )
-                    secs = dur_ms / 1000.0
-                    if ok:
-                        _sprint_push_event(
-                            f"✓ {ticket.id} passed in {secs:.1f}s (0 AI tokens • {saved:,} cloud tokens saved)",
-                            "ok",
-                        )
-                    else:
-                        _sprint_push_event(
-                            f"⚠ {ticket.id} failed check in {secs:.1f}s — open Technical Details to inspect",
-                            "warn",
-                        )
-                    _sprint_set(
-                        completed_count=idx,
-                        passed_count=passed_n,
-                        failed_count=failed_n,
-                        tokens_saved_run=saved_total,
-                    )
-                    results.append(
-                        {
-                            "ticket_id": ticket.id,
-                            "status": ticket.status,
-                            "attempts": ticket.attempts,
-                            "route": "tier0_local",
-                            "exit_code": proc.returncode,
-                            "duration_ms": dur_ms,
-                            "cloud_tokens_saved": saved,
-                            "supervisor": supervisor,
-                            "detail": (proc.stdout or proc.stderr or "").strip()[-400:],
-                            "complexity": ticket.complexity,
-                            "task_type": ticket.task_type,
-                        }
-                    )
-
-                # Phase 1b: Skipped tickets (no local route)
-                for ticket in skipped_tickets:
                     failed_n += 1
-                    _sprint_push_event(
-                        f"⚠ {ticket.id} skipped — {ticket.route_hint or 'no local route available'}",
-                        "warn",
-                    )
-                    results.append(
-                        {
-                            "ticket_id": ticket.id,
-                            "status": "backend_offline",
-                            "route": ticket.route_hint or "tier3_cloud",
-                            "reason": ticket.model_preference or "no local route available",
-                            "complexity": ticket.complexity,
-                            "task_type": ticket.task_type,
-                        }
-                    )
-
-                # Phase 2: Local execution with per-task optimal model assignment
-                if local_tickets:
-                    _sprint_set(
-                        stage="builder",
-                        summary=f"Executing {len(local_tickets)} local task(s) with optimal model assignment…",
-                    )
-
-                    batch_results = run_engine.run_batch_optimized(
-                        limit=len(local_tickets),
-                        gpu_healthy=gpu_healthy,
-                        cpu_healthy=cpu_healthy,
-                        route_stats=route_stats,
-                        vram_cap_mb=vram_cap_mb,
-                        apply_changes=True,
-                    )
-
-                    for res in batch_results:
-                        ticket_id = res.get("ticket_id", "")
-                        run_status = str(res.get("status", ""))
-                        saved = int(res.get("cloud_tokens_saved", 0) or 0)
-                        saved_total += saved
-                        route = str(res.get("route", ""))
-
-                        if run_status == "passed":
-                            passed_n += 1
-                            _sprint_push_event(
-                                f"✓ {ticket_id} passed via {route} ({saved:,} cloud tokens saved)",
-                                "ok",
-                            )
-                        elif run_status == "backend_offline":
-                            failed_n += 1
-                            reason = str(res.get("reason", "backend offline"))
-                            _sprint_push_event(
-                                f"⚠ {ticket_id} skipped — {reason}",
-                                "warn",
-                            )
-                        else:
-                            failed_n += 1
-                            reason = str(res.get("reason") or res.get("error_kind") or run_status)
-                            _sprint_push_event(
-                                f"⚠ {ticket_id} needs review ({reason})",
-                                "warn",
-                            )
-
-                        results.append(res)
-
-            # ── Phase 4: Finalize ──
-            processed = len(tier0_tickets) + len(skipped_tickets) + len(local_tickets)
+                self._sprint_set(
+                    completed_count=len(results), passed_count=passed_n, failed_count=failed_n,
+                    tokens_saved_run=saved_total,
+                )
+            processed = total
             elapsed = round(max(0.0, time.time() - t_batch_start), 1)
             done_stage = "done" if failed_n == 0 else "escalation"
             summary_msg = (
@@ -1914,7 +1795,7 @@ def create_server(
                 if failed_n == 0
                 else f"Finished {processed} tasks in {elapsed:.1f}s: {passed_n} passed, {failed_n} need review."
             )
-            _sprint_set(
+            self._sprint_set(
                 running=False,
                 elapsed_s=elapsed,
                 stage=done_stage,
@@ -1925,8 +1806,8 @@ def create_server(
             )
         except Exception as exc:  # pragma: no cover - defensive guard
             elapsed = round(max(0.0, time.time() - t_batch_start), 1)
-            _sprint_push_event(f"⚠ Sprint interrupted: {exc}", "warn")
-            _sprint_set(
+            self._sprint_push_event(f"⚠ Sprint interrupted: {exc}", "warn")
+            self._sprint_set(
                 running=False,
                 elapsed_s=elapsed,
                 stage="escalation",
@@ -1934,17 +1815,134 @@ def create_server(
             )
         return results, _apply_online_ucb1(run_engine.get_learning_state(), pair)
 
+    def _autopilot_ci(self, t_start: float, skip_ci: bool) -> tuple[bool | None, str]:
+        # Stage 3: Full Local CI Gate (never commit or open a PR if CI fails)
+        if skip_ci:
+            return None, "CI skipped (preview only)"
+        self._sprint_set(
+            running=True,
+            started_at=t_start,
+            stage="supervisor",
+            summary="Auto-Pilot: running full local CI gate before preparing PR…",
+        )
+        try:
+            ci_proc = _run_local_ci_cmd(self.root)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, f"CI could not run: {exc}"
+        ci_ok = ci_proc.returncode == 0
+        ci_detail = (ci_proc.stdout + "\n" + ci_proc.stderr).strip()[-400:]
+        if ci_ok:
+            self._sprint_push_event("✓ Local CI gate passed (0 cloud tokens)", "ok")
+        else:
+            self._sprint_push_event("⚠ Local CI gate failed — PR blocked for safety", "warn")
+        return ci_ok, ci_detail
+
+    def _draft_preview(
+        self, t_start: float, pending_tickets: list[TaskTicket], passed_results: list[dict[str, Any]], skip_ci: bool,
+    ) -> dict[str, Any]:
+        # Stage 4: Draft PR Preview or Auto-Commit + Push + Draft PR
+        self._sprint_set(
+            running=True,
+            started_at=t_start,
+            stage="pr",
+            summary="Auto-Pilot: preparing Draft PR preview…",
+        )
+        passed_ids = {str(r.get("ticket_id")) for r in passed_results}
+        touched_files = sorted({rel for t in pending_tickets if t.id in passed_ids for rel in t.target_files})
+        saved_run = sum(int(r.get("cloud_tokens_saved", 0) or 0) for r in passed_results)
+        gs = _read_git_status(self.root)
+        cur_branch = str(gs.get("branch", "unknown"))
+        target_branch = (
+            f"sprint/{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            if cur_branch in ("master", "main")
+            else cur_branch
+        )
+        ids_label = ", ".join(sorted(passed_ids))
+        pr_title = f"feat(os): auto-sprint {ids_label}"
+        files_md = "\n".join(f"- `{f}`" for f in touched_files) or "- (none)"
+        pr_body = (
+            "Draft PR generated automatically by **AI-OS Studio Auto-Pilot**.\n\n"
+            f"### Tasks Completed\n- {ids_label}\n\n"
+            f"### Files Updated\n{files_md}\n\n"
+            f"### Efficiency\n- Cloud tokens saved this sprint: **{saved_run:,}**\n"
+            f"- Local CI gate: **{'SKIPPED' if skip_ci else 'PASS'}**\n"
+        )
+        planned_cmds: list[str] = []
+        if target_branch != cur_branch:
+            planned_cmds.append(f"git checkout -b {target_branch}")
+        if touched_files:
+            planned_cmds.append("git add " + " ".join(touched_files))
+            planned_cmds.append(f'git commit -m "{pr_title}"')
+        planned_cmds.append(f"git push -u origin {target_branch}")
+        planned_cmds.append(f'gh pr create --draft --title "{pr_title}" --body "..."')
+        return {
+            "branch": target_branch,
+            "current_branch": cur_branch,
+            "title": pr_title,
+            "body": pr_body,
+            "files": touched_files,
+            "draft": True,
+            "commands": planned_cmds,
+            "tokens_saved": saved_run,
+        }
+
+    def _push_draft_branch(self, preview: dict[str, Any]) -> bool:
+        branch = preview["branch"]
+        if branch in ("master", "main", "HEAD", "unknown"):
+            self._sprint_push_event("Cannot publish from a protected or unresolved branch", "warn")
+            return False
+        commands = []
+        if branch != preview["current_branch"]:
+            commands.append(["checkout", "-b", branch])
+        if preview["files"]:
+            commands.append(["add", "--", *preview["files"]])
+            commands.append(["commit", "-m", preview["title"]])
+        commands.append(["push", "-u", "origin", branch])
+        for args in commands:
+            proc = subprocess.run(
+                [_git_bin(), *args], cwd=self.root, capture_output=True, text=True,
+                timeout=60 if args[0] == "push" else 15, check=False,
+            )
+            if proc.returncode:
+                self._sprint_push_event(f"⚠ Git {args[0]} failed: {(proc.stderr or proc.stdout)[:120]}", "warn")
+                return False
+        return True
+
+    def _publish_draft(self, preview: dict[str, Any]) -> str:
+        gh_bin = _find_gh_bin()
+        if not gh_bin:
+            self._sprint_push_event("⚠ gh CLI not found — saved Draft PR preview instead", "warn")
+            return ""
+        if not self._push_draft_branch(preview):
+            return ""
+        pr_proc = subprocess.run(
+            [gh_bin, "pr", "create", "--draft", "--title", preview["title"], "--body", preview["body"]],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        out = (pr_proc.stdout or "").strip()
+        pr_url = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("https://")), "")
+        if pr_proc.returncode == 0:
+            self._sprint_push_event(f"✓ Draft PR opened: {pr_url or preview['branch']}", "ok")
+        else:
+            self._sprint_push_event(f"⚠ Draft PR create failed: {(pr_proc.stderr or out)[:120]}", "warn")
+            return ""
+        return pr_url
+
     def _run_sprint_autopilot(
+        self,
         mode: str,
         dry_mode: str,
         limit: int,
         auto_pr: bool,
         skip_ci: bool,
-        cfg: dict[str, str],
     ) -> dict[str, Any]:
-        ap_engine = _get_engine(root)
+        ap_engine = _get_engine(self.root)
         t_start = time.time()
-        _sprint_set(
+        self._sprint_set(
             running=True,
             started_at=t_start,
             elapsed_s=0.0,
@@ -1958,21 +1956,21 @@ def create_server(
             pr_url="",
             summary="Auto-Pilot: scanning OS backlog for next unbuilt tasks…",
         )
-        _sprint_push_event("Auto-Pilot started: generating next sprint tasks", "info")
+        self._sprint_push_event("Auto-Pilot started: generating next sprint tasks", "info")
 
-        gen = _generate_auto_sprint(ap_engine, limit=limit)
+        gen = self._generate_auto_sprint(ap_engine, limit=limit)
         pending_tickets = ap_engine.queue.next_local_pending(limit)
         if not pending_tickets:
             elapsed = round(max(0.0, time.time() - t_start), 1)
             msg = gen.get("detail") or "All built-in OS backlog tasks are already complete."
-            _sprint_push_event(f"✓ {msg}", "ok")
-            _sprint_set(
+            self._sprint_push_event(f"✓ {msg}", "ok")
+            self._sprint_set(
                 running=False,
                 elapsed_s=elapsed,
                 stage="done",
                 summary=msg,
             )
-            pair = _get_gateway_pair(timeout_s=0.3)
+            pair = self._get_gateway_pair(timeout_s=0.3)
             return {
                 "ok": True,
                 "already_done": True,
@@ -1981,26 +1979,15 @@ def create_server(
                 "ci_ok": None,
                 "pr_preview": None,
                 "pr_url": "",
-                "live": _sprint_live_snapshot(),
+                "live": self._sprint_live_snapshot(),
                 "learning": _apply_online_ucb1(ap_engine.get_learning_state(), pair),
             }
 
-        results, learning_after = _execute_sprint_batch(pending_tickets, mode, dry_mode, cfg)
+        results, learning_after = self._execute_sprint_batch(pending_tickets, mode, dry_mode)
         passed_results = [r for r in results if r.get("status") == "passed"]
-        passed_ids = {str(r.get("ticket_id")) for r in passed_results}
-        touched_files = sorted(
-            {
-                rel
-                for t in pending_tickets
-                if t.id in passed_ids
-                for rel in t.target_files
-            }
-        )
-        saved_run = sum(int(r.get("cloud_tokens_saved", 0) or 0) for r in passed_results)
-
         if not passed_results:
             elapsed = round(max(0.0, time.time() - t_start), 1)
-            _sprint_set(
+            self._sprint_set(
                 running=False,
                 elapsed_s=elapsed,
                 stage="escalation",
@@ -2013,31 +2000,14 @@ def create_server(
                 "ci_ok": False,
                 "pr_preview": None,
                 "pr_url": "",
-                "live": _sprint_live_snapshot(),
+                "live": self._sprint_live_snapshot(),
                 "learning": learning_after,
             }
 
-        # Stage 3: Full Local CI Gate (never commit or open a PR if CI fails)
-        _sprint_set(
-            running=True,
-            started_at=t_start,
-            stage="supervisor",
-            summary="Auto-Pilot: running full local CI gate before preparing PR…",
-        )
-        ci_ok = True
-        ci_detail = "CI skipped (test mode)"
-        if not skip_ci:
-            ci_proc = _run_local_ci_cmd()
-            ci_ok = ci_proc.returncode == 0
-            ci_detail = (ci_proc.stdout + "\n" + ci_proc.stderr).strip()[-400:]
-            if ci_ok:
-                _sprint_push_event("✓ Local CI gate passed (0 cloud tokens)", "ok")
-            else:
-                _sprint_push_event("⚠ Local CI gate failed — PR blocked for safety", "warn")
-
-        if not ci_ok:
+        ci_ok, ci_detail = self._autopilot_ci(t_start, skip_ci)
+        if ci_ok is False:
             elapsed = round(max(0.0, time.time() - t_start), 1)
-            _sprint_set(
+            self._sprint_set(
                 running=False,
                 elapsed_s=elapsed,
                 stage="escalation",
@@ -2051,114 +2021,26 @@ def create_server(
                 "ci_detail": ci_detail,
                 "pr_preview": None,
                 "pr_url": "",
-                "live": _sprint_live_snapshot(),
+                "live": self._sprint_live_snapshot(),
                 "learning": learning_after,
             }
 
-        # Stage 4: Draft PR Preview or Auto-Commit + Push + Draft PR
-        _sprint_set(
-            running=True,
-            started_at=t_start,
-            stage="pr",
-            summary="Auto-Pilot: preparing CI-gated Draft PR…",
-        )
-        gs = _read_git_status(root)
-        cur_branch = str(gs.get("branch", "unknown"))
-        target_branch = (
-            f"sprint/{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-            if cur_branch in ("master", "main")
-            else cur_branch
-        )
-        ids_label = ", ".join(sorted(passed_ids))
-        pr_title = f"feat(os): auto-sprint {ids_label}"
-        files_md = "\n".join(f"- `{f}`" for f in touched_files) or "- (none)"
-        pr_body = (
-            "CI-gated draft PR generated automatically by **AI-OS Studio Auto-Pilot**.\n\n"
-            f"### Tasks Completed\n- {ids_label}\n\n"
-            f"### Files Updated\n{files_md}\n\n"
-            f"### Efficiency\n- Cloud tokens saved this sprint: **{saved_run:,}**\n"
-            f"- Local CI gate: **PASS**\n"
-        )
-        planned_cmds: list[str] = []
-        if target_branch != cur_branch:
-            planned_cmds.append(f"git checkout -b {target_branch}")
-        if touched_files:
-            planned_cmds.append("git add " + " ".join(touched_files))
-            planned_cmds.append(f'git commit -m "{pr_title}"')
-        planned_cmds.append(f"git push -u origin {target_branch}")
-        planned_cmds.append(f'gh pr create --draft --title "{pr_title}" --body "..."')
-        pr_preview = {
-            "branch": target_branch,
-            "current_branch": cur_branch,
-            "title": pr_title,
-            "body": pr_body,
-            "files": touched_files,
-            "draft": True,
-            "commands": planned_cmds,
-            "tokens_saved": saved_run,
-        }
+        pr_preview = self._draft_preview(t_start, pending_tickets, passed_results, skip_ci)
         pr_url = ""
-        if auto_pr:
-            gh_bin = _find_gh_bin()
-            if not gh_bin:
-                _sprint_push_event("⚠ gh CLI not found — saved Draft PR preview instead", "warn")
-            else:
-                ok_git = True
-                if target_branch != cur_branch:
-                    co = subprocess.run(
-                        ["git", "checkout", "-b", target_branch],
-                        cwd=root,
-                        capture_output=True,
-                        text=True,
-                        timeout=15,
-                        check=False,
-                    )
-                    ok_git = co.returncode == 0
-                    if not ok_git:
-                        _sprint_push_event(f"⚠ Branch create failed: {(co.stderr or co.stdout).strip()[:120]}", "warn")
-                if ok_git and touched_files:
-                    subprocess.run(["git", "add", *touched_files], cwd=root, capture_output=True, timeout=15, check=False)
-                    subprocess.run(["git", "commit", "-m", pr_title], cwd=root, capture_output=True, timeout=15, check=False)
-                if ok_git:
-                    push = subprocess.run(
-                        ["git", "push", "-u", "origin", target_branch],
-                        cwd=root,
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        check=False,
-                    )
-                    ok_git = push.returncode == 0
-                    if not ok_git:
-                        _sprint_push_event(f"⚠ Push failed: {(push.stderr or push.stdout).strip()[:120]}", "warn")
-                if ok_git:
-                    pr_proc = subprocess.run(
-                        [gh_bin, "pr", "create", "--draft", "--title", pr_title, "--body", pr_body],
-                        cwd=root,
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        check=False,
-                    )
-                    out = (pr_proc.stdout or "").strip()
-                    pr_url = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("https://")), "")
-                    if pr_proc.returncode == 0:
-                        _sprint_push_event(f"✓ Draft PR opened: {pr_url or target_branch}", "ok")
-                    else:
-                        _sprint_push_event(f"⚠ Draft PR create failed: {(pr_proc.stderr or out)[:120]}", "warn")
+        if auto_pr and ci_ok:
+            pr_url = self._publish_draft(pr_preview)
         else:
-            _sprint_push_event(
-                f"✓ CI green! Draft PR preview ready for {target_branch} ({len(touched_files)} file(s))",
-                "ok",
+            gate = "CI skipped" if skip_ci else "CI green!"
+            self._sprint_push_event(
+                f"{gate} Draft PR preview ready for {pr_preview['branch']} ({len(pr_preview['files'])} file(s))", "info"
             )
-
         elapsed = round(max(0.0, time.time() - t_start), 1)
         final_summary = (
             f"Auto-Pilot complete in {elapsed:.1f}s! {len(passed_results)}/{len(results)} passed • Draft PR opened."
             if pr_url
             else f"Auto-Pilot complete in {elapsed:.1f}s! {len(passed_results)}/{len(results)} passed • Draft PR preview ready."
         )
-        _sprint_set(
+        self._sprint_set(
             running=False,
             elapsed_s=elapsed,
             stage="done",
@@ -2170,86 +2052,66 @@ def create_server(
             "ok": True,
             "generated": gen,
             "results": results,
-            "ci_ok": True,
+            "ci_ok": ci_ok,
+            "ci_skipped": skip_ci,
             "pr_preview": pr_preview,
             "pr_url": pr_url,
-            "live": _sprint_live_snapshot(),
+            "live": self._sprint_live_snapshot(),
             "learning": learning_after,
         }
 
-    def _scheduler_loop() -> None:
-        while not sched_stop.wait(15.0):
+    def _scheduler_loop(self) -> None:
+        while not self.sched_stop.wait(15.0):
             try:
-                with schedule_lock:
-                    sched = _load_schedule()
+                with self.schedule_lock:
+                    sched = self._load_schedule()
                 if not sched["enabled"]:
                     continue
-                if _sprint_live_snapshot().get("running"):
+                if self._sprint_live_snapshot().get("running"):
                     continue
                 now = time.time()
                 if sched["last_run_at"] and (now - sched["last_run_at"]) < sched["interval_min"] * 60:
                     continue
-                pair = _get_gateway_pair(timeout_s=0.3)
+                pair = self._get_gateway_pair(timeout_s=0.3)
                 mode = str(sched["backend"])
                 if mode in ("auto", "gpu") and not (pair["gpu"]["healthy"] or pair["cpu"]["healthy"]):
                     continue
-                with schedule_lock:
+                with self.schedule_lock:
                     sched["last_run_at"] = now
-                    _save_schedule(sched)
-                cfg = dict(state)
-                res = _run_sprint_autopilot(
+                    self._save_schedule(sched)
+                res = self._run_sprint_autopilot(
                     mode=mode,
                     dry_mode="pass",
                     limit=3,
                     auto_pr=bool(sched["auto_pr"]),
                     skip_ci=False,
-                    cfg=cfg,
                 )
                 if res.get("already_done"):
-                    with schedule_lock:
-                        sched = _load_schedule()
+                    with self.schedule_lock:
+                        sched = self._load_schedule()
                         sched["enabled"] = False
-                        _save_schedule(sched)
+                        self._save_schedule(sched)
             except Exception:  # pragma: no cover - defensive background loop
                 continue
 
-    sched_thread = threading.Thread(target=_scheduler_loop, daemon=True)
-    sched_thread.start()
+    def _invalidate_health_cache(self) -> None:
+        with self.health_lock:
+            self.health_cache["checked_at"] = 0.0
+            self.health_cache["pair"] = None
+            self.health_cache["generation"] += 1
 
-    health_lock = threading.Lock()
-    health_cache: dict[str, Any] = {
-        "checked_at": 0.0,
-        "generation": 0,
-        "pair": None,
-    }
-
-    telemetry_lock = threading.Lock()
-    telemetry_tracker: dict[str, Any] = {
-        "active_executions": 0,
-        "last_event_ts": 0.0,
-        "last_route": "",
-        "last_status": "",
-        "last_ticket_id": "",
-    }
-
-    def _invalidate_health_cache() -> None:
-        with health_lock:
-            health_cache["checked_at"] = 0.0
-            health_cache["pair"] = None
-            health_cache["generation"] += 1
-
-    def _get_gateway_pair(force: bool = False, timeout_s: float = 0.3) -> dict[str, Any]:
+    def _get_gateway_pair(self, force: bool = False, timeout_s: float = 0.3) -> dict[str, Any]:
         now = time.monotonic()
-        with settings_lock:
-            cur_ep = state["endpoint"]
-            cur_model = state["model"]
-            cur_cpu_ep = state["cpu_endpoint"]
-            cur_cpu_model = state["cpu_model"]
+        with self.settings_lock:
+            cur_ep = self.state["endpoint"]
+            cur_model = self.state["model"]
+            cur_cpu_ep = self.state["cpu_endpoint"]
+            cur_cpu_model = self.state["cpu_model"]
 
-        with health_lock:
-            cached_pair = health_cache.get("pair")
-            checked_at = float(health_cache.get("checked_at", 0.0))
-            gen = int(health_cache.get("generation", 0))
+        with self.health_lock:
+            cached_pair = self.health_cache.get("pair")
+            checked_at = float(self.health_cache.get("checked_at", 0.0))
+            gen = int(self.health_cache.get("generation", 0))
             if not force and cached_pair is not None and (now - checked_at) < _GATEWAY_CACHE_TTL_S:
                 snap = {
                     "gpu": {**cached_pair["gpu"], "busy": is_gpu_lease_active()},
@@ -2265,1840 +2127,1774 @@ def create_server(
             timeout_s=timeout_s,
             force=force,
         )
-        with health_lock:
-            if health_cache["generation"] == gen:
-                health_cache["checked_at"] = time.monotonic()
-                health_cache["pair"] = fresh
+        with self.health_lock:
+            if self.health_cache["generation"] == gen:
+                self.health_cache["checked_at"] = time.monotonic()
+                self.health_cache["pair"] = fresh
         return {
             "gpu": {**fresh["gpu"], "busy": is_gpu_lease_active()},
             "cpu": dict(fresh["cpu"]),
         }
 
-    def _begin_execution(route: str = "") -> None:
-        with telemetry_lock:
-            telemetry_tracker["active_executions"] += 1
+    def _begin_execution(self, route: str = "") -> None:
+        with self.telemetry_lock:
+            self.telemetry_tracker["active_executions"] += 1
             if route:
-                telemetry_tracker["last_route"] = route
+                self.telemetry_tracker["last_route"] = route
 
-    def _end_execution(route: str = "", status: str = "", ticket_id: str = "") -> None:
-        with telemetry_lock:
-            telemetry_tracker["active_executions"] = max(0, int(telemetry_tracker["active_executions"]) - 1)
-            telemetry_tracker["last_event_ts"] = time.monotonic()
+    def _end_execution(self, route: str = "", status: str = "", ticket_id: str = "") -> None:
+        with self.telemetry_lock:
+            self.telemetry_tracker["active_executions"] = max(0, int(self.telemetry_tracker["active_executions"]) - 1)
+            self.telemetry_tracker["last_event_ts"] = time.monotonic()
             if route:
-                telemetry_tracker["last_route"] = route
+                self.telemetry_tracker["last_route"] = route
             if status:
-                telemetry_tracker["last_status"] = status
+                self.telemetry_tracker["last_status"] = status
             if ticket_id:
-                telemetry_tracker["last_ticket_id"] = ticket_id
+                self.telemetry_tracker["last_ticket_id"] = ticket_id
 
-    def _pulse_event(route: str = "", status: str = "", ticket_id: str = "") -> None:
-        with telemetry_lock:
-            telemetry_tracker["last_event_ts"] = time.monotonic()
+    def _pulse_event(self, route: str = "", status: str = "", ticket_id: str = "") -> None:
+        with self.telemetry_lock:
+            self.telemetry_tracker["last_event_ts"] = time.monotonic()
             if route:
-                telemetry_tracker["last_route"] = route
+                self.telemetry_tracker["last_route"] = route
             if status:
-                telemetry_tracker["last_status"] = status
+                self.telemetry_tracker["last_status"] = status
             if ticket_id:
-                telemetry_tracker["last_ticket_id"] = ticket_id
+                self.telemetry_tracker["last_ticket_id"] = ticket_id
 
-    def _telemetry_snapshot() -> dict[str, Any]:
-        with telemetry_lock:
-            return dict(telemetry_tracker)
+    def _telemetry_snapshot(self) -> dict[str, Any]:
+        with self.telemetry_lock:
+            return dict(self.telemetry_tracker)
 
-    profiles = ProfileManager(root)
-    jobs = JobManager(root)
-    models = ModelManager(root)
 
-    class StudioHandler(BaseHTTPRequestHandler):
-        def log_message(self, *args: Any) -> None:  # noqa: A002
-            pass
+class _StudioHandler(BaseHTTPRequestHandler):
+    server: _StudioServer
 
-        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
-            raw = json.dumps(payload).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
+    def log_message(self, *args: Any) -> None:  # noqa: A002
+        pass
+
+    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> dict[str, Any]:
+        n = int(self.headers.get("Content-Length", 0))
+        if n <= 0 or n > 200_000:
+            return {}
+        return json.loads(self.rfile.read(n).decode("utf-8"))
+
+    def _guard_origin(self) -> bool:
+        if not _origin_allowed(self.headers.get("Origin")):
+            self._send_json(403, {"ok": False, "error": "cross-origin request blocked"})
+            return False
+        return True
+
+    def _current_settings(self) -> dict[str, str]:
+        with self.server.settings_lock:
+            return dict(self.server.state)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._guard_origin():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
+        if path in _STATIC_ASSETS:
+            self._serve_static(path)
+        elif path.startswith("/api/task-summary/"):
+            self._task_summary(path)
+        elif path.startswith("/api/jobs/") and path.endswith("/stream"):
+            self._stream_job(path)
+        elif handler := self._GET_ROUTES.get(path):
+            handler(self, qs)
+        else:
+            self._send_json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._guard_origin():
+            return
+        try:
+            body = self._read_json()
+        except json.JSONDecodeError:
+            self._send_json(400, {"ok": False, "error": "invalid json"})
+            return
+
+        path = urlparse(self.path).path
+        try:
+            if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+                self._cancel_job(path)
+            elif path.startswith("/api/jobs/") and path.endswith("/diagnose"):
+                self._diagnose_job(path)
+            elif handler := self._POST_ROUTES.get(path):
+                handler(self, body)
+            else:
+                self._send_json(404, {"ok": False, "error": "not found"})
+        except (KeyError, ValueError, RuntimeError) as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+
+    def _serve_static(self, path: str) -> None:
+        fname, ctype = _STATIC_ASSETS[path]
+        try:
+            raw, etag, ctype = _load_static_asset(fname)
+        except FileNotFoundError:
+            self._send_json(404, {"ok": False, "error": f"missing UI asset: {fname}"})
+            return
+        # ETag / conditional GET support
+        client_etag = self.headers.get("If-None-Match")
+        if client_etag == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "public, max-age=3600")
             self.end_headers()
-            self.wfile.write(raw)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.end_headers()
+        self.wfile.write(raw)
 
-        def _read_json(self) -> dict[str, Any]:
-            n = int(self.headers.get("Content-Length", 0))
-            if n <= 0 or n > 200_000:
-                return {}
-            return json.loads(self.rfile.read(n).decode("utf-8"))
+    def _get_studio_id(self, _qs: dict[str, list[str]]) -> None:
+        self._send_json(
+            200,
+            {
+                "service": "ai-os-studio",
+                "version": "2.4.0",
+                "port": self.server.server_address[1],
+            },
+        )
 
-        def _guard_origin(self) -> bool:
-            if not _origin_allowed(self.headers.get("Origin")):
-                self._send_json(403, {"ok": False, "error": "cross-origin request blocked"})
-                return False
-            return True
+    def _get_ticket_stats(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        cache_key = f"/api/ticket-stats:{root}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        engine = _get_engine(root)
+        tickets = engine.queue.list_tickets()
+        counts = Counter(ticket.status for ticket in tickets)
+        payload = {key: counts[key] for key in ("passed", "pending", "running", "failed", "escalated")}
+        payload["total"] = len(tickets)
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
 
-        def _gateway(self) -> tuple[bool, str]:
-            pair = _get_gateway_pair(timeout_s=0.3)
-            gpu = pair["gpu"]
-            return bool(gpu["healthy"]), str(gpu["detail"])
-
-        def _current_settings(self) -> dict[str, str]:
-            with settings_lock:
-                return dict(state)
-
-        def do_GET(self) -> None:  # noqa: N802
-            if not self._guard_origin():
-                return
-            parsed = urlparse(self.path)
-            path = parsed.path
-            qs = parse_qs(parsed.query)
-            profile = str((qs.get("profile") or ["default"])[0])
-
-            if path in _STATIC_ASSETS:
-                fname, ctype = _STATIC_ASSETS[path]
-                try:
-                    raw, etag, ctype = _load_static_asset(fname)
-                except FileNotFoundError:
-                    self._send_json(404, {"ok": False, "error": f"missing UI asset: {fname}"})
-                    return
-                # ETag / conditional GET support
-                client_etag = self.headers.get("If-None-Match")
-                if client_etag == etag:
-                    self.send_response(304)
-                    self.send_header("ETag", etag)
-                    self.send_header("Cache-Control", "public, max-age=3600")
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("ETag", etag)
-                self.send_header("Cache-Control", "public, max-age=3600")
-                self.end_headers()
-                self.wfile.write(raw)
-                return
-
-            if path == "/api/studio-id":
-                self._send_json(
-                    200,
+    def _get_varlink_status(self, _qs: dict[str, list[str]]) -> None:
+        self._send_json(
+            200,
+            {
+                "endpoints": [
                     {
-                        "service": "ai-os-studio",
-                        "version": "2.4.0",
-                        "port": self.server.server_address[1],
+                        "name": "/studio/dashboard",
+                        "status": "active",
+                        "description": "Real-time dashboard telemetry",
                     },
-                )
-                return
-
-            if path == "/api/ticket-stats":
-                cache_key = f"/api/ticket-stats:{root}"
-                cached = _get_cached_response(cache_key)
-                if cached is not None:
-                    self._send_json(200, cached)
-                    return
-                engine = _get_engine(root)
-                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
-                passed = sum(1 for t in tickets if t.get("status") == "passed")
-                pending = sum(1 for t in tickets if t.get("status") == "pending")
-                running = sum(1 for t in tickets if t.get("status") == "running")
-                failed = sum(1 for t in tickets if t.get("status") == "failed")
-                escalated = sum(1 for t in tickets if t.get("status") == "escalated")
-                payload = {
-                    "passed": passed,
-                    "pending": pending,
-                    "running": running,
-                    "failed": failed,
-                    "escalated": escalated,
-                    "total": len(tickets),
-                }
-                _set_cached_response(cache_key, payload)
-                self._send_json(200, payload)
-                return
-
-            if path == "/api/varlink-status":
-                self._send_json(
-                    200,
                     {
-                        "endpoints": [
-                            {
-                                "name": "/studio/dashboard",
-                                "status": "active",
-                                "description": "Real-time dashboard telemetry",
-                            },
-                            {
-                                "name": "/studio/research_updated",
-                                "status": "active",
-                                "description": "Research digest notifications",
-                            },
-                            {
-                                "name": "/studio/upgrade_status",
-                                "status": "active",
-                                "description": "Ticket upgrade lifecycle events",
-                            },
-                            {
-                                "name": "/studio/heal_alert",
-                                "status": "active",
-                                "description": "Health heal cycle alerts",
-                            },
-                        ]
+                        "name": "/studio/research_updated",
+                        "status": "active",
+                        "description": "Research digest notifications",
                     },
-                )
-                return
+                    {
+                        "name": "/studio/upgrade_status",
+                        "status": "active",
+                        "description": "Ticket upgrade lifecycle events",
+                    },
+                    {
+                        "name": "/studio/heal_alert",
+                        "status": "active",
+                        "description": "Health heal cycle alerts",
+                    },
+                ]
+            },
+        )
 
-            if path == "/api/onboarding-state":
-                state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
-                if not state_path.exists():
-                    # First visit: mark as not onboarded
-                    state_path.parent.mkdir(parents=True, exist_ok=True)
-                    state_path.write_text(
-                        json.dumps({"onboarded": False, "first_visit": time.time()}, indent=2) + "\n",
-                        encoding="utf-8",
-                        newline="\n",
-                    )
-                    self._send_json(200, {"onboarded": False})
-                    return
-                try:
-                    data = json.loads(state_path.read_text(encoding="utf-8"))
-                    self._send_json(200, {"onboarded": bool(data.get("onboarded", False))})
-                except (json.JSONDecodeError, OSError):
-                    self._send_json(200, {"onboarded": False})
-                return
+    def _get_onboarding_state(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
+        if not state_path.exists():
+            # First visit: mark as not onboarded
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(
+                json.dumps({"onboarded": False, "first_visit": time.time()}, indent=2) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            self._send_json(200, {"onboarded": False})
+            return
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            self._send_json(200, {"onboarded": bool(data.get("onboarded", False))})
+        except (json.JSONDecodeError, OSError):
+            self._send_json(200, {"onboarded": False})
 
-            if path == "/api/onboarding-complete":
-                state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
-                state_path.parent.mkdir(parents=True, exist_ok=True)
-                state_path.write_text(
-                    json.dumps({"onboarded": True, "completed_at": time.time()}, indent=2) + "\n",
-                    encoding="utf-8",
-                    newline="\n",
-                )
-                self._send_json(200, {"ok": True})
-                return
+    def _get_onboarding_complete(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        state_path = root / "tools" / "ai_forge" / "state" / "onboarding.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps({"onboarded": True, "completed_at": time.time()}, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        self._send_json(200, {"ok": True})
 
-            if path == "/api/health-summary":
-                cache_key = f"/api/health-summary:{root}"
-                cached = _get_cached_response(cache_key)
-                if cached is not None:
-                    self._send_json(200, cached)
-                    return
-                engine = _get_engine(root)
-                pair = _get_gateway_pair(timeout_s=0.3)
-                gpu_info = pair["gpu"]
-                cpu_info = pair["cpu"]
-                payload = {
-                    "gpu_healthy": bool(gpu_info["healthy"]),
-                    "gpu_detail": str(gpu_info["detail"]),
-                    "cpu_healthy": bool(cpu_info["healthy"]),
-                    "cpu_detail": str(cpu_info["detail"]),
-                    "vram_cap_mb": 5300,
-                    "vram_external_cap_mb": 4800,
-                }
-                _set_cached_response(cache_key, payload)
-                self._send_json(200, payload)
-                return
+    def _get_health_summary(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        cache_key = f"/api/health-summary:{root}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        gpu_info = pair["gpu"]
+        cpu_info = pair["cpu"]
+        payload = {
+            "gpu_healthy": bool(gpu_info["healthy"]),
+            "gpu_detail": str(gpu_info["detail"]),
+            "cpu_healthy": bool(cpu_info["healthy"]),
+            "cpu_detail": str(cpu_info["detail"]),
+            "vram_cap_mb": 5300,
+            "vram_external_cap_mb": 4800,
+        }
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
 
-            if path == "/api/performance":
-                with _ENGINE_CACHE_LOCK:
-                    cache_entries = len(_API_RESPONSE_CACHE)
-                    cache_keys = list(_API_RESPONSE_CACHE.keys())
-                engine = _get_engine(root)
-                ticket_count = len(engine.queue.list_tickets())
-                payload = {
-                    "api_cache_entries": cache_entries,
-                    "api_cache_keys": cache_keys,
-                    "ticket_count": ticket_count,
-                    "engine_cached": root in _ENGINE_CACHE,
-                    "static_asset_cache_entries": 0,  # Studio owns static assets.
-                    "ttl_seconds": _API_RESPONSE_TTL_S,
-                }
-                self._send_json(200, payload)
-                return
+    def _get_performance(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        with _ENGINE_CACHE_LOCK:
+            cache_entries = len(_API_RESPONSE_CACHE)
+            cache_keys = list(_API_RESPONSE_CACHE.keys())
+        engine = _get_engine(root)
+        ticket_count = len(engine.queue.list_tickets())
+        payload = {
+            "api_cache_entries": cache_entries,
+            "api_cache_keys": cache_keys,
+            "ticket_count": ticket_count,
+            "engine_cached": root in _ENGINE_CACHE,
+            "static_asset_cache_entries": 0,  # Studio owns static assets.
+            "ttl_seconds": _API_RESPONSE_TTL_S,
+        }
+        self._send_json(200, payload)
 
-            if path == "/api/circuit-status":
-                cache_key = f"/api/circuit-status:{root}"
-                cached = _get_cached_response(cache_key)
-                if cached is not None:
-                    self._send_json(200, cached)
-                    return
-                engine = _get_engine(root)
-                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
-                failed_count = sum(1 for t in tickets if t.get("status") == "failed")
-                escalated_count = sum(1 for t in tickets if t.get("status") == "escalated")
-                locked = failed_count >= 3
-                payload = {
-                    "locked": locked,
-                    "failed_count": failed_count,
-                    "escalated_count": escalated_count,
-                    "strike_limit": 3,
-                    "remaining_strikes": max(0, 3 - failed_count),
-                }
-                _set_cached_response(cache_key, payload)
-                self._send_json(200, payload)
-                return
+    def _get_circuit_status(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        cache_key = f"/api/circuit-status:{root}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        engine = _get_engine(root)
+        tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+        failed_count = sum(1 for t in tickets if t.get("status") == "failed")
+        escalated_count = sum(1 for t in tickets if t.get("status") == "escalated")
+        locked = failed_count >= 3
+        payload = {
+            "locked": locked,
+            "failed_count": failed_count,
+            "escalated_count": escalated_count,
+            "strike_limit": 3,
+            "remaining_strikes": max(0, 3 - failed_count),
+        }
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
 
-            if path == "/api/tasks-by-project":
-                project = str((qs.get("project") or ["all"])[0])
-                status_filter = str((qs.get("status") or ["all"])[0])
-                cache_key = f"/api/tasks-by-project:{root}:{project}:{status_filter}"
-                cached = _get_cached_response(cache_key)
-                if cached is not None:
-                    self._send_json(200, cached)
-                    return
-                engine = _get_engine(root)
-                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
-                result = []
-                for t in tickets:
-                    target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
-                    # Classify project by target file prefix
-                    if target.startswith(("os/", "crates/", "benchmarks/", "sdk/")):
-                        tp = "ai-os-iso"
-                    elif target.startswith(("tools/ai_forge/", "hud/")):
-                        tp = "ai-studio"
-                    else:
-                        tp = "shared"
-                    if project != "all" and tp != project:
-                        continue
-                    if status_filter != "all" and t.get("status") != status_filter:
-                        continue
-                    result.append(
-                        {
-                            "id": t.get("id", ""),
-                            "title": t.get("title", ""),
-                            "tier": t.get("tier", ""),
-                            "status": t.get("status", ""),
-                            "project": tp,
-                            "target_file": target,
-                            "attempts": t.get("attempts", 0),
-                            "max_attempts": t.get("max_attempts", 0),
-                            "last_error": t.get("last_error", "") or "",
-                        }
-                    )
-                payload = {"project": project, "status": status_filter, "tickets": result, "count": len(result)}
-                _set_cached_response(cache_key, payload)
-                self._send_json(200, payload)
-                return
-
-            if path.startswith("/api/task-summary/"):
-                ticket_id = path.split("/")[3]
-                cache_key = f"/api/task-summary/{ticket_id}:{root}"
-                cached = _get_cached_response(cache_key)
-                if cached is not None:
-                    self._send_json(200, cached)
-                    return
-                engine = _get_engine(root)
-                ticket = engine.queue.get(ticket_id)
-                if not ticket:
-                    self._send_json(404, {"ok": False, "error": f"ticket not found: {ticket_id}"})
-                    return
-                t = ticket.to_dict()
-                target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
-                # Classify project by target file prefix
-                if target.startswith(("os/", "crates/", "benchmarks/", "sdk/")):
-                    tp = "ai-os-iso"
-                elif target.startswith(("tools/ai_forge/", "hud/")):
-                    tp = "ai-studio"
-                else:
-                    tp = "shared"
-                # Generate a plain-language summary
-                goal = t.get("goal", "")
-                summary = goal[:200] + ("..." if len(goal) > 200 else "")
-                payload = {
+    def _get_tasks_by_project(self, qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        project = str((qs.get("project") or ["all"])[0])
+        status_filter = str((qs.get("status") or ["all"])[0])
+        cache_key = f"/api/tasks-by-project:{root}:{project}:{status_filter}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        engine = _get_engine(root)
+        tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+        result = []
+        for t in tickets:
+            target = (t.get("target_files") or [""])[0]
+            tp = _ticket_project(target)
+            if project != "all" and tp != project:
+                continue
+            if status_filter != "all" and t.get("status") != status_filter:
+                continue
+            result.append(
+                {
                     "id": t.get("id", ""),
                     "title": t.get("title", ""),
                     "tier": t.get("tier", ""),
                     "status": t.get("status", ""),
                     "project": tp,
                     "target_file": target,
-                    "goal": t.get("goal", ""),
-                    "summary": summary,
-                    "verify_cmd": t.get("verify_cmd", ""),
                     "attempts": t.get("attempts", 0),
                     "max_attempts": t.get("max_attempts", 0),
                     "last_error": t.get("last_error", "") or "",
-                    "constraints": t.get("constraints", []),
                 }
-                _set_cached_response(cache_key, payload)
-                self._send_json(200, payload)
-                return
+            )
+        payload = {"project": project, "status": status_filter, "tickets": result, "count": len(result)}
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
 
-            if path == "/api/state":
-                cache_key = f"/api/state:{root}"
-                cached = _get_cached_response(cache_key)
-                if cached is not None:
-                    self._send_json(200, cached)
-                    return
-                engine = _get_engine(root)
-                radar = ResearchRadar(root)
-                host_info = detect_host_capabilities()
-                cfg = self._current_settings()
-                pair = _get_gateway_pair(timeout_s=0.3)
-                gpu_info = pair["gpu"]
-                ledger_summary = engine.ledger.summary()
-                learning = _apply_online_ucb1(engine.get_learning_state(), pair)
-                tickets = [t.to_dict() for t in engine.queue.list_tickets()]
-                all_jobs = jobs.list_jobs()
-                active_jobs = [j for j in all_jobs if j.get("status") == "running"]
-                recs = models.recommend_upgrades(
+    def _task_summary(self, path: str) -> None:
+        root = self.server.root
+        ticket_id = path.split("/")[3]
+        cache_key = f"/api/task-summary/{ticket_id}:{root}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        engine = _get_engine(root)
+        try:
+            ticket = engine.queue.get(ticket_id)
+        except KeyError:
+            self._send_json(404, {"ok": False, "error": f"ticket not found: {ticket_id}"})
+            return
+        t = ticket.to_dict()
+        target = (t.get("target_files") or [""])[0]
+        tp = _ticket_project(target)
+        # Generate a plain-language summary
+        goal = t.get("goal", "")
+        summary = goal[:200] + ("..." if len(goal) > 200 else "")
+        payload = {
+            "id": t.get("id", ""),
+            "title": t.get("title", ""),
+            "tier": t.get("tier", ""),
+            "status": t.get("status", ""),
+            "project": tp,
+            "target_file": target,
+            "goal": t.get("goal", ""),
+            "summary": summary,
+            "verify_cmd": t.get("verify_cmd", ""),
+            "attempts": t.get("attempts", 0),
+            "max_attempts": t.get("max_attempts", 0),
+            "last_error": t.get("last_error", "") or "",
+            "constraints": t.get("constraints", []),
+        }
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
+
+    def _get_state(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        cache_key = f"/api/state:{root}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        engine = _get_engine(root)
+        radar = ResearchRadar(root)
+        host_info = detect_host_capabilities()
+        cfg = self._current_settings()
+        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        gpu_info = pair["gpu"]
+        ledger_summary = engine.ledger.summary()
+        learning = _apply_online_ucb1(engine.get_learning_state(), pair)
+        tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+        all_jobs = self.server.jobs.list_jobs()
+        active_jobs = [j for j in all_jobs if j.get("status") == "running"]
+        recs = self.server.models.recommend_upgrades(
+            vram_mb=host_info["vram_mb"],
+            ram_mb=host_info["ram_mb"],
+            cpu_threads=host_info["cpu_threads"],
+        )
+        telemetry = _build_telemetry(
+            root=root,
+            host_info=host_info,
+            ledger_summary=ledger_summary,
+            learning=learning,
+            tickets=tickets,
+            radar_meta=radar.get_meta(),
+            radar_state=radar.list_state(),
+            models_runtime=pair,
+            all_jobs=all_jobs,
+            recommendations=recs,
+            tracker_snapshot=self.server._telemetry_snapshot(),
+        )
+        payload = {
+            "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+            "endpoint": cfg["endpoint"],
+            "model": cfg["model"],
+            "cpu_endpoint": cfg["cpu_endpoint"],
+            "cpu_model": cfg["cpu_model"],
+            "ledger": ledger_summary,
+            "tickets": tickets,
+            "telemetry": telemetry,
+            "learning": learning,
+            "models_runtime": pair,
+            "active_jobs": active_jobs,
+        }
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
+
+    def _get_overview(self, qs: dict[str, list[str]]) -> None:
+        profile = str((qs.get("profile") or ["default"])[0])
+        root = self.server.root
+        cache_key = f"/api/overview:{root}:{profile}:{qs.get('external', ['0'])[0]}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        engine = _get_engine(root)
+        radar = ResearchRadar(root)
+        host_info = detect_host_capabilities()
+        cfg = self._current_settings()
+        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        gpu_info = pair["gpu"]
+        try:
+            layers = self.server.profiles.load_layers(profile)
+        except (KeyError, ValueError):
+            layers = []
+        ext = str((qs.get("external") or ["0"])[0]) == "1"
+        update_priorities = radar.prioritize_updates(layers)
+        recs = self.server.models.recommend_upgrades(
+            vram_mb=host_info["vram_mb"],
+            ram_mb=host_info["ram_mb"],
+            cpu_threads=host_info["cpu_threads"],
+            external_monitor=ext,
+        )
+        recommendations_summary = {
+            "total": len(recs),
+            "fitting": sum(1 for r in recs if str(r.get("fit", "")).startswith("FITS_")),
+            "gated": sum(1 for r in recs if r.get("fit") == "GATED_RAM"),
+            "over_vram": sum(1 for r in recs if r.get("fit") == "OVER_VRAM_CAP"),
+            "installed": sum(1 for r in recs if r.get("installed")),
+            "auto_download": False,
+        }
+        payload = {
+            "profiles": self.server.profiles.list_profiles(),
+            "host": host_info,
+            "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
+            "endpoint": cfg["endpoint"],
+            "model": cfg["model"],
+            "cpu_endpoint": cfg["cpu_endpoint"],
+            "cpu_model": cfg["cpu_model"],
+            "ledger": engine.ledger.summary(),
+            "radar": radar.get_meta(),
+            "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
+            "models_runtime": pair,
+            "update_priorities": update_priorities,
+            "recommendations_summary": recommendations_summary,
+        }
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
+
+    def _get_learning(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        # Check response cache first (short TTL for freshness)
+        cache_key = f"/api/learning:{str(root)}"
+        cached_resp = _get_cached_response(cache_key)
+        if cached_resp is not None:
+            self._send_json(200, cached_resp)
+            return
+
+        engine = _get_engine(root)
+        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        learning_payload = _apply_online_ucb1(engine.get_learning_state(), pair)
+        # Cache the response for short TTL
+        _set_cached_response(cache_key, learning_payload)
+        self._send_json(200, learning_payload)
+
+    def _get_sprint_live(self, _qs: dict[str, list[str]]) -> None:
+        self._send_json(200, self.server._sprint_live_snapshot())
+
+    def _get_sprint_schedule(self, _qs: dict[str, list[str]]) -> None:
+        self._send_json(200, self.server._schedule_snapshot())
+
+    def _get_git_status(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        self._send_json(200, _read_git_status(root))
+
+    def _get_layers(self, qs: dict[str, list[str]]) -> None:
+        profile = str((qs.get("profile") or ["default"])[0])
+        try:
+            layers = self.server.profiles.load_layers(profile)
+            self._send_json(
+                200,
+                {
+                    "profile": profile,
+                    "layers": [l.to_dict() for l in layers],
+                    "warnings": validate_layers(layers),
+                },
+            )
+        except (KeyError, ValueError) as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+
+    def _get_layers_containerfile(self, qs: dict[str, list[str]]) -> None:
+        profile = str((qs.get("profile") or ["default"])[0])
+        try:
+            layers = self.server.profiles.load_layers(profile)
+            self._send_json(
+                200,
+                {"ok": True, "profile": profile, "containerfile": render_containerfile(profile, layers)},
+            )
+        except (KeyError, ValueError) as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+
+    def _get_research(self, qs: dict[str, list[str]]) -> None:
+        profile = str((qs.get("profile") or ["default"])[0])
+        root = self.server.root
+        radar = ResearchRadar(root)
+        try:
+            layers = self.server.profiles.load_layers(profile)
+        except (KeyError, ValueError):
+            layers = []
+        self._send_json(
+            200,
+            {
+                "meta": radar.get_meta(),
+                "state": radar.list_state(),
+                "layers": [l.to_dict() for l in layers],
+                "packets": radar.list_packets(),
+            },
+        )
+
+    def _get_research_scheduler(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        radar = ResearchRadar(root)
+        self._send_json(
+            200,
+            {
+                "windows": radar.render_scheduler_script("windows"),
+                "linux": radar.render_scheduler_script("linux"),
+            },
+        )
+
+    def _get_models(self, qs: dict[str, list[str]]) -> None:
+        ext = str((qs.get("external") or ["0"])[0]) == "1"
+        host_info = detect_host_capabilities()
+        self._send_json(
+            200,
+            {
+                "models": self.server.models.list_catalog(
                     vram_mb=host_info["vram_mb"],
                     ram_mb=host_info["ram_mb"],
-                    cpu_threads=host_info["cpu_threads"],
-                )
-                telemetry = _build_telemetry(
-                    root=root,
-                    host_info=host_info,
-                    ledger_summary=ledger_summary,
-                    learning=learning,
-                    tickets=tickets,
-                    radar_meta=radar.get_meta(),
-                    radar_state=radar.list_state(),
-                    models_runtime=pair,
-                    all_jobs=all_jobs,
-                    recommendations=recs,
-                    tracker_snapshot=_telemetry_snapshot(),
-                )
-                payload = {
-                    "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
-                    "endpoint": cfg["endpoint"],
-                    "model": cfg["model"],
-                    "cpu_endpoint": cfg["cpu_endpoint"],
-                    "cpu_model": cfg["cpu_model"],
-                    "ledger": ledger_summary,
-                    "tickets": tickets,
-                    "telemetry": telemetry,
-                    "learning": learning,
-                    "models_runtime": pair,
-                    "active_jobs": active_jobs,
-                }
-                _set_cached_response(cache_key, payload)
-                self._send_json(200, payload)
-                return
-
-            if path == "/api/overview":
-                cache_key = f"/api/overview:{root}:{profile}:{qs.get('external', ['0'])[0]}"
-                cached = _get_cached_response(cache_key)
-                if cached is not None:
-                    self._send_json(200, cached)
-                    return
-                engine = _get_engine(root)
-                radar = ResearchRadar(root)
-                host_info = detect_host_capabilities()
-                cfg = self._current_settings()
-                pair = _get_gateway_pair(timeout_s=0.3)
-                gpu_info = pair["gpu"]
-                try:
-                    layers = profiles.load_layers(profile)
-                except (KeyError, ValueError):
-                    layers = []
-                ext = str((qs.get("external") or ["0"])[0]) == "1"
-                update_priorities = radar.prioritize_updates(layers)
-                recs = models.recommend_upgrades(
+                    external_monitor=ext,
+                ),
+                "recommendations": self.server.models.recommend_upgrades(
                     vram_mb=host_info["vram_mb"],
                     ram_mb=host_info["ram_mb"],
                     cpu_threads=host_info["cpu_threads"],
                     external_monitor=ext,
-                )
-                recommendations_summary = {
-                    "total": len(recs),
-                    "fitting": sum(1 for r in recs if str(r.get("fit", "")).startswith("FITS_")),
-                    "gated": sum(1 for r in recs if r.get("fit") == "GATED_RAM"),
-                    "over_vram": sum(1 for r in recs if r.get("fit") == "OVER_VRAM_CAP"),
-                    "installed": sum(1 for r in recs if r.get("installed")),
-                    "auto_download": False,
-                }
-                payload = {
-                    "profiles": profiles.list_profiles(),
-                    "host": host_info,
-                    "health": {"healthy": bool(gpu_info["healthy"]), "detail": str(gpu_info["detail"])},
-                    "endpoint": cfg["endpoint"],
-                    "model": cfg["model"],
-                    "cpu_endpoint": cfg["cpu_endpoint"],
-                    "cpu_model": cfg["cpu_model"],
-                    "ledger": engine.ledger.summary(),
-                    "radar": radar.get_meta(),
-                    "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
-                    "models_runtime": pair,
-                    "update_priorities": update_priorities,
-                    "recommendations_summary": recommendations_summary,
-                }
-                _set_cached_response(cache_key, payload)
-                self._send_json(200, payload)
-                return
+                ),
+                "auto_download": False,
+            },
+        )
 
-            if path == "/api/learning":
-                # Check response cache first (short TTL for freshness)
-                cache_key = f"/api/learning:{str(root)}"
-                cached_resp = _get_cached_response(cache_key)
-                if cached_resp is not None:
-                    self._send_json(200, cached_resp)
-                    return
+    def _get_models_recommendations(self, qs: dict[str, list[str]]) -> None:
+        ext = str((qs.get("external") or ["0"])[0]) == "1"
+        host_info = detect_host_capabilities()
+        self._send_json(
+            200,
+            {
+                "recommendations": self.server.models.recommend_upgrades(
+                    vram_mb=host_info["vram_mb"],
+                    ram_mb=host_info["ram_mb"],
+                    cpu_threads=host_info["cpu_threads"],
+                    external_monitor=ext,
+                ),
+                "auto_download": False,
+            },
+        )
 
-                engine = _get_engine(root)
-                pair = _get_gateway_pair(timeout_s=0.3)
-                learning_payload = _apply_online_ucb1(engine.get_learning_state(), pair)
-                # Cache the response for short TTL
-                _set_cached_response(cache_key, learning_payload)
-                self._send_json(200, learning_payload)
-                return
+    def _get_self_upgrade_status(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        self._send_json(200, SelfUpgrader(root).check_studio_status())
 
-            if path == "/api/sprint/live":
-                self._send_json(200, _sprint_live_snapshot())
-                return
+    def _get_knowledge(self, qs: dict[str, list[str]]) -> None:
+        profile = str((qs.get("profile") or ["default"])[0])
+        root = self.server.root
+        self._send_json(200, _collect_knowledge(root, self.server.profiles, profile))
 
-            if path == "/api/sprint/schedule":
-                self._send_json(200, _schedule_snapshot())
-                return
+    def _get_pipeline(self, _qs: dict[str, list[str]]) -> None:
+        self._send_json(200, _build_pipeline_report())
 
-            if path == "/api/git/status":
-                self._send_json(200, _read_git_status(root))
-                return
+    def _get_ci_status(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        self._send_json(200, _fetch_ci_status(root))
 
-            if path == "/api/layers":
-                try:
-                    layers = profiles.load_layers(profile)
-                    self._send_json(
-                        200,
-                        {
-                            "profile": profile,
-                            "layers": [l.to_dict() for l in layers],
-                            "warnings": validate_layers(layers),
-                        },
-                    )
-                except (KeyError, ValueError) as exc:
-                    self._send_json(400, {"ok": False, "error": str(exc)})
-                return
+    def _get_ci_logs(self, qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        job_id = str((qs.get("job_id") or [""])[0]).strip()
+        self._send_json(200, _fetch_ci_logs(root, job_id))
 
-            if path == "/api/layers/containerfile":
-                try:
-                    layers = profiles.load_layers(profile)
-                    self._send_json(
-                        200,
-                        {"ok": True, "profile": profile, "containerfile": render_containerfile(profile, layers)},
-                    )
-                except (KeyError, ValueError) as exc:
-                    self._send_json(400, {"ok": False, "error": str(exc)})
-                return
+    def _get_projects(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        workspaces = list_workspaces(root)
+        self._send_json(200, {"ok": True, "projects": workspaces, "default": DEFAULT_PROJECT_SLUG})
 
-            if path == "/api/research":
-                radar = ResearchRadar(root)
-                try:
-                    layers = profiles.load_layers(profile)
-                except (KeyError, ValueError):
-                    layers = []
-                self._send_json(
-                    200,
-                    {
-                        "meta": radar.get_meta(),
-                        "state": radar.list_state(),
-                        "layers": [l.to_dict() for l in layers],
-                        "packets": radar.list_packets(),
-                    },
-                )
-                return
+    def _get_doctor(self, _qs: dict[str, list[str]]) -> None:
+        root = self.server.root
+        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        self._send_json(200, _build_doctor_report(root, pair))
 
-            if path == "/api/research/scheduler":
-                radar = ResearchRadar(root)
-                self._send_json(
-                    200,
-                    {
-                        "windows": radar.render_scheduler_script("windows"),
-                        "linux": radar.render_scheduler_script("linux"),
-                    },
-                )
-                return
+    def _get_jobs(self, _qs: dict[str, list[str]]) -> None:
+        self._send_json(200, {"jobs": self.server.jobs.list_jobs()})
 
-            if path == "/api/models":
-                ext = str((qs.get("external") or ["0"])[0]) == "1"
-                host_info = detect_host_capabilities()
-                self._send_json(
-                    200,
-                    {
-                        "models": models.list_catalog(
-                            vram_mb=host_info["vram_mb"],
-                            ram_mb=host_info["ram_mb"],
-                            external_monitor=ext,
-                        ),
-                        "recommendations": models.recommend_upgrades(
-                            vram_mb=host_info["vram_mb"],
-                            ram_mb=host_info["ram_mb"],
-                            cpu_threads=host_info["cpu_threads"],
-                            external_monitor=ext,
-                        ),
-                        "auto_download": False,
-                    },
-                )
-                return
+    def _stream_job(self, path: str) -> None:
+        job_id = path.split("/")[3]
+        try:
+            stream = self.server.jobs.subscribe(job_id)
+        except KeyError as exc:
+            self._send_json(404, {"ok": False, "error": str(exc)})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        try:
+            for line in stream:
+                payload = f"data: {line}\n\n".encode("utf-8")
+                self.wfile.write(payload)
+                self.wfile.flush()
+            summary = json.dumps(self.server.jobs.get_job(job_id).to_summary())
+            self.wfile.write(f"event: done\ndata: {summary}\n\n".encode("utf-8"))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
-            if path == "/api/models/recommendations":
-                ext = str((qs.get("external") or ["0"])[0]) == "1"
-                host_info = detect_host_capabilities()
-                self._send_json(
-                    200,
-                    {
-                        "recommendations": models.recommend_upgrades(
-                            vram_mb=host_info["vram_mb"],
-                            ram_mb=host_info["ram_mb"],
-                            cpu_threads=host_info["cpu_threads"],
-                            external_monitor=ext,
-                        ),
-                        "auto_download": False,
-                    },
-                )
-                return
+    def _post_ci_trigger(self, _body: dict[str, Any]) -> None:
+        root = self.server.root
+        self._send_json(200, _trigger_ci_build(root))
 
-            if path == "/api/self-upgrade/status":
-                self._send_json(200, SelfUpgrader(root).check_studio_status())
-                return
+    def _post_ci_diagnose(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        job_id = str(body.get("job_id", "")).strip()
+        logs = _fetch_ci_logs(root, job_id, tail=60)
+        if not logs.get("ok"):
+            self._send_json(200, {"ok": False, "error": logs.get("error", "logs unavailable")})
+            return
+        cfg = self._current_settings()
+        gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
+        healthy, detail = gw.health_check()
+        if not healthy:
+            self._send_json(
+                200,
+                {
+                    "ok": False,
+                    "error": f"Local AI is offline ({detail}). Start your local model server to diagnose for 0 cloud tokens.",
+                },
+            )
+            return
+        snippet = "\n".join(logs.get("lines") or [])
+        prompt = (
+            "Analyze this GitHub Actions bootc build log tail and reply in 3 concise bullets:\n"
+            "1) Root cause\n2) Exact file/line or package involved\n3) Minimal fix\n\n"
+            f"```text\n{snippet}\n```"
+        )
+        result = gw.generate(prompt)
+        if not result.ok:
+            self._send_json(200, {"ok": False, "error": result.error or "Local AI diagnosis failed"})
+            return
+        self._send_json(
+            200,
+            {"ok": True, "model": result.model, "diagnosis": result.content.strip()},
+        )
 
-            if path == "/api/knowledge":
-                self._send_json(200, _collect_knowledge(root, profiles, profile))
-                return
+    def _post_discover(self, body: dict[str, Any]) -> None:
+        query = str(body.get("query", "")).strip()
+        source = str(body.get("source", "github")).strip().lower()
+        use_ai = bool(body.get("use_ai", False))
+        disc = RepoDiscovery()
+        items = (
+            disc.search_crates(query)
+            if source == "crates"
+            else disc.search_github(query)
+        )
+        rec = None
+        if use_ai and items:
+            cfg = self._current_settings()
+            gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
+            rec = disc.recommend_with_local_ai(query, items, gw)
+        self._send_json(200, {"ok": True, "source": source, "items": items, "recommendation": rec})
 
-            if path == "/api/pipeline":
-                self._send_json(200, _build_pipeline_report())
-                return
+    def _post_layers_upgrade_pin(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        res = SelfUpgrader(root).upgrade_layer_pin(
+            profile=str(body.get("profile", "default")),
+            layer_id=str(body.get("layer_id", "")),
+            new_ref=str(body.get("new_ref", "")),
+        )
+        self._send_json(200, res)
 
-            if path == "/api/ci-status":
-                self._send_json(200, _fetch_ci_status(root))
-                return
-
-            if path == "/api/ci-logs":
-                job_id = str((qs.get("job_id") or [""])[0]).strip()
-                self._send_json(200, _fetch_ci_logs(root, job_id))
-                return
-
-            if path == "/api/projects":
-                workspaces = list_workspaces(root)
-                self._send_json(200, {"ok": True, "projects": workspaces, "default": DEFAULT_PROJECT_SLUG})
-                return
-
-            if path == "/api/doctor":
-                pair = _get_gateway_pair(timeout_s=0.3)
-                self._send_json(200, _build_doctor_report(root, pair))
-                return
-
-            if path == "/api/jobs":
-                self._send_json(200, {"jobs": jobs.list_jobs()})
-                return
-
-            if path.startswith("/api/jobs/") and path.endswith("/stream"):
-                job_id = path.split("/")[3]
-                try:
-                    stream = jobs.subscribe(job_id)
-                except KeyError as exc:
-                    self._send_json(404, {"ok": False, "error": str(exc)})
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-                try:
-                    for line in stream:
-                        payload = f"data: {line}\n\n".encode("utf-8")
-                        self.wfile.write(payload)
-                        self.wfile.flush()
-                    summary = json.dumps(jobs.get_job(job_id).to_summary())
-                    self.wfile.write(f"event: done\ndata: {summary}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                return
-
-            self._send_json(404, {"ok": False, "error": "not found"})
-
-        def do_POST(self) -> None:  # noqa: N802
-            if not self._guard_origin():
-                return
-            try:
-                body = self._read_json()
-            except json.JSONDecodeError:
-                self._send_json(400, {"ok": False, "error": "invalid json"})
-                return
-
-            path = urlparse(self.path).path
-            engine = _get_engine(root)
-            try:
-                if path == "/api/ci-trigger":
-                    self._send_json(200, _trigger_ci_build(root))
-                    return
-
-                if path == "/api/ci-diagnose":
-                    job_id = str(body.get("job_id", "")).strip()
-                    logs = _fetch_ci_logs(root, job_id, tail=60)
-                    if not logs.get("ok"):
-                        self._send_json(200, {"ok": False, "error": logs.get("error", "logs unavailable")})
-                        return
-                    cfg = self._current_settings()
-                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
-                    healthy, detail = gw.health_check()
-                    if not healthy:
-                        self._send_json(
-                            200,
-                            {
-                                "ok": False,
-                                "error": f"Local AI is offline ({detail}). Start your local model server to diagnose for 0 cloud tokens.",
-                            },
-                        )
-                        return
-                    snippet = "\n".join(logs.get("lines") or [])
-                    prompt = (
-                        "Analyze this GitHub Actions bootc build log tail and reply in 3 concise bullets:\n"
-                        "1) Root cause\n2) Exact file/line or package involved\n3) Minimal fix\n\n"
-                        f"```text\n{snippet}\n```"
-                    )
-                    result = gw.generate(prompt)
-                    if not result.ok:
-                        self._send_json(200, {"ok": False, "error": result.error or "Local AI diagnosis failed"})
-                        return
-                    self._send_json(
-                        200,
-                        {"ok": True, "model": result.model, "diagnosis": result.content.strip()},
-                    )
-                    return
-
-                if path == "/api/discover":
-                    query = str(body.get("query", "")).strip()
-                    source = str(body.get("source", "github")).strip().lower()
-                    use_ai = bool(body.get("use_ai", False))
-                    disc = RepoDiscovery()
-                    items = (
-                        disc.search_crates(query)
-                        if source == "crates"
-                        else disc.search_github(query)
-                    )
-                    rec = None
-                    if use_ai and items:
-                        cfg = self._current_settings()
-                        gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
-                        rec = disc.recommend_with_local_ai(query, items, gw)
-                    self._send_json(200, {"ok": True, "source": source, "items": items, "recommendation": rec})
-                    return
-
-                if path == "/api/layers/upgrade-pin":
-                    res = SelfUpgrader(root).upgrade_layer_pin(
-                        profile=str(body.get("profile", "default")),
-                        layer_id=str(body.get("layer_id", "")),
-                        new_ref=str(body.get("new_ref", "")),
-                    )
-                    self._send_json(200, res)
-                    return
-
-                if path == "/api/research/smart-refresh":
-                    profile = str(body.get("profile", "default"))
-                    layers = profiles.load_layers(profile)
-                    radar = ResearchRadar(root)
-                    scanned = radar.scan_layers(layers)
-                    distilled: list[dict[str, Any]] = []
-                    cfg = self._current_settings()
-                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
-                    healthy, _ = gw.health_check()
-                    if healthy:
-                        by_id = {l.id: l for l in layers}
-                        st_map = {s["layer_id"]: s for s in radar.list_state()}
-                        updates = [r for r in scanned if r.get("status") == "UPDATE_AVAILABLE"][:2]
-                        for u in updates:
-                            lid = u["layer_id"]
-                            if lid in by_id:
-                                d = radar.distill_update(
-                                    by_id[lid],
-                                    latest_ref=u.get("latest_ref", ""),
-                                    release_notes=st_map.get(lid, {}).get("latest_notes", ""),
-                                    backend=gw,
-                                )
-                                distilled.append({"layer_id": lid, **d})
-                    self._send_json(
-                        200,
-                        {"ok": True, "scanned": len(scanned), "distilled": distilled, "results": scanned},
-                    )
-                    return
-
-                if path == "/api/self-upgrade/apply":
-                    self._send_json(200, SelfUpgrader(root).apply_studio_upgrade(run_ci=True))
-                    return
-
-                if path == "/api/settings":
-                    new_ep = str(body.get("endpoint", "")).strip()
-                    new_model = str(body.get("model", "")).strip()
-                    new_cpu_ep = str(body.get("cpu_endpoint", "")).strip()
-                    new_cpu_model = str(body.get("cpu_model", "")).strip()
-
-                    if new_ep and "://" not in new_ep:
-                        new_ep = "http://" + new_ep
-                    if new_ep:
-                        validate_endpoint(new_ep)
-
-                    if new_cpu_ep and "://" not in new_cpu_ep:
-                        new_cpu_ep = "http://" + new_cpu_ep
-                    if new_cpu_ep:
-                        validate_endpoint(new_cpu_ep)
-
-                    with settings_lock:
-                        if new_ep:
-                            state["endpoint"] = new_ep
-                        if new_model:
-                            state["model"] = new_model
-                        if new_cpu_ep:
-                            state["cpu_endpoint"] = new_cpu_ep
-                        if new_cpu_model:
-                            state["cpu_model"] = new_cpu_model
-                        cfg = dict(state)
-
-                    _save_settings(
-                        settings_path,
-                        cfg["endpoint"],
-                        cfg["model"],
-                        cpu_endpoint=cfg["cpu_endpoint"],
-                        cpu_model=cfg["cpu_model"],
-                    )
-                    _invalidate_health_cache()
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "endpoint": cfg["endpoint"],
-                            "model": cfg["model"],
-                            "cpu_endpoint": cfg["cpu_endpoint"],
-                            "cpu_model": cfg["cpu_model"],
-                        },
-                    )
-                    return
-
-                if path == "/api/settings/autodetect":
-                    det_ep, det_model = _autodetect_local_llm()
-                    det_cpu_ep, det_cpu_model = _autodetect_cpu_llm()
-                    with settings_lock:
-                        state["endpoint"] = det_ep
-                        state["model"] = det_model
-                        state["cpu_endpoint"] = det_cpu_ep
-                        state["cpu_model"] = det_cpu_model
-                    _save_settings(
-                        settings_path,
-                        det_ep,
-                        det_model,
-                        cpu_endpoint=det_cpu_ep,
-                        cpu_model=det_cpu_model,
-                    )
-                    _invalidate_health_cache()
-                    pair = _get_gateway_pair(force=True, timeout_s=0.75)
-                    gpu_info = pair["gpu"]
-                    cpu_info = pair["cpu"]
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "healthy": bool(gpu_info["healthy"]),
-                            "detail": str(gpu_info["detail"]),
-                            "endpoint": det_ep,
-                            "model": det_model,
-                            "cpu_endpoint": det_cpu_ep,
-                            "cpu_model": det_cpu_model,
-                            "cpu_healthy": bool(cpu_info["healthy"]),
-                            "cpu_detail": str(cpu_info["detail"]),
-                            "models_runtime": pair,
-                        },
-                    )
-                    return
-
-                if path == "/api/profiles":
-                    name = str(body.get("name", ""))
-                    base = str(body.get("base_profile", "default"))
-                    created = profiles.create_profile(name, base_profile=base)
-                    self._send_json(200, {"ok": True, "profile": created.name})
-                    return
-
-                if path == "/api/layers/toggle":
-                    profile = str(body.get("profile", "default"))
-                    lid = str(body.get("layer_id", ""))
-                    if "ref" in body:
-                        layers = profiles.update_ref(profile, lid, str(body["ref"]))
-                    else:
-                        layers = profiles.toggle_layer(profile, lid, bool(body.get("enabled", True)))
-                    self._send_json(
-                        200,
-                        {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
-                    )
-                    _invalidate_cache(root)
-                    return
-
-                if path == "/api/layers/add":
-                    profile = str(body.get("profile", "default"))
-                    spec = LayerSpec.from_dict(body)
-                    layers = profiles.add_layer(profile, spec)
-                    self._send_json(
-                        200,
-                        {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
-                    )
-                    _invalidate_cache(root)
-                    return
-
-                if path == "/api/research/scan":
-                    profile = str(body.get("profile", "default"))
-                    radar = ResearchRadar(root)
-                    scanned = radar.scan_layers(profiles.load_layers(profile))
-                    self._send_json(200, {"ok": True, "results": scanned})
-                    return
-
-                if path == "/api/research/distill":
-                    profile = str(body.get("profile", "default"))
-                    lid = str(body.get("layer_id", ""))
-                    layers = profiles.load_layers(profile)
-                    match = next((l for l in layers if l.id == lid), None)
-                    if not match:
-                        self._send_json(404, {"ok": False, "error": f"layer not found: {lid}"})
-                        return
-                    radar = ResearchRadar(root)
-                    st = next((s for s in radar.list_state() if s["layer_id"] == lid), {})
-                    cfg = self._current_settings()
-                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
-                    res = radar.distill_update(
-                        match,
-                        latest_ref=st.get("latest_ref") or match.ref,
-                        release_notes=st.get("latest_notes", ""),
+    def _post_research_smart_refresh(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        profile = str(body.get("profile", "default"))
+        layers = self.server.profiles.load_layers(profile)
+        radar = ResearchRadar(root)
+        scanned = radar.scan_layers(layers)
+        distilled: list[dict[str, Any]] = []
+        cfg = self._current_settings()
+        gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
+        healthy, _ = gw.health_check()
+        if healthy:
+            by_id = {l.id: l for l in layers}
+            st_map = {s["layer_id"]: s for s in radar.list_state()}
+            updates = [r for r in scanned if r.get("status") == "UPDATE_AVAILABLE"][:2]
+            for u in updates:
+                lid = u["layer_id"]
+                if lid in by_id:
+                    d = radar.distill_update(
+                        by_id[lid],
+                        latest_ref=u.get("latest_ref", ""),
+                        release_notes=st_map.get(lid, {}).get("latest_notes", ""),
                         backend=gw,
                     )
-                    self._send_json(200, res)
-                    return
+                    distilled.append({"layer_id": lid, **d})
+        self._send_json(
+            200,
+            {"ok": True, "scanned": len(scanned), "distilled": distilled, "results": scanned},
+        )
 
-                if path == "/api/models/verify":
-                    res = models.verify_local_file(
-                        str(body.get("filename", "")), str(body.get("sha256", ""))
-                    )
-                    self._send_json(200, res)
-                    return
+    def _post_self_upgrade_apply(self, _body: dict[str, Any]) -> None:
+        root = self.server.root
+        self._send_json(200, SelfUpgrader(root).apply_studio_upgrade(run_ci=True))
 
-                if path == "/api/models/download":
-                    res = models.download_model(
-                        url=str(body.get("url", "")),
-                        filename=str(body.get("filename", "")),
-                        expected_sha256=str(body.get("sha256", "")),
-                    )
-                    self._send_json(200, res)
-                    return
+    def _post_settings(self, body: dict[str, Any]) -> None:
+        new_ep = str(body.get("endpoint", "")).strip()
+        new_model = str(body.get("model", "")).strip()
+        new_cpu_ep = str(body.get("cpu_endpoint", "")).strip()
+        new_cpu_model = str(body.get("cpu_model", "")).strip()
 
-                if path == "/api/jobs/start":
-                    recipe = str(body.get("recipe", ""))
-                    profile = str(body.get("profile", "default"))
-                    job = jobs.start_job(recipe=recipe, profile=profile)
-                    _pulse_event(route="build_job", status="running")
-                    self._send_json(200, {"ok": True, "job": job.to_summary()})
-                    return
+        if new_ep and "://" not in new_ep:
+            new_ep = "http://" + new_ep
+        if new_ep:
+            validate_endpoint(new_ep)
 
-                if path.startswith("/api/jobs/") and path.endswith("/cancel"):
-                    job_id = path.split("/")[3]
-                    self._send_json(200, jobs.cancel(job_id))
-                    return
+        if new_cpu_ep and "://" not in new_cpu_ep:
+            new_cpu_ep = "http://" + new_cpu_ep
+        if new_cpu_ep:
+            validate_endpoint(new_cpu_ep)
 
-                if path.startswith("/api/jobs/") and path.endswith("/diagnose"):
-                    job_id = path.split("/")[3]
-                    cfg = self._current_settings()
-                    gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
-                    self._send_json(200, jobs.diagnose_failure(job_id, gw))
-                    return
+        with self.server.settings_lock:
+            if new_ep:
+                self.server.state["endpoint"] = new_ep
+            if new_model:
+                self.server.state["model"] = new_model
+            if new_cpu_ep:
+                self.server.state["cpu_endpoint"] = new_cpu_ep
+            if new_cpu_model:
+                self.server.state["cpu_model"] = new_cpu_model
+            cfg = dict(self.server.state)
 
-                if path == "/api/check-policy":
-                    ticket = engine.queue.get(str(body.get("ticket_id", "")))
-                    violations = validate_ticket_for_local(ticket.to_dict())
-                    est_tok = 0
-                    budget_err = ""
-                    if not violations:
-                        try:
-                            est_tok = estimate_tokens(engine.build_prompt(ticket))
-                        except ValueError as exc:
-                            budget_err = str(exc)
-                    self._send_json(
-                        200,
-                        {
-                            "ticket_id": ticket.id,
-                            "status": "LOCAL_SAFE" if (not violations and not budget_err) else "ESCALATE_CLOUD",
-                            "estimated_prompt_tokens": est_tok,
-                            "tier_token_limit": prompt_limit_for_tier(ticket.tier),
-                            "violations": violations + ([budget_err] if budget_err else []),
-                        },
-                    )
-                    return
+        _save_settings(
+            self.server.settings_path,
+            cfg["endpoint"],
+            cfg["model"],
+            cpu_endpoint=cfg["cpu_endpoint"],
+            cpu_model=cfg["cpu_model"],
+        )
+        self.server._invalidate_health_cache()
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "endpoint": cfg["endpoint"],
+                "model": cfg["model"],
+                "cpu_endpoint": cfg["cpu_endpoint"],
+                "cpu_model": cfg["cpu_model"],
+            },
+        )
 
-                if path == "/api/learning/plan":
-                    ticket_id = str(body.get("ticket_id", "")).strip()
-                    if not ticket_id:
-                        self._send_json(400, {"ok": False, "error": "missing ticket_id"})
-                        return
-                    _begin_execution("plan")
-                    plan_status = "error"
-                    final_route = "plan"
-                    try:
-                        pair = _get_gateway_pair(timeout_s=0.3)
-                        plan = engine.plan_ticket(
-                            ticket_id,
-                            gpu_healthy=bool(pair["gpu"]["healthy"]),
-                            cpu_healthy=bool(pair["cpu"]["healthy"]),
-                        )
-                        plan_status = str(plan.get("status", "planned"))
-                        final_route = str(plan.get("route_chosen", "plan"))
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "plan": plan,
-                                "learning": engine.get_learning_state(),
-                            },
-                        )
-                    except KeyError as exc:
-                        self._send_json(404, {"ok": False, "error": str(exc)})
-                    finally:
-                        _end_execution(route=final_route, status=plan_status, ticket_id=ticket_id)
-                    _invalidate_cache(root)
-                    return
+    def _post_settings_autodetect(self, _body: dict[str, Any]) -> None:
+        det_ep, det_model = _autodetect_local_llm()
+        det_cpu_ep, det_cpu_model = _autodetect_cpu_llm()
+        with self.server.settings_lock:
+            self.server.state["endpoint"] = det_ep
+            self.server.state["model"] = det_model
+            self.server.state["cpu_endpoint"] = det_cpu_ep
+            self.server.state["cpu_model"] = det_cpu_model
+        _save_settings(
+            self.server.settings_path,
+            det_ep,
+            det_model,
+            cpu_endpoint=det_cpu_ep,
+            cpu_model=det_cpu_model,
+        )
+        self.server._invalidate_health_cache()
+        pair = self.server._get_gateway_pair(force=True, timeout_s=0.75)
+        gpu_info = pair["gpu"]
+        cpu_info = pair["cpu"]
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "healthy": bool(gpu_info["healthy"]),
+                "detail": str(gpu_info["detail"]),
+                "endpoint": det_ep,
+                "model": det_model,
+                "cpu_endpoint": det_cpu_ep,
+                "cpu_model": det_cpu_model,
+                "cpu_healthy": bool(cpu_info["healthy"]),
+                "cpu_detail": str(cpu_info["detail"]),
+                "models_runtime": pair,
+            },
+        )
 
-                if path == "/api/run":
-                    ticket_id = str(body.get("ticket_id", "")).strip()
-                    if not ticket_id:
-                        self._send_json(400, {"ok": False, "error": "missing ticket_id"})
-                        return
-                    mode = str(body.get("backend", "auto")).strip().lower()
-                    if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
-                        raise ValueError(f"unsupported backend: {mode!r}")
+    def _post_profiles(self, body: dict[str, Any]) -> None:
+        name = str(body.get("name", ""))
+        base = str(body.get("base_profile", "default"))
+        created = self.server.profiles.create_profile(name, base_profile=base)
+        self._send_json(200, {"ok": True, "profile": created.name})
 
-                    cfg = self._current_settings()
-                    pair = _get_gateway_pair(timeout_s=0.3)
-                    ticket = engine.queue.get(ticket_id)
-                    route_stats = engine.ledger.learning_summary().get("route_stats")
-                    vram_cap_mb = None
-                    host_info = detect_host_capabilities()
-                    if host_info:
-                        vram_cap_mb = int(host_info.get("vram_mb", 6144)) - 800
+    def _post_layers_toggle(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        profile = str(body.get("profile", "default"))
+        lid = str(body.get("layer_id", ""))
+        if "ref" in body:
+            layers = self.server.profiles.update_ref(profile, lid, str(body["ref"]))
+        else:
+            layers = self.server.profiles.toggle_layer(profile, lid, bool(body.get("enabled", True)))
+        self._send_json(
+            200,
+            {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
+        )
+        _invalidate_cache(root)
 
-                    # Pre-compute optimal route with model assignment
-                    route_rec = recommend_route_for_ticket(
-                        ticket.to_dict(),
-                        gpu_healthy=bool(pair["gpu"]["healthy"]),
-                        cpu_healthy=bool(pair["cpu"]["healthy"]),
-                        route_stats=route_stats,
-                        vram_cap_mb=vram_cap_mb,
-                    )
-                    active_route = str(route_rec["route"])
+    def _post_layers_add(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        profile = str(body.get("profile", "default"))
+        spec = LayerSpec.from_dict(body)
+        layers = self.server.profiles.add_layer(profile, spec)
+        self._send_json(
+            200,
+            {"ok": True, "layers": [l.to_dict() for l in layers], "warnings": validate_layers(layers)},
+        )
+        _invalidate_cache(root)
 
-                    if mode == "dry-run":
-                        dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
-                        backend: Any = DryRunBackend(simulate_mode=dry_mode)
-                        active_route = "dry_run"
-                    elif mode in ("local", "gpu", "cpu", "auto") and active_route != "tier3_cloud":
-                        # Respect explicit mode selection over tier preferences.
-                        # When mode="cpu" or mode="gpu", force that route.
-                        # When mode="auto" or "local", use route_rec from policy.
-                        if mode == "cpu":
-                            active_route = "cpu_router"
-                            route_rec["route"] = "cpu_router"
-                        elif mode == "gpu":
-                            active_route = "gpu_gateway"
-                            route_rec["route"] = "gpu_gateway"
-                        # mode="auto"/"local": keep route_rec's route
+    def _post_research_scan(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        profile = str(body.get("profile", "default"))
+        radar = ResearchRadar(root)
+        scanned = radar.scan_layers(self.server.profiles.load_layers(profile))
+        self._send_json(200, {"ok": True, "results": scanned})
 
-                        # Use per-task model assignment from route_rec.
-                        # Prefer explicitly configured endpoints (may point to mock/test servers)
-                        # over capability matrix defaults.
-                        model_id = str(route_rec.get("model_id", cfg["model"]))
-                        role = "cpu" if active_route == "cpu_router" else "gpu"
-                        if role == "cpu" and cfg.get("cpu_endpoint"):
-                            endpoint = str(cfg["cpu_endpoint"])
-                            # Only override model_id if route_rec didn't explicitly select a CPU model
-                            if not route_rec.get("model_id") or route_rec["model_id"] == "LFM3-1.7B-Q4_K_M":
-                                model_id = str(cfg.get("cpu_model", model_id))
-                        else:
-                            endpoint = str(cfg["endpoint"])
-                            model_id = str(cfg.get("model", model_id))
-                        backend = LocalGatewayBackend(
-                            endpoint=endpoint,
-                            model=model_id,
-                            role=role,
-                            reasoning_effort="none",
-                        )
-                    else:
-                        # tier3_cloud or no local route available
-                        if not route_rec.get("available", True):
-                            _pulse_event(
-                                route=active_route,
-                                status="backend_offline",
-                                ticket_id=ticket.id,
-                            )
-                            self._send_json(
-                                200,
-                                {
-                                    "ticket_id": ticket.id,
-                                    "status": "backend_offline",
-                                    "reason": route_rec.get("reason", "no local route available"),
-                                    "route": active_route,
-                                    "route_recommendation": route_rec,
-                                    "complexity": route_rec.get("complexity", ""),
-                                    "task_type": route_rec.get("task_type", ""),
-                                    "estimated_tokens": route_rec.get("estimated_tokens", 0),
-                                },
-                            )
-                            return
-                        # Fallback to configured endpoint
-                        role = "cpu" if mode == "cpu" else "gpu"
-                        backend = LocalGatewayBackend(
-                            endpoint=cfg["cpu_endpoint" if role == "cpu" else "endpoint"],
-                            model=cfg["cpu_model" if role == "cpu" else "model"],
-                            role=role,
-                        )
+    def _post_research_distill(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        profile = str(body.get("profile", "default"))
+        lid = str(body.get("layer_id", ""))
+        layers = self.server.profiles.load_layers(profile)
+        match = next((l for l in layers if l.id == lid), None)
+        if not match:
+            self._send_json(404, {"ok": False, "error": f"layer not found: {lid}"})
+            return
+        radar = ResearchRadar(root)
+        st = next((s for s in radar.list_state() if s["layer_id"] == lid), {})
+        cfg = self._current_settings()
+        gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
+        res = radar.distill_update(
+            match,
+            latest_ref=st.get("latest_ref") or match.ref,
+            release_notes=st.get("latest_notes", ""),
+            backend=gw,
+        )
+        self._send_json(200, res)
 
-                    _begin_execution(active_route)
-                    run_status = "error"
-                    final_route = active_route
-                    try:
-                        res = engine.run_ticket_optimized(
-                            ticket_id, route_rec, apply_changes=True, backend=backend
-                        )
-                        run_status = str(res.get("status", ""))
-                        final_route = str(res.get("route", active_route))
-                        res["route_recommendation"] = route_rec
-                        res["complexity"] = route_rec.get("complexity", "")
-                        res["task_type"] = route_rec.get("task_type", "")
-                        res["estimated_tokens"] = route_rec.get("estimated_tokens", 0)
-                        self._send_json(200, res)
-                    finally:
-                        _end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
-                    _invalidate_cache(root)
-                    return
+    def _post_models_verify(self, body: dict[str, Any]) -> None:
+        res = self.server.models.verify_local_file(
+            str(body.get("filename", "")), str(body.get("sha256", ""))
+        )
+        self._send_json(200, res)
 
-                if path == "/api/reset":
-                    t = engine.queue.reset(str(body.get("ticket_id", "")))
-                    self._send_json(200, {"ok": True, "ticket_id": t.id, "status": t.status})
-                    _invalidate_cache(root)
-                    return
+    def _post_models_download(self, body: dict[str, Any]) -> None:
+        res = self.server.models.download_model(
+            url=str(body.get("url", "")),
+            filename=str(body.get("filename", "")),
+            expected_sha256=str(body.get("sha256", "")),
+        )
+        self._send_json(200, res)
 
-                if path == "/api/add":
-                    ticket = TaskTicket(
-                        id=str(body["id"]).strip(),
-                        title=str(body["title"]).strip(),
-                        tier=str(body.get("tier", "tier2_builder")).strip(),
-                        target_files=[str(body["file"]).strip()],
-                        goal=str(body["goal"]).strip(),
-                        verify_cmd=str(body["verify"]).strip(),
-                    )
-                    engine.queue.add(ticket)
-                    self._send_json(200, {"ok": True, "ticket_id": ticket.id})
-                    _invalidate_cache(root)
-                    return
+    def _post_jobs_start(self, body: dict[str, Any]) -> None:
+        recipe = str(body.get("recipe", ""))
+        profile = str(body.get("profile", "default"))
+        job = self.server.jobs.start_job(recipe=recipe, profile=profile)
+        self.server._pulse_event(route="build_job", status="running")
+        self._send_json(200, {"ok": True, "job": job.to_summary()})
 
-                if path == "/api/projects/select":
-                    slug = str(body.get("slug", "")).strip() or DEFAULT_PROJECT_SLUG
-                    project = load_project(root, slug)
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "slug": slug,
-                            "project": project,
-                            "queue_path": f"projects/{slug}/tasks/queue.json",
-                        },
-                    )
-                    return
+    def _cancel_job(self, path: str) -> None:
+        job_id = path.split("/")[3]
+        self._send_json(200, self.server.jobs.cancel(job_id))
 
-                if path == "/api/projects/create":
-                    slug = str(body.get("slug", "")).strip()
-                    name = str(body.get("name", "")).strip() or slug
-                    description = str(body.get("description", "")).strip()
-                    create_github_remote = bool(body.get("create_github_remote", False))
+    def _diagnose_job(self, path: str) -> None:
+        job_id = path.split("/")[3]
+        cfg = self._current_settings()
+        gw = LocalGatewayBackend(endpoint=cfg["endpoint"], model=cfg["model"])
+        self._send_json(200, self.server.jobs.diagnose_failure(job_id, gw))
 
-                    if not slug:
-                        self._send_json(
-                            400, {"ok": False, "error": "slug is required"}
-                        )
-                        return
+    def _post_check_policy(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        ticket = engine.queue.get(str(body.get("ticket_id", "")))
+        violations = validate_ticket_for_local(ticket.to_dict())
+        est_tok = 0
+        budget_err = ""
+        if not violations:
+            try:
+                est_tok = estimate_tokens(engine.build_prompt(ticket))
+            except ValueError as exc:
+                budget_err = str(exc)
+        self._send_json(
+            200,
+            {
+                "ticket_id": ticket.id,
+                "status": "LOCAL_SAFE" if (not violations and not budget_err) else "ESCALATE_CLOUD",
+                "estimated_prompt_tokens": est_tok,
+                "tier_token_limit": prompt_limit_for_tier(ticket.tier),
+                "violations": violations + ([budget_err] if budget_err else []),
+            },
+        )
 
-                    # Validate slug format
-                    if not re.match(r"^[a-z0-9_-]+$", slug):
-                        self._send_json(
-                            400,
-                            {"ok": False, "error": "slug must contain only lowercase letters, digits, hyphens, and underscores"},
-                        )
-                        return
+    def _post_learning_plan(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        root = self.server.root
+        ticket_id = str(body.get("ticket_id", "")).strip()
+        if not ticket_id:
+            self._send_json(400, {"ok": False, "error": "missing ticket_id"})
+            return
+        self.server._begin_execution("plan")
+        plan_status = "error"
+        final_route = "plan"
+        try:
+            pair = self.server._get_gateway_pair(timeout_s=0.3)
+            plan = engine.plan_ticket(
+                ticket_id,
+                gpu_healthy=bool(pair["gpu"]["healthy"]),
+                cpu_healthy=bool(pair["cpu"]["healthy"]),
+            )
+            plan_status = str(plan.get("status", "planned"))
+            final_route = str(plan.get("route_chosen", "plan"))
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "plan": plan,
+                    "learning": engine.get_learning_state(),
+                },
+            )
+        except KeyError as exc:
+            self._send_json(404, {"ok": False, "error": str(exc)})
+        finally:
+            self.server._end_execution(route=final_route, status=plan_status, ticket_id=ticket_id)
+        _invalidate_cache(root)
 
-                    manifest = {
-                        "schema_version": "1.0",
-                        "name": name,
-                        "slug": slug,
-                        "description": description,
-                        "created_at": time.time(),
+    def _post_run(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        root = self.server.root
+        ticket_id = str(body.get("ticket_id", "")).strip()
+        if not ticket_id:
+            self._send_json(400, {"ok": False, "error": "missing ticket_id"})
+            return
+        mode = str(body.get("backend", "auto")).strip().lower()
+        if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
+            raise ValueError(f"unsupported backend: {mode!r}")
+
+        cfg = self._current_settings()
+        pair = self.server._get_gateway_pair(timeout_s=0.3)
+        ticket = engine.queue.get(ticket_id)
+        route_stats = engine.ledger.learning_summary().get("route_stats")
+        vram_cap_mb = _routing_vram_mb()
+        # Pre-compute optimal route with model assignment
+        route_rec = recommend_route_for_ticket(
+            ticket.to_dict(),
+            gpu_healthy=bool(pair["gpu"]["healthy"]),
+            cpu_healthy=bool(pair["cpu"]["healthy"]),
+            route_stats=route_stats,
+            vram_cap_mb=vram_cap_mb,
+        )
+        active_route = str(route_rec["route"])
+
+        if mode == "dry-run":
+            dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
+            backend: Any = DryRunBackend(simulate_mode=dry_mode)
+            active_route = "dry_run"
+        elif mode in ("local", "gpu", "cpu", "auto") and active_route != "tier3_cloud":
+            active_route, backend = _local_backend(mode, route_rec, cfg)
+        else:
+            # tier3_cloud or no local route available
+            if not route_rec.get("available", True):
+                self.server._pulse_event(
+                    route=active_route,
+                    status="backend_offline",
+                    ticket_id=ticket.id,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ticket_id": ticket.id,
+                        "status": "backend_offline",
+                        "reason": route_rec.get("reason", "no local route available"),
+                        "route": active_route,
+                        "route_recommendation": route_rec,
+                        "complexity": route_rec.get("complexity", ""),
+                        "task_type": route_rec.get("task_type", ""),
+                        "estimated_tokens": route_rec.get("estimated_tokens", 0),
+                    },
+                )
+                return
+            # Fallback to configured endpoint
+            role = "cpu" if mode == "cpu" else "gpu"
+            backend = LocalGatewayBackend(
+                endpoint=cfg["cpu_endpoint" if role == "cpu" else "endpoint"],
+                model=cfg["cpu_model" if role == "cpu" else "model"],
+                role=role,
+            )
+
+        self.server._begin_execution(active_route)
+        run_status = "error"
+        final_route = active_route
+        try:
+            res = engine.run_ticket_optimized(
+                ticket_id, route_rec, apply_changes=True, backend=backend
+            )
+            run_status = str(res.get("status", ""))
+            final_route = str(res.get("route", active_route))
+            res["route_recommendation"] = route_rec
+            res["complexity"] = route_rec.get("complexity", "")
+            res["task_type"] = route_rec.get("task_type", "")
+            res["estimated_tokens"] = route_rec.get("estimated_tokens", 0)
+            self._send_json(200, res)
+        finally:
+            self.server._end_execution(route=final_route, status=run_status, ticket_id=ticket_id)
+        _invalidate_cache(root)
+
+    def _post_reset(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        root = self.server.root
+        t = engine.queue.reset(str(body.get("ticket_id", "")))
+        self._send_json(200, {"ok": True, "ticket_id": t.id, "status": t.status})
+        _invalidate_cache(root)
+
+    def _post_add(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        root = self.server.root
+        ticket = TaskTicket(
+            id=str(body["id"]).strip(),
+            title=str(body["title"]).strip(),
+            tier=str(body.get("tier", "tier2_builder")).strip(),
+            target_files=[str(body["file"]).strip()],
+            goal=str(body["goal"]).strip(),
+            verify_cmd=str(body["verify"]).strip(),
+        )
+        engine.queue.add(ticket)
+        self._send_json(200, {"ok": True, "ticket_id": ticket.id})
+        _invalidate_cache(root)
+
+    def _post_projects_select(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        slug = str(body.get("slug", "")).strip() or DEFAULT_PROJECT_SLUG
+        project = load_project(root, slug)
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "slug": slug,
+                "project": project,
+                "queue_path": f"projects/{slug}/tasks/queue.json",
+            },
+        )
+
+    def _post_projects_create(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        slug = str(body.get("slug", "")).strip()
+        name = str(body.get("name", "")).strip() or slug
+        description = str(body.get("description", "")).strip()
+        create_github_remote = bool(body.get("create_github_remote", False))
+
+        if not slug:
+            self._send_json(
+                400, {"ok": False, "error": "slug is required"}
+            )
+            return
+
+        # Validate slug format
+        if not re.match(r"^[a-z0-9_-]+$", slug):
+            self._send_json(
+                400,
+                {"ok": False, "error": "slug must contain only lowercase letters, digits, hyphens, and underscores"},
+            )
+            return
+
+        manifest = {
+            "schema_version": "1.0",
+            "name": name,
+            "slug": slug,
+            "description": description,
+            "created_at": time.time(),
+        }
+        manifest_path = write_project_manifest(root, slug, manifest)
+
+        # Scaffold starter files
+        project_dir = root / PROJECTS_DIR / slug
+        (project_dir / "tasks").mkdir(parents=True, exist_ok=True)
+        queue_path = project_dir / "tasks" / "queue.json"
+        if not queue_path.exists():
+            queue_path.write_text(
+                json.dumps(
+                    {"schema_version": "1.0", "tickets": []},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+        agents_md = project_dir / "AGENTS.md"
+        if not agents_md.exists():
+            agents_md.write_text(
+                f"# {name}\n\n{description}\n\nProject slug: `{slug}`\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+        llms_txt = project_dir / "llms.txt"
+        if not llms_txt.exists():
+            llms_txt.write_text(
+                f"# {name} — Agent-Readable Index\n\nPROJECT: {name}\nSLUG: {slug}\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+        result = {
+            "ok": True,
+            "slug": slug,
+            "name": name,
+            "manifest": str(manifest_path.relative_to(root)),
+            "queue": str(queue_path.relative_to(root)),
+            "project_dir": str(project_dir.relative_to(root)),
+        }
+
+        if create_github_remote:
+            # Optional: wire up a GitHub remote (best-effort, offline-safe)
+            result["github_remote"] = None
+            result["github_remote_note"] = (
+                "GitHub remote creation requires gh CLI auth. "
+                "Run: gh auth login && gh repo create BusinessBrokerage/ai-os-next"
+            )
+
+        self._send_json(200, result)
+        _invalidate_cache(root)
+
+    def _post_workstation_reports(self, _body: dict[str, Any]) -> None:
+        root = self.server.root
+        self._send_json(200, _run_workstation_reports(root))
+
+    def _post_sprint_create(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        preset = str(body.get("preset", "custom")).strip().lower()
+        if preset == "custom":
+            candidates = [_custom_task(body)]
+        elif preset in _SPRINT_PRESETS:
+            candidates = _SPRINT_PRESETS[preset]
+        else:
+            raise ValueError(f"unknown sprint preset: {preset!r}")
+        backlog = preset == "phase3-build"
+        created, reused = self.server._enqueue_candidates(
+            engine, candidates, 3 if backlog else len(candidates), backlog=backlog,
+        )
+        already_done = backlog and not created and not reused
+        detail_msg = ""
+        if already_done:
+            detail_msg = "All built-in OS backlog tasks are already done — click + Custom Task or run a free check!"
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "preset": preset,
+                "created": created,
+                "reused": reused,
+                "already_done": already_done,
+                "detail": detail_msg,
+                "queue": [t.to_dict() for t in engine.queue.list_tickets()],
+            },
+        )
+
+    def _post_sprint_auto_generate(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        raw_limit = body.get("limit", 3)
+        try:
+            limit = max(1, min(5, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 3
+        self._send_json(200, self.server._generate_auto_sprint(engine, limit=limit))
+
+    def _post_sprint_schedule(self, body: dict[str, Any]) -> None:
+        with self.server.schedule_lock:
+            sched = self.server._load_schedule()
+            if "enabled" in body:
+                sched["enabled"] = bool(body["enabled"])
+            if "interval_min" in body:
+                try:
+                    sched["interval_min"] = max(15, min(1440, int(body["interval_min"])))
+                except (TypeError, ValueError):
+                    pass
+            if "auto_pr" in body:
+                sched["auto_pr"] = bool(body["auto_pr"])
+            if "backend" in body:
+                b = str(body["backend"]).strip().lower()
+                if b in ("auto", "gpu", "cpu", "dry-run"):
+                    sched["backend"] = b
+            if body.get("reset_timer"):
+                sched["last_run_at"] = 0.0
+            self.server._save_schedule(sched)
+        self._send_json(200, {"ok": True, **self.server._schedule_snapshot()})
+
+    def _post_sprint_autopilot(self, body: dict[str, Any]) -> None:
+        raw_limit = body.get("limit", 3)
+        try:
+            limit = max(1, min(5, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 3
+        mode = str(body.get("backend", "auto")).strip().lower()
+        if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
+            raise ValueError(f"unsupported backend: {mode!r}")
+        dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
+        auto_pr = bool(body.get("auto_pr", False))
+        skip_ci = bool(body.get("skip_ci", False))
+        run_async = bool(body.get("async", True))
+        if run_async and self.server._sprint_live_snapshot().get("running"):
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "already_running": True,
+                    "live": self.server._sprint_live_snapshot(),
+                },
+            )
+            return
+        if run_async:
+            self.server._sprint_set(
+                running=True,
+                started_at=time.time(),
+                elapsed_s=0.0,
+                stage="scout",
+                summary="Auto-Pilot starting…",
+            )
+            t = threading.Thread(
+                target=self.server._run_sprint_autopilot,
+                args=(mode, dry_mode, limit, auto_pr, skip_ci),
+                daemon=True,
+            )
+            t.start()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "started": True,
+                    "pipeline": ["scout", "builder", "supervisor", "pr", "escalation"],
+                    "live": self.server._sprint_live_snapshot(),
+                },
+            )
+            return
+        ap_res = self.server._run_sprint_autopilot(mode, dry_mode, limit, auto_pr, skip_ci)
+        self._send_json(200, ap_res)
+
+    def _post_sprint_retry_failed(self, _body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        reset_ids: list[str] = []
+        for t in list(engine.queue.list_tickets()):
+            if t.status in ("failed", "escalated"):
+                engine.queue.reset(t.id)
+                reset_ids.append(t.id)
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "reset_ids": reset_ids,
+                "queue": [t.to_dict() for t in engine.queue.list_tickets()],
+            },
+        )
+
+    def _post_sprint_run(self, body: dict[str, Any]) -> None:
+        engine = _get_engine(self.server.root)
+        raw_limit = body.get("limit", 3)
+        try:
+            limit = max(1, min(5, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 3
+        mode = str(body.get("backend", "auto")).strip().lower()
+        if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
+            raise ValueError(f"unsupported backend: {mode!r}")
+        dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
+        run_async = bool(body.get("async", False))
+
+        if run_async and self.server._sprint_live_snapshot().get("running"):
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "already_running": True,
+                    "live": self.server._sprint_live_snapshot(),
+                },
+            )
+            return
+
+        pending = engine.queue.next_local_pending(limit)
+        if not pending:
+            pair = self.server._get_gateway_pair(timeout_s=0.3)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "results": [],
+                    "pipeline": list(_SPRINT_PIPELINE),
+                    "detail": "no pending local tickets",
+                    "live": self.server._sprint_live_snapshot(),
+                    "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
+                },
+            )
+            return
+
+        if run_async:
+            self.server._sprint_set(
+                running=True,
+                started_at=time.time(),
+                elapsed_s=0.0,
+                stage="scout",
+                completed_count=0,
+                total_count=len(pending),
+                passed_count=0,
+                failed_count=0,
+                tokens_saved_run=0,
+                summary=f"Queued {len(pending)} task{'s' if len(pending) != 1 else ''}…",
+            )
+            t = threading.Thread(
+                target=self.server._execute_sprint_batch,
+                args=(pending, mode, dry_mode),
+                daemon=True,
+            )
+            t.start()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "started": True,
+                    "pipeline": list(_SPRINT_PIPELINE),
+                    "live": self.server._sprint_live_snapshot(),
+                },
+            )
+            return
+
+        results, learning_after = self.server._execute_sprint_batch(pending, mode, dry_mode)
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "results": results,
+                "pipeline": list(_SPRINT_PIPELINE),
+                "live": self.server._sprint_live_snapshot(),
+                "learning": learning_after,
+            },
+        )
+
+    def _post_git_pr(self, body: dict[str, Any]) -> None:
+        root = self.server.root
+        gs = _read_git_status(root)
+        draft = bool(body.get("draft", True))
+        dry_run = bool(body.get("dry_run", False))
+        current_branch = str(gs.get("branch", "unknown"))
+        target_branch = (
+            f"sprint/{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            if current_branch in ("master", "main")
+            else current_branch
+        )
+        default_title = f"feat(ai-os): sprint update ({target_branch})"
+        title = str(body.get("title", "")).strip() or default_title
+        recent_lines = "\n".join(f"- {c}" for c in gs.get("recent_commits", []))
+        default_body = (
+            "Automated draft PR created from AI-OS Studio.\n\n"
+            f"### Recent Commits\n{recent_lines or '- (none)'}\n"
+        )
+        pr_body = str(body.get("body", "")).strip() or default_body
+        draft_flag = ["--draft"] if draft else []
+        planned_cmds: list[str] = []
+        if target_branch != current_branch:
+            planned_cmds.append(f"git checkout -b {target_branch}")
+        planned_cmds.append(f"git push -u origin {target_branch}")
+        planned_cmds.append(
+            "gh pr create "
+            + " ".join(draft_flag)
+            + f" --title \"{title}\" --body \"...\""
+        )
+        if dry_run:
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "branch": target_branch,
+                    "current_branch": current_branch,
+                    "ahead": gs.get("ahead", 0),
+                    "draft": draft,
+                    "title": title,
+                    "commands": planned_cmds,
+                    "url": "",
+                    "detail": "dry-run preview (no git or network changes made)",
+                },
+            )
+            return
+        self._create_pull_request(current_branch, target_branch, draft, title, pr_body)
+
+    def _create_pull_request(
+        self, current_branch: str, target_branch: str, draft: bool, title: str, pr_body: str,
+    ) -> None:
+        root = self.server.root
+        draft_flag = ["--draft"] if draft else []
+        gh_bin = _find_gh_bin()
+        if not gh_bin:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "dry_run": False,
+                    "branch": target_branch,
+                    "url": "",
+                    "detail": "gh CLI not found in PATH or GitHub plugin",
+                },
+            )
+            return
+
+        if target_branch != current_branch:
+            co = subprocess.run(
+                [_git_bin(), "checkout", "-b", target_branch],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if co.returncode != 0:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "dry_run": False,
+                        "branch": target_branch,
+                        "url": "",
+                        "detail": (co.stderr or co.stdout).strip(),
+                    },
+                )
+                return
+
+        push = subprocess.run(
+            [_git_bin(), "push", "-u", "origin", target_branch],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if push.returncode != 0:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "dry_run": False,
+                    "branch": target_branch,
+                    "url": "",
+                    "detail": (push.stderr or push.stdout).strip(),
+                },
+            )
+            return
+
+        pr_cmd = [
+            gh_bin,
+            "pr",
+            "create",
+            *draft_flag,
+            "--title",
+            title,
+            "--body",
+            pr_body,
+        ]
+        pr_proc = subprocess.run(
+            pr_cmd,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        out = (pr_proc.stdout or "").strip()
+        err = (pr_proc.stderr or "").strip()
+        url = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("https://")), "")
+        self._send_json(
+            200 if pr_proc.returncode == 0 else 400,
+            {
+                "ok": pr_proc.returncode == 0,
+                "dry_run": False,
+                "branch": target_branch,
+                "draft": draft,
+                "title": title,
+                "url": url,
+                "detail": out or err,
+            },
+        )
+
+    def _post_local_ci(self, _body: dict[str, Any]) -> None:
+        proc = _run_local_ci_cmd(self.server.root)
+        self._send_json(
+            200,
+            {
+                "ok": proc.returncode == 0,
+                "exit_code": proc.returncode,
+                "output": (proc.stdout + "\n" + proc.stderr).strip(),
+            },
+        )
+
+    def _post_github_trigger(self, body: dict[str, Any]) -> None:
+        """Trigger a GitHub Actions workflow_dispatch."""
+        workflow_id = str(body.get("workflow_id", "ci-candidate.yml"))
+        ref = str(body.get("ref", "sprint/20261224-030012"))
+        inputs = body.get("inputs", {}) or {}
+        gh_bin = _find_gh_bin()
+        if not gh_bin:
+            self._send_json(
+                400,
+                {"ok": False, "error": "gh CLI not available"},
+            )
+            return
+        try:
+            res = subprocess.run(
+                [
+                    gh_bin,
+                    "workflow",
+                    "run",
+                    workflow_id,
+                    "--repo",
+                    "BusinessBrokerage/ai-os",
+                    "--ref",
+                    ref,
+                    "--field",
+                    "ref=" + ref,
+                ]
+                + sum(
+                    [
+                        ["--field", f"{k}={v}"]
+                        for k, v in inputs.items()
+                    ],
+                    [],
+                ),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            if res.returncode != 0:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "error": (res.stderr or res.stdout or "workflow dispatch failed").strip(),
+                    },
+                )
+                return
+            out = res.stdout.strip()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "workflow": workflow_id,
+                    "ref": ref,
+                    "detail": out or "workflow dispatched",
+                },
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            self._send_json(
+                400,
+                {"ok": False, "error": str(exc)},
+            )
+
+    def _post_github_runs(self, _body: dict[str, Any]) -> None:
+        """List recent GitHub Actions workflow runs."""
+        gh_bin = _find_gh_bin()
+        if not gh_bin:
+            self._send_json(
+                400,
+                {"ok": False, "error": "gh CLI not available"},
+            )
+            return
+        try:
+            res = subprocess.run(
+                [
+                    gh_bin,
+                    "run",
+                    "list",
+                    "--repo",
+                    "BusinessBrokerage/ai-os",
+                    "--limit",
+                    "10",
+                    "--json",
+                    "status,conclusion,workflow_name,head_branch,head_sha,created_at,url",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            if res.returncode != 0:
+                self._send_json(
+                    400,
+                    {"ok": False, "error": (res.stderr or res.stdout).strip()},
+                )
+                return
+            try:
+                runs = json.loads(res.stdout or "[]")
+            except json.JSONDecodeError:
+                runs = []
+            self._send_json(200, {"ok": True, "runs": runs})
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            self._send_json(
+                400,
+                {"ok": False, "error": str(exc)},
+            )
+
+    def _post_github_ready(self, _body: dict[str, Any]) -> None:
+        """List tickets that are ready for GitHub (passed local checks, not yet pushed)."""
+        root = self.server.root
+        cache_key = f"/api/github/ready:{root}"
+        cached = _get_cached_response(cache_key)
+        if cached is not None:
+            self._send_json(200, cached)
+            return
+        engine = _get_engine(root)
+        tickets = [t.to_dict() for t in engine.queue.list_tickets()]
+        ready = []
+        for t in tickets:
+            status = t.get("status", "")
+            tier = t.get("tier", "")
+            target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
+            # Ready if: passed local (status=passed) OR tier0_audit passed OR
+            # tier2_builder passed but not yet reflected in CI
+            if status == "passed":
+                ready.append(
+                    {
+                        "id": t.get("id", ""),
+                        "title": t.get("title", ""),
+                        "tier": tier,
+                        "target_file": target,
+                        "status": "ready_for_github",
+                        "reason": "passed local verification - ready for GitHub Actions",
                     }
-                    manifest_path = write_project_manifest(root, slug, manifest)
-
-                    # Scaffold starter files
-                    project_dir = root / PROJECTS_DIR / slug
-                    (project_dir / "tasks").mkdir(parents=True, exist_ok=True)
-                    queue_path = project_dir / "tasks" / "queue.json"
-                    if not queue_path.exists():
-                        queue_path.write_text(
-                            json.dumps(
-                                {"schema_version": "1.0", "tickets": []},
-                                indent=2,
-                            )
-                            + "\n",
-                            encoding="utf-8",
-                            newline="\n",
-                        )
-
-                    agents_md = project_dir / "AGENTS.md"
-                    if not agents_md.exists():
-                        agents_md.write_text(
-                            f"# {name}\n\n{description}\n\nProject slug: `{slug}`\n",
-                            encoding="utf-8",
-                            newline="\n",
-                        )
-
-                    llms_txt = project_dir / "llms.txt"
-                    if not llms_txt.exists():
-                        llms_txt.write_text(
-                            f"# {name} — Agent-Readable Index\n\nPROJECT: {name}\nSLUG: {slug}\n",
-                            encoding="utf-8",
-                            newline="\n",
-                        )
-
-                    result = {
-                        "ok": True,
-                        "slug": slug,
-                        "name": name,
-                        "manifest": str(manifest_path.relative_to(root)),
-                        "queue": str(queue_path.relative_to(root)),
-                        "project_dir": str(project_dir.relative_to(root)),
+                )
+            elif status == "failed" and tier == "tier3_cloud":
+                ready.append(
+                    {
+                        "id": t.get("id", ""),
+                        "title": t.get("title", ""),
+                        "tier": tier,
+                        "target_file": target,
+                        "status": "needs_cloud_ci",
+                        "reason": "tier3_cloud - requires GitHub Actions runner",
                     }
-
-                    if create_github_remote:
-                        # Optional: wire up a GitHub remote (best-effort, offline-safe)
-                        result["github_remote"] = None
-                        result["github_remote_note"] = (
-                            "GitHub remote creation requires gh CLI auth. "
-                            "Run: gh auth login && gh repo create BusinessBrokerage/ai-os-next"
-                        )
-
-                    self._send_json(200, result)
-                    _invalidate_cache(root)
-                    return
-
-                if path == "/api/workstation/reports":
-                    self._send_json(200, _run_workstation_reports(root))
-                    return
-
-                if path == "/api/sprint/create":
-                    preset = str(body.get("preset", "custom")).strip().lower()
-                    created: list[dict[str, Any]] = []
-                    reused: list[dict[str, Any]] = []
-                    already_done = False
-                    detail_msg = ""
-                    if preset in _SPRINT_PRESETS:
-                        is_build_backlog = preset == "phase3-build"
-                        batch_cap = 3 if is_build_backlog else len(_SPRINT_PRESETS[preset])
-                        for item in _SPRINT_PRESETS[preset]:
-                            if len(created) + len(reused) >= batch_cap:
-                                break
-                            existing_tickets = engine.queue.list_tickets()
-                            dup = next(
-                                (
-                                    t
-                                    for t in existing_tickets
-                                    if t.status == "pending"
-                                    and t.title == item["title"]
-                                    and t.target_files == [item["file"]]
-                                ),
-                                None,
-                            )
-                            if dup is not None:
-                                reused.append(dup.to_dict())
-                                continue
-                            if is_build_backlog:
-                                done_match = any(
-                                    t.status == "passed"
-                                    and t.title == item["title"]
-                                    and t.target_files == [item["file"]]
-                                    for t in existing_tickets
-                                )
-                                if done_match or (root / item["file"]).exists():
-                                    continue
-                            tid = _next_ticket_id(existing_tickets)
-                            ticket = TaskTicket(
-                                id=tid,
-                                title=item["title"],
-                                tier=item["tier"],
-                                target_files=[item["file"]],
-                                goal=item["goal"],
-                                verify_cmd=item["verify"],
-                            )
-                            engine.queue.add(ticket)
-                            created.append(ticket.to_dict())
-                        if is_build_backlog and not created and not reused:
-                            already_done = True
-                            detail_msg = "All built-in OS backlog tasks are already done — click + Custom Task or run a free check!"
-                    elif preset == "custom":
-                        title = str(body.get("title", "")).strip()
-                        rel_file = str(body.get("file", "")).strip()
-                        goal = str(body.get("goal", "")).strip()
-                        if not title or not rel_file or not goal:
-                            self._send_json(
-                                400,
-                                {"ok": False, "error": "title, file, and goal are required"},
-                            )
-                            return
-                        tier = str(body.get("tier", "tier2_builder")).strip() or "tier2_builder"
-                        verify = str(body.get("verify", "")).strip()
-                        if not verify:
-                            if rel_file.endswith(".rs"):
-                                verify = "cargo test --workspace"
-                            elif rel_file.endswith(".py"):
-                                verify = "python -m unittest discover -s tools/ai_forge/tests"
-                            else:
-                                verify = "python -c \"import pathlib; assert pathlib.Path('" + rel_file.replace("\\", "/") + "').exists()\""
-                        existing_tickets = engine.queue.list_tickets()
-                        dup = next(
-                            (
-                                t
-                                for t in existing_tickets
-                                if t.status == "pending"
-                                and t.title == title
-                                and t.target_files == [rel_file]
-                            ),
-                            None,
-                        )
-                        if dup is not None:
-                            reused.append(dup.to_dict())
-                        else:
-                            tid = _next_ticket_id(existing_tickets)
-                            ticket = TaskTicket(
-                                id=tid,
-                                title=title,
-                                tier=tier,
-                                target_files=[rel_file],
-                                goal=goal,
-                                verify_cmd=verify,
-                            )
-                            engine.queue.add(ticket)
-                            created.append(ticket.to_dict())
-                    else:
-                        self._send_json(400, {"ok": False, "error": f"unknown sprint preset: {preset!r}"})
-                        return
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "preset": preset,
-                            "created": created,
-                            "reused": reused,
-                            "already_done": already_done,
-                            "detail": detail_msg,
-                            "queue": [t.to_dict() for t in engine.queue.list_tickets()],
-                        },
-                    )
-                    return
-
-                if path == "/api/sprint/auto-generate":
-                    raw_limit = body.get("limit", 3)
-                    try:
-                        limit = max(1, min(5, int(raw_limit)))
-                    except (TypeError, ValueError):
-                        limit = 3
-                    self._send_json(200, _generate_auto_sprint(engine, limit=limit))
-                    return
-
-                if path == "/api/sprint/schedule":
-                    with schedule_lock:
-                        sched = _load_schedule()
-                        if "enabled" in body:
-                            sched["enabled"] = bool(body["enabled"])
-                        if "interval_min" in body:
-                            try:
-                                sched["interval_min"] = max(15, min(1440, int(body["interval_min"])))
-                            except (TypeError, ValueError):
-                                pass
-                        if "auto_pr" in body:
-                            sched["auto_pr"] = bool(body["auto_pr"])
-                        if "backend" in body:
-                            b = str(body["backend"]).strip().lower()
-                            if b in ("auto", "gpu", "cpu", "dry-run"):
-                                sched["backend"] = b
-                        if body.get("reset_timer"):
-                            sched["last_run_at"] = 0.0
-                        _save_schedule(sched)
-                    self._send_json(200, {"ok": True, **_schedule_snapshot()})
-                    return
-
-                if path == "/api/sprint/autopilot":
-                    raw_limit = body.get("limit", 3)
-                    try:
-                        limit = max(1, min(5, int(raw_limit)))
-                    except (TypeError, ValueError):
-                        limit = 3
-                    mode = str(body.get("backend", "auto")).strip().lower()
-                    if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
-                        raise ValueError(f"unsupported backend: {mode!r}")
-                    dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
-                    auto_pr = bool(body.get("auto_pr", False))
-                    skip_ci = bool(body.get("skip_ci", False))
-                    run_async = bool(body.get("async", True))
-                    if run_async and _sprint_live_snapshot().get("running"):
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "already_running": True,
-                                "live": _sprint_live_snapshot(),
-                            },
-                        )
-                        return
-                    cfg = self._current_settings()
-                    if run_async:
-                        _sprint_set(
-                            running=True,
-                            started_at=time.time(),
-                            elapsed_s=0.0,
-                            stage="scout",
-                            summary="Auto-Pilot starting…",
-                        )
-                        t = threading.Thread(
-                            target=_run_sprint_autopilot,
-                            args=(mode, dry_mode, limit, auto_pr, skip_ci, cfg),
-                            daemon=True,
-                        )
-                        t.start()
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "started": True,
-                                "pipeline": ["scout", "builder", "supervisor", "pr", "escalation"],
-                                "live": _sprint_live_snapshot(),
-                            },
-                        )
-                        return
-                    ap_res = _run_sprint_autopilot(mode, dry_mode, limit, auto_pr, skip_ci, cfg)
-                    self._send_json(200, ap_res)
-                    return
-
-                if path == "/api/sprint/retry-failed":
-                    reset_ids: list[str] = []
-                    for t in list(engine.queue.list_tickets()):
-                        if t.status in ("failed", "escalated"):
-                            engine.queue.reset(t.id)
-                            reset_ids.append(t.id)
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "reset_ids": reset_ids,
-                            "queue": [t.to_dict() for t in engine.queue.list_tickets()],
-                        },
-                    )
-                    return
-
-                if path == "/api/sprint/run":
-                    raw_limit = body.get("limit", 3)
-                    try:
-                        limit = max(1, min(5, int(raw_limit)))
-                    except (TypeError, ValueError):
-                        limit = 3
-                    mode = str(body.get("backend", "auto")).strip().lower()
-                    if mode not in ("local", "gpu", "cpu", "auto", "dry-run"):
-                        raise ValueError(f"unsupported backend: {mode!r}")
-                    dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
-                    run_async = bool(body.get("async", False))
-
-                    if run_async and _sprint_live_snapshot().get("running"):
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "already_running": True,
-                                "live": _sprint_live_snapshot(),
-                            },
-                        )
-                        return
-
-                    pending = engine.queue.next_local_pending(limit)
-                    if not pending:
-                        pair = _get_gateway_pair(timeout_s=0.3)
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "results": [],
-                                "pipeline": list(_SPRINT_PIPELINE),
-                                "detail": "no pending local tickets",
-                                "live": _sprint_live_snapshot(),
-                                "learning": _apply_online_ucb1(engine.get_learning_state(), pair),
-                            },
-                        )
-                        return
-
-                    cfg = self._current_settings()
-                    if run_async:
-                        _sprint_set(
-                            running=True,
-                            started_at=time.time(),
-                            elapsed_s=0.0,
-                            stage="scout",
-                            completed_count=0,
-                            total_count=len(pending),
-                            passed_count=0,
-                            failed_count=0,
-                            tokens_saved_run=0,
-                            summary=f"Queued {len(pending)} task{'s' if len(pending) != 1 else ''}…",
-                        )
-                        t = threading.Thread(
-                            target=_execute_sprint_batch,
-                            args=(pending, mode, dry_mode, cfg),
-                            daemon=True,
-                        )
-                        t.start()
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "started": True,
-                                "pipeline": list(_SPRINT_PIPELINE),
-                                "live": _sprint_live_snapshot(),
-                            },
-                        )
-                        return
-
-                    results, learning_after = _execute_sprint_batch(pending, mode, dry_mode, cfg)
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "results": results,
-                            "pipeline": list(_SPRINT_PIPELINE),
-                            "live": _sprint_live_snapshot(),
-                            "learning": learning_after,
-                        },
-                    )
-                    return
-
-                if path == "/api/git/pr":
-                    gs = _read_git_status(root)
-                    draft = bool(body.get("draft", True))
-                    dry_run = bool(body.get("dry_run", False))
-                    current_branch = str(gs.get("branch", "unknown"))
-                    target_branch = (
-                        f"sprint/{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-                        if current_branch in ("master", "main")
-                        else current_branch
-                    )
-                    default_title = f"feat(ai-os): sprint update ({target_branch})"
-                    title = str(body.get("title", "")).strip() or default_title
-                    recent_lines = "\n".join(f"- {c}" for c in gs.get("recent_commits", []))
-                    default_body = (
-                        "Automated draft PR created from AI-OS Studio.\n\n"
-                        f"### Recent Commits\n{recent_lines or '- (none)'}\n"
-                    )
-                    pr_body = str(body.get("body", "")).strip() or default_body
-                    draft_flag = ["--draft"] if draft else []
-                    planned_cmds: list[str] = []
-                    if target_branch != current_branch:
-                        planned_cmds.append(f"git checkout -b {target_branch}")
-                    planned_cmds.append(f"git push -u origin {target_branch}")
-                    planned_cmds.append(
-                        "gh pr create "
-                        + " ".join(draft_flag)
-                        + f" --title \"{title}\" --body \"...\""
-                    )
-                    if dry_run:
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "dry_run": True,
-                                "branch": target_branch,
-                                "current_branch": current_branch,
-                                "ahead": gs.get("ahead", 0),
-                                "draft": draft,
-                                "title": title,
-                                "commands": planned_cmds,
-                                "url": "",
-                                "detail": "dry-run preview (no git or network changes made)",
-                            },
-                        )
-                        return
-
-                    gh_bin = _find_gh_bin()
-                    if not gh_bin:
-                        self._send_json(
-                            400,
-                            {
-                                "ok": False,
-                                "dry_run": False,
-                                "branch": target_branch,
-                                "url": "",
-                                "detail": "gh CLI not found in PATH or GitHub plugin",
-                            },
-                        )
-                        return
-
-                    if target_branch != current_branch:
-                        co = subprocess.run(
-                            ["git", "checkout", "-b", target_branch],
-                            cwd=root,
-                            capture_output=True,
-                            text=True,
-                            timeout=15,
-                            check=False,
-                        )
-                        if co.returncode != 0:
-                            self._send_json(
-                                400,
-                                {
-                                    "ok": False,
-                                    "dry_run": False,
-                                    "branch": target_branch,
-                                    "url": "",
-                                    "detail": (co.stderr or co.stdout).strip(),
-                                },
-                            )
-                            return
-
-                    push = subprocess.run(
-                        ["git", "push", "-u", "origin", target_branch],
-                        cwd=root,
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        check=False,
-                    )
-                    if push.returncode != 0:
-                        self._send_json(
-                            400,
-                            {
-                                "ok": False,
-                                "dry_run": False,
-                                "branch": target_branch,
-                                "url": "",
-                                "detail": (push.stderr or push.stdout).strip(),
-                            },
-                        )
-                        return
-
-                    pr_cmd = [
-                        gh_bin,
-                        "pr",
-                        "create",
-                        *draft_flag,
-                        "--title",
-                        title,
-                        "--body",
-                        pr_body,
-                    ]
-                    pr_proc = subprocess.run(
-                        pr_cmd,
-                        cwd=root,
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        check=False,
-                    )
-                    out = (pr_proc.stdout or "").strip()
-                    err = (pr_proc.stderr or "").strip()
-                    url = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("https://")), "")
-                    self._send_json(
-                        200 if pr_proc.returncode == 0 else 400,
-                        {
-                            "ok": pr_proc.returncode == 0,
-                            "dry_run": False,
-                            "branch": target_branch,
-                            "draft": draft,
-                            "title": title,
-                            "url": url,
-                            "detail": out or err,
-                        },
-                    )
-                    return
-
-                if path == "/api/local-ci":
-                    proc = _run_local_ci_cmd()
-                    self._send_json(
-                        200,
-                        {
-                            "ok": proc.returncode == 0,
-                            "exit_code": proc.returncode,
-                            "output": (proc.stdout + "\n" + proc.stderr).strip(),
-                        },
-                    )
-                    return
-
-                if path == "/api/github/trigger":
-                    """Trigger a GitHub Actions workflow_dispatch."""
-                    workflow_id = str(body.get("workflow_id", "ci-candidate.yml"))
-                    ref = str(body.get("ref", "sprint/20261224-030012"))
-                    inputs = body.get("inputs", {}) or {}
-                    gh_bin = _find_gh_bin()
-                    if not gh_bin:
-                        self._send_json(
-                            400,
-                            {"ok": False, "error": "gh CLI not available"},
-                        )
-                        return
-                    try:
-                        res = subprocess.run(
-                            [
-                                gh_bin,
-                                "workflow",
-                                "run",
-                                workflow_id,
-                                "--repo",
-                                "BusinessBrokerage/ai-os",
-                                "--ref",
-                                ref,
-                                "--field",
-                                "ref=" + ref,
-                            ]
-                            + sum(
-                                [
-                                    ["--field", f"{k}={v}"]
-                                    for k, v in inputs.items()
-                                ],
-                                [],
-                            ),
-                            capture_output=True,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
-                            timeout=15,
-                            check=False,
-                        )
-                        if res.returncode != 0:
-                            self._send_json(
-                                400,
-                                {
-                                    "ok": False,
-                                    "error": (res.stderr or res.stdout or "workflow dispatch failed").strip(),
-                                },
-                            )
-                            return
-                        out = res.stdout.strip()
-                        self._send_json(
-                            200,
-                            {
-                                "ok": True,
-                                "workflow": workflow_id,
-                                "ref": ref,
-                                "detail": out or "workflow dispatched",
-                            },
-                        )
-                    except (subprocess.TimeoutExpired, OSError) as exc:
-                        self._send_json(
-                            400,
-                            {"ok": False, "error": str(exc)},
-                        )
-                    return
-
-                if path == "/api/github/runs":
-                    """List recent GitHub Actions workflow runs."""
-                    gh_bin = _find_gh_bin()
-                    if not gh_bin:
-                        self._send_json(
-                            400,
-                            {"ok": False, "error": "gh CLI not available"},
-                        )
-                        return
-                    try:
-                        res = subprocess.run(
-                            [
-                                gh_bin,
-                                "run",
-                                "list",
-                                "--repo",
-                                "BusinessBrokerage/ai-os",
-                                "--limit",
-                                "10",
-                                "--json",
-                                "status,conclusion,workflow_name,head_branch,head_sha,created_at,url",
-                            ],
-                            capture_output=True,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
-                            timeout=15,
-                            check=False,
-                        )
-                        if res.returncode != 0:
-                            self._send_json(
-                                400,
-                                {"ok": False, "error": (res.stderr or res.stdout).strip()},
-                            )
-                            return
-                        try:
-                            runs = json.loads(res.stdout or "[]")
-                        except json.JSONDecodeError:
-                            runs = []
-                        self._send_json(200, {"ok": True, "runs": runs})
-                    except (subprocess.TimeoutExpired, OSError) as exc:
-                        self._send_json(
-                            400,
-                            {"ok": False, "error": str(exc)},
-                        )
-                    return
-
-                if path == "/api/github/ready":
-                    """List tickets that are ready for GitHub (passed local checks, not yet pushed)."""
-                    cache_key = f"/api/github/ready:{root}"
-                    cached = _get_cached_response(cache_key)
-                    if cached is not None:
-                        self._send_json(200, cached)
-                        return
-                    engine = _get_engine(root)
-                    tickets = [t.to_dict() for t in engine.queue.list_tickets()]
-                    ready = []
-                    for t in tickets:
-                        status = t.get("status", "")
-                        tier = t.get("tier", "")
-                        target = (t.get("target_files") or [""])[0] if t.get("target_files") else ""
-                        # Ready if: passed local (status=passed) OR tier0_audit passed OR
-                        # tier2_builder passed but not yet reflected in CI
-                        if status == "passed":
-                            ready.append(
-                                {
-                                    "id": t.get("id", ""),
-                                    "title": t.get("title", ""),
-                                    "tier": tier,
-                                    "target_file": target,
-                                    "status": "ready_for_github",
-                                    "reason": "passed local verification - ready for GitHub Actions",
-                                }
-                            )
-                        elif status == "failed" and tier == "tier3_cloud":
-                            ready.append(
-                                {
-                                    "id": t.get("id", ""),
-                                    "title": t.get("title", ""),
-                                    "tier": tier,
-                                    "target_file": target,
-                                    "status": "needs_cloud_ci",
-                                    "reason": "tier3_cloud - requires GitHub Actions runner",
-                                }
-                            )
-                        elif status == "escalated":
-                            ready.append(
-                                {
-                                    "id": t.get("id", ""),
-                                    "title": t.get("title", ""),
-                                    "tier": tier,
-                                    "target_file": target,
-                                    "status": "blocked_human_review",
-                                    "reason": "escalated - requires independent human review",
-                                }
-                            )
-                    payload = {
-                        "ready": ready,
-                        "ready_count": len(ready),
-                        "ready_for_github_count": sum(1 for r in ready if r["status"] == "ready_for_github"),
+                )
+            elif status == "escalated":
+                ready.append(
+                    {
+                        "id": t.get("id", ""),
+                        "title": t.get("title", ""),
+                        "tier": tier,
+                        "target_file": target,
+                        "status": "blocked_human_review",
+                        "reason": "escalated - requires independent human review",
                     }
-                    _set_cached_response(cache_key, payload)
-                    self._send_json(200, payload)
-                    return
+                )
+        payload = {
+            "ready": ready,
+            "ready_count": len(ready),
+            "ready_for_github_count": sum(1 for r in ready if r["status"] == "ready_for_github"),
+        }
+        _set_cached_response(cache_key, payload)
+        self._send_json(200, payload)
 
-                self._send_json(404, {"ok": False, "error": "not found"})
-            except (KeyError, ValueError, RuntimeError) as exc:
-                self._send_json(400, {"ok": False, "error": str(exc)})
+    _GET_ROUTES = {
+        "/api/studio-id": _get_studio_id,
+        "/api/ticket-stats": _get_ticket_stats,
+        "/api/varlink-status": _get_varlink_status,
+        "/api/onboarding-state": _get_onboarding_state,
+        "/api/onboarding-complete": _get_onboarding_complete,
+        "/api/health-summary": _get_health_summary,
+        "/api/performance": _get_performance,
+        "/api/circuit-status": _get_circuit_status,
+        "/api/tasks-by-project": _get_tasks_by_project,
+        "/api/state": _get_state,
+        "/api/overview": _get_overview,
+        "/api/learning": _get_learning,
+        "/api/sprint/live": _get_sprint_live,
+        "/api/sprint/schedule": _get_sprint_schedule,
+        "/api/git/status": _get_git_status,
+        "/api/layers": _get_layers,
+        "/api/layers/containerfile": _get_layers_containerfile,
+        "/api/research": _get_research,
+        "/api/research/scheduler": _get_research_scheduler,
+        "/api/models": _get_models,
+        "/api/models/recommendations": _get_models_recommendations,
+        "/api/self-upgrade/status": _get_self_upgrade_status,
+        "/api/knowledge": _get_knowledge,
+        "/api/pipeline": _get_pipeline,
+        "/api/ci-status": _get_ci_status,
+        "/api/ci-logs": _get_ci_logs,
+        "/api/projects": _get_projects,
+        "/api/doctor": _get_doctor,
+        "/api/jobs": _get_jobs,
+    }
 
-    class _StudioServer(ThreadingHTTPServer):
-        def server_close(self) -> None:
-            sched_stop.set()
-            super().server_close()
+    _POST_ROUTES = {
+        "/api/ci-trigger": _post_ci_trigger,
+        "/api/ci-diagnose": _post_ci_diagnose,
+        "/api/discover": _post_discover,
+        "/api/layers/upgrade-pin": _post_layers_upgrade_pin,
+        "/api/research/smart-refresh": _post_research_smart_refresh,
+        "/api/self-upgrade/apply": _post_self_upgrade_apply,
+        "/api/settings": _post_settings,
+        "/api/settings/autodetect": _post_settings_autodetect,
+        "/api/profiles": _post_profiles,
+        "/api/layers/toggle": _post_layers_toggle,
+        "/api/layers/add": _post_layers_add,
+        "/api/research/scan": _post_research_scan,
+        "/api/research/distill": _post_research_distill,
+        "/api/models/verify": _post_models_verify,
+        "/api/models/download": _post_models_download,
+        "/api/jobs/start": _post_jobs_start,
+        "/api/check-policy": _post_check_policy,
+        "/api/learning/plan": _post_learning_plan,
+        "/api/run": _post_run,
+        "/api/reset": _post_reset,
+        "/api/add": _post_add,
+        "/api/projects/select": _post_projects_select,
+        "/api/projects/create": _post_projects_create,
+        "/api/workstation/reports": _post_workstation_reports,
+        "/api/sprint/create": _post_sprint_create,
+        "/api/sprint/auto-generate": _post_sprint_auto_generate,
+        "/api/sprint/schedule": _post_sprint_schedule,
+        "/api/sprint/autopilot": _post_sprint_autopilot,
+        "/api/sprint/retry-failed": _post_sprint_retry_failed,
+        "/api/sprint/run": _post_sprint_run,
+        "/api/git/pr": _post_git_pr,
+        "/api/local-ci": _post_local_ci,
+        "/api/github/trigger": _post_github_trigger,
+        "/api/github/runs": _post_github_runs,
+        "/api/github/ready": _post_github_ready,
+    }
 
-    return _StudioServer((host, port), StudioHandler)
+
+def create_server(
+    repo_root: pathlib.Path,
+    host: str = "127.0.0.1",
+    port: int = 8795,
+    endpoint: str = "",
+    model: str = "",
+    cpu_endpoint: str = "",
+    cpu_model: str = "",
+) -> ThreadingHTTPServer:
+    return _StudioServer((host, port), repo_root.resolve(), endpoint, model, cpu_endpoint, cpu_model)
 
 
 def serve_forever(

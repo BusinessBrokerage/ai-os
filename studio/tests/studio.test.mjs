@@ -59,6 +59,26 @@ test('os-readiness returns clean Before/After Boot structure and repo separation
   assert.deepEqual(rd.graph.columns, ['Before Boot ┬╖ Build & ISO', 'Boot Hand-off', 'After Boot ┬╖ Running OS']);
 });
 
+test('readiness carries CI failures and local work into the summary and graph', () => {
+  const readiness = buildOsReadiness(ROOT, {
+    tickets: [{ status: 'pending' }, { status: 'running' }, { status: 'escalated' }],
+    githubSummary: { ok: true, failed_runs: 1, latest_conclusion: 'failure', latest_status: 'completed' },
+  });
+  assert.equal(readiness.counts.tickets_total, 3);
+  assert.equal(readiness.counts.tickets_pending, 1);
+  assert.equal(readiness.counts.tickets_escalated, 1);
+  assert.match(readiness.live_summary, /latest GitHub build failed/u);
+  assert.match(readiness.live_summary, /1 local task running/u);
+  const iso = readiness.graph.nodes.find((node) => node.id === 'ho-iso');
+  assert.equal(iso.status, 'attention');
+  assert.equal(iso.status_label, 'CI failed');
+  assert.equal(iso.pct, readiness.overall_pct);
+  const ids = new Set(readiness.graph.nodes.map((node) => node.id));
+  for (const edge of readiness.graph.edges) {
+    assert.ok(ids.has(edge.source) && ids.has(edge.target));
+  }
+});
+
 test('os/Containerfile COPY lines exclude all Studio web files (S-07)', () => {
   const cf = fs.readFileSync(path.join(ROOT, 'os', 'Containerfile'), 'utf8');
   const copyLines = cf
@@ -93,7 +113,7 @@ test('DOM contract: unique HTML IDs, zero missing JS getElementById targets, zer
   const missing = [...refIds].filter((id) => !idCounts.has(id));
   assert.deepEqual(missing, [], `Missing HTML IDs referenced by JS: ${JSON.stringify(missing)}`);
 
-  const mojibakeRe = /├â.|├óΓé¼|├óΓÇá|├óΓÇô|├ó┼ô|├ó┼í|├é┬╖|├é /g;
+  const mojibakeRe = /├â.|├óΓé¼|├óΓÇá|├óΓÇô|├ó┼ô|├ó┼í|├é┬╖|├é /gu;
   for (const [name, content] of [['index.html', html], ['app.js', appJs], ['github-panel.js', ghJs], ['styles.css', css]]) {
     const matches = content.match(mojibakeRe) || [];
     assert.equal(matches.length, 0, `Mojibake detected in ${name}: ${matches.slice(0, 5).join(', ')}`);
@@ -227,7 +247,6 @@ test('Before Boot v6.0-v6.2 redesign: compact header, no-store cache headers, pr
 
 test('Bridge dynamic RPC parity: discovers live protocol.rs and synthetic 12-RPC G:\\ai os next fixture with fail-safe gating', async () => {
   const { scanProtocolContract, parseProtocolContractFromText } = await import('../bridge-contract.js');
-  const os = await import('node:os');
 
   const live = scanProtocolContract(ROOT, { separationClean: true });
   assert.ok(live.rpc_count >= 5, `Expected at least 5 RPCs from protocol.rs, got ${live.rpc_count}`);
@@ -267,7 +286,7 @@ test('Bridge dynamic RPC parity: discovers live protocol.rs and synthetic 12-RPC
       }
     }
   `;
-  const ev3 = `pub enum HudVarlinkEvent {\n    RequireHumanApproval {\n    },\n    GhostPillVerified {\n    },\n    GamingVramYielded {\n    },\n}`;
+  const ev3 = 'pub enum HudVarlinkEvent {\n    RequireHumanApproval {\n    },\n    GhostPillVerified {\n    },\n    GamingVramYielded {\n    },\n}';
   const parsed13 = parseProtocolContractFromText(proto12, ev3, { socketExists: false });
   assert.equal(parsed13.rpc_count, 13);
   assert.equal(parsed13.event_count, 3);
@@ -283,7 +302,6 @@ test('Bridge dynamic RPC parity: discovers live protocol.rs and synthetic 12-RPC
   // Ensure os/Containerfile also excludes bridge-contract.js
   const cf = fs.readFileSync(path.join(ROOT, 'os', 'Containerfile'), 'utf8');
   assert.equal(cf.includes('bridge-contract.js'), false, 'bridge-contract.js must never leak into os/Containerfile');
-  void os;
 });
 
 test('Bridge Promotion Gate blocks AI self-approval, requires human confirmation, and maintains valid receipt hash chain', async () => {
@@ -318,7 +336,11 @@ test('Bridge Promotion Gate blocks AI self-approval, requires human confirmation
     const tampered = ov.receipts.items.map((r, i) => (i === 0 ? { ...r, summary: 'tampered!' } : r));
     assert.equal(verifyReceiptChain(tampered).valid, false);
   } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup errors for temporary fixture files
+    }
   }
 });
 
@@ -348,7 +370,11 @@ test('Bridge VRAM guardrail enforces 1 GPU model + 5,300/4,800 MB caps and GameY
     assert.equal(overExt.status, 409);
     assert.equal(overExt.vram.cap_mb, 4800);
   } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup errors for temporary fixture files
+    }
   }
 });
 
@@ -399,7 +425,7 @@ test('Studio Self-Check runs 9 live checks including dual-use VRAM invariant and
   const { createBridgeEngine, runStudioSelfCheck } = await import('../bridge-contract.js');
   const tmpFile = path.join(os.tmpdir(), `ai-os-selfcheck-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
   try {
-    const rawQueue = fs.readFileSync(path.join(STUDIO_ROOT, 'tasks', 'queue.json'), 'utf8').replace(/^\uFEFF/, '');
+    const rawQueue = fs.readFileSync(path.join(STUDIO_ROOT, 'tasks', 'queue.json'), 'utf8').replace(/^\uFEFF/u, '');
     const parsedQueue = JSON.parse(rawQueue);
     const tickets = Array.isArray(parsedQueue) ? parsedQueue : (parsedQueue.tickets || parsedQueue.tasks || []);
     const bridge = createBridgeEngine({ rootDir: ROOT, stateFilePath: tmpFile, getSeparationClean: () => true, getTickets: () => tickets });
@@ -413,7 +439,11 @@ test('Studio Self-Check runs 9 live checks including dual-use VRAM invariant and
     assert.ok(result.checks.some((c) => c.id === 'receipts' && c.status === 'pass'));
     assert.ok(result.checks.some((c) => c.id === 'boundary' && c.status === 'pass'));
   } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup errors for temporary fixture files
+    }
   }
 });
 
@@ -443,7 +473,11 @@ test('Dual-use small models: 1 GPU primary + 1 CPU companion (0 MB VRAM) with RS
     assert.equal(released.vram.cpu_resident_count, 0);
     assert.equal(released.vram.dual_use_active, false);
   } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup errors for temporary fixture files
+    }
   }
 });
 
@@ -452,7 +486,7 @@ test('Model recommender matches local tasks/knowledge and returns dual-use pairi
 
   const codeRec = recommendModelsForTask({ rootDir: ROOT, query: 'Rust refactor intent.rs security', externalMonitor: false });
   assert.equal(codeRec.ok, true);
-  assert.ok(codeRec.primary && codeRec.primary.model_file);
+  assert.ok(codeRec.primary?.model_file);
   assert.ok(codeRec.cpu_companion && codeRec.cpu_companion.vram_mb === 0);
   assert.ok(codeRec.suggested_hf_query.includes('GGUF'));
 
@@ -465,7 +499,7 @@ test('Model recommender matches local tasks/knowledge and returns dual-use pairi
 
   const visionRec = recommendModelsForTask({ rootDir: ROOT, query: 'HUD QML screenshot layout vision', externalMonitor: false });
   assert.equal(visionRec.ok, true);
-  assert.ok(visionRec.primary && visionRec.primary.model_file.includes('Qwen3.5-4B'));
+  assert.ok(visionRec.primary?.model_file.includes('Qwen3.5-4B'));
 });
 
 test('Model download validator and Hugging Face 6 GB laptop classifier enforce safety rules', async () => {
@@ -527,7 +561,11 @@ test('Bridge preserves receipt hash chain past 200 entries and rejects NaN/negat
     assert.equal(badRss.ok, false);
     assert.equal(badRss.status, 400);
   } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup errors for temporary fixture files
+    }
   }
 });
 

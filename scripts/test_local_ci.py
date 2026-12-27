@@ -26,7 +26,7 @@ class LocalCiTest(unittest.TestCase):
             result = subprocess.run(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(launcher)],
                 env={**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"]},
-                capture_output=True, timeout=30,
+                capture_output=True, timeout=30, check=False,
             )
             self.assertEqual(result.returncode, 17, result.stderr)
             self.assertTrue((root / "studio").samefile(result.stdout.decode().strip()))

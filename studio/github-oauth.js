@@ -148,9 +148,9 @@ export function deleteSession(sid) {
 
 function safeAvatarUrl(raw) {
   try {
-    const u = new URL(String(raw || ''));
-    if (u.protocol !== 'https:') return '';
-    if (u.hostname === 'avatars.githubusercontent.com') return u.toString();
+    const parsedUrl = new URL(String(raw || ''));
+    if (parsedUrl.protocol !== 'https:') return '';
+    if (parsedUrl.hostname === 'avatars.githubusercontent.com') return parsedUrl.toString();
     return '';
   } catch {
     return '';
@@ -281,9 +281,9 @@ export function registerGithubOAuthRoutes(app) {
           signal: AbortSignal.timeout(8000),
         });
         if (userResp.ok) {
-          const u = await userResp.json();
-          login = String(u?.login || '');
-          avatarUrl = safeAvatarUrl(u?.avatar_url);
+          const user = await userResp.json();
+          login = String(user?.login || '');
+          avatarUrl = safeAvatarUrl(user?.avatar_url);
         }
       } catch {
         // Non-fatal: still create authenticated session
