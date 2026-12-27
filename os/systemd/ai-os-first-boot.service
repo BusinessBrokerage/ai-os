@@ -1,5 +1,6 @@
 [Unit]
 Description=AI-OS v2.4 First Boot Initialization
+Wants=systemd-tmpfiles-setup.service
 After=ai-hw-probe.service systemd-sysusers.service systemd-tmpfiles-setup.service
 Before=ai-osd.service ai-cpu-router.service ai-gpu-router.service
 # Run only once: marker file absent means first boot has not completed
@@ -18,7 +19,11 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
-ReadWritePaths=/var/lib/ai-os /run/ai-os
+StateDirectory=ai-os
+StateDirectoryMode=0755
+RuntimeDirectory=ai-os
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ReadOnlyPaths=/etc
 CapabilityBoundingSet=
 # No network, no devices needed

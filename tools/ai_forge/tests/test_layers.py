@@ -183,11 +183,17 @@ class TestLayers(unittest.TestCase):
 
         first_boot_unit = (repo_root / "os" / "systemd" / "ai-os-first-boot.service").read_text(encoding="utf-8")
         self.assertIn("systemd-tmpfiles-setup.service", first_boot_unit)
+        self.assertIn("StateDirectory=ai-os", first_boot_unit)
+        self.assertIn("RuntimeDirectoryPreserve=yes", first_boot_unit)
 
         build_iso = (repo_root / ".github" / "workflows" / "build-iso.yml").read_text(encoding="utf-8")
         self.assertIn("- qcow2", build_iso)
+        self.assertIn("- raw", build_iso)
+        self.assertNotIn("- iso", build_iso)
         self.assertIn("mkdir -p output/image", build_iso)
         self.assertIn("output/qcow2/disk.qcow2", build_iso)
+        self.assertIn("/etc/ai-os/ssh-enabled", build_iso)
+        self.assertIn("/etc/sudoers.d/ai-os-wheel", build_iso)
         self.assertNotIn('password = "ai-os"', build_iso)
 
 

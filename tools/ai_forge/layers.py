@@ -197,7 +197,7 @@ def render_containerfile(
             [
                 "COPY --from=llama-builder /llama.cpp/build/bin/llama-server /usr/bin/llama-server",
                 "COPY --from=llama-builder /llama.cpp/build/bin/llama-bench /usr/bin/llama-bench",
-                "RUN set -eu; for bin in llama-server llama-bench; do ldd /usr/bin/$bin > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Eq 'not found|libnccl' /tmp/ai-os-llama-ldd; then exit 1; fi; done; /usr/bin/llama-server --version",
+                "RUN set -eu; for bin in llama-server llama-bench; do ldd /usr/bin/$bin > /tmp/ai-os-llama-ldd; cat /tmp/ai-os-llama-ldd; if grep -Eq 'not found|libnccl' /tmp/ai-os-llama-ldd; then rm -f /tmp/ai-os-llama-ldd; exit 1; fi; done; rm -f /tmp/ai-os-llama-ldd; /usr/bin/llama-server --version",
             ]
         )
 
@@ -217,7 +217,9 @@ def render_containerfile(
             "COPY os/bootc/20-ai-os-kargs.toml /usr/lib/bootc/kargs.d/20-ai-os.toml",
             "COPY os/containers/ai-os-sigstore.yaml /etc/containers/registries.d/ai-os-sigstore.yaml",
             "COPY os/containers/cosign-policy.template.json /usr/share/ai-os/cosign-policy.template.json",
-            "COPY os/systemd/*.slice os/systemd/ai-osd.service os/systemd/ai-cpu-router.service os/systemd/ai-gpu-router.service os/systemd/ai-hw-probe.service os/systemd/ai-os-airgap.service os/systemd/ai-os-thermal-guard.service os/systemd/ai-os-ghostpill.service os/systemd/ai-os-first-boot.service os/systemd/*.timer /usr/lib/systemd/system/",
+            "COPY os/systemd/*.slice os/systemd/ai-osd.service os/systemd/ai-cpu-router.service os/systemd/ai-gpu-router.service os/systemd/ai-hw-probe.service os/systemd/ai-hw-probe-refresh.service os/systemd/ai-os-airgap.service os/systemd/ai-os-thermal-guard.service os/systemd/ai-os-ghostpill.service os/systemd/ai-os-first-boot.service os/systemd/*.timer /usr/lib/systemd/system/",
+            "COPY os/systemd/sshd-ai-os-keyonly.conf /usr/lib/systemd/system/sshd.service.d/10-ai-os-keyonly.conf",
+            "COPY os/ssh/99-ai-os-keyonly.conf /etc/ssh/sshd_config.d/99-ai-os-keyonly.conf",
             "COPY os/systemd/99-ai-os-zram.conf /usr/lib/systemd/zram-generator.conf.d/99-ai-os-zram.conf",
             "COPY os/sysctl/99-ai-os-vm.conf /usr/lib/sysctl.d/99-ai-os-vm.conf",
             "COPY os/udev/99-ai-os-hardware.rules /usr/lib/udev/rules.d/99-ai-os-hardware.rules",
@@ -239,7 +241,7 @@ def render_containerfile(
             "COPY os/greenboot/20-ai-os-health.sh /usr/lib/greenboot/check/required.d/20-ai-os-health.sh",
             "COPY os/prompts/boot-system-prompt.txt /usr/share/ai-os/boot-system-prompt.txt",
             "COPY os/presets/goals.schema.json /usr/share/ai-os/goals.schema.json",
-            "RUN chmod 0755 /usr/lib/greenboot/check/required.d/20-ai-os-health.sh && install -d /etc/greenboot/check/required.d && ln -sfn /usr/lib/greenboot/check/required.d/20-ai-os-health.sh /etc/greenboot/check/required.d/20-ai-os-health.sh",
+            "RUN chmod 0755 /usr/lib/greenboot/check/required.d/20-ai-os-health.sh",
             "COPY hud/ai-os-status.sh /usr/bin/ai-os-status",
             "COPY hud/ai-os-taint-badge.sh /usr/bin/ai-os-taint-badge",
             "COPY hud/ai-os-ghostpill.py /usr/bin/ai-os-ghostpill",
@@ -256,10 +258,10 @@ def render_containerfile(
             "RUN chmod 0755 /usr/bin/ai-os-gaming-yield /usr/bin/ai-os-fetch-models /usr/bin/ai-os-checkpoint /usr/bin/ai-os-thermal-guard /usr/bin/ai-os-boot-verify /usr/bin/ai-os-status /usr/bin/ai-os-ebpf-check /usr/bin/ai-os-taint-badge /usr/bin/ai-os-ghostpill /usr/bin/ai-os-ghostpill-action /usr/bin/ai-os-lora-swap /usr/bin/ai-os-kv-slot /usr/bin/ai-os-voice-ctl /usr/bin/ai-os-zram-check /usr/bin/ai-os-gpu-yield-test /usr/bin/ai-os-first-boot-check /usr/bin/ai-os-first-boot",
             "",
             "# Mutable state directories on bootc (NEVER /opt/ai-os/)",
-            'RUN printf "d /var/lib/ai-os 0755 root root -\\nd /var/lib/ai-os/models 0755 root root -\\nh /var/lib/ai-os/models - - - - +C\\nd /var/lib/ai-os/loras 0755 root root -\\nh /var/lib/ai-os/loras - - - - +C\\nd /var/lib/ai-os/skills 0755 root root -\\nd /var/lib/ai-os/skills/candidates 0750 root root -\\nd /var/lib/ai-os/memory 0700 root root -\\nh /var/lib/ai-os/memory - - - - +C\\nd /var/lib/ai-os/kv-cache 0700 root root -\\nh /var/lib/ai-os/kv-cache - - - - +C\\nd /var/lib/ai-os/snapshots 0750 root root -\\nd /var/lib/ai-os/projects 0755 root root -\\n" \\',
+            'RUN printf "d /var/lib/ai-os 0755 root root -\\nd /var/lib/ai-os/models 0755 root root -\\nh /var/lib/ai-os/models - - - - +C\\nd /var/lib/ai-os/loras 0755 root root -\\nh /var/lib/ai-os/loras - - - - +C\\nd /var/lib/ai-os/skills 0755 root root -\\nd /var/lib/ai-os/skills/candidates 0750 root root -\\nd /var/lib/ai-os/memory 0700 root root -\\nh /var/lib/ai-os/memory - - - - +C\\nd /var/lib/ai-os/kv-cache 0700 root root -\\nh /var/lib/ai-os/kv-cache - - - - +C\\nd /var/lib/ai-os/snapshots 0750 root root -\\nd /var/lib/ai-os/projects 0755 root root -\\nd /run/ai-os 0755 root root -\\n" \\',
             "    > /usr/lib/tmpfiles.d/ai-os.conf",
             "",
-            "RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-first-boot.service ai-os-thermal-guard.timer",
+            "RUN systemctl enable greenboot-healthcheck.service ai-os-airgap.service ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-first-boot.service ai-os-thermal-guard.timer sshd.service",
             "",
             "# Fast-changing Rust control-plane binaries placed near bottom for maximum layer caching",
             "COPY --from=rust-builder /out/ai-osd /usr/bin/ai-osd",
@@ -276,7 +278,7 @@ def render_containerfile(
             "RUN --network=none \\",
             "    --mount=type=bind,source=sdk/python/libaios.py,target=/tmp/libaios.py,ro \\",
             "    --mount=type=bind,source=scripts/smoke-linux.sh,target=/tmp/smoke-linux.sh,ro \\",
-            "    /usr/bin/systemd-analyze verify ai-osd.service ai-hw-probe.service ai-gpu-router.service ai-cpu-router.service ai-os-airgap.service && \\",
+            "    /usr/bin/systemd-analyze verify ai-core.slice ai-osd.service ai-hw-probe.service ai-hw-probe-refresh.service ai-gpu-router.service ai-cpu-router.service ai-os-airgap.service ai-os-first-boot.service ai-os-thermal-guard.service ai-os-thermal-guard.timer ai-os-ghostpill.service && \\",
             "    /bin/bash /tmp/smoke-linux.sh",
             "",
         ]

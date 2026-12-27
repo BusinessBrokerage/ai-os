@@ -101,7 +101,7 @@ done
 /usr/bin/ai-os-gpu-yield-test --dry-run | jq -e '.ok == true and .dry_run == true' >/dev/null
 /usr/bin/ai-os-first-boot-check --dry-run | jq -e '.ok == true and .dry_run == true' >/dev/null
 test -x /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
-test -x /etc/greenboot/check/required.d/20-ai-os-health.sh
+test ! -e /etc/greenboot/check/required.d/20-ai-os-health.sh
 bash -n /usr/lib/greenboot/check/required.d/20-ai-os-health.sh
 /usr/lib/greenboot/check/required.d/20-ai-os-health.sh --dry-run | jq -e '.ok == true and .dry_run == true' >/dev/null
 test -f /usr/share/ai-os/boot-system-prompt.txt
@@ -120,11 +120,14 @@ for s in ai-os-boot-verify ai-os-ebpf-check ai-os-status ai-os-taint-badge ai-os
 done
 
 echo "=== Systemd units, nftables, PipeWire and tmpfiles ==="
-for u in ai-core.slice ai-hw-probe.service ai-osd.service ai-cpu-router.service ai-gpu-router.service \
+for u in ai-core.slice ai-hw-probe.service ai-hw-probe-refresh.service ai-osd.service ai-cpu-router.service ai-gpu-router.service \
     ai-os-first-boot.service ai-os-airgap.service ai-os-thermal-guard.service \
     ai-os-thermal-guard.timer ai-os-ghostpill.service; do
     test -f "/usr/lib/systemd/system/$u"
 done
+test -f /usr/lib/systemd/system/sshd.service.d/10-ai-os-keyonly.conf
+test -f /etc/ssh/sshd_config.d/99-ai-os-keyonly.conf
+grep -q "/run/ai-os" /usr/lib/tmpfiles.d/ai-os.conf
 # The voice unit references a binary that is not shipped in this profile.
 test ! -e /usr/lib/systemd/system/ai-voice.service
 test -f /etc/nftables/ai-os-airgap.nft

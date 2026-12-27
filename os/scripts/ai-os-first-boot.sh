@@ -33,8 +33,11 @@ create_dir() {
     local mode="$1"
     local dir="$2"
     if [[ ! -d "$dir" ]]; then
-        install -d -m "$mode" "$dir" 2>/dev/null || { mkdir -p "$dir" 2>/dev/null && chmod "$mode" "$dir" 2>/dev/null; } || true
-        log "created $dir (mode $mode)"
+        if install -d -m "$mode" "$dir" 2>/dev/null || { mkdir -p "$dir" 2>/dev/null && chmod "$mode" "$dir" 2>/dev/null; }; then
+            log "created $dir (mode $mode)"
+        else
+            log "warning: failed to create $dir (mode $mode)"
+        fi
     fi
 }
 

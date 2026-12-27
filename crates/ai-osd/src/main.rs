@@ -307,8 +307,7 @@ fn extract_json_u64(raw: &str, key: &str) -> Option<u64> {
     let rest = raw[idx + needle.len()..].trim_start();
     let rest = rest.strip_prefix(':')?.trim_start();
     let end = rest
-        .chars()
-        .position(|c| c == ',' || c == '}' || c.is_whitespace())
+        .find(|c: char| c == ',' || c == '}' || c.is_whitespace())
         .unwrap_or(rest.len());
     rest[..end].parse::<u64>().ok()
 }

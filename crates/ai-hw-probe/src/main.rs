@@ -6,6 +6,8 @@ use ai_osd_core::hardware::{
     render_gpu_preset_ini, render_hardware_json, render_slice_topology_dropin,
     render_voice_affinity_dropin, HardwareProbeInput,
 };
+#[cfg(target_os = "linux")]
+use ai_osd_core::hardware::compute_slice_allowed_cpus;
 
 fn write_atomic(dir: &std::path::Path, name: &str, content: &str) -> Result<(), String> {
     let path = dir.join(name);
@@ -96,12 +98,33 @@ fn main() {
         }
         #[cfg(target_os = "linux")]
         if !simulate_rtx3060 && dir == std::path::Path::new("/run/ai-os") {
-            let dropin_dir = std::path::Path::new("/run/systemd/system/ai-core.slice.d");
-            if let Err(err) = fs::create_dir_all(dropin_dir)
-                .map_err(|e| format!("cannot create {}: {e}", dropin_dir.display()))
-                .and_then(|()| write_atomic(dropin_dir, "10-topology.conf", &slice_dropin))
+            let slice_dropin_dir = std::path::Path::new("/run/systemd/system/ai-core.slice.d");
+            if let Err(err) = fs::create_dir_all(slice_dropin_dir)
+                .map_err(|e| format!("cannot create {}: {e}", slice_dropin_dir.display()))
+                .and_then(|()| write_atomic(slice_dropin_dir, "10-topology.conf", &slice_dropin))
             {
                 eprintln!("ai-hw-probe: warning: unable to install runtime slice drop-in: {err}");
+            }
+            let cpu_dropin_dir =
+                std::path::Path::new("/run/systemd/system/ai-cpu-router.service.d");
+            if let Err(err) = fs::create_dir_all(cpu_dropin_dir)
+                .map_err(|e| format!("cannot create {}: {e}", cpu_dropin_dir.display()))
+                .and_then(|()| write_atomic(cpu_dropin_dir, "10-affinity.conf", &cpu_dropin))
+            {
+                eprintln!(
+                    "ai-hw-probe: warning: unable to install runtime cpu-router drop-in: {err}"
+                );
+            }
+            let allowed_cpus = compute_slice_allowed_cpus(&cpu_refs);
+            if !allowed_cpus.is_empty() {
+                apply_systemd_runtime_property("ai-core.slice", "AllowedCPUs", &allowed_cpus);
+            }
+            if !profile.cpu_router_cores.is_empty() {
+                apply_systemd_runtime_property(
+                    "ai-cpu-router.service",
+                    "CPUAffinity",
+                    &profile.cpu_router_cores,
+                );
             }
         }
         println!("wrote AI-OS hardware profile to {}", dir.display());
@@ -111,6 +134,36 @@ fn main() {
 }
 
 use std::io::Read as _;
+
+#[cfg(target_os = "linux")]
+fn apply_systemd_runtime_property(unit: &str, prop: &str, cpus: &[u32]) {
+    let list = cpus
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let assignment = format!("{prop}={list}");
+    match std::process::Command::new("systemctl")
+        .args(["set-property", "--runtime", unit, &assignment])
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("ai-hw-probe: warning: systemctl set-property {unit} {assignment} exited {status}");
+        }
+        Err(err) => {
+            eprintln!("ai-hw-probe: warning: failed to invoke systemctl for {unit}: {err}");
+        }
+    }
+}
+
+/// Checks whether a `/sys/devices/system/cpu` directory entry name is `cpu<digits>`.
+fn is_cpu_sysfs_dir(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("cpu") else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// Reads Linux sysfs/DRM/NVML/UPower to build hardware probe input.
 ///
@@ -131,7 +184,13 @@ fn read_linux_sysfs(
     let mut scratch = String::new();
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with("cpu") && name[3..].bytes().all(|b| b.is_ascii_digit()) {
+        if is_cpu_sysfs_dir(&name) {
+            let online = entry.path().join("online");
+            if let Ok(state) = fs::read_to_string(&online) {
+                if state.trim() == "0" {
+                    continue;
+                }
+            }
             let topo = entry.path().join("topology/core_cpus_list");
             scratch.clear();
             fs::File::open(&topo)
@@ -405,6 +464,15 @@ GPU 00000000:01:00.0
     #[test]
     fn parse_core_cpus_list_empty() {
         assert_eq!(parse_core_cpus_list(&[]), vec![]);
+    }
+
+    #[test]
+    fn validates_cpu_sysfs_dir_names() {
+        assert!(is_cpu_sysfs_dir("cpu0"));
+        assert!(is_cpu_sysfs_dir("cpu15"));
+        assert!(!is_cpu_sysfs_dir("cpu"));
+        assert!(!is_cpu_sysfs_dir("cpufreq"));
+        assert!(!is_cpu_sysfs_dir("cpuidle"));
     }
 
     #[test]

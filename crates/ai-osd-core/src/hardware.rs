@@ -175,13 +175,19 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
 
     let (topology, total_vram_mb, vram_cap_mb) = match input.discrete_vram_mb {
         Some(vram) => {
-            // Strict VRAM Spill Cliff Guard (calibrated for 6 GB class GPUs; reserves margin above).
+            // Strict VRAM Spill Cliff Guard (calibrated for 6 GB class GPUs; clamps <6 GB safely).
             let cap = if vram <= 6_144 {
-                if input.external_dgpu_display {
+                let reserve = if input.external_dgpu_display {
+                    1_344
+                } else {
+                    844
+                };
+                let preferred = if input.external_dgpu_display {
                     4_800
                 } else {
                     5_300
-                }
+                };
+                preferred.min(vram.saturating_sub(reserve))
             } else {
                 let reserve = if input.external_dgpu_display {
                     1_280
@@ -206,22 +212,25 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
         usable_ram_mb.saturating_sub(3_072)
     };
 
-    // Assign disjoint physical cores:
-    // - 4 physical cores to cpu_router (or 2 if only 4-5 cores present)
-    // - 2 physical cores to voice
-    // - remaining physical cores + ALL SMT siblings remain free for UI/audio IRQs.
+    // Assign disjoint physical cores while reserving physical core 0 for IRQs/compositor
+    // (matches ai-core.slice AllowedCPUs= and ai-os-first-boot.sh fallback):
+    // - 4 physical cores to cpu_router (or 2 if only 4-7 cores present)
+    // - 2 physical cores to voice (or 1 if only 4-5 cores present)
+    // - core 0 + remaining physical cores + SMT siblings stay free for UI/audio IRQs.
     let router_count = if physical_cores >= 8 { 4 } else { 2 };
     let voice_count = if physical_cores >= 6 { 2 } else { 1 };
+    let start_offset = usize::from(physical_cores >= 4);
     let cpu_router_cores = input
         .physical_core_ids
         .iter()
+        .skip(start_offset)
         .take(router_count)
         .copied()
         .collect();
     let voice_cores = input
         .physical_core_ids
         .iter()
-        .skip(router_count)
+        .skip(start_offset + router_count)
         .take(voice_count)
         .copied()
         .collect();
@@ -456,13 +465,9 @@ pub fn render_voice_affinity_dropin(cores: &[u32]) -> String {
     format!("[Service]\nCPUAffinity={list}\n")
 }
 
-/// Renders a systemd `[Slice]` `AllowedCPUs=` drop-in for `ai-core.slice`.
-///
-/// Parses Linux `core_cpus_list` entries, excludes physical core 0 and all of
-/// its SMT siblings (reserving core 0 for IRQs and the compositor), and emits
-/// a dynamic `AllowedCPUs=` list. On single-core VMs, emits a comment-only
-/// drop-in so the slice remains valid without failing systemd.
-pub fn render_slice_topology_dropin(entries: &[&str]) -> String {
+/// Computes the sorted logical CPU IDs allowed in `ai-core.slice` by excluding
+/// physical core 0 and all of its SMT siblings (reserving core 0 for IRQs and compositor).
+pub fn compute_slice_allowed_cpus(entries: &[&str]) -> Vec<u32> {
     let mut cpu0_group = BTreeSet::new();
     let mut all_cpus = BTreeSet::new();
 
@@ -494,10 +499,20 @@ pub fn render_slice_topology_dropin(entries: &[&str]) -> String {
         all_cpus.extend(group);
     }
 
-    let allowed: Vec<u32> = all_cpus
+    all_cpus
         .into_iter()
         .filter(|cpu| !cpu0_group.contains(cpu))
-        .collect();
+        .collect()
+}
+
+/// Renders a systemd `[Slice]` `AllowedCPUs=` drop-in for `ai-core.slice`.
+///
+/// Parses Linux `core_cpus_list` entries, excludes physical core 0 and all of
+/// its SMT siblings (reserving core 0 for IRQs and the compositor), and emits
+/// a dynamic `AllowedCPUs=` list. On single-core VMs, emits a comment-only
+/// drop-in so the slice remains valid without failing systemd.
+pub fn render_slice_topology_dropin(entries: &[&str]) -> String {
+    let allowed = compute_slice_allowed_cpus(entries);
 
     if allowed.is_empty() {
         return "[Slice]\n# Single-core or empty topology detected; leaving AllowedCPUs unconstrained.\n"
@@ -945,8 +960,8 @@ mod tests {
         assert_eq!(profile.vram_cap_mb, 4_800);
         assert!(!profile.d3cold_eligible);
         assert!(!profile.allow_30b_moe);
-        assert_eq!(profile.cpu_router_cores, vec![0, 1, 2, 3]);
-        assert_eq!(profile.voice_cores, vec![4, 5]);
+        assert_eq!(profile.cpu_router_cores, vec![1, 2, 3, 4]);
+        assert_eq!(profile.voice_cores, vec![5, 6]);
     }
 
     #[test]
@@ -1027,7 +1042,24 @@ mod tests {
             assert!(!profile.cpu_router_cores.contains(c), "voice overlaps router core {c}");
             assert!(*c < 8, "voice core {c} landed on SMT sibling");
         }
-        assert_eq!(render_voice_affinity_dropin(&profile.voice_cores), "[Service]\nCPUAffinity=4,5\n");
+        assert_eq!(render_voice_affinity_dropin(&profile.voice_cores), "[Service]\nCPUAffinity=5,6\n");
+    }
+
+    #[test]
+    fn clamps_small_discrete_vram_and_excludes_core0_on_4core() {
+        let gpu_4gb = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(4_096),
+            physical_core_ids: vec![0, 1, 2, 3],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: None,
+        });
+        assert_eq!(gpu_4gb.vram_cap_mb, 3_252);
+        assert_eq!(gpu_4gb.cpu_router_cores, vec![1, 2]);
+        assert_eq!(gpu_4gb.voice_cores, vec![3]);
+        assert!(!gpu_4gb.cpu_router_cores.contains(&0));
     }
 
     #[test]

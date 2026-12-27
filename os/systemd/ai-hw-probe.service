@@ -1,14 +1,15 @@
 [Unit]
 Description=AI-OS v2.4 Hardware Topology & Preset Probe
-DefaultDependencies=no
-After=local-fs.target
-Before=ai-osd.service ai-cpu-router.service ai-gpu-router.service
+Wants=systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service
+Before=ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-first-boot.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 RuntimeDirectory=ai-os
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/ai-hw-probe --out-dir /run/ai-os
 
 [Install]

@@ -9,22 +9,20 @@ on:
         default: "canary"
         type: string
       artifact_type:
-        description: "bootc-image-builder target type (qcow2, raw, or iso)"
+        description: "bootc-image-builder target type (qcow2 for QEMU WHPX VM, raw for USB SSD; legacy Bazzite ISO unsupported upstream)"
         required: false
-        default: "raw"
+        default: "qcow2"
         type: choice
         options:
           - qcow2
           - raw
-          - iso
       ssh_pubkey:
-        description: "SSH public key for key-only wheel access (required for qcow2/raw images; optional for interactive ISO)"
-        required: false
-        default: ""
+        description: "SSH public key for key-only wheel access (required for qcow2/raw images)"
+        required: true
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.image_tag || 'canary' }}
+  group: ${{ github.workflow }}-${{ inputs.image_tag || 'canary' }}-${{ inputs.artifact_type || 'qcow2' }}
   cancel-in-progress: true
 
 jobs:
@@ -85,18 +83,37 @@ jobs:
           import json, os, pathlib
           art = os.environ["ARTIFACT_TYPE"].strip()
           key = os.environ["SSH_PUBKEY"].strip()
-          if art in ("raw", "qcow2") and not key:
+          if art not in ("raw", "qcow2"):
+              raise SystemExit(f"unsupported artifact_type: {art!r} (expected raw or qcow2)")
+          if not key:
               raise SystemExit(f"{art} images require ssh_pubkey input (hardcoded plaintext passwords are forbidden)")
           cfg = pathlib.Path("/tmp/bib-config.toml")
-          if key:
-              if "\n" in key or "\r" in key or not key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
-                  raise SystemExit("invalid ssh_pubkey format")
-              cfg.write_text(
-                  f'[[customizations.user]]\nname = "ai-os"\nkey = {json.dumps(key)}\ngroups = ["wheel"]\n',
-                  encoding="utf-8",
-              )
-          else:
-              cfg.write_text("# Interactive Anaconda ISO setup provisions user credentials at install time.\n", encoding="utf-8")
+          if "\n" in key or "\r" in key or not key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
+              raise SystemExit("invalid ssh_pubkey format")
+          cfg.write_text(
+              "\n".join([
+                  "[[customizations.user]]",
+                  'name = "ai-os"',
+                  f"key = {json.dumps(key)}",
+                  'groups = ["wheel"]',
+                  "",
+                  "[[customizations.directories]]",
+                  'path = "/etc/ai-os"',
+                  'mode = "0755"',
+                  "",
+                  "[[customizations.files]]",
+                  'path = "/etc/ai-os/ssh-enabled"',
+                  'mode = "0644"',
+                  'data = "enabled-by-build-iso-key-only\\n"',
+                  "",
+                  "[[customizations.files]]",
+                  'path = "/etc/sudoers.d/ai-os-wheel"',
+                  'mode = "0440"',
+                  'data = "ai-os ALL=(ALL) NOPASSWD: ALL\\n"',
+                  "",
+              ]),
+              encoding="utf-8",
+          )
           PY
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo apt-get update -qq && sudo apt-get install -y -qq apparmor-utils >/dev/null 2>&1 || true
@@ -130,17 +147,7 @@ jobs:
           TAG="${{ steps.vars.outputs.tag }}"
           sudo chown -R "$(id -un):$(id -gn)" output
           mkdir -p output/image
-          if [[ "${ARTIFACT_TYPE}" == "iso" ]]; then
-            IMG_NAME="ai-os-${TAG}.iso"
-            mv output/bootiso/install.iso "output/image/${IMG_NAME}"
-            XZ_NAME="${IMG_NAME}.xz"
-            xz -T0 -3 "output/image/${IMG_NAME}"
-            (cd output/image && sha256sum "${XZ_NAME}" > "${XZ_NAME}.sha256")
-            SIZE_BYTES="$(stat -c%s "output/image/${XZ_NAME}")"
-            echo "img_name=${XZ_NAME}" >> "$GITHUB_OUTPUT"
-            echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
-            ls -lh "output/image/${XZ_NAME}" "output/image/${XZ_NAME}.sha256"
-          elif [[ "${ARTIFACT_TYPE}" == "qcow2" ]]; then
+          if [[ "${ARTIFACT_TYPE}" == "qcow2" ]]; then
             QCOW2_NAME="ai-os-${TAG}.qcow2"
             XZ_NAME="${QCOW2_NAME}.xz"
             mv output/qcow2/disk.qcow2 "output/image/${QCOW2_NAME}"
@@ -162,10 +169,10 @@ jobs:
             ls -lh "output/image/${XZ_NAME}" "output/image/${XZ_NAME}.sha256"
           fi
 
-      - name: Upload USB image as GitHub Actions artifact
+      - name: Upload disk image as GitHub Actions artifact
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: ai-os-${{ steps.vars.outputs.tag }}-usb-image
+          name: ai-os-${{ steps.vars.outputs.tag }}-${{ inputs.artifact_type || 'qcow2' }}-image
           path: |
             output/image/${{ steps.pkg.outputs.img_name }}
             output/image/${{ steps.pkg.outputs.img_name }}.sha256
@@ -176,7 +183,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG_REL="${{ steps.vars.outputs.tag }}-usb"
+          TAG_REL="${{ steps.vars.outputs.tag }}-${{ inputs.artifact_type || 'qcow2' }}"
           gh release create "${TAG_REL}" \
             "output/image/${{ steps.pkg.outputs.img_name }}" \
             "output/image/${{ steps.pkg.outputs.img_name }}.sha256" \
