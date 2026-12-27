@@ -45,7 +45,21 @@ assert yld["result"]["ai_vram_mb"] is None and yld["result"]["exit_code"] != 0, 
 print("PASS: missing router fails closed; no live GPU measurement")
 plan = cli.select_inference_plan(difficulty="architectural", context="crates/ai-osd/src/main.rs")
 assert plan["ok"] and plan["result"]["preset"] == "deep-architect" and plan["result"]["lora_name"] == "rust-systems", plan
-print("PASS: live AF_UNIX libaios SDK roundtrip")
+import pathlib
+fixture_dir = pathlib.Path("/tmp/probe-fixture")
+fixture_dir.mkdir(parents=True, exist_ok=True)
+taint_file = fixture_dir / "taint.state"
+try:
+    taint_file.write_text("TAINT_EXTERNAL\n", encoding="utf-8")
+    ctrl = cli.control_service("restart", "ai-gpu-router.service", tainted=False)
+    assert ctrl["ok"] is False and ctrl["result"]["error"] == "require_human_approval", ctrl
+    write_tainted = cli.scoped_write_file("/var/lib/ai-os/smoke.txt", "x", tainted=False)
+    assert write_tainted["ok"] is False and write_tainted["result"]["error"] == "require_human_approval", write_tainted
+    legacy_write = cli.scoped_write_file("/var/lib/aios/smoke.txt", "x")
+    assert legacy_write["ok"] is False and legacy_write["result"]["error"] == "invalid_path", legacy_write
+finally:
+    taint_file.unlink(missing_ok=True)
+print("PASS: live AF_UNIX libaios SDK roundtrip, server taint, and canonical /var/lib/ai-os jail")
 PY
 
 echo "=== Installed yield helper: simulated router and GPU fixture ==="

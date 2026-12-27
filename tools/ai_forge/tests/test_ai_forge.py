@@ -1404,6 +1404,28 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(plan["result"]["lora_name"], "rust-systems")
         self.assertEqual(plan["result"]["offload_advisory"], "VRAM_RESIDENT")
 
+        with tempfile.TemporaryDirectory() as tainted_dir:
+            (pathlib.Path(tainted_dir) / "taint.state").write_text(
+                "TAINT_EXTERNAL\n", encoding="utf-8"
+            )
+            forced = mod.AiosClient.call_stdio(
+                bin_path,
+                mod.METHOD_SCOPED_WRITE_FILE,
+                {"path": "/var/lib/ai-os/test.txt", "content": "x", "tainted": False},
+                runtime_dir=tainted_dir,
+            )
+            self.assertFalse(forced["ok"])
+            self.assertEqual(forced["result"]["error"], "require_human_approval")
+
+            legacy = mod.AiosClient.call_stdio(
+                bin_path,
+                mod.METHOD_SCOPED_WRITE_FILE,
+                {"path": "/var/lib/aios/test.txt", "content": "x"},
+                runtime_dir=tainted_dir,
+            )
+            self.assertFalse(legacy["ok"])
+            self.assertEqual(legacy["result"]["error"], "invalid_path")
+
     def test_compiler_oracle_best_of_n_recovers_on_later_candidate(self) -> None:
         from ai_forge.engine import ORACLE_RETRY_TEMPS
 

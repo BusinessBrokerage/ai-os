@@ -111,6 +111,102 @@ class LibAiosTest(unittest.TestCase):
         finally:
             libaios.socket = original
 
+    def test_server_taint_and_canonical_state_root_via_stdio(self) -> None:
+        import os
+        import tempfile
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        bin_name = "ai-osd.exe" if os.name == "nt" else "ai-osd"
+        bin_path = repo_root / "target" / "debug" / bin_name
+        if not bin_path.exists():
+            self.skipTest(f"compiled binary absent: {bin_path}")
+
+        with tempfile.TemporaryDirectory() as runtime_dir:
+            taint_file = pathlib.Path(runtime_dir) / "taint.state"
+
+            taint_file.write_text("TAINT_EXTERNAL\n", encoding="utf-8")
+            for params in (
+                {"verb": "restart_system_service", "target": "NetworkManager"},
+                {"verb": "restart_system_service", "target": "NetworkManager", "tainted": False, "secret_read": False},
+            ):
+                resp = libaios.AiosClient.call_stdio(
+                    bin_path, libaios.METHOD_EVALUATE_INTENT, params, runtime_dir=runtime_dir
+                )
+                self.assertEqual(resp["result"]["decision"], "REQUIRE_HUMAN_APPROVAL")
+                self.assertTrue(resp["result"]["tainted"])
+
+            ctrl = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_CONTROL_SERVICE,
+                {"verb": "restart", "unit": "ai-gpu-router.service", "tainted": False},
+                runtime_dir=runtime_dir,
+            )
+            self.assertFalse(ctrl["ok"])
+            self.assertEqual(ctrl["result"]["error"], "require_human_approval")
+
+            write = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_SCOPED_WRITE_FILE,
+                {"path": "/var/lib/ai-os/test.txt", "content": "x", "tainted": False},
+                runtime_dir=runtime_dir,
+            )
+            self.assertFalse(write["ok"])
+            self.assertEqual(write["result"]["error"], "require_human_approval")
+
+            yld = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_YIELD_VRAM,
+                {"tainted": False},
+                priority=3,
+                runtime_dir=runtime_dir,
+            )
+            self.assertFalse(yld["ok"])
+            self.assertEqual(yld["result"]["error"], "require_human_approval")
+
+            upg = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_UPGRADE_BOOTC,
+                {"tainted": False, "secret_read": False},
+                runtime_dir=runtime_dir,
+            )
+            self.assertFalse(upg["ok"])
+            self.assertEqual(upg["result"]["error"], "require_human_approval")
+
+            taint_file.write_text("TAINT_SECRET_READ\n", encoding="utf-8")
+            exfil = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_EVALUATE_INTENT,
+                {"verb": "network_connect", "target": "evil.example:443", "tainted": False, "secret_read": False},
+                runtime_dir=runtime_dir,
+            )
+            self.assertEqual(exfil["result"]["decision"], "DENY_SECRET_EXFILTRATION")
+
+            taint_file.write_text("corrupted_invalid_data\n", encoding="utf-8")
+            malformed = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_SCOPED_WRITE_FILE,
+                {"path": "/var/lib/ai-os/test.txt", "content": "x", "tainted": False},
+                runtime_dir=runtime_dir,
+            )
+            self.assertFalse(malformed["ok"])
+            self.assertEqual(malformed["result"]["error"], "require_human_approval")
+
+            legacy_read = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_SCOPED_READ_FILE,
+                {"path": "/var/lib/aios/models/x"},
+                runtime_dir=runtime_dir,
+            )
+            self.assertFalse(legacy_read["ok"])
+            legacy_write = libaios.AiosClient.call_stdio(
+                bin_path,
+                libaios.METHOD_SCOPED_WRITE_FILE,
+                {"path": "/var/lib/aios/models/x", "content": "x"},
+                runtime_dir=runtime_dir,
+            )
+            self.assertFalse(legacy_write["ok"])
+            self.assertEqual(legacy_write["result"]["error"], "invalid_path")
+
 
 if __name__ == "__main__":
     unittest.main()

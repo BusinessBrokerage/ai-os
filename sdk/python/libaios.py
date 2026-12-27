@@ -70,14 +70,20 @@ class AiosClient:
         params: dict[str, Any] | None = None,
         priority: int = 2,
         timeout_s: float = 10.0,
+        *,
+        runtime_dir: str | pathlib.Path | None = None,
     ) -> dict[str, Any]:
         """Cross-platform helper invoking `ai-osd --serve-stdio` for one RPC frame."""
         req = json.dumps(
             {"method": method, "priority": int(priority), "params": params or {}},
             separators=(",", ":"),
         ) + "\n"
+        cmd = [str(binary_path)]
+        if runtime_dir is not None:
+            cmd.extend(["--runtime-dir", str(runtime_dir)])
+        cmd.append("--serve-stdio")
         proc = subprocess.run(
-            [str(binary_path), "--serve-stdio"],
+            cmd,
             input=req,
             capture_output=True,
             text=True,
@@ -180,7 +186,7 @@ class AiosClient:
         )
 
     def scoped_read_file(self, path: str) -> dict[str, Any]:
-        """Read a file inside the scoped jail (/var/home, /var/lib/aios)."""
+        """Read a file inside the scoped jail (/var/home, /var/lib/ai-os)."""
         return self.call_unix(METHOD_SCOPED_READ_FILE, {"path": path}, priority=2)
 
     def scoped_write_file(

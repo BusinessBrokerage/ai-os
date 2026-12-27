@@ -229,8 +229,14 @@ pub fn is_allowed_container(target: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// Canonical mutable state root declared by `os/Containerfile` and `tmpfiles.d`.
+pub const CANONICAL_STATE_ROOT: &str = "/var/lib/ai-os";
+/// Canonical user home root on immutable bootc hosts.
+pub const CANONICAL_HOME_ROOT: &str = "/var/home";
+
 /// Returns true if a path is inside the scoped read/write jail.
-/// Allowed roots: `/var/home`, `/var/lib/aios`. No shared temporary roots.
+/// Allowed roots: `/var/home`, `/var/lib/ai-os`. Legacy `/var/lib/aios` and
+/// shared temporary roots are rejected.
 pub fn is_scoped_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     // Reject NUL/control bytes, traversal, and absolute escapes
@@ -240,11 +246,16 @@ pub fn is_scoped_path(path: &str) -> bool {
     if normalized.contains("..") {
         return false;
     }
-    // Must be absolute and start with an allowed root
-    normalized.starts_with("/var/home/")
-        || normalized.starts_with("/var/lib/aios/")
-        || normalized == "/var/home"
-        || normalized == "/var/lib/aios"
+    // Must be absolute and match an exact allowed root or a child under it.
+    let in_home = normalized == CANONICAL_HOME_ROOT
+        || normalized
+            .strip_prefix(CANONICAL_HOME_ROOT)
+            .is_some_and(|rest| rest.starts_with('/'));
+    let in_state = normalized == CANONICAL_STATE_ROOT
+        || normalized
+            .strip_prefix(CANONICAL_STATE_ROOT)
+            .is_some_and(|rest| rest.starts_with('/'));
+    in_home || in_state
 }
 
 /// Central deterministic safety shutter guarding all OS mutations.
@@ -644,5 +655,37 @@ mod tests {
             target: "ai-osd".to_string(),
         });
         assert!(gate.plan_cache_contains_borrowed("read_logs", "ai-osd"));
+    }
+
+    #[test]
+    fn scoped_path_enforces_canonical_state_root_and_rejects_escapes() {
+        for allowed in [
+            "/var/home",
+            "/var/home/user/notes.md",
+            "/var/lib/ai-os",
+            "/var/lib/ai-os/models/model.gguf",
+            "/var/lib/ai-os/kv-cache/slot0.bin",
+            "/var/lib/ai-os/skills/candidates/demo",
+        ] {
+            assert!(is_scoped_path(allowed), "expected allowed: {allowed:?}");
+        }
+        for rejected in [
+            "",
+            "/var/lib/aios",
+            "/var/lib/aios/models/model.gguf",
+            "/var/lib/ai-os2/models/model.gguf",
+            "/var/lib/ai-os-evil/x",
+            "/var/home2/user/file",
+            "/var/home-other/file",
+            "/opt/ai-os/bin/ai-osd",
+            "/tmp/aios-test/file",
+            "/var/lib/ai-os/../etc/shadow",
+            "/var/lib/ai-os/bad\npath",
+            "/var/lib/ai-os/bad\0path",
+            "relative/path",
+            "\\var\\lib\\aios\\models\\m.gguf",
+        ] {
+            assert!(!is_scoped_path(rejected), "expected rejected: {rejected:?}");
+        }
     }
 }

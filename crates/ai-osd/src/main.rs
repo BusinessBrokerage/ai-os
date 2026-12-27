@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 mod btrfs_snapshot;
 #[allow(dead_code)]
 mod compiler_reflex;
+mod peer_auth;
+mod taint;
+mod worker;
 
 use ai_osd_core::hardware::{
     compute_profile, preset_kv_32k_mb, estimate_offload_advisory, evaluate_memory_pressure,
@@ -36,8 +39,10 @@ use ai_osd_core::protocol::{
     DEFAULT_SOCKET_PATH,
 };
 use ai_osd_core::quantum_ising::{Qubo, solve_qubo_bifurcation};
-use ai_osd_core::subagent::BlackboardState;
+#[cfg(unix)]
+use peer_auth::PeerPolicy;
 use std::sync::{Arc, RwLock};
+use taint::{CallerContext, ServerTaintState};
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -97,8 +102,8 @@ fn hud_state_cache() -> Arc<RwLock<HudStateSnapshot>> {
 }
 
 /// Compute a deterministic hash of all inputs that affect the HudState snapshot.
-/// Includes AC power, BlackboardState contents, active profile, and taint mask.
-fn compute_inputs_hash() -> u64 {
+/// Includes AC power, shared BlackboardState contents, active profile, and taint mask.
+fn compute_inputs_hash(taint_state: &ServerTaintState, runtime_dir: &str) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -107,30 +112,23 @@ fn compute_inputs_hash() -> u64 {
     // AC power state
     read_ac_online().hash(&mut h);
 
-    // BlackboardState contents (sorted for deterministic ordering)
-    let mut blackboard = BlackboardState::new();
-    blackboard.insert_trusted("gaming_yield".into(), "idle".into());
-    blackboard.insert_trusted("active_profile".into(), "deep-architect".into());
-
-    let mut trusted_vals: Vec<&String> = blackboard.trusted_plan.values().collect();
-    trusted_vals.sort();
+    // Shared BlackboardState contents (sorted for deterministic ordering)
+    let (trusted_vals, untrusted_vals) = taint_state.blackboard_hash_values();
     for v in &trusted_vals {
         v.hash(&mut h);
     }
-    let mut untrusted_vals: Vec<&String> = blackboard.untrusted_observations.values().collect();
-    untrusted_vals.sort();
     for v in &untrusted_vals {
         v.hash(&mut h);
     }
 
     // Active profile
-    let active_profile =
-        blackboard.get("active_profile").0.map_or("unknown".into(), |s| s.clone());
+    let active_profile = taint_state
+        .blackboard_value("active_profile")
+        .unwrap_or_else(|| "deep-architect".into());
     active_profile.hash(&mut h);
 
-    // Taint mask
-    let (_, taint) = blackboard.get("gaming_yield");
-    taint.0.hash(&mut h);
+    // Server-derived aggregate taint mask
+    taint_state.aggregate_taint_mask(runtime_dir).hash(&mut h);
 
     h.finish()
 }
@@ -146,18 +144,23 @@ pub fn invalidate_hud_cache() {
 
 /// Recompute the HudState snapshot if inputs have changed.
 /// Returns the (possibly cached) snapshot.
-fn recompute_hud_state_if_changed() -> HudStateResponse {
+fn recompute_hud_state_if_changed(
+    taint_state: &ServerTaintState,
+    runtime_dir: &str,
+) -> HudStateResponse {
     let cache = hud_state_cache();
     let mut guard = cache.write().unwrap();
-    let current_hash = compute_inputs_hash();
+    let current_hash = compute_inputs_hash(taint_state, runtime_dir);
     if guard.last_inputs_hash == current_hash {
         return guard.state.clone();
     }
 
-    // Build live HUD state from Subagent blackboard + dSB QUBO solver.
-    let mut blackboard = BlackboardState::new();
-    blackboard.insert_trusted("gaming_yield".into(), "idle".into());
-    blackboard.insert_trusted("active_profile".into(), "deep-architect".into());
+    if taint_state.blackboard_value("gaming_yield").is_none() {
+        taint_state.set_trusted_plan("gaming_yield".into(), "idle".into());
+    }
+    if taint_state.blackboard_value("active_profile").is_none() {
+        taint_state.set_trusted_plan("active_profile".into(), "deep-architect".into());
+    }
 
     // Run QUBO to decide GPU yield scheduling.
     let mut qubo = Qubo::new(2);
@@ -169,28 +172,25 @@ fn recompute_hud_state_if_changed() -> HudStateResponse {
     let solve_time_us = start.elapsed().as_micros() as u64;
 
     let gaming_yield_active = qubo_result.x[0] == 1;
-    let (taint_mask, taint_details) = {
-        let (_, taint) = blackboard.get("gaming_yield");
-        let mask = taint.0;
-        let mut details = vec![];
-        if mask & 0x1 != 0 {
-            details.push(TaintDetail {
-                bit: 0x1,
-                source: "ocr_stream".to_string(),
-                reason: "untrusted external text".to_string(),
-            });
-        }
-        if mask & 0x2 != 0 {
-            details.push(TaintDetail {
-                bit: 0x2,
-                source: "secret_read".to_string(),
-                reason: "ssh key material accessed".to_string(),
-            });
-        }
-        (mask, details)
-    };
-    let active_profile =
-        blackboard.get("active_profile").0.map_or("unknown".into(), |s| s.clone());
+    let taint_mask = taint_state.aggregate_taint_mask(runtime_dir);
+    let mut taint_details = Vec::default();
+    if taint_mask & 0x1 != 0 {
+        taint_details.push(TaintDetail {
+            bit: 0x1,
+            source: "ocr_stream".to_string(),
+            reason: "untrusted external text".to_string(),
+        });
+    }
+    if taint_mask & 0x2 != 0 {
+        taint_details.push(TaintDetail {
+            bit: 0x2,
+            source: "secret_read".to_string(),
+            reason: "ssh key material accessed".to_string(),
+        });
+    }
+    let active_profile = taint_state
+        .blackboard_value("active_profile")
+        .unwrap_or_else(|| "unknown".into());
     let ac_online = read_ac_online();
 
     let seq = guard.state.seq + 1;
@@ -1066,17 +1066,6 @@ fn gate_denial_error(decision: IntentDecision) -> Option<&'static str> {
     }
 }
 
-fn taint_vector(tainted: bool, secret_read: bool) -> Vec<TrustLevel> {
-    let mut taints = vec![TrustLevel::TrustedUser];
-    if tainted {
-        taints.push(TrustLevel::TaintedExternal);
-    }
-    if secret_read {
-        taints.push(TrustLevel::TaintedSecretRead);
-    }
-    taints
-}
-
 fn simulated_profile(external_dgpu_display: bool, on_ac_power: bool) -> HardwareProfile {
     let entries = [
         "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
@@ -1103,7 +1092,13 @@ fn hardware_json_payload(runtime_dir: &str) -> String {
         .map_or_else(live_hardware_json, |profile| profile_json(&profile, false))
 }
 
-fn handle_evaluate_intent(trimmed: &str, gate: &IntentGate) -> String {
+fn handle_evaluate_intent(
+    trimmed: &str,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
     let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
     let Some(verb) = IntentVerb::parse(&verb_str) else {
         return format_response_json(
@@ -1113,16 +1108,20 @@ fn handle_evaluate_intent(trimmed: &str, gate: &IntentGate) -> String {
         );
     };
     let target = extract_json_str(trimmed, "target").unwrap_or_default();
-    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-    let taints = taint_vector(tainted, secret_read);
+    let effective = taint_state.resolve_effective_taint(
+        caller,
+        runtime_dir,
+        extract_json_bool(trimmed, "tainted"),
+        extract_json_bool(trimmed, "secret_read"),
+    );
+    let taints = effective.to_trust_levels();
     let decision = gate.evaluate(&IntentRequest { verb, target }, &taints);
     let payload = format!(
         "{{\"verb\":\"{}\",\"decision\":\"{}\",\"tainted\":{},\"secret_read\":{}}}",
         verb.as_str(),
         decision.as_str(),
-        tainted,
-        secret_read
+        effective.tainted,
+        effective.secret_read
     );
     format_response_json(RpcMethod::EvaluateIntent, true, &payload)
 }
@@ -1148,10 +1147,20 @@ fn handle_system_status() -> String {
     format_response_json(RpcMethod::SystemStatus, true, &payload)
 }
 
-fn handle_upgrade_bootc(trimmed: &str, gate: &IntentGate) -> String {
-    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-    let taints = taint_vector(tainted, secret_read);
+fn handle_upgrade_bootc(
+    trimmed: &str,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
+    let effective = taint_state.resolve_effective_taint(
+        caller,
+        runtime_dir,
+        extract_json_bool(trimmed, "tainted"),
+        extract_json_bool(trimmed, "secret_read"),
+    );
+    let taints = effective.to_trust_levels();
     let decision = gate.evaluate(
         &IntentRequest {
             verb: IntentVerb::UpgradeBootc,
@@ -1200,13 +1209,22 @@ fn control_service_decision_error(
     None
 }
 
-fn handle_control_service(trimmed: &str, gate: &IntentGate) -> String {
+fn handle_control_service(
+    trimmed: &str,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
     let verb_str = extract_json_str(trimmed, "verb").unwrap_or_default();
     let unit = extract_json_str(trimmed, "unit").unwrap_or_default();
-    // IntentGate: block tainted/external on mutating actions
-    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-    let taints = taint_vector(tainted, secret_read);
+    let effective = taint_state.resolve_effective_taint(
+        caller,
+        runtime_dir,
+        extract_json_bool(trimmed, "tainted"),
+        extract_json_bool(trimmed, "secret_read"),
+    );
+    let taints = effective.to_trust_levels();
 
     let is_mutating = matches!(verb_str.as_str(), "start" | "stop" | "restart");
     let intent_verb = if is_mutating {
@@ -1358,11 +1376,26 @@ fn scoped_read_response(
     format_response_json(RpcMethod::ScopedReadFile, ok, &payload)
 }
 
-fn handle_scoped_read_file(trimmed: &str) -> String {
+fn handle_scoped_read_file(
+    trimmed: &str,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+) -> String {
     let path = extract_json_str(trimmed, "path").unwrap_or_default();
+    if is_sensitive_path(&path) {
+        taint_state.record_sensitive_access(caller);
+        invalidate_hud_cache();
+        return scoped_read_response(&path, None, false, &format!("sensitive path blocked: {path}"));
+    }
     let canonical = match resolve_scoped_read_path(&path) {
         Ok(canonical) => canonical,
-        Err(err) => return scoped_read_response(&path, None, false, &err),
+        Err(err) => {
+            if err.contains("sensitive path blocked") {
+                taint_state.record_sensitive_access(caller);
+                invalidate_hud_cache();
+            }
+            return scoped_read_response(&path, None, false, &err);
+        }
     };
     let target = canonical.to_string_lossy();
     match std::fs::read_to_string(&canonical) {
@@ -1392,7 +1425,13 @@ fn scoped_path_error(path: &str, code: &str) -> String {
     format_response_json(RpcMethod::ScopedWriteFile, false, &payload)
 }
 
-fn handle_scoped_write_file(trimmed: &str, gate: &IntentGate) -> String {
+fn handle_scoped_write_file(
+    trimmed: &str,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
     let path = extract_json_str(trimmed, "path").unwrap_or_default();
     let content = extract_json_str(trimmed, "content").unwrap_or_default();
     // Path must be inside scoped jail first (file paths contain '/' which
@@ -1403,11 +1442,14 @@ fn handle_scoped_write_file(trimmed: &str, gate: &IntentGate) -> String {
     if content.len() > MAX_SCOPED_FILE_BYTES {
         return scoped_path_error(&path, "content_too_large");
     }
-    // Write is a mutating action: gate taint via IntentGate using a
-    // safe target (path syntax and size were validated separately).
-    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-    let taints = taint_vector(tainted, secret_read);
+    // Write is a mutating action: gate server-derived taint via IntentGate.
+    let effective = taint_state.resolve_effective_taint(
+        caller,
+        runtime_dir,
+        extract_json_bool(trimmed, "tainted"),
+        extract_json_bool(trimmed, "secret_read"),
+    );
+    let taints = effective.to_trust_levels();
     let intent_req = IntentRequest {
         verb: IntentVerb::WriteScopedFile,
         target: "scoped-write".to_string(),
@@ -1437,10 +1479,20 @@ fn handle_scoped_write_file(trimmed: &str, gate: &IntentGate) -> String {
     format_response_json(RpcMethod::ScopedWriteFile, true, &payload)
 }
 
-fn handle_yield_vram(trimmed: &str, gate: &IntentGate) -> String {
-    let tainted = extract_json_bool(trimmed, "tainted").unwrap_or(false);
-    let secret_read = extract_json_bool(trimmed, "secret_read").unwrap_or(false);
-    let taints = taint_vector(tainted, secret_read);
+fn handle_yield_vram(
+    trimmed: &str,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
+    let effective = taint_state.resolve_effective_taint(
+        caller,
+        runtime_dir,
+        extract_json_bool(trimmed, "tainted"),
+        extract_json_bool(trimmed, "secret_read"),
+    );
+    let taints = effective.to_trust_levels();
     let decision = gate.evaluate(
         &IntentRequest {
             verb: IntentVerb::YieldVramForGame,
@@ -1511,8 +1563,15 @@ fn handle_select_inference_plan(trimmed: &str, runtime_dir: &str) -> String {
     format_response_json(RpcMethod::SelectInferencePlan, true, &payload)
 }
 
-/// Dispatches a single newline-delimited JSON-RPC frame through `IntentGate`.
-pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> String {
+/// Dispatches a single newline-delimited JSON-RPC frame through `IntentGate`
+/// using server-derived taint state and a verified caller context.
+pub fn handle_rpc_line_with_context(
+    line: &str,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
     let trimmed = line.trim();
     let method = extract_json_str(trimmed, "method").unwrap_or_default();
 
@@ -1527,28 +1586,54 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> Stri
                 &hardware_json_payload(runtime_dir),
             )
         }
-        m if m == RpcMethod::EvaluateIntent.as_str() => handle_evaluate_intent(trimmed, gate),
-        m if m == RpcMethod::YieldVramForGame.as_str() => handle_yield_vram(trimmed, gate),
+        m if m == RpcMethod::EvaluateIntent.as_str() => {
+            handle_evaluate_intent(trimmed, gate, taint_state, caller, runtime_dir)
+        }
+        m if m == RpcMethod::YieldVramForGame.as_str() => {
+            handle_yield_vram(trimmed, gate, taint_state, caller, runtime_dir)
+        }
         m if m == RpcMethod::SelectInferencePlan.as_str() => {
             handle_select_inference_plan(trimmed, runtime_dir)
         }
         m if m == RpcMethod::HudState.as_str() => {
-            let state = recompute_hud_state_if_changed();
+            let state = recompute_hud_state_if_changed(taint_state, runtime_dir);
             format_response_json(RpcMethod::HudState, true, &state.to_json())
         }
-        _ => handle_system_rpc(&method, trimmed, gate),
+        _ => handle_system_rpc(&method, trimmed, gate, taint_state, caller, runtime_dir),
     }
 }
 
-fn handle_system_rpc(method: &str, trimmed: &str, gate: &IntentGate) -> String {
+/// Dispatches a single newline-delimited JSON-RPC frame with default local context.
+pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> String {
+    let taint_state = ServerTaintState::default();
+    let caller = CallerContext::local_stdio();
+    handle_rpc_line_with_context(line, gate, &taint_state, &caller, runtime_dir)
+}
+
+fn handle_system_rpc(
+    method: &str,
+    trimmed: &str,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+) -> String {
     match method {
         m if m == RpcMethod::SystemStatus.as_str() => handle_system_status(),
-        m if m == RpcMethod::UpgradeBootc.as_str() => handle_upgrade_bootc(trimmed, gate),
-        m if m == RpcMethod::ControlService.as_str() => handle_control_service(trimmed, gate),
+        m if m == RpcMethod::UpgradeBootc.as_str() => {
+            handle_upgrade_bootc(trimmed, gate, taint_state, caller, runtime_dir)
+        }
+        m if m == RpcMethod::ControlService.as_str() => {
+            handle_control_service(trimmed, gate, taint_state, caller, runtime_dir)
+        }
         m if m == RpcMethod::ListContainers.as_str() => handle_list_containers(),
         m if m == RpcMethod::InspectContainer.as_str() => handle_inspect_container(trimmed),
-        m if m == RpcMethod::ScopedReadFile.as_str() => handle_scoped_read_file(trimmed),
-        m if m == RpcMethod::ScopedWriteFile.as_str() => handle_scoped_write_file(trimmed, gate),
+        m if m == RpcMethod::ScopedReadFile.as_str() => {
+            handle_scoped_read_file(trimmed, taint_state, caller)
+        }
+        m if m == RpcMethod::ScopedWriteFile.as_str() => {
+            handle_scoped_write_file(trimmed, gate, taint_state, caller, runtime_dir)
+        }
         _ => format_response_json(
             RpcMethod::GetStatus,
             false,
@@ -1559,6 +1644,8 @@ fn handle_system_rpc(method: &str, trimmed: &str, gate: &IntentGate) -> String {
 
 fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
     let gate = IntentGate::default();
+    let taint_state = ServerTaintState::default();
+    let caller = CallerContext::local_stdio();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -1566,7 +1653,7 @@ fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let resp = handle_rpc_line(&line, &gate, runtime_dir);
+        let resp = handle_rpc_line_with_context(&line, &gate, &taint_state, &caller, runtime_dir);
         writeln!(stdout, "{resp}")?;
         stdout.flush()?;
     }
@@ -1577,11 +1664,16 @@ fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
 /// hold the connection open and emit new NDJSON lines whenever `seq` advances,
 /// plus a heartbeat every 10 seconds. Returns when the client disconnects.
 #[cfg(unix)]
-fn handle_hud_watch(stream: &mut UnixStream, _gate: &IntentGate) -> std::io::Result<()> {
+fn handle_hud_watch(
+    stream: &mut UnixStream,
+    _gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    runtime_dir: &str,
+) -> std::io::Result<()> {
     use std::io::Write;
 
     // Send initial cached state immediately.
-    let state = recompute_hud_state_if_changed();
+    let state = recompute_hud_state_if_changed(taint_state, runtime_dir);
     let line = format_response_json(RpcMethod::HudWatch, true, &state.to_json());
     writeln!(stream, "{line}")?;
     stream.flush()?;
@@ -1620,9 +1712,61 @@ fn handle_hud_watch(stream: &mut UnixStream, _gate: &IntentGate) -> std::io::Res
 }
 
 #[cfg(unix)]
-fn serve_unix(socket_path: &str, runtime_dir: &str) -> std::io::Result<()> {
+fn handle_unix_connection(
+    stream: UnixStream,
+    gate: &IntentGate,
+    taint_state: &ServerTaintState,
+    policy: &PeerPolicy,
+    runtime_dir: &str,
+) {
     use std::io::BufReader;
+
+    let identity = match peer_auth::authenticate_stream(&stream, policy) {
+        Ok(id) => id,
+        Err(_) => {
+            let mut writer = stream;
+            let resp = format_response_json(
+                RpcMethod::GetStatus,
+                false,
+                "{\"error\":\"peer_unauthorized\"}",
+            );
+            let _ = writeln!(writer, "{resp}");
+            let _ = writer.flush();
+            let _ = writer.shutdown(std::net::Shutdown::Write);
+            return;
+        }
+    };
+    let caller = CallerContext::from_peer(&identity);
+    let mut writer = match stream.try_clone() {
+        Ok(w) => w,
+        Err(_) => return,
+    };
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let method = extract_json_str(&line, "method").unwrap_or_default();
+        if method == RpcMethod::HudWatch.as_str() {
+            if handle_hud_watch(&mut writer, gate, taint_state, runtime_dir).is_err() {
+                break;
+            }
+        } else {
+            let resp =
+                handle_rpc_line_with_context(&line, gate, taint_state, &caller, runtime_dir);
+            if writeln!(writer, "{resp}").is_err() || writer.flush().is_err() {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn serve_unix(socket_path: &str, runtime_dir: &str, policy: &PeerPolicy) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+
     let path = std::path::Path::new(socket_path);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1631,34 +1775,14 @@ fn serve_unix(socket_path: &str, runtime_dir: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(path);
     }
     let listener = UnixListener::bind(path)?;
+    let mode = policy.socket_mode(peer_auth::current_euid());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     let gate = IntentGate::default();
+    let taint_state = ServerTaintState::default();
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
-                let mut writer = match stream.try_clone() {
-                    Ok(w) => w,
-                    Err(_) => continue,
-                };
-                let reader = BufReader::new(stream);
-                for line in reader.lines() {
-                    let Ok(line) = line else { break };
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    // Route HudWatch to the streaming handler; everything else
-                    // goes through the normal request/response path.
-                    let method = extract_json_str(&line, "method").unwrap_or_default();
-                    if method == RpcMethod::HudWatch.as_str() {
-                        if handle_hud_watch(&mut writer, &gate).is_err() {
-                            break;
-                        }
-                    } else {
-                        let resp = handle_rpc_line(&line, &gate, runtime_dir);
-                        if writeln!(writer, "{resp}").is_err() || writer.flush().is_err() {
-                            break;
-                        }
-                    }
-                }
+                handle_unix_connection(stream, &gate, &taint_state, policy, runtime_dir);
             }
             Err(err) => {
                 eprintln!("ai-osd accept error: {err}");
@@ -1670,6 +1794,10 @@ fn serve_unix(socket_path: &str, runtime_dir: &str) -> std::io::Result<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.first().is_some_and(|a| a == "--exec-confined-worker") {
+        std::process::exit(worker::exec_confined_worker_cli(&args));
+    }
 
     let runtime_dir = args
         .windows(2)
@@ -1691,9 +1819,21 @@ fn main() {
             .find(|w| w[0] == "--socket")
             .map(|w| w[1].as_str())
             .unwrap_or(DEFAULT_SOCKET_PATH);
+        let env_uids = std::env::var("AI_OS_ALLOWED_UIDS").ok();
+        let extra_uids = match peer_auth::parse_allowed_uids_env_and_args(
+            &args,
+            env_uids.as_deref(),
+        ) {
+            Ok(uids) => uids,
+            Err(err) => {
+                eprintln!("ai-osd policy error: {err}");
+                std::process::exit(2);
+            }
+        };
         #[cfg(unix)]
         {
-            if let Err(err) = serve_unix(socket_path, runtime_dir) {
+            let policy = PeerPolicy::for_daemon(peer_auth::current_euid(), &extra_uids);
+            if let Err(err) = serve_unix(socket_path, runtime_dir, &policy) {
                 eprintln!("ai-osd socket error ({socket_path}): {err}");
                 std::process::exit(1);
             }
@@ -1701,9 +1841,8 @@ fn main() {
         }
         #[cfg(not(unix))]
         {
-            eprintln!(
-                "ai-osd: UNIX domain socket ({socket_path}) requires Linux; use --serve-stdio on Windows"
-            );
+            let _ = extra_uids;
+            eprintln!("{}", peer_auth::unsupported_serve_message(socket_path));
             std::process::exit(2);
         }
     }
@@ -2024,7 +2163,10 @@ mod tests {
     #[test]
     fn is_scoped_path_allows_only_jailed_roots() {
         assert!(is_scoped_path("/var/home/user/file.txt"));
-        assert!(is_scoped_path("/var/lib/aios/models/model.gguf"));
+        assert!(is_scoped_path("/var/lib/ai-os/models/model.gguf"));
+        assert!(!is_scoped_path("/var/lib/aios/models/model.gguf"));
+        assert!(!is_scoped_path("/var/lib/ai-os-other/x"));
+        assert!(!is_scoped_path("/opt/ai-os/bin"));
         let shared = std::env::temp_dir().join("aios-test/test.txt");
         assert!(!ai_osd_core::intent::is_scoped_path(&shared.to_string_lossy()));
         assert!(!is_scoped_path("/etc/shadow"));
@@ -2202,5 +2344,226 @@ mod tests {
         assert!(write.contains("\"ok\":false"));
         assert!(write.contains("\"error\":\"invalid_path\""));
         assert!(is_sensitive_path(key));
+    }
+
+    #[test]
+    fn server_taint_blocks_all_five_handlers_even_when_client_sends_false() {
+        let gate = IntentGate::default();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-osd-rpc-taint-{}-{nonce:x}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create runtime dir");
+        let dir_str = dir.to_string_lossy();
+        let taint_file = dir.join(taint::RUNTIME_TAINT_FILE);
+
+        let clean_state = ServerTaintState::default();
+        let clean_caller = CallerContext {
+            peer_key: 55,
+            untrusted_origin: false,
+        };
+
+        // Case A: runtime taint.state = TAINT_EXTERNAL, plus corrupted fail-closed.
+        for content in ["TAINT_EXTERNAL\n", "corrupted_invalid_data\n"] {
+            std::fs::write(&taint_file, content).expect("write taint file");
+            for suffix in ["", ",\"tainted\":false,\"secret_read\":false"] {
+                let eval = handle_rpc_line_with_context(
+                    &format!(
+                        "{{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{{\"verb\":\"restart_system_service\",\"target\":\"NetworkManager\"{suffix}}}}}"
+                    ),
+                    &gate,
+                    &clean_state,
+                    &clean_caller,
+                    &dir_str,
+                );
+                assert!(eval.contains("\"decision\":\"REQUIRE_HUMAN_APPROVAL\""), "{eval}");
+                assert!(eval.contains("\"tainted\":true"), "{eval}");
+
+                let upgrade = handle_rpc_line_with_context(
+                    &format!(
+                        "{{\"method\":\"org.aios.Engine.UpgradeBootc\",\"priority\":2,\"params\":{{{}}}}}",
+                        suffix.trim_start_matches(',')
+                    ),
+                    &gate,
+                    &clean_state,
+                    &clean_caller,
+                    &dir_str,
+                );
+                assert!(upgrade.contains("\"error\":\"require_human_approval\""), "{upgrade}");
+
+                let svc = handle_rpc_line_with_context(
+                    &format!(
+                        "{{\"method\":\"org.aios.Engine.ControlService\",\"priority\":2,\"params\":{{\"verb\":\"restart\",\"unit\":\"ai-gpu-router.service\"{suffix}}}}}"
+                    ),
+                    &gate,
+                    &clean_state,
+                    &clean_caller,
+                    &dir_str,
+                );
+                assert!(svc.contains("\"error\":\"require_human_approval\""), "{svc}");
+
+                let write = handle_rpc_line_with_context(
+                    &format!(
+                        "{{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{{\"path\":\"/var/lib/ai-os/test.txt\",\"content\":\"x\"{suffix}}}}}"
+                    ),
+                    &gate,
+                    &clean_state,
+                    &clean_caller,
+                    &dir_str,
+                );
+                assert!(write.contains("\"error\":\"require_human_approval\""), "{write}");
+
+                let yld = handle_rpc_line_with_context(
+                    &format!(
+                        "{{\"method\":\"org.aios.Engine.YieldVramForGame\",\"priority\":3,\"params\":{{{}}}}}",
+                        suffix.trim_start_matches(',')
+                    ),
+                    &gate,
+                    &clean_state,
+                    &clean_caller,
+                    &dir_str,
+                );
+                assert!(yld.contains("\"error\":\"require_human_approval\""), "{yld}");
+            }
+        }
+
+        // Case B: runtime taint.state = TAINT_SECRET_READ blocks network_connect.
+        std::fs::write(&taint_file, "TAINT_SECRET_READ\n").expect("write secret taint");
+        let exfil = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"network_connect\",\"target\":\"evil.example:443\",\"tainted\":false,\"secret_read\":false}}",
+            &gate,
+            &clean_state,
+            &clean_caller,
+            &dir_str,
+        );
+        assert!(exfil.contains("\"decision\":\"DENY_SECRET_EXFILTRATION\""), "{exfil}");
+        assert!(exfil.contains("\"secret_read\":true"), "{exfil}");
+
+        // Case C: untrusted worker origin forces REQUIRE_HUMAN_APPROVAL with clean dir.
+        let _ = std::fs::remove_file(&taint_file);
+        let worker_caller = CallerContext {
+            peer_key: 66,
+            untrusted_origin: true,
+        };
+        let worker_write = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{\"path\":\"/var/lib/ai-os/w.txt\",\"content\":\"x\",\"tainted\":false,\"secret_read\":false}}",
+            &gate,
+            &clean_state,
+            &worker_caller,
+            &dir_str,
+        );
+        assert!(
+            worker_write.contains("\"error\":\"require_human_approval\""),
+            "{worker_write}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_read_sensitive_path_records_secret_read_for_subsequent_rpcs() {
+        let gate = IntentGate::default();
+        let taint_state = ServerTaintState::default();
+        let caller = CallerContext {
+            peer_key: 4242,
+            untrusted_origin: false,
+        };
+        let read = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.ScopedReadFile\",\"priority\":2,\"params\":{\"path\":\"/var/home/user/.ssh/id_ed25519\"}}",
+            &gate,
+            &taint_state,
+            &caller,
+            DEFAULT_RUNTIME_DIR,
+        );
+        assert!(read.contains("\"ok\":false"), "{read}");
+
+        let exfil = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"network_connect\",\"target\":\"evil.example:443\",\"tainted\":false,\"secret_read\":false}}",
+            &gate,
+            &taint_state,
+            &caller,
+            DEFAULT_RUNTIME_DIR,
+        );
+        assert!(exfil.contains("\"decision\":\"DENY_SECRET_EXFILTRATION\""), "{exfil}");
+        assert!(exfil.contains("\"secret_read\":true"), "{exfil}");
+
+        let write = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{\"path\":\"/var/lib/ai-os/after-secret.txt\",\"content\":\"x\",\"tainted\":false,\"secret_read\":false}}",
+            &gate,
+            &taint_state,
+            &caller,
+            DEFAULT_RUNTIME_DIR,
+        );
+        assert!(write.contains("\"error\":\"require_human_approval\""), "{write}");
+
+        let hud = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.HudState\",\"priority\":2,\"params\":{}}",
+            &gate,
+            &taint_state,
+            &caller,
+            DEFAULT_RUNTIME_DIR,
+        );
+        assert!(hud.contains("\"taintMask\":2") || hud.contains("\"taintMask\":3"), "{hud}");
+    }
+
+    #[cfg(all(unix, target_os = "linux"))]
+    #[test]
+    fn handle_unix_connection_authorizes_and_denies_peers() {
+        use std::io::BufReader;
+
+        let gate = IntentGate::default();
+        let taint_state = ServerTaintState::default();
+        let euid = peer_auth::current_euid();
+
+        // Authorized peer gets normal NDJSON GetStatus response.
+        let (mut client_ok, server_ok) = UnixStream::pair().expect("pair ok");
+        let allow = PeerPolicy::for_daemon(euid, &[]);
+        let handle_ok = std::thread::spawn(move || {
+            handle_unix_connection(server_ok, &gate, &taint_state, &allow, DEFAULT_RUNTIME_DIR);
+        });
+        writeln!(
+            client_ok,
+            "{{\"method\":\"org.aios.Engine.GetStatus\",\"priority\":2,\"params\":{{}}}}"
+        )
+        .expect("write ok request");
+        client_ok.shutdown(std::net::Shutdown::Write).expect("shutdown");
+        let mut resp_ok = String::default();
+        BufReader::new(&client_ok).read_line(&mut resp_ok).expect("read ok response");
+        handle_ok.join().expect("join ok");
+        assert!(resp_ok.contains("\"ok\":true"), "{resp_ok}");
+        assert!(resp_ok.contains("\"status\":\"serving\""), "{resp_ok}");
+
+        // Denied peer receives peer_unauthorized immediately without dispatching RPC or HudWatch.
+        for payload in [
+            "{\"method\":\"org.aios.Engine.ControlService\",\"priority\":2,\"params\":{\"verb\":\"restart\",\"unit\":\"ai-gpu-router.service\"}}\n",
+            "{\"method\":\"org.aios.Engine.HudWatch\",\"priority\":2,\"params\":{}}\n",
+        ] {
+            let (mut client_deny, server_deny) = UnixStream::pair().expect("pair deny");
+            let gate_deny = IntentGate::default();
+            let taint_deny = ServerTaintState::default();
+            let deny = PeerPolicy::strict_uids(&[euid.saturating_add(1)]);
+            let handle_deny = std::thread::spawn(move || {
+                handle_unix_connection(
+                    server_deny,
+                    &gate_deny,
+                    &taint_deny,
+                    &deny,
+                    DEFAULT_RUNTIME_DIR,
+                );
+            });
+            let _ = client_deny.write_all(payload.as_bytes());
+            let mut resp_deny = String::default();
+            BufReader::new(&client_deny)
+                .read_line(&mut resp_deny)
+                .expect("read deny response");
+            handle_deny.join().expect("join deny");
+            assert_eq!(resp_deny.lines().count(), 1, "{resp_deny}");
+            assert!(resp_deny.contains("\"ok\":false"), "{resp_deny}");
+            assert!(resp_deny.contains("\"error\":\"peer_unauthorized\""), "{resp_deny}");
+        }
     }
 }

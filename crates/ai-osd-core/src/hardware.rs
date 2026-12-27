@@ -92,6 +92,56 @@ pub fn parse_core_cpus_list(entries: &[&str]) -> Vec<u32> {
     primaries.into_iter().collect()
 }
 
+/// Parses Linux `/sys/devices/system/cpu/cpu*/topology/core_cpus_list` entries
+/// and returns secondary SMT sibling logical CPU IDs for ephemeral workers.
+///
+/// On non-SMT systems (such as small VMs/CI runners), falls back to secondary
+/// primary CPUs (or CPU 0 if only one CPU is present) so callers never hardcode
+/// topology-dependent core indices.
+pub fn parse_smt_sibling_cpus(entries: &[&str]) -> Vec<usize> {
+    let mut primaries = BTreeSet::new();
+    let mut siblings = BTreeSet::new();
+
+    for raw in entries {
+        let mut group = BTreeSet::new();
+        for part in raw.trim().split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((start_raw, end_raw)) = part.split_once('-') {
+                if let (Ok(start), Ok(end)) = (
+                    start_raw.trim().parse::<usize>(),
+                    end_raw.trim().parse::<usize>(),
+                ) {
+                    if end >= start && (end - start) <= 4_096 {
+                        for cpu in start..=end {
+                            group.insert(cpu);
+                        }
+                    }
+                }
+            } else if let Ok(cpu) = part.parse::<usize>() {
+                group.insert(cpu);
+            }
+        }
+        let mut iter = group.into_iter();
+        if let Some(primary) = iter.next() {
+            primaries.insert(primary);
+            for sibling in iter {
+                siblings.insert(sibling);
+            }
+        }
+    }
+
+    if !siblings.is_empty() {
+        siblings.into_iter().collect()
+    } else if primaries.len() >= 2 {
+        primaries.into_iter().skip(1).collect()
+    } else {
+        primaries.into_iter().collect()
+    }
+}
+
 /// Computes the v2.4 production-hardened hardware profile and pinning layout.
 pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
     let physical_cores = input.physical_core_ids.len();
@@ -1079,5 +1129,19 @@ mod tests {
         let base = estimate_preset_vram_mb(2_600, 8_192, 32, 4, 128, 0.25, KvQuant::Q4_0, 1, 0);
         let with_lora = estimate_preset_vram_mb(2_600, 8_192, 32, 4, 128, 0.25, KvQuant::Q4_0, 1, 64);
         assert_eq!(with_lora, base.saturating_add(64));
+    }
+
+    #[test]
+    fn parse_smt_sibling_cpus_handles_split_interleaved_and_non_smt() {
+        let tiger_lake = ["0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15"];
+        assert_eq!(
+            parse_smt_sibling_cpus(&tiger_lake),
+            vec![8, 9, 10, 11, 12, 13, 14, 15]
+        );
+        let interleaved = ["0-1", "2-3"];
+        assert_eq!(parse_smt_sibling_cpus(&interleaved), vec![1, 3]);
+        assert_eq!(parse_smt_sibling_cpus(&["0", "1"]), vec![1]);
+        assert_eq!(parse_smt_sibling_cpus(&["0"]), vec![0]);
+        assert!(parse_smt_sibling_cpus(&[]).is_empty());
     }
 }
