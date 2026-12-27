@@ -3,6 +3,9 @@
 //! Enforces kernel-derived peer identity before reading any client bytes from
 //! `/run/ai-os/ai-osd.sock`. Non-Linux targets fail closed explicitly.
 
+/// Environment variable listing extra allowed Unix UIDs (comma-separated).
+pub const ALLOWED_UIDS_ENV: &str = "AI_OS_ALLOWED_UIDS";
+
 /// Kernel-verified Unix peer credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerCredentials {
@@ -61,18 +64,11 @@ impl PeerPolicy {
         Ok(())
     }
 
-    /// Computes socket permissions: `0o600` for daemon/root only, `0o660` when
-    /// an additional non-root UID is explicitly delegated.
-    pub fn socket_mode(&self, daemon_euid: u32) -> u32 {
-        if self
-            .allowed_uids
+    /// Returns `true` when any non-root UID other than `daemon_euid` is allowlisted.
+    pub fn delegates_extra_uid(&self, daemon_euid: u32) -> bool {
+        self.allowed_uids
             .iter()
-            .all(|&uid| uid == daemon_euid || uid == 0)
-        {
-            0o600
-        } else {
-            0o660
-        }
+            .any(|&uid| uid != daemon_euid && uid != 0)
     }
 }
 
@@ -105,7 +101,7 @@ pub fn parse_allowed_uids_env_and_args(
 ) -> Result<Vec<u32>, String> {
     let mut extra_uids = Vec::default();
     if let Some(raw) = env_val {
-        for uid in parse_uid_list(raw, "AI_OS_ALLOWED_UIDS")? {
+        for uid in parse_uid_list(raw, ALLOWED_UIDS_ENV)? {
             push_unique(&mut extra_uids, uid);
         }
     }
@@ -452,13 +448,13 @@ mod tests {
     #[test]
     fn peer_policy_socket_mode_tightens_when_no_extra_uid_delegated() {
         let strict = PeerPolicy::for_daemon(0, &[]);
-        assert_eq!(strict.socket_mode(0), 0o600);
+        assert!(!strict.delegates_extra_uid(0));
 
         let same_user = PeerPolicy::for_daemon(1000, &[1000]);
-        assert_eq!(same_user.socket_mode(1000), 0o600);
+        assert!(!same_user.delegates_extra_uid(1000));
 
         let delegated = PeerPolicy::for_daemon(0, &[1000]);
-        assert_eq!(delegated.socket_mode(0), 0o660);
+        assert!(delegated.delegates_extra_uid(0));
     }
 
     #[test]

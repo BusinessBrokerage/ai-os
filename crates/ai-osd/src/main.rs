@@ -1775,8 +1775,12 @@ fn serve_unix(socket_path: &str, runtime_dir: &str, policy: &PeerPolicy) -> std:
         let _ = std::fs::remove_file(path);
     }
     let listener = UnixListener::bind(path)?;
-    let mode = policy.socket_mode(peer_auth::current_euid());
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    let perms = if policy.delegates_extra_uid(peer_auth::current_euid()) {
+        std::fs::Permissions::from_mode(0o660)
+    } else {
+        std::fs::Permissions::from_mode(0o600)
+    };
+    std::fs::set_permissions(path, perms)?;
     let gate = IntentGate::default();
     let taint_state = ServerTaintState::default();
     for incoming in listener.incoming() {
@@ -1819,7 +1823,7 @@ fn main() {
             .find(|w| w[0] == "--socket")
             .map(|w| w[1].as_str())
             .unwrap_or(DEFAULT_SOCKET_PATH);
-        let env_uids = std::env::var("AI_OS_ALLOWED_UIDS").ok();
+        let env_uids = std::env::var(peer_auth::ALLOWED_UIDS_ENV).ok();
         let extra_uids = match peer_auth::parse_allowed_uids_env_and_args(
             &args,
             env_uids.as_deref(),

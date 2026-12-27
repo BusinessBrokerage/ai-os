@@ -102,9 +102,7 @@ pub fn probe_worker_smt_cpus() -> Vec<usize> {
             return cpus;
         }
     }
-    let count = std::thread::available_parallelism()
-        .map(|n| n.get().min(4))
-        .unwrap_or(1);
+    let count = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     (0..count).collect()
 }
 
