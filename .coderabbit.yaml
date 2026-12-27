@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 language: "en-US"
 reviews:
   profile: "assertive"
@@ -8,6 +9,7 @@ reviews:
   collapse_walkthrough: false
   auto_review:
     enabled: true
+    auto_incremental_review: true
     drafts: false
   path_instructions:
     - path: "crates/**/*.rs"
@@ -18,5 +20,7 @@ reviews:
       instructions: "Verify COPY paths exist in the repository, package names are valid, and build steps are ordered for layer caching."
     - path: "hud/**/*.qml"
       instructions: "Check QML imports, shader uniform bindings, and process lifecycle safety."
-  reviews_on_push: true
-  reviews_on_pr: true
+    - path: "scripts/**"
+      instructions: "Check Windows PowerShell and Git Bash compatibility, exit codes, clean checkouts and negative tests for validation failures."
+    - path: ".github/workflows/**"
+      instructions: "Review required checks, trigger coverage, token permissions, and isolation between pull request builds and publishing."

@@ -24,7 +24,7 @@ The project follows a strict **4-tier local-first ladder** (AGENTS.md) — Tier 
 | Custom bootc `Containerfile` on `bazzite-nvidia-open:stable` | ✅ Done | `os/Containerfile` |
 | Stripped Rust binaries + shallow-cloned `llama.cpp` (sm_86 + AVX-512 VNNI + Flash Attention) | ✅ Done | `os/Containerfile` Stages 1–2 |
 | `bootc container lint` in build | ✅ Done | `os/Containerfile` line 113 |
-| Cloud CI (`ci-bootc.yml`) green with GHA layer cache, weekly cron, Renovate, Cosign signing | ✅ Done | `.github/workflows/ci-bootc.yml` |
+| Cloud CI with GHA layer cache, weekly cron and Cosign signing | [Check results by commit](https://github.com/BusinessBrokerage/ai-os/actions/workflows/ci-bootc.yml) | `.github/workflows/ci-bootc.yml` |
 | `systemd` slices (`ai-core.slice`), dynamic split-SMT `(0,8)` pinning | ✅ Done | `os/systemd/ai-core.slice`, `crates/ai-hw-probe/` |
 | VRAM caps `5,300 / 4,800 MB` (internal/external display), `D3cold` battery rule | ✅ Done | `llms.txt` invariants |
 | PSI memory pressure parser & eviction policy | ✅ Done | `crates/ai-osd-core/src/memory.rs` |
@@ -104,15 +104,15 @@ A **bootable, immutable AI-OS image** that:
 ### `.github/workflows/` — CI/CD
 | Path | Purpose |
 |------|---------|
-| `ci-bootc.yml` | Zero-token CI & bootc build (test-engine + build-bootc + smoke-test-linux jobs) |
+| `ci-bootc.yml` | Linux and Windows validation, unpublished PR image smoke tests, trusted branch/tag builds and signed digest checks |
 | `ci-candidate.yml` | Isolated candidate OCI build on `sprint/**` branches |
 | `build-iso.yml` | Bootable ISO/USB image builder via bootc-image-builder |
 
 ### Root dotfiles
 | Path | Purpose | Status |
 |------|---------|--------|
-| `.coderabbit.yaml` | CodeRabbit assertive config + auto-review + path-specific instructions | ✅ |
-| `.deepsource.toml` | DeepSource analyzers: rust, python, shell, dockerfile | ✅ (fixed) |
+| `.coderabbit.yaml` | CodeRabbit auto-review and incremental reviews for non-draft PRs | Check the PR review |
+| `.deepsource.toml` | Analyzer settings, including `docker` for `os/Containerfile` | Check the analysis for the target SHA |
 | `.dockerignore` | Build context exclusions (artifacts, secrets, weights, OS images) | ✅ |
 | `.containerignore` | Mirror of `.dockerignore` for buildx compatibility | ✅ |
 | `.gitignore` | Git exclusions | — |
@@ -120,9 +120,10 @@ A **bootable, immutable AI-OS image** that:
 ### `scripts/` — Local CI & Pre-build
 | Path | Purpose | Status |
 |------|---------|--------|
-| `local-ci.sh` | Zero-token local CI runner (cargo check/test, taint audit, Python tests, shellcheck, pre-build) | ✅ calls pre-build |
-| `local-ci.ps1` | Windows PowerShell local CI equivalent | — |
-| `pre-build.sh` | Pre-build validation (Dockerfile exists, LF endings, COPY paths, cargo check/clippy/test, taint audit, Python tests, shellcheck, hadolint, docker buildx --check, optional --online base images) | ✅ (fixed `m`→`pm` bug + `--from` skip) |
+| `validate.py` | Shared validation: COPY paths, LF, renderer parity, shell syntax, Rust checks, taint audit, Python tests and benchmark dry run | `--preflight` for input checks |
+| `local-ci.sh`, `pre-build.sh` | Shell entry points | `--online` for optional registry checks |
+| `local-ci.ps1`, `pre-push.ps1` | Windows PowerShell entry points | Git for Windows supplies Bash |
+| `smoke-linux.sh` | Daemon, SDK, scripts, packaging, Greenboot and shader checks | Runs inside the built Linux image |
 | `make_icon.py` | Icon generation helper | — |
 | `launch-ai-os-app.ps1` | Windows app launcher | — |
 
@@ -282,22 +283,6 @@ A **bootable, immutable AI-OS image** that:
 
 ---
 
-## 7. Recently Fixed (this session)
+## 7. Verification
 
-| File | Bug | Fix |
-|------|-----|-----|
-| `.deepsource.toml` | Missing `shell` and `dockerfile` analyzers (plan specified rust+python+shell+dockerfile) | Added `[[analyzers]] name = "shell"` and `name = "dockerfile"` blocks |
-| `scripts/pre-build.sh` line 139 | Undefined variable `m` in `render_containerfile()` comparison (`print(m.render_containerfile(...))` — `m` never assigned; `pm` is the `ProfileManager` instance) | Changed `m` → `pm` |
-| `scripts/pre-build.sh` COPY check | `COPY --from=` build-stage sources (e.g. `rust-builder`, `/src/target/release/...`) were verified as workspace paths, causing false failures | Skip sources starting with `/` (absolute build-stage paths) |
-
----
-
-## 8. Verification Checklist (run on Linux/macOS)
-
-```bash
-./scripts/pre-build.sh          # should pass with zero errors
-./scripts/local-ci.sh           # full CI including pre-build
-just pre-build                  # verifies Justfile recipe
-```
-
-> **Note:** This workstation is Windows. The `pre-build.sh` script exists and is syntactically valid, but `cargo check/clippy/test`, `docker buildx --check`, and the full local CI must be validated on a Linux host per the AGENTS.md Tier 0 requirements (`./scripts/local-ci.sh` on Linux/dev VM).
+Follow [Verify before pushing](../../README.md#verify-before-pushing) to enable the hook and run the Windows or Linux checks. The validator reads tracked line endings and image inputs without rewriting them. Local checks, pull request reviews, container smoke tests and boot evidence are separate results.

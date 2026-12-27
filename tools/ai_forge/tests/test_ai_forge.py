@@ -1233,6 +1233,36 @@ class TestAiForge(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_probe_hardware_frames_for_missing_and_saved_profile(self) -> None:
+        import subprocess
+
+        root = pathlib.Path(__file__).resolve().parents[3]
+        binary = root / "target" / "debug" / ("ai-osd.exe" if os.name == "nt" else "ai-osd")
+        method = "org.aios.Engine.ProbeHardware"
+
+        def probe(runtime_dir):
+            output = subprocess.run(
+                [binary, "--serve-stdio", "--runtime-dir", runtime_dir],
+                input=json.dumps({"method": method, "params": {}}) + "\n",
+                text=True, capture_output=True, check=True, timeout=10,
+            ).stdout
+            self.assertEqual(len(output.splitlines()), 1)
+            response = json.loads(output)
+            self.assertEqual(set(response), {"method", "ok", "result"})
+            self.assertEqual(response["method"], method)
+            self.assertTrue(response["ok"])
+            return response["result"]
+
+        with tempfile.TemporaryDirectory() as runtime_dir:
+            profile = probe(runtime_dir)
+            self.assertIs(profile.pop("simulated"), True)
+            self.assertEqual(profile["vram_cap_mb"], 5300)
+            profile.update(external_dgpu_display=True, vram_cap_mb=4800)
+            (pathlib.Path(runtime_dir) / "hardware.json").write_text(
+                json.dumps(profile, indent=2), encoding="utf-8"
+            )
+            self.assertEqual(probe(runtime_dir), {**profile, "simulated": False})
+
     def test_libaios_python_sdk_calls_ai_osd_stdio(self) -> None:
         import importlib.util
         import os
@@ -1255,6 +1285,11 @@ class TestAiForge(unittest.TestCase):
         status = mod.AiosClient.call_stdio(bin_path, mod.METHOD_GET_STATUS, {})
         self.assertTrue(status["ok"])
         self.assertEqual(status["result"]["status"], "serving")
+
+        hardware = mod.AiosClient.call_stdio(bin_path, mod.METHOD_PROBE_HARDWARE, {})
+        self.assertTrue(hardware["ok"])
+        self.assertIsInstance(hardware["result"]["simulated"], bool)
+        self.assertIn("vram_cap_mb", hardware["result"])
 
         exfil = mod.AiosClient.call_stdio(
             bin_path,

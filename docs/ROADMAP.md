@@ -17,7 +17,7 @@
 
 ## Phase 1: Foundation (Weeks 1–3) — Bootable `bootc` Image + Resource Arbiter
 - [x] Custom `bootc` `Containerfile` on `bazzite-nvidia-open:stable` with stripped Rust binaries + shallow-cloned `llama.cpp` (`sm_86` + AVX-512 VNNI + Flash Attention) + `bootc container lint`
-- [x] Cloud CI (`ci-bootc.yml`) green with GHA layer cache (~7 min rebuilds) + weekly `cron` + Renovate + Cosign signing
+- [x] Cloud CI (`ci-bootc.yml`) with GHA layer cache, weekly `cron` and Cosign signing. Check [workflow results](https://github.com/BusinessBrokerage/ai-os/actions/workflows/ci-bootc.yml) for the target commit.
 - [x] `systemd` slices (`ai-core.slice`), dynamic split-SMT `(0,8)` pinning (`ai-hw-probe`), `5,300 / 4,800 MB` VRAM caps, `D3cold` battery rule
 - [x] PSI memory pressure parser & eviction policy (`parse_psi_memory`, `evaluate_memory_pressure`)
 - [x] `intel_pstate=passive` + `psi=1` kernel arg setup in `bootstrap-bazzite-dualboot.sh`

@@ -1,26 +1,25 @@
 """Fail-closed pre-boot contract tests: fixture paths only; no host mutation."""
 import json
-import os
-from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
+from scripts.validate import find_bash
 from tools.ai_forge.layers import ProfileManager, render_containerfile
 
 ROOT = Path(__file__).resolve().parents[3]
-BASH = shutil.which("bash") if os.name != "nt" else str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe")
+BASH = find_bash()
 
 class PrebootGateTests(unittest.TestCase):
     def shell(self, script, args=(), cwd=ROOT):
         if not BASH or not Path(BASH).exists():
             self.fail("Bash is required for pre-boot verification")
-        return subprocess.run([BASH, script, *args], cwd=cwd, capture_output=True, text=True, timeout=20)
+        return subprocess.run([BASH, script, *args], cwd=cwd, capture_output=True, text=True, timeout=20, check=False)
 
     def test_syntax_and_dry_run(self):
         for name in ("os/scripts/ai-os-zram-check.sh", "os/scripts/ai-os-first-boot-check.sh", "os/scripts/ai-os-gpu-yield-test.sh", "os/greenboot/20-ai-os-health.sh"):
-            r = subprocess.run([BASH, "-n", name], cwd=ROOT, capture_output=True, text=True, timeout=20)
+            r = subprocess.run([BASH, "-n", name], cwd=ROOT, capture_output=True, text=True, timeout=20, check=False)
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             r = self.shell(name, ("--dry-run",))
             self.assertEqual(r.returncode, 0, (name, r.stderr))
@@ -125,5 +124,10 @@ class PrebootGateTests(unittest.TestCase):
             for token in ("dnf5 install -y greenboot", "systemctl enable greenboot-healthcheck.service", "os/greenboot/20-ai-os-health.sh", "/etc/greenboot/check/required.d/20-ai-os-health.sh", "os/prompts/boot-system-prompt.txt", "os/presets/goals.schema.json", "/var/lib/ai-os/skills/candidates 0750 root root"):
                 self.assertIn(token,content)
         ci=(ROOT/".github/workflows/ci-bootc.yml").read_text()
-        self.assertIn("systemctl is-enabled greenboot-healthcheck.service",ci)
-        self.assertIn("ai-os-zram-check --dry-run",ci)
+        smoke = (ROOT / "scripts/smoke-linux.sh").read_text(encoding="utf-8")
+        self.assertIn("scripts/smoke-linux.sh",ci)
+        self.assertIn("systemctl is-enabled greenboot-healthcheck.service",smoke)
+        self.assertIn("ai-os-zram-check --dry-run",smoke)
+        self.assertIn("systemctl is-enabled ai-os-first-boot.service", smoke)
+        self.assertIn("test -s /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb", smoke)
+        self.assertIn("cli.probe_hardware()", smoke)

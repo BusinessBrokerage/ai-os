@@ -4,28 +4,27 @@
 set -euo pipefail
 
 target_ms=300
-poll_interval_ms=100
 unload_url="http://127.0.0.1:8080/models/unload"
 
 # --- helpers ---
 
 sample_vram_mb() {
-    """Sample current GPU VRAM usage from all processes via nvidia-smi.
-    Returns total MB in use. Raises on nvidia-smi failure or unparseable output."""
-    local output
-    output="$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null)" || return 1
-    local total=0 line num
+    # Query one numeric column; a failed or unreadable sample cannot prove zero usage.
+    local output total=0 line
+    output="$(nvidia-smi --query-compute-apps=used_memory --format=csv,noheader,nounits 2>/dev/null)" || return 1
+    if [[ -z "$output" ]]; then
+        echo 0
+        return
+    fi
     while IFS= read -r line; do
-        line="${line//[[:space:]]/}"
-        if [[ "$line" =~ ^[0-9]+$ ]]; then
-            total=$((total + line))
-        fi
+        [[ "$line" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]] || return 1
+        total=$((total + 10#${BASH_REMATCH[1]}))
     done <<< "$output"
     echo "$total"
 }
 
 # --- dry-run mode ---
-if [[ "${1:-}" == "--dry-run" ]]; then
+if [[ $# == 1 && "$1" == "--dry-run" ]]; then
     printf '{"ok":true,"dry_run":true,"ai_vram_mb":0,"target_ms":%d}\n' "$target_ms"
     exit 0
 fi
@@ -49,13 +48,10 @@ initial_vram="$(sample_vram_mb)" || {
 
 # --- perform GPU yield via HTTP unload ---
 start_ms="$(date +%s%3N)"
-http_response="$(curl -s -w "\n%{http_code}" -X POST "$unload_url" --max-time 0.5 2>/dev/null)" || {
+http_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$unload_url" --max-time 0.5 2>/dev/null)" || {
     printf '{"ok":false,"dry_run":false,"error":"unload request failed","target_ms":%d}\n' "$target_ms"
     exit 1
 }
-
-http_code="${http_response##*$'\n'}"
-http_body="${http_response%$'\n'*}"
 
 if [ "$http_code" != "200" ] && [ "$http_code" != "204" ]; then
     printf '{"ok":false,"dry_run":false,"error":"unload returned HTTP %s","target_ms":%d}\n' "$http_code" "$target_ms"
@@ -64,7 +60,7 @@ fi
 
 # --- sample VRAM during and after unload until target_ms ---
 sample_count=0
-peak_vram_mb=0
+peak_vram_mb="$initial_vram"
 current_vram=""
 final_vram_mb=""
 end_ms=""
@@ -88,7 +84,7 @@ while true; do
     fi
 
     if [ "$current_vram" -eq 0 ]; then
-        end_ms="$current_ms"
+        end_ms="$(date +%s%3N)"
         final_vram_mb="$current_vram"
         break
     fi
@@ -108,7 +104,7 @@ fi
 latency_ms=$((end_ms - start_ms))
 
 # --- determine success ---
-if [ "$final_vram_mb" -eq 0 ] && [ "$latency_ms" -le "$target_ms" ]; then
+if [ "$final_vram_mb" -eq 0 ] && [ "$latency_ms" -ge 0 ] && [ "$latency_ms" -le "$target_ms" ]; then
     ok=true
 else
     ok=false

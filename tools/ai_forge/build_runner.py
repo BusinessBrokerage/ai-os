@@ -318,7 +318,7 @@ class JobManager:
                 (dist / "os").mkdir(parents=True, exist_ok=True)
                 (dist / "config").mkdir(parents=True, exist_ok=True)
                 cf = render_containerfile(job.profile, layers)
-                (dist / "os" / "Containerfile").write_text(cf, encoding="utf-8")
+                (dist / "os" / "Containerfile").write_bytes(cf.encode("utf-8"))
                 lock = render_lockfile(job.profile, layers)
                 (dist / "config" / "layers.lock.json").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
                 for rel in ("benchmarks/models.manifest.json", ".github/workflows/ci-bootc.yml"):
