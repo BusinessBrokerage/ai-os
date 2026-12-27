@@ -51,6 +51,7 @@ studio/
 tools/
 knowledge/
 workstation/
+_audit_packs/
 README.md
 AGENTS.md
 llms.txt

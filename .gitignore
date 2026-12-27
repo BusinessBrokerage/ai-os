@@ -55,3 +55,4 @@ studio/.studio-bridge-state.json
 # Build output artifacts
 dist/
 *.raw.xz
+_audit_packs/
