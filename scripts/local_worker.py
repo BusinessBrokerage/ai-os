@@ -127,7 +127,7 @@ def load_lessons(lessons_path: pathlib.Path = DEFAULT_LESSONS_PATH) -> list[dict
 
 def match_lessons(query_text: str, lessons_path: pathlib.Path = DEFAULT_LESSONS_PATH, limit: int = 3) -> list[dict[str, Any]]:
     """Return top matching prior fixes from knowledge/lessons.jsonl by token overlap."""
-    q_tokens = {tok for tok in re.findall(r"[a-z0-9_.:/-]{3,}", query_text.lower())}
+    q_tokens = set(re.findall(r"[a-z0-9_.:/-]{3,}", query_text.lower()))
     if not q_tokens:
         return []
     scored: list[tuple[int, dict[str, Any]]] = []
@@ -275,7 +275,7 @@ def _openai_endpoint(desired_model: str, fallbacks: tuple[str, ...], timeout: fl
                     "chat_url": f"{base.rstrip('/')}/chat/completions",
                     "model": desired_model,
                 }
-        except (OSError, ValueError, urllib.error.URLError):
+        except (OSError, ValueError):
             continue
 
     raise RuntimeError(
@@ -348,7 +348,7 @@ def run_self_test() -> int:
     state: dict[str, Any] = {"mode": "good", "origin_seen": False, "v1_models_hit": False, "calls": 0}
 
     class MockHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args: Any) -> None:
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def do_GET(self) -> None:
@@ -417,18 +417,18 @@ def run_self_test() -> int:
                 discover_endpoint(model, env_override="", gamedevai_url=base, fallbacks=())
             ps.return_value = json.dumps([{"modelKey": model}])
             ep = discover_endpoint(model, env_override="", gamedevai_url=base, fallbacks=())
-        assert ep["kind"] == "gamedevai", ep
-        assert not state["v1_models_hit"], "must never probe /v1/models on GameDevAI"
-        assert not state["origin_seen"], "must never send Origin header"
+        case.assertEqual(ep["kind"], "gamedevai")
+        case.assertFalse(state["v1_models_hit"], "must never probe /v1/models on GameDevAI")
+        case.assertFalse(state["origin_seen"], "must never send Origin header")
 
         # 1. Oversized input chunking + valid schema pass
         big = "\n".join(f"line {i}: {'x' * 60}" for i in range(400))
         chunks = chunk_with_line_ranges(big, max_tokens=3500)
-        assert len(chunks) >= 2
+        case.assertGreaterEqual(len(chunks), 2)
         for ch in chunks:
-            assert estimate_tokens(ch["text"]) <= 3500
+            case.assertLessEqual(estimate_tokens(ch["text"]), 3500)
         rc, out = run_worker("scout", big, endpoint=ep)
-        assert rc == 0 and out["attempts"] == 1 and out["chunks"] == len(chunks), (rc, out)
+        case.assertEqual((rc, out["attempts"], out["chunks"]), (0, 1, len(chunks)))
 
         # 2. Two bad attempts -> lessons.jsonl lookup on retry #2 -> <= 1,500-token capsule
         state["mode"] = "bad"
@@ -440,12 +440,12 @@ def run_self_test() -> int:
                 endpoint=ep,
                 escalation_out=cap_path,
             )
-            assert rc2 == 1 and out2["status"] == "escalated", (rc2, out2)
-            assert "L007" in out2["matched_lessons"], out2
-            assert "Prior verified fixes" in state["last_prompt"]
+            case.assertEqual((rc2, out2["status"]), (1, "escalated"))
+            case.assertIn("L007", out2["matched_lessons"])
+            case.assertIn("Prior verified fixes", state["last_prompt"])
             cap_text = cap_path.read_text(encoding="utf-8")
-            assert estimate_tokens(cap_text) <= MAX_ESCALATION_TOKENS
-            assert "L007" in cap_text
+            case.assertLessEqual(estimate_tokens(cap_text), MAX_ESCALATION_TOKENS)
+            case.assertIn("L007", cap_text)
         print("SELF_TEST=PASS")
         return 0
     finally:

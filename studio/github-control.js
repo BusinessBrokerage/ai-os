@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { rateLimit } from 'express-rate-limit';
 import {
   getRedirectUri,
   getSessionFromRequest,
@@ -11,7 +12,7 @@ const SAFE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SAFE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const SAFE_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const POSITIVE_INT_RE = /^[1-9]\d{0,15}$/;
-const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
 
 export const WORKFLOW_CATALOG = [
   {
@@ -105,10 +106,7 @@ function getToken() {
 function isValidRef(ref) {
   const s = String(ref || '').trim();
   if (!SAFE_REF_RE.test(s)) return false;
-  if (s.includes('..') || s.includes('//') || s.endsWith('/') || s.endsWith('.lock') || s.endsWith('.')) {
-    return false;
-  }
-  return true;
+  return !(s.includes('..') || s.includes('//') || s.endsWith('/') || s.endsWith('.lock') || s.endsWith('.'));
 }
 
 function parsePositiveInt(val) {
@@ -1127,6 +1125,8 @@ export function createGithubControl() {
   }
 
   function registerRoutes(app, { getReadyTickets }) {
+    app.use(['/api/github', '/api/ci-status', '/api/ci-logs', '/api/ci-trigger'],
+      rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true }));
     app.get('/api/github/overview', async (req, res) => {
       try {
         res.json(await getOverview(resolveAuthContext(req)));

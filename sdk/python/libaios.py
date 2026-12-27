@@ -180,7 +180,7 @@ class AiosClient:
         )
 
     def scoped_read_file(self, path: str) -> dict[str, Any]:
-        """Read a file inside the scoped jail (/var/home, /var/lib/aios, /tmp/aios-test)."""
+        """Read a file inside the scoped jail (/var/home, /var/lib/aios)."""
         return self.call_unix(METHOD_SCOPED_READ_FILE, {"path": path}, priority=2)
 
     def scoped_write_file(

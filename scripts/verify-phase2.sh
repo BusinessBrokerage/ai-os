@@ -94,7 +94,7 @@ else
     "${CONTAINER_TOOL}" build -t "${IMAGE_TAG}" -f os/Containerfile .
 
     echo "  Verifying compiled .qsb artifacts and autostart desktop entry inside image..."
-    "${CONTAINER_TOOL}" run --rm "${IMAGE_TAG}" bash -c '
+    "${CONTAINER_TOOL}" run --rm -i --entrypoint bash "${IMAGE_TAG}" -s <<'VERIFY_IMAGE'
         set -euo pipefail
         test -f /etc/xdg/autostart/ai-os-hud.desktop
         echo "  [OK] /etc/xdg/autostart/ai-os-hud.desktop exists"
@@ -106,7 +106,7 @@ else
         fi
         echo "  [OK] Found ${QSB_COUNT} compiled .qsb shader(s) in image"
         command -v quickshell >/dev/null 2>&1 && echo "  [OK] quickshell binary is installed in PATH"
-    '
+VERIFY_IMAGE
 fi
 
 echo "=== Phase 2 Verification Passed! ==="

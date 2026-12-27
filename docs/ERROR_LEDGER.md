@@ -26,3 +26,7 @@
 | P2 | D4 Synthetic TTFT and duplicated host RAM | Batch benchmark has no token timestamps | Time streamed content and read router VmRSS; retain actual samples | `python -m unittest discover -s benchmarks` |
 | P2 | D6 Accelerator arguments dropped | QEMU command omitted accelerator array | Pass quoted array to paused startup check; verify services inside image | `test_accelerator_arguments_reach_qemu` and Linux CI |
 | P2 | D2 Desktop VRAM confused with AI VRAM | RPC used total GPU memory and invented failure value | Report hook verification separately from latency, unknown as null | `yield_reports_verified_memory_separately_from_latency` |
+| P2 | PR5 ShellCheck SC2016 and Windows path mismatch | Nested script quoting and path alias comparison | Quoted heredoc and filesystem identity check | ShellCheck and `scripts.test_local_ci` |
+| P2 | PR5 Ruff F821 and broken performance API | Stale UI cache and dead batch code | Remove stale references, verify headless API reports zero static entries | Forge tests and Ruff |
+| P2 | PR5 public test jail | Temporary directory allowed by production gate | Accept only production roots; isolate Unix fixture in private test-only directory | `is_scoped_path_allows_only_jailed_roots` |
+| P2 | PR5 Studio OAuth and request limits | Loose avatar host suffix and unbounded reads | Exact avatar host, explicit secure cookies, rate limits and single-use state checks | Studio OAuth tests and CodeQL |

@@ -2285,11 +2285,11 @@ app.use((req, res, next) => {
 });
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`AI-OS Studio running at http://${HOST}:${PORT}`);
+  process.stdout.write(`AI-OS Studio running at http://${HOST}:${PORT}\n`);
 });
 
 function shutdown(signal) {
-  console.log(`Received ${signal}, shutting down AI-OS StudioΓÇª`);
+  process.stdout.write(`Received ${signal}, shutting down AI-OS Studio\n`);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }

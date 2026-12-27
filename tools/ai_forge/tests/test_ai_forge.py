@@ -1072,6 +1072,9 @@ class TestAiForge(unittest.TestCase):
                 self.assertNotIn("http://", html)
                 self.assertNotIn("https://", html)
 
+                with opener.open(f"http://127.0.0.1:{port}/api/performance", timeout=3) as resp:
+                    self.assertEqual(json.load(resp)["static_asset_cache_entries"], 0)
+
                 # /api/learning includes math formulas, UCB1 scores, route_health, and efficiency
                 with opener.open(f"http://127.0.0.1:{port}/api/learning", timeout=3) as resp:
                     learn = json.loads(resp.read().decode("utf-8"))
@@ -1543,10 +1546,12 @@ class TestAiForge(unittest.TestCase):
             name = "local-gateway"
             model = "should-not-be-called"
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 raise AssertionError("tier0_audit must not probe or call an LLM backend")
 
-            def generate(self, *args, **kwargs):
+            @staticmethod
+            def generate(*args, **kwargs):
                 raise AssertionError("tier0_audit must not generate AI tokens")
 
         with tempfile.TemporaryDirectory() as td:
@@ -1600,7 +1605,8 @@ class TestAiForge(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls = 0
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
@@ -1718,7 +1724,8 @@ class TestAiForge(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls = 0
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
@@ -1732,7 +1739,8 @@ class TestAiForge(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls = 0
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
@@ -1802,7 +1810,8 @@ class TestAiForge(unittest.TestCase):
                 self.calls = 0
                 self.max_tokens_seen: list[int] = []
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(
@@ -2418,8 +2427,6 @@ class TestAiForge(unittest.TestCase):
 
 def test_supervisor_efficiency_and_routing(self):
     """Verify supervisor routes tickets efficiently and respects VRAM caps."""
-    import json
-    import tempfile
     from pathlib import Path
 
     with tempfile.TemporaryDirectory() as td:

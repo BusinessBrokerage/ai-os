@@ -230,7 +230,7 @@ pub fn is_allowed_container(target: &str) -> bool {
 }
 
 /// Returns true if a path is inside the scoped read/write jail.
-/// Allowed roots: `/var/home`, `/var/lib/aios`, `/tmp/aios-test` (tests only).
+/// Allowed roots: `/var/home`, `/var/lib/aios`. No shared temporary roots.
 pub fn is_scoped_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     // Reject NUL/control bytes, traversal, and absolute escapes
@@ -243,10 +243,8 @@ pub fn is_scoped_path(path: &str) -> bool {
     // Must be absolute and start with an allowed root
     normalized.starts_with("/var/home/")
         || normalized.starts_with("/var/lib/aios/")
-        || normalized.starts_with("/tmp/aios-test/")
         || normalized == "/var/home"
         || normalized == "/var/lib/aios"
-        || normalized == "/tmp/aios-test"
 }
 
 /// Central deterministic safety shutter guarding all OS mutations.

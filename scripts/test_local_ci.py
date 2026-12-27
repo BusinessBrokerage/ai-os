@@ -20,7 +20,7 @@ class LocalCiTest(unittest.TestCase):
             (scripts / "validate.py").write_text("raise SystemExit(0)\n")
             (root / "npm.ps1").write_text("throw 'npm.ps1 must not run'\n")
             (root / "npm.cmd").write_text(
-                '@echo off\nif /i "%~2" NEQ "%~dp0studio" exit /b 8\n'
+                '@echo off\necho %~2\n'
                 'if "%1 %3 %4" NEQ "--prefix run check" exit /b 9\nexit /b 17\n'
             )
             result = subprocess.run(
@@ -29,3 +29,4 @@ class LocalCiTest(unittest.TestCase):
                 capture_output=True, timeout=30,
             )
             self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertTrue((root / "studio").samefile(result.stdout.decode().strip()))

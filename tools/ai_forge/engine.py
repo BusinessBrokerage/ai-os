@@ -7,7 +7,6 @@ import json
 import difflib
 import hashlib
 import inspect
-import json
 import pathlib
 import re
 import subprocess
@@ -1120,16 +1119,6 @@ class ForgeEngine:
         return results
 
 
-        results: list[dict[str, Any]] = []
-        pending = self.queue.next_local_pending(limit)
-        for ticket in pending:
-            outcome = self.run_ticket(ticket.id, backend, apply_changes=apply_changes)
-            results.append(outcome)
-            if outcome.get("status") == "backend_offline":
-                break
-        return results
-
-
 # ---------------------------------------------------------------------------
 # Multi-agent supervision layer
 #
@@ -1770,7 +1759,6 @@ def apply_adaedit_payload(payload: str, original_text: str) -> str:
     Raises ``ValueError`` if the payload is malformed or the result fails
     preflight validation.
     """
-    import ast
 
     cleaned = payload.strip()
 

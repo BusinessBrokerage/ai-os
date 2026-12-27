@@ -61,7 +61,7 @@
       const u = new URL(String(raw || ''));
       if (u.protocol !== 'https:') return '';
       const host = u.hostname.toLowerCase();
-      if (host.endsWith('githubusercontent.com')) return u.toString();
+      if (host === 'avatars.githubusercontent.com') return u.toString();
       return '';
     } catch {
       return '';

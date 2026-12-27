@@ -4,6 +4,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildOsReadiness } from '../os-readiness.js';
+import express from 'express';
+import { once } from 'node:events';
+import { registerGithubOAuthRoutes, createOAuthState, consumeOAuthState } from '../github-oauth.js';
+
+test('OAuth state is single use and status polling is rate limited', async () => {
+  const { state, nonce } = createOAuthState();
+  assert.equal(consumeOAuthState(state, nonce), true);
+  assert.equal(consumeOAuthState(state, nonce), false);
+  const app = express();
+  registerGithubOAuthRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}/api/auth/status`;
+    for (let i = 0; i <= 60; i++) {
+      const response = await fetch(url);
+      assert.equal(response.status, i === 60 ? 429 : 200);
+      await response.text();
+    }
+  } finally {
+    server.close();
+  }
+});
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STUDIO_ROOT = path.resolve(ROOT, 'studio');

@@ -16,9 +16,21 @@ use ai_osd_core::hardware::{
     HardwareProbeInput, MemoryTopology, TaskDifficulty, ThermalReading,
 };
 use ai_osd_core::intent::{
-    is_allowed_container, is_allowed_service, is_scoped_path, is_safe_target, is_sensitive_path,
+    is_allowed_container, is_allowed_service, is_safe_target, is_sensitive_path,
     IntentDecision, IntentGate, IntentRequest, IntentVerb, TrustLevel,
 };
+#[cfg(not(all(test, unix)))]
+use ai_osd_core::intent::is_scoped_path;
+
+#[cfg(all(test, unix))]
+static TEST_JAIL: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(all(test, unix))]
+fn is_scoped_path(raw: &str) -> bool {
+    ai_osd_core::intent::is_scoped_path(raw)
+        || (!raw.contains("..") && TEST_JAIL.get().is_some_and(|root| Path::new(raw).starts_with(root)))
+}
+
 use ai_osd_core::protocol::{
     format_response_json, A2UiScene, HudStateResponse, QuboMetrics, RpcMethod, TaintDetail,
     DEFAULT_SOCKET_PATH,
@@ -1950,7 +1962,7 @@ mod tests {
         let gate = IntentGate::default();
         // Tainted write blocked
         let tainted = handle_rpc_line(
-            "{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{\"path\":\"/tmp/aios-test/hello.txt\",\"content\":\"test\",\"tainted\":true}}", &gate, DEFAULT_RUNTIME_DIR
+            "{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{\"path\":\"/var/home/user/hello.txt\",\"content\":\"test\",\"tainted\":true}}", &gate, DEFAULT_RUNTIME_DIR
         );
         assert!(tainted.contains("\"error\":\"require_human_approval\""));
 
@@ -1977,10 +1989,11 @@ mod tests {
     fn is_scoped_path_allows_only_jailed_roots() {
         assert!(is_scoped_path("/var/home/user/file.txt"));
         assert!(is_scoped_path("/var/lib/aios/models/model.gguf"));
-        assert!(is_scoped_path("/tmp/aios-test/test.txt"));
+        let shared = std::env::temp_dir().join("aios-test/test.txt");
+        assert!(!ai_osd_core::intent::is_scoped_path(&shared.to_string_lossy()));
         assert!(!is_scoped_path("/etc/shadow"));
         assert!(!is_scoped_path("/var/home/../../etc/shadow"));
-        assert!(!is_scoped_path("/tmp/other/file.txt"));
+        assert!(!is_scoped_path("/var/other/file.txt"));
     }
 
     #[test]
@@ -2048,7 +2061,7 @@ mod tests {
         let gate = IntentGate::default();
         let content = "x".repeat(MAX_SCOPED_FILE_BYTES + 1);
         let req = format!(
-            "{{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{{\"path\":\"/tmp/aios-test/big.txt\",\"content\":\"{content}\"}}}}"
+            "{{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{{\"path\":\"/var/home/user/big.txt\",\"content\":\"{content}\"}}}}"
         );
         let resp = handle_rpc_line(&req, &gate, DEFAULT_RUNTIME_DIR);
         assert!(resp.contains("\"ok\":false"));
@@ -2059,9 +2072,12 @@ mod tests {
     #[test]
     fn rpc_scoped_files_roundtrip_and_reject_symlink_escape() {
         let gate = IntentGate::default();
-        let base = format!("/tmp/aios-test/aios-rpc-{}", std::process::id());
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        let dir = std::process::Command::new("mktemp").arg("-d").output().unwrap();
+        assert!(dir.status.success());
+        let base = String::from_utf8(dir.stdout).unwrap();
+        let root = Path::new(base.trim()).canonicalize().unwrap();
+        TEST_JAIL.set(root.clone()).unwrap();
+        let base = root.display().to_string();
         let target = format!("{base}/notes.txt");
 
         let write_req = format!(

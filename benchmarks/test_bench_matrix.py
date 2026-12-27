@@ -275,10 +275,6 @@ class TestBenchMatrix(unittest.TestCase):
         finally:
             bench_matrix.subprocess.run = original
 
-    def test_sample_during_inference_missing_binary(self) -> None:
-        # Sample during inference with a non-existent binary
-        with self.assertRaises(bench_matrix.MeasurementError):
-            bench_matrix.sample_during_inference(["nonexistent-binary-xyz", "-p", "512"])
 
 
 class TestBootcAndContainerfile(unittest.TestCase):

@@ -181,9 +181,7 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
   const copiedServices = allSystemdUnits.filter((u) =>
     cf.copyLines.some((l) => l.includes(u) || (u.endsWith('.slice') && l.includes('*.slice')) || (u.endsWith('.timer') && l.includes('*.timer')))
   );
-  const notCopiedServices = systemdServices.filter((u) => !copiedServices.includes(u));
   const enabledOsServices = systemdServices.filter((u) => cf.enabledUnits.includes(u));
-  const notEnabledServices = systemdServices.filter((u) => !cf.enabledUnits.includes(u));
 
   // --- Scan HUD / UI-UX ---
   const hudDir = path.join(repoRoot, 'hud');

@@ -24,13 +24,11 @@ from .discovery import (
     RepoDiscovery,
     DEFAULT_PROJECT_SLUG,
     PROJECTS_DIR,
-    PROJECT_MANIFEST,
     list_workspaces,
     load_project,
     write_project_manifest,
 )
-from .engine import ForgeEngine, choose_adaedit_mode, apply_adaedit_payload, slice_cargo_json_diagnostics
-from .guide import explain_vram_budget, explain_scam_shield, explain_one_click_undo, explain_health_checks
+from .engine import ForgeEngine
 from .layers import LayerSpec, ProfileManager, render_containerfile, validate_layers
 from .model_manager import ModelManager
 from .policy import (
@@ -41,7 +39,7 @@ from .policy import (
     validate_endpoint,
     validate_ticket_for_local,
 )
-from .queue import TaskTicket, TaskQueue, DEFAULT_PROJECT_SLUG as QUEUE_DEFAULT_SLUG
+from .queue import TaskTicket
 from .research_radar import ResearchRadar
 from .self_upgrade import SelfUpgrader
 
@@ -270,26 +268,6 @@ def _read_git_status(repo_root: pathlib.Path) -> dict[str, Any]:
         "dirty_files": dirty_files,
         "recent_commits": recent_commits,
     }
-
-
-def _find_gh_bin() -> str | None:
-    which = shutil.which("gh")
-    if which:
-        return which
-    plugin_gh = (
-        pathlib.Path.home()
-        / ".gemini"
-        / "config"
-        / "plugins"
-        / "github"
-        / "skills"
-        / "github"
-        / "scripts"
-        / "gh.cmd"
-    )
-    if plugin_gh.exists():
-        return str(plugin_gh)
-    return None
 
 
 def _autodetect_local_llm() -> tuple[str, str]:
@@ -1094,7 +1072,7 @@ def _build_doctor_report(root: pathlib.Path, pair: dict[str, Any] | None = None)
             )
         ci_ok = res.returncode == 0
         ci_detail = "All local CI checks passed" if ci_ok else f"CI failed (exit {res.returncode})"
-    except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         ci_detail = f"CI could not run: {exc}"
     checks.append(
         {
@@ -1175,11 +1153,10 @@ def _build_doctor_report(root: pathlib.Path, pair: dict[str, Any] | None = None)
 
 
 
-def _build_pipeline_report(root: pathlib.Path) -> dict[str, Any]:
+def _build_pipeline_report() -> dict[str, Any]:
     """Local-First + MCP Pipeline Advisor report."""
     pair = {"gpu": {"healthy": False, "detail": "offline"}, "cpu": {"healthy": False, "detail": "offline"}}
     try:
-        from .backends import probe_gateway_pair
         pair = probe_gateway_pair(
             gpu_endpoint="http://127.0.0.1:12349/v1/chat/completions",
             gpu_model="qwen3.5-4b-mtp@q4_k_m",
@@ -1262,7 +1239,7 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
                 "dry_run": True,
                 "report": {"raw": output, "exit_code": proc.returncode},
             }
-    except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return {
             "ok": False,
             "error": str(exc),
@@ -2527,7 +2504,7 @@ def create_server(
                     "api_cache_keys": cache_keys,
                     "ticket_count": ticket_count,
                     "engine_cached": root in _ENGINE_CACHE,
-                    "static_asset_cache_entries": len(_STATIC_ASSET_CACHE),
+                    "static_asset_cache_entries": 0,  # Studio owns static assets.
                     "ttl_seconds": _API_RESPONSE_TTL_S,
                 }
                 self._send_json(200, payload)
@@ -2873,7 +2850,7 @@ def create_server(
                 return
 
             if path == "/api/pipeline":
-                self._send_json(200, _build_pipeline_report(root))
+                self._send_json(200, _build_pipeline_report())
                 return
 
             if path == "/api/ci-status":

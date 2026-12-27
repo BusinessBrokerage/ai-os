@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 
+import { rateLimit } from 'express-rate-limit';
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const GITHUB_USER_URL = 'https://api.github.com/user';
@@ -97,7 +98,7 @@ function pruneMap(map, maxEntries) {
 export function createOAuthState() {
   pruneMap(pendingStates, MAX_PENDING_STATES);
   const state = crypto.randomBytes(32).toString('hex');
-  const nonce = crypto.randomBytes(32).toString('hex');
+  const nonce = sha256Hex(crypto.randomBytes(32).toString('hex'));
   pendingStates.set(state, {
     nonceHash: sha256Hex(nonce),
     expiresAt: Date.now() + STATE_TTL_MS,
@@ -149,7 +150,7 @@ function safeAvatarUrl(raw) {
   try {
     const u = new URL(String(raw || ''));
     if (u.protocol !== 'https:') return '';
-    if (u.hostname.toLowerCase().endsWith('githubusercontent.com')) return u.toString();
+    if (u.hostname === 'avatars.githubusercontent.com') return u.toString();
     return '';
   } catch {
     return '';
@@ -186,6 +187,7 @@ export function renderOAuthCallbackHtml(success, errorMessage) {
 }
 
 export function registerGithubOAuthRoutes(app) {
+  app.use(['/api/auth', '/auth/callback'], rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true }));
   app.get('/api/auth/url', (_req, res) => {
     const clientId = String(process.env.GITHUB_CLIENT_ID || '').trim();
     const clientSecret = String(process.env.GITHUB_CLIENT_SECRET || '').trim();
@@ -200,7 +202,7 @@ export function registerGithubOAuthRoutes(app) {
 
     const { state, nonce } = createOAuthState();
     res.cookie(STATE_COOKIE_NAME, nonce, {
-      ...STATE_COOKIE_BASE,
+      httpOnly: true, secure: true, sameSite: 'none', path: '/auth/callback',
       maxAge: STATE_TTL_MS,
     });
 
@@ -294,7 +296,7 @@ export function registerGithubOAuthRoutes(app) {
       });
 
       res.cookie(SESSION_COOKIE_NAME, sid, {
-        ...BASE_COOKIE_OPTIONS,
+        httpOnly: true, secure: true, sameSite: 'none', path: '/',
         maxAge: SESSION_TTL_MS,
       });
 

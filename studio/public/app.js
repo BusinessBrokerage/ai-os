@@ -36,31 +36,7 @@
     },
   };
 
-  const CI_ICON = {
-    success: 'Γ£ô',
-    failure: 'Γ£ò',
-    cancelled: 'Γèÿ',
-    skipped: 'ΓÇô',
-    in_progress: 'ΓùÉ',
-    queued: 'Γùï',
-    waiting: 'Γùï',
-  };
-
-  const CI_STEP_INFO = {
-    'Build and push bootc OCI image with GHA layer cache':
-      'Running 3 stages: (1) Rust engine (ai-osd / ai-hw-probe / ai-ctl) ΓåÆ (2) llama.cpp CUDA sm_86 + AVX-512 VNNI ΓåÆ (3) bazzite-nvidia-open + bootc container lint ΓåÆ push to ghcr.io.',
-    'Free GitHub runner disk space for bootc build':
-      'Removing unused runner toolchains so CUDA + Bazzite layers fit safely.',
-    'Sign pushed image digest (keyless OIDC)':
-      'Signing the published OCI digest with Sigstore Cosign.',
-  };
-
-  const LAYER_TITLES = [
-    'Layer 0: Telemetry Sensors',
-    'Layer 1: Learning & Planning Engine',
-    'Layer 2: Model & Compute Routing',
-    'Layer 3: Execution & Verification',
-  ];
+  const taskConsole = document.getElementById('task-console');
 
   const NEURAL_FOCUS_GROUPS = {
     before: new Set(['bf-ci', 'bf-tasks', 'bf-boundary', 'ho-iso']),
@@ -90,7 +66,6 @@
     const savedTf = localStorage.getItem('ai-os-task-filter');
     if (savedTf && ['open', 'all', 'pending', 'passed', 'escalated'].includes(savedTf)) currentTaskFilter = savedTf;
   } catch (_) {}
-  let ciPollEnabled = true;
   let ciPollTimer = null;
   let readinessPollTimer = null;
   let autoScannedThisSession = false;
@@ -1640,7 +1615,6 @@
     if (efficiencyEl) {
       const eff = learning.efficiency || {};
       const fmtInt = (n) => Number(n || 0).toLocaleString();
-      const fmtPct = (v) => `${(Number(v || 0) * 100).toFixed(0)}%`;
       const fmtSec = (ms) => `${(Number(ms || 0) / 1000).toFixed(1)}s`;
       const recent = learning.recent_route_stats || {};
       const routeLabels = {
@@ -2041,7 +2015,6 @@
     await loadGitStatus();
   }
 
-  const taskConsole = document.getElementById('task-console');
   document.getElementById('btn-refresh-tasks').addEventListener('click', () => {
     loadTasks();
     pollSprintLive();
