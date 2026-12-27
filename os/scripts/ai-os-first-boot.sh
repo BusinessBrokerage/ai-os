@@ -74,6 +74,8 @@ if [[ ! -f "$HARDWARE_JSON" ]]; then
 }
 EOF
     chmod 0644 "$HARDWARE_JSON"
+    [[ -e "$RUN_DIR/gpu_router.enabled" ]] || : > "$RUN_DIR/gpu_router.enabled"
+    [[ -e "$RUN_DIR/cpu_router.enabled" ]] || : > "$RUN_DIR/cpu_router.enabled"
     log "initialized $HARDWARE_JSON (canonical defaults; ai-hw-probe overrides on probe)"
 fi
 

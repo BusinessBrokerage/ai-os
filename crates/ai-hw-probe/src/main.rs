@@ -2,7 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use ai_osd_core::hardware::{
-    compute_profile, parse_core_cpus_list, render_cpu_affinity_dropin, render_cpu_preset_ini,
+    compute_profile, cpu_router_enabled, gpu_router_enabled, is_external_dgpu_connector,
+    parse_core_cpus_list, render_cpu_affinity_dropin, render_cpu_preset_ini,
     render_gpu_preset_ini, render_hardware_json, render_slice_topology_dropin,
     render_voice_affinity_dropin, HardwareProbeInput,
 };
@@ -14,6 +15,17 @@ fn write_atomic(dir: &std::path::Path, name: &str, content: &str) -> Result<(), 
     let tmp_path = dir.join(format!(".{name}.tmp"));
     fs::write(&tmp_path, content).map_err(|e| format!("failed to write {name}: {e}"))?;
     fs::rename(&tmp_path, &path).map_err(|e| format!("failed to rename {name}: {e}"))
+}
+
+fn sync_router_enabled_marker(dir: &std::path::Path, marker: &str, enabled: bool) {
+    let path = dir.join(marker);
+    if enabled {
+        if let Err(err) = write_atomic(dir, marker, "enabled\n") {
+            eprintln!("ai-hw-probe: warning: unable to write {}: {err}", path.display());
+        }
+    } else if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
 }
 
 fn main() {
@@ -96,6 +108,8 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        sync_router_enabled_marker(&dir, "gpu_router.enabled", gpu_router_enabled(&profile));
+        sync_router_enabled_marker(&dir, "cpu_router.enabled", cpu_router_enabled(&profile));
         #[cfg(target_os = "linux")]
         if !simulate_rtx3060 && dir == std::path::Path::new("/run/ai-os") {
             let slice_dropin_dir = std::path::Path::new("/run/systemd/system/ai-core.slice.d");
@@ -125,6 +139,16 @@ fn main() {
                     "CPUAffinity",
                     &profile.cpu_router_cores,
                 );
+            }
+            if !gpu_router_enabled(&profile) {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["stop", "--no-block", "ai-gpu-router.service"])
+                    .status();
+            }
+            if !cpu_router_enabled(&profile) {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["stop", "--no-block", "ai-cpu-router.service"])
+                    .status();
             }
         }
         println!("wrote AI-OS hardware profile to {}", dir.display());
@@ -219,15 +243,16 @@ fn read_linux_sysfs(
         .map(|kb| kb / 1024)
         .ok_or_else(|| "MemTotal not found or unparseable in /proc/meminfo".to_string())?;
 
-    // --- External dGPU display: optional (may be absent on headless/integrated) ---
-    let external_dgpu_display = external_override || detect_external_drm_connected();
-
-    // --- AC power state: required ---
-    let on_ac_power = detect_ac_power()?;
-
     // --- Discrete VRAM: optional (None = integrated graphics / no discrete GPU) ---
     let discrete_vram_mb = detect_linux_vram_mb();
     let bar1_total_mb = detect_linux_bar1_mb();
+
+    // --- External dGPU display: optional (excludes internal eDP/LVDS/DSI and iGPU connectors) ---
+    let external_dgpu_display =
+        external_override || detect_external_drm_connected(discrete_vram_mb.is_some());
+
+    // --- AC power state: required ---
+    let on_ac_power = detect_ac_power()?;
 
     Ok((
         HardwareProbeInput {
@@ -330,13 +355,29 @@ fn detect_linux_vram_mb() -> Option<u64> {
     None
 }
 
-fn detect_external_drm_connected() -> bool {
+fn read_drm_vendor(connector_path: &std::path::Path, name: &str) -> Option<String> {
+    if let Ok(v) = fs::read_to_string(connector_path.join("device/vendor")) {
+        return Some(v.trim().to_string());
+    }
+    if let Some((card, _)) = name.split_once('-') {
+        let card_vendor = std::path::Path::new("/sys/class/drm")
+            .join(card)
+            .join("device/vendor");
+        if let Ok(v) = fs::read_to_string(card_vendor) {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+fn detect_external_drm_connected(has_discrete_gpu: bool) -> bool {
     let Ok(read_dir) = fs::read_dir("/sys/class/drm") else {
         return false;
     };
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.contains("HDMI") || name.contains("DP-") {
+        let vendor = read_drm_vendor(&entry.path(), &name);
+        if is_external_dgpu_connector(&name, vendor.as_deref(), has_discrete_gpu) {
             if let Ok(status) = fs::read_to_string(entry.path().join("status")) {
                 if status.trim() == "connected" {
                     return true;

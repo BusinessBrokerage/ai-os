@@ -156,6 +156,8 @@ jobs:
     timeout-minutes: 60
     outputs:
       image_ref: ${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}
+      image_name: ${{ steps.tags.outputs.image }}
+      image_digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -181,7 +183,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "list=$image:stable,$image:$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "list=$image:candidate-$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           else
             echo "list=$image:canary" >> "$GITHUB_OUTPUT"
           fi
@@ -211,8 +213,14 @@ jobs:
           build-contexts: ${{ steps.tags.outputs.llama_context }}
           cache-from: type=registry,ref=${{ steps.tags.outputs.image }}:buildcache
           cache-to: type=registry,ref=${{ steps.tags.outputs.image }}:buildcache,mode=max
-      - name: Sign pushed image digest (keyless OIDC)
-        run: cosign sign --yes "${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+      - name: Sign and verify pushed candidate digest (keyless OIDC)
+        run: |
+          pinned="${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+          cosign sign --yes "$pinned"
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/ci-bootc\\.yml@refs/(heads/(main|master)|tags/v)" \
+            "$pinned" >/dev/null
 
   smoke-test-linux:
     name: Live Pre-Boot Linux Container Smoke Test
@@ -242,3 +250,39 @@ jobs:
           docker run --rm -i --network none --entrypoint /bin/bash \
             -v "$GITHUB_WORKSPACE/sdk/python/libaios.py:/tmp/libaios.py:ro" \
             "$IMAGE_REF" -s < scripts/smoke-linux.sh
+
+  promote-stable:
+    name: Promote Signed & Smoke-Tested Digest to Stable
+    needs: [build-bootc, smoke-test-linux]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify signature and promote tested digest
+        env:
+          IMAGE_NAME: ${{ needs.build-bootc.outputs.image_name }}
+          IMAGE_DIGEST: ${{ needs.build-bootc.outputs.image_digest }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          pinned="${IMAGE_NAME}@${IMAGE_DIGEST}"
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/ci-bootc\\.yml@refs/tags/v" \
+            "$pinned" >/dev/null
+          docker buildx imagetools create \
+            -t "${IMAGE_NAME}:stable" \
+            -t "${IMAGE_NAME}:${RELEASE_TAG}" \
+            "$pinned"
+          cosign sign --yes "$pinned"

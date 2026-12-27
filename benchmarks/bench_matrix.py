@@ -623,35 +623,64 @@ def _executable(name: str, fallback: str) -> str:
     return found if found and os.path.isabs(found) else fallback
 
 
+def resolve_scenario_variant(scenario: dict[str, Any], external_monitor: bool) -> dict[str, Any]:
+    """Apply pinned external_variant metadata when benchmarking with an external dGPU display."""
+    if external_monitor and isinstance(scenario.get("external_variant"), dict):
+        merged = dict(scenario)
+        merged.update(scenario["external_variant"])
+        return merged
+    return scenario
+
+
+def parse_router_preset_ini(text: str) -> configparser.ConfigParser:
+    """Parse llama-server router presets that include top-level `version = 1` before sections."""
+    config = configparser.ConfigParser(interpolation=None)
+    config.read_string(f"[__preamble__]\n{text}")
+    return config
+
+
+def verify_model_pin(model_path: pathlib.Path, expected_sha: str, actual_sha: str) -> None:
+    """Fail closed unless expected_sha is a 64-hex pin matching the measured file digest."""
+    expected = expected_sha.strip().lower()
+    actual = actual_sha.strip().lower()
+    if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+        raise MeasurementError(f"Missing or invalid SHA256 pin for {model_path.name}: {expected_sha!r}")
+    if actual != expected:
+        raise MeasurementError(
+            f"SHA256 mismatch for {model_path.name}: expected {expected}, got {actual}"
+        )
+
+
 def _prepare_live_scenario(
     models_dir: pathlib.Path,
     scenario: dict[str, Any],
     host_ram_mb: int,
     external_monitor: bool,
-) -> tuple[pathlib.Path, str, int, str, Provenance] | None:
-    model_path = models_dir / scenario["model_file"]
-    if host_ram_mb < scenario["min_host_ram_mb"]:
-        print(f"[SKIP] insufficient RAM for {scenario['id']}", file=sys.stderr)
+) -> tuple[pathlib.Path, str, int, str, Provenance, dict[str, Any]] | None:
+    active = resolve_scenario_variant(scenario, external_monitor)
+    model_path = models_dir / active["model_file"]
+    if host_ram_mb < active["min_host_ram_mb"]:
+        print(f"[SKIP] insufficient RAM for {active['id']}", file=sys.stderr)
         return None
     if not model_path.exists():
         print(f"[SKIP] missing model file: {model_path}", file=sys.stderr)
         return None
 
-    device = "cpu" if scenario["device"] == "cpu" else "gpu"
+    device = "cpu" if active["device"] == "cpu" else "gpu"
     port = 8081 if device == "cpu" else 8080
     service = f"ai-{device}-router.service"
     provenance = Provenance(
         model_sha256=sample_model_sha256(model_path),
-        model_filename=scenario["model_file"],
+        model_filename=active["model_file"],
         command_line=[service, f"http://127.0.0.1:{port}/completion", str(model_path)],
-        scenario_id=scenario["id"],
+        scenario_id=active["id"],
         kernel_version=sample_kernel_version(),
         driver_version=sample_driver_version(),
         bazzite_release=sample_bazzite_release(),
         host_identifier=sample_host_identifier(),
         external_monitor=external_monitor,
     )
-    return model_path, device, port, service, provenance
+    return model_path, device, port, service, provenance, active
 
 
 def _failed_live_gate(
@@ -704,24 +733,25 @@ def run_live_benchmark(
         prepared = _prepare_live_scenario(models_dir, scenario, host_ram_mb, external_monitor)
         if prepared is None:
             continue
-        model_path, device, port, service, provenance = prepared
+        model_path, device, port, service, provenance, active = prepared
 
-        print(f"[RUN] {scenario['id']}: {scenario['model_file']}")
+        print(f"[RUN] {active['id']}: {active['model_file']}")
 
         try:
+            verify_model_pin(model_path, str(active.get("sha256", "")), provenance.model_sha256)
             pid = int(subprocess.check_output(
                 [systemctl, "show", "-p", "MainPID", "--value", service], timeout=5))
             if pid <= 0:
                 raise MeasurementError(f"{service} inactive")
-            preset = scenario["id"].split("-", 2)[2]
-            config = configparser.ConfigParser(interpolation=None)
-            config.read(f"/run/ai-os/{device}_preset.ini")
+            preset = active["id"].split("-", 2)[2]
+            preset_text = pathlib.Path(f"/run/ai-os/{device}_preset.ini").read_text(encoding="utf-8")
+            config = parse_router_preset_ini(preset_text)
             if config.get(preset, "model", fallback=None) != str(model_path):
                 raise MeasurementError(f"Preset {preset} does not match {model_path}")
             series, ttft_ms, tok_s, load_ms, routing_ms = sample_router(port, preset, pid)
         except (MeasurementError, OSError, ValueError, KeyError, TypeError, configparser.Error,
                 subprocess.SubprocessError, http.client.HTTPException) as exc:
-            results.append(_failed_live_gate(scenario, manifest, host_ram_mb,
+            results.append(_failed_live_gate(active, manifest, host_ram_mb,
                                              external_monitor, provenance, exc))
             continue
 

@@ -4,21 +4,30 @@
 set -euo pipefail
 
 target_ms=300
-unload_url="http://127.0.0.1:8080/models/unload"
+yield_hook="${AI_OS_GAMING_YIELD_BIN:-/usr/bin/ai-os-gaming-yield}"
+if [[ ! -x "$yield_hook" ]] && command -v ai-os-gaming-yield >/dev/null 2>&1; then
+    yield_hook="$(command -v ai-os-gaming-yield)"
+fi
 
 # --- helpers ---
 
 sample_vram_mb() {
-    # Query one numeric column; a failed or unreadable sample cannot prove zero usage.
-    local output total=0 line
-    output="$(nvidia-smi --query-compute-apps=used_memory --format=csv,noheader,nounits 2>/dev/null)" || return 1
+    # Query AI (llama-server) compute apps only so unrelated games/desktop apps cannot skew the gate.
+    local output total=0 line proc mem
+    output="$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null)" || return 1
     if [[ -z "$output" ]]; then
         echo 0
         return
     fi
     while IFS= read -r line; do
-        [[ "$line" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]] || return 1
-        total=$((total + 10#${BASH_REMATCH[1]}))
+        [[ -z "$line" ]] && continue
+        [[ "$line" == *,* ]] || return 1
+        proc="${line%,*}"
+        mem="${line##*,}"
+        [[ "$mem" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]] || return 1
+        if [[ "$proc" == *llama-server* ]]; then
+            total=$((total + 10#${BASH_REMATCH[1]}))
+        fi
     done <<< "$output"
     echo "$total"
 }
@@ -46,15 +55,15 @@ initial_vram="$(sample_vram_mb)" || {
     exit 1
 }
 
-# --- perform GPU yield via HTTP unload ---
-start_ms="$(date +%s%3N)"
-http_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$unload_url" --max-time 0.5 2>/dev/null)" || {
-    printf '{"ok":false,"dry_run":false,"error":"unload request failed","target_ms":%d}\n' "$target_ms"
+# --- perform GPU yield via production gaming hook ---
+if [[ ! -x "$yield_hook" ]]; then
+    printf '{"ok":false,"dry_run":false,"error":"gaming yield hook not executable","target_ms":%d}\n' "$target_ms"
     exit 1
-}
+fi
 
-if [ "$http_code" != "200" ] && [ "$http_code" != "204" ]; then
-    printf '{"ok":false,"dry_run":false,"error":"unload returned HTTP %s","target_ms":%d}\n' "$http_code" "$target_ms"
+start_ms="$(date +%s%3N)"
+if ! "$yield_hook" unload >/dev/null 2>&1; then
+    printf '{"ok":false,"dry_run":false,"error":"gaming yield hook failed","target_ms":%d}\n' "$target_ms"
     exit 1
 fi
 

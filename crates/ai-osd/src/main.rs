@@ -1,8 +1,48 @@
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, MutexGuard};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+const MAX_UNIX_CONNECTIONS: usize = 16;
+#[cfg(unix)]
+const MAX_HUD_WATCH_CONNECTIONS: usize = 4;
+
+fn lock_gate(gate: &Mutex<IntentGate>) -> MutexGuard<'_, IntentGate> {
+    gate.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+#[cfg(unix)]
+struct ActiveSlotGuard(Arc<AtomicUsize>);
+
+#[cfg(unix)]
+impl Drop for ActiveSlotGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(unix)]
+fn try_acquire_slot(counter: &Arc<AtomicUsize>, limit: usize) -> Option<ActiveSlotGuard> {
+    let mut current = counter.load(Ordering::Acquire);
+    while current < limit {
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Some(ActiveSlotGuard(Arc::clone(counter))),
+            Err(observed) => current = observed,
+        }
+    }
+    None
+}
 
 #[allow(dead_code)]
 mod btrfs_snapshot;
@@ -774,13 +814,34 @@ fn live_hardware_json() -> String {
         let measured_ram = read_proc_meminfo_mb().0;
         let total_ram_mb = measured_ram.unwrap_or(16_384);
 
-        // Detect external dGPU display via /sys/class/drm
+        // Detect discrete VRAM via nvidia-smi or AMD sysfs; preserve the
+        // reference 6 GB profile in GPU-less containers/CI runners.
+        let measured_vram = detect_linux_vram_mb();
+        let discrete_vram_mb = measured_vram.or(Some(6_144));
+        let has_discrete_gpu = discrete_vram_mb.is_some();
+
+        // Detect external dGPU display via /sys/class/drm (excludes internal eDP/LVDS/DSI and iGPU)
         let external_dgpu_display = std::fs::read_dir("/sys/class/drm")
             .ok()
             .and_then(|read_dir| {
                 read_dir.flatten().find_map(|entry| {
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if name.contains("HDMI") || name.contains("DP-") {
+                    let vendor = std::fs::read_to_string(entry.path().join("device/vendor"))
+                        .ok()
+                        .or_else(|| {
+                            let (card, _) = name.split_once('-')?;
+                            std::fs::read_to_string(
+                                std::path::Path::new("/sys/class/drm")
+                                    .join(card)
+                                    .join("device/vendor"),
+                            )
+                            .ok()
+                        });
+                    if ai_osd_core::hardware::is_external_dgpu_connector(
+                        &name,
+                        vendor.as_deref(),
+                        has_discrete_gpu,
+                    ) {
                         fs_read_status_connected(entry.path().join("status"))
                     } else {
                         None
@@ -791,11 +852,6 @@ fn live_hardware_json() -> String {
 
         // Detect AC power from sysfs
         let on_ac_power = read_ac_online();
-
-        // Detect discrete VRAM via nvidia-smi or AMD sysfs; preserve the
-        // reference 6 GB profile in GPU-less containers/CI runners.
-        let measured_vram = detect_linux_vram_mb();
-        let discrete_vram_mb = measured_vram.or(Some(6_144));
 
         // CPU topology
         let mut cpu_entries = Vec::new();
@@ -1100,7 +1156,7 @@ fn hardware_json_payload(runtime_dir: &str) -> String {
 
 fn handle_evaluate_intent(
     trimmed: &str,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     caller: &CallerContext,
     runtime_dir: &str,
@@ -1121,7 +1177,7 @@ fn handle_evaluate_intent(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let decision = gate.evaluate(&IntentRequest { verb, target }, &taints);
+    let decision = lock_gate(gate).evaluate(&IntentRequest { verb, target }, &taints);
     let payload = format!(
         "{{\"verb\":\"{}\",\"decision\":\"{}\",\"tainted\":{},\"secret_read\":{}}}",
         verb.as_str(),
@@ -1155,7 +1211,7 @@ fn handle_system_status() -> String {
 
 fn handle_upgrade_bootc(
     trimmed: &str,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     caller: &CallerContext,
     runtime_dir: &str,
@@ -1167,7 +1223,7 @@ fn handle_upgrade_bootc(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let decision = gate.evaluate(
+    let decision = lock_gate(gate).evaluate(
         &IntentRequest {
             verb: IntentVerb::UpgradeBootc,
             target: "bootc".to_string(),
@@ -1183,6 +1239,7 @@ fn handle_upgrade_bootc(
     }
     match run_fixed_argv("bootc", &["upgrade"]) {
         Ok(output) => {
+            lock_gate(gate).record_success();
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&output)
@@ -1190,6 +1247,7 @@ fn handle_upgrade_bootc(
             format_response_json(RpcMethod::UpgradeBootc, true, &payload)
         }
         Err(err) => {
+            lock_gate(gate).record_failure();
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&err)
@@ -1217,7 +1275,7 @@ fn control_service_decision_error(
 
 fn handle_control_service(
     trimmed: &str,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     caller: &CallerContext,
     runtime_dir: &str,
@@ -1242,7 +1300,7 @@ fn handle_control_service(
         verb: intent_verb,
         target: unit.clone(),
     };
-    let decision = gate.evaluate(&intent_req, &taints);
+    let decision = lock_gate(gate).evaluate(&intent_req, &taints);
 
     if let Some(code) = control_service_decision_error(decision, is_mutating) {
         return format_response_json(
@@ -1281,6 +1339,7 @@ fn handle_control_service(
     };
     match run_fixed_argv("systemctl", &["--no-pager", systemctl_verb, &unit]) {
         Ok(output) => {
+            lock_gate(gate).record_success();
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&unit),
@@ -1290,6 +1349,7 @@ fn handle_control_service(
             format_response_json(RpcMethod::ControlService, true, &payload)
         }
         Err(err) => {
+            lock_gate(gate).record_failure();
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&unit),
@@ -1433,7 +1493,7 @@ fn scoped_path_error(path: &str, code: &str) -> String {
 
 fn handle_scoped_write_file(
     trimmed: &str,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     caller: &CallerContext,
     runtime_dir: &str,
@@ -1460,7 +1520,7 @@ fn handle_scoped_write_file(
         verb: IntentVerb::WriteScopedFile,
         target: "scoped-write".to_string(),
     };
-    let decision = gate.evaluate(&intent_req, &taints);
+    let decision = lock_gate(gate).evaluate(&intent_req, &taints);
     if let Some(code) = gate_denial_error(decision) {
         return format_response_json(
             RpcMethod::ScopedWriteFile,
@@ -1471,12 +1531,17 @@ fn handle_scoped_write_file(
 
     let canonical = match resolve_scoped_write_path(&path) {
         Ok(target) => target,
-        Err(err) => return scoped_path_error(&path, &err),
+        Err(err) => {
+            lock_gate(gate).record_failure();
+            return scoped_path_error(&path, &err);
+        }
     };
     let target = canonical.to_string_lossy();
     if let Err(err) = std::fs::write(&canonical, &content) {
+        lock_gate(gate).record_failure();
         return scoped_path_error(&target, &err.to_string());
     }
+    lock_gate(gate).record_success();
     let payload = format!(
         "{{\"path\":\"{}\",\"ok\":true,\"bytes_written\":{}}}",
         json_escape(&target),
@@ -1487,7 +1552,7 @@ fn handle_scoped_write_file(
 
 fn handle_yield_vram(
     trimmed: &str,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     caller: &CallerContext,
     runtime_dir: &str,
@@ -1499,7 +1564,7 @@ fn handle_yield_vram(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let decision = gate.evaluate(
+    let decision = lock_gate(gate).evaluate(
         &IntentRequest {
             verb: IntentVerb::YieldVramForGame,
             target: "gpu-router".to_string(),
@@ -1514,6 +1579,11 @@ fn handle_yield_vram(
         );
     }
     let (verified, elapsed_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
+    if verified {
+        lock_gate(gate).record_success();
+    } else {
+        lock_gate(gate).record_failure();
+    }
     let payload = yield_payload(verified, elapsed_ms);
     format_response_json(RpcMethod::YieldVramForGame, verified && elapsed_ms <= 300, &payload)
 }
@@ -1573,7 +1643,7 @@ fn handle_select_inference_plan(trimmed: &str, runtime_dir: &str) -> String {
 /// using server-derived taint state and a verified caller context.
 pub fn handle_rpc_line_with_context(
     line: &str,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     caller: &CallerContext,
     runtime_dir: &str,
@@ -1610,16 +1680,18 @@ pub fn handle_rpc_line_with_context(
 }
 
 /// Dispatches a single newline-delimited JSON-RPC frame with default local context.
+#[cfg(test)]
 pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> String {
+    let shared_gate = Mutex::new(gate.clone());
     let taint_state = ServerTaintState::default();
     let caller = CallerContext::local_stdio();
-    handle_rpc_line_with_context(line, gate, &taint_state, &caller, runtime_dir)
+    handle_rpc_line_with_context(line, &shared_gate, &taint_state, &caller, runtime_dir)
 }
 
 fn handle_system_rpc(
     method: &str,
     trimmed: &str,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     caller: &CallerContext,
     runtime_dir: &str,
@@ -1649,7 +1721,7 @@ fn handle_system_rpc(
 }
 
 fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
-    let gate = IntentGate::default();
+    let gate = Mutex::new(IntentGate::default());
     let taint_state = ServerTaintState::default();
     let caller = CallerContext::local_stdio();
     let stdin = std::io::stdin();
@@ -1672,7 +1744,7 @@ fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
 #[cfg(unix)]
 fn handle_hud_watch(
     stream: &mut UnixStream,
-    _gate: &IntentGate,
+    _gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     runtime_dir: &str,
 ) -> std::io::Result<()> {
@@ -1720,10 +1792,11 @@ fn handle_hud_watch(
 #[cfg(unix)]
 fn handle_unix_connection(
     stream: UnixStream,
-    gate: &IntentGate,
+    gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     policy: &PeerPolicy,
     runtime_dir: &str,
+    hud_watch_conns: &Arc<AtomicUsize>,
 ) {
     use std::io::BufReader;
 
@@ -1755,6 +1828,18 @@ fn handle_unix_connection(
         }
         let method = extract_json_str(&line, "method").unwrap_or_default();
         if method == RpcMethod::HudWatch.as_str() {
+            let Some(_watch_guard) = try_acquire_slot(hud_watch_conns, MAX_HUD_WATCH_CONNECTIONS)
+            else {
+                let resp = format_response_json(
+                    RpcMethod::HudWatch,
+                    false,
+                    "{\"error\":\"hud_watch_limit_reached\"}",
+                );
+                if writeln!(writer, "{resp}").is_err() || writer.flush().is_err() {
+                    break;
+                }
+                continue;
+            };
             if handle_hud_watch(&mut writer, gate, taint_state, runtime_dir).is_err() {
                 break;
             }
@@ -1787,12 +1872,36 @@ fn serve_unix(socket_path: &str, runtime_dir: &str, policy: &PeerPolicy) -> std:
         std::fs::Permissions::from_mode(0o600)
     };
     std::fs::set_permissions(path, perms)?;
-    let gate = IntentGate::default();
-    let taint_state = ServerTaintState::default();
+    let gate = Arc::new(Mutex::new(IntentGate::default()));
+    let taint_state = Arc::new(ServerTaintState::default());
+    let shared_policy = Arc::new(policy.clone());
+    let shared_runtime: Arc<str> = Arc::from(runtime_dir);
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let hud_watch_conns = Arc::new(AtomicUsize::new(0));
+
     for incoming in listener.incoming() {
         match incoming {
-            Ok(stream) => {
-                handle_unix_connection(stream, &gate, &taint_state, policy, runtime_dir);
+            Ok(mut stream) => {
+                let Some(slot_guard) = try_acquire_slot(&active_conns, MAX_UNIX_CONNECTIONS)
+                else {
+                    let resp = format_response_json(
+                        RpcMethod::GetStatus,
+                        false,
+                        "{\"error\":\"server_busy\"}",
+                    );
+                    let _ = writeln!(stream, "{resp}");
+                    let _ = stream.flush();
+                    continue;
+                };
+                let g = Arc::clone(&gate);
+                let t = Arc::clone(&taint_state);
+                let p = Arc::clone(&shared_policy);
+                let r = Arc::clone(&shared_runtime);
+                let hw = Arc::clone(&hud_watch_conns);
+                std::thread::spawn(move || {
+                    let _guard = slot_guard;
+                    handle_unix_connection(stream, &g, &t, &p, &r, &hw);
+                });
             }
             Err(err) => {
                 eprintln!("ai-osd accept error: {err}");
@@ -2358,7 +2467,7 @@ mod tests {
 
     #[test]
     fn server_taint_blocks_all_five_handlers_even_when_client_sends_false() {
-        let gate = IntentGate::default();
+        let gate = Mutex::new(IntentGate::default());
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
@@ -2476,7 +2585,7 @@ mod tests {
 
     #[test]
     fn scoped_read_sensitive_path_records_secret_read_for_subsequent_rpcs() {
-        let gate = IntentGate::default();
+        let gate = Mutex::new(IntentGate::default());
         let taint_state = ServerTaintState::default();
         let caller = CallerContext {
             peer_key: 4242,
@@ -2520,20 +2629,51 @@ mod tests {
         assert!(hud.contains("\"taintMask\":2") || hud.contains("\"taintMask\":3"), "{hud}");
     }
 
+    #[test]
+    fn circuit_breaker_locks_after_three_failed_executions() {
+        let gate = Mutex::new(IntentGate::default());
+        let taint = ServerTaintState::default();
+        let caller = CallerContext::local_stdio();
+        let req = "{\"method\":\"org.aios.Engine.ControlService\",\"priority\":2,\"params\":{\"verb\":\"status\",\"unit\":\"aios-nonexistent-unit.service\"}}";
+        for _ in 0..3 {
+            let resp = handle_rpc_line_with_context(req, &gate, &taint, &caller, DEFAULT_RUNTIME_DIR);
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+        }
+        let locked = handle_rpc_line_with_context(req, &gate, &taint, &caller, DEFAULT_RUNTIME_DIR);
+        assert!(locked.contains("\"error\":\"circuit_breaker_locked\""), "{locked}");
+        let eval = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"query_status\",\"target\":\"ai-osd.service\"}}",
+            &gate,
+            &taint,
+            &caller,
+            DEFAULT_RUNTIME_DIR,
+        );
+        assert!(eval.contains("DENY_CIRCUIT_BREAKER_LOCKED"), "{eval}");
+    }
+
     #[cfg(all(unix, target_os = "linux"))]
     #[test]
     fn handle_unix_connection_authorizes_and_denies_peers() {
         use std::io::BufReader;
 
-        let gate = IntentGate::default();
+        let gate = Mutex::new(IntentGate::default());
         let taint_state = ServerTaintState::default();
         let euid = peer_auth::current_euid();
+        let hud_watch_conns = Arc::new(AtomicUsize::new(0));
 
         // Authorized peer gets normal NDJSON GetStatus response.
         let (mut client_ok, server_ok) = UnixStream::pair().expect("pair ok");
         let allow = PeerPolicy::for_daemon(euid, &[]);
+        let hw_ok = Arc::clone(&hud_watch_conns);
         let handle_ok = std::thread::spawn(move || {
-            handle_unix_connection(server_ok, &gate, &taint_state, &allow, DEFAULT_RUNTIME_DIR);
+            handle_unix_connection(
+                server_ok,
+                &gate,
+                &taint_state,
+                &allow,
+                DEFAULT_RUNTIME_DIR,
+                &hw_ok,
+            );
         });
         writeln!(
             client_ok,
@@ -2553,9 +2693,10 @@ mod tests {
             "{\"method\":\"org.aios.Engine.HudWatch\",\"priority\":2,\"params\":{}}\n",
         ] {
             let (mut client_deny, server_deny) = UnixStream::pair().expect("pair deny");
-            let gate_deny = IntentGate::default();
+            let gate_deny = Mutex::new(IntentGate::default());
             let taint_deny = ServerTaintState::default();
             let deny = PeerPolicy::strict_uids(&[euid.saturating_add(1)]);
+            let hw_deny = Arc::clone(&hud_watch_conns);
             let handle_deny = std::thread::spawn(move || {
                 handle_unix_connection(
                     server_deny,
@@ -2563,6 +2704,7 @@ mod tests {
                     &taint_deny,
                     &deny,
                     DEFAULT_RUNTIME_DIR,
+                    &hw_deny,
                 );
             });
             let _ = client_deny.write_all(payload.as_bytes());
@@ -2575,5 +2717,59 @@ mod tests {
             assert!(resp_deny.contains("\"ok\":false"), "{resp_deny}");
             assert!(resp_deny.contains("\"error\":\"peer_unauthorized\""), "{resp_deny}");
         }
+    }
+
+    #[cfg(all(unix, target_os = "linux"))]
+    #[test]
+    fn unix_server_serves_status_while_hud_watch_is_open() {
+        use std::io::BufReader;
+
+        let sock_path = format!(
+            "/tmp/ai-osd-watch-conc-{}.sock",
+            std::process::id()
+        );
+        let sock_server = sock_path.clone();
+        let euid = peer_auth::current_euid();
+        std::thread::spawn(move || {
+            let policy = PeerPolicy::for_daemon(euid, &[]);
+            let _ = serve_unix(&sock_server, DEFAULT_RUNTIME_DIR, &policy);
+        });
+
+        let mut connected = None;
+        for _ in 0..50 {
+            if let Ok(s) = UnixStream::connect(&sock_path) {
+                connected = Some(s);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut watch_client = connected.expect("connect watch client");
+        writeln!(
+            watch_client,
+            "{{\"method\":\"org.aios.Engine.HudWatch\",\"priority\":2,\"params\":{{}}}}"
+        )
+        .expect("send hud watch");
+        let mut watch_line = String::new();
+        BufReader::new(watch_client.try_clone().expect("clone watch"))
+            .read_line(&mut watch_line)
+            .expect("read initial hud watch");
+        assert!(watch_line.contains("\"ok\":true"), "{watch_line}");
+
+        let mut status_client = UnixStream::connect(&sock_path).expect("connect status client");
+        status_client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        writeln!(
+            status_client,
+            "{{\"method\":\"org.aios.Engine.GetStatus\",\"priority\":2,\"params\":{{}}}}"
+        )
+        .expect("send status");
+        let mut status_line = String::new();
+        BufReader::new(&status_client)
+            .read_line(&mut status_line)
+            .expect("read status while watch open");
+        assert!(status_line.contains("\"status\":\"serving\""), "{status_line}");
+        drop(watch_client);
+        let _ = std::fs::remove_file(&sock_path);
     }
 }

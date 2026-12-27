@@ -569,3 +569,33 @@ test('Bridge preserves receipt hash chain past 200 entries and rejects NaN/negat
   }
 });
 
+test('Rejected high-priority VRAM reservation leaves active slot, monitor flag, and receipts clean; classifyFit clamps <6 GB GPUs', async () => {
+  const os = await import('node:os');
+  const { createBridgeEngine } = await import('../bridge-contract.js');
+  const tmpFile = path.join(os.tmpdir(), `ai-os-preempt-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+  try {
+    const engine = createBridgeEngine({ rootDir: ROOT, stateFilePath: tmpFile, getSeparationClean: () => true, getTickets: () => [] });
+    const first = engine.reserveVram({ id: 'slot-a', model: 'Qwen3.5-4B', vram_mb: 2600, priority: 'InteractiveUser', external_monitor: false });
+    assert.equal(first.ok, true);
+    const beforeIds = new Set(engine.getOverview().receipts.items.map((r) => r.id));
+
+    const denied = engine.reserveVram({ id: 'game-big', model: 'GameYieldBig', vram_mb: 5400, priority: 'GameYield', external_monitor: true });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.status, 409);
+    assert.equal(engine.getVramStatus().active_model.id, 'slot-a');
+    assert.equal(engine.getVramStatus().external_monitor, false);
+    const added = engine.getOverview().receipts.items.filter((r) => !beforeIds.has(r.id));
+    assert.equal(added.some((r) => r.action === 'YieldVramForGame' && r.decision === 'preempted'), false);
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup errors for temporary fixture files
+    }
+  }
+
+  const serverSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'server.js'), 'utf8');
+  assert.ok(serverSrc.includes('Math.min(preferred, Math.max(0, vramMb - reserve))'));
+  assert.ok(!serverSrc.includes('const vramCap = externalMonitor && vramMb <= 6144 ? 4800 : vramMb <= 6144 ? 5300'));
+});
+

@@ -650,7 +650,6 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
     }
     const vramMb = Math.round(rawVram);
     const externalMonitor = typeof input.external_monitor === 'boolean' ? input.external_monitor : state.external_monitor;
-    state.external_monitor = externalMonitor;
     const capMb = getVramCapMb(externalMonitor);
     const modelName = String(input.model || 'local-model').trim().slice(0, 80);
     const modelId = String(input.id || modelName).trim().slice(0, 80);
@@ -658,34 +657,25 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
     const priorityLevel = PRIORITY_LEVELS[priorityName];
     const mode = input.mode === 'measured' ? 'measured' : 'configured';
 
-    // Strict 1-resident-GPU-model ceiling (unless strictly higher priority preempts)
+    // Validate strict 1-resident-GPU-model ceiling & capacity BEFORE mutating state or emitting preemption receipt.
     const active = state.vram.active_model;
-    if (active && active.id !== modelId) {
-      if (priorityLevel > active.priority_level) {
-        appendReceipt({
-          action: 'YieldVramForGame',
-          tier: 'tier0',
-          decision: 'preempted',
-          actor: 'system_gate',
-          summary: `${priorityName} preempted ${active.name} (${active.vram_mb} MB) to 0 MB.`,
-        });
-      } else {
-        const receipt = appendReceipt({
-          action: 'vram_reserve',
-          tier: 'tier2',
-          decision: 'vram_blocked',
-          actor: 'system_gate',
-          summary: `Blocked ${modelName} (${vramMb} MB): ${active.name} already holds the 1 GPU slot.`,
-        });
-        return {
-          ok: false,
-          status: 409,
-          error: `Only 1 GPU model may run at a time (${active.name} is active). Release it first or route to CPU / Tier 0 (0 MB VRAM).`,
-          fallback: 'cpu_tier0',
-          vram: getVramStatus(),
-          receipt,
-        };
-      }
+    const willPreempt = Boolean(active && active.id !== modelId && priorityLevel > active.priority_level);
+    if (active && active.id !== modelId && !willPreempt) {
+      const receipt = appendReceipt({
+        action: 'vram_reserve',
+        tier: 'tier2',
+        decision: 'vram_blocked',
+        actor: 'system_gate',
+        summary: `Blocked ${modelName} (${vramMb} MB): ${active.name} already holds the 1 GPU slot.`,
+      });
+      return {
+        ok: false,
+        status: 409,
+        error: `Only 1 GPU model may run at a time (${active.name} is active). Release it first or route to CPU / Tier 0 (0 MB VRAM).`,
+        fallback: 'cpu_tier0',
+        vram: getVramStatus(),
+        receipt,
+      };
     }
 
     if (vramMb > capMb) {
@@ -704,6 +694,17 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
         vram: getVramStatus(),
         receipt,
       };
+    }
+
+    state.external_monitor = externalMonitor;
+    if (willPreempt) {
+      appendReceipt({
+        action: 'YieldVramForGame',
+        tier: 'tier0',
+        decision: 'preempted',
+        actor: 'system_gate',
+        summary: `${priorityName} preempted ${active.name} (${active.vram_mb} MB) to 0 MB.`,
+      });
     }
 
     state.vram.active_model = {

@@ -15,12 +15,12 @@ cat > "$fixtures/sleep" <<'EOF'
 #!/bin/bash
 exit 0
 EOF
-cat > "$fixtures/curl" <<'EOF'
+cat > "$fixtures/ai-os-gaming-yield" <<'EOF'
 #!/bin/bash
+[[ "$1" == "unload" ]] || exit 2
 case "$SCENARIO" in
-    unavailable) exit 7 ;;
-    rejected) echo 503 ;;
-    *) echo 200 ;;
+    hook-fail) exit 1 ;;
+    *) exit 0 ;;
 esac
 EOF
 chmod +x "$fixtures/"*
@@ -29,7 +29,7 @@ check() {
     local scenario=$1 expected_rc=$2 expected_field=$3 output rc=0
     shift 3
     echo 0 > "$fixtures/clock"
-    output=$(SCENARIO="$scenario" PATH="$fixtures" "$BASH" "$script" "$@") || rc=$?
+    output=$(SCENARIO="$scenario" AI_OS_GAMING_YIELD_BIN="$fixtures/ai-os-gaming-yield" PATH="$fixtures" "$BASH" "$script" "$@") || rc=$?
     if [[ $rc != "$expected_rc" || "$output" != *"$expected_field"* ]]; then
         printf 'FAIL: %s exited %s: %s\n' "$scenario" "$rc" "$output" >&2
         exit 1
@@ -42,27 +42,33 @@ check missing 1 'nvidia-smi not found'
 
 cat > "$fixtures/nvidia-smi" <<'EOF'
 #!/bin/bash
-[[ "$1" == "--query-compute-apps=used_memory" ]] || exit 2
+[[ "$1" == "--query-compute-apps=process_name,used_memory" ]] || exit 2
 read -r ms < "$PATH/clock"
 case "$SCENARIO" in
     malformed) echo '[N/A]' ;;
     empty) exit 0 ;;
-    held) echo 2048 ;;
+    held) printf '/usr/bin/llama-server, 2048\n' ;;
+    unrelated-game)
+        if [[ $ms == 0 ]]; then
+            printf '/usr/bin/llama-server, 1024\n/usr/bin/game, 2048\n'
+        else
+            printf '/usr/bin/game, 2048\n'
+        fi ;;
     *)
         if [[ $ms == 0 ]]; then
-            printf '1024\n1024\n'
+            printf '/usr/bin/llama-server, 1024\n/usr/bin/llama-server, 1024\n'
         elif [[ "$SCENARIO" == failed-sample ]]; then
             exit 1
         else
-            echo 0
+            printf '/usr/bin/llama-server, 0\n'
         fi ;;
 esac
 EOF
 chmod +x "$fixtures/nvidia-smi"
 check released 0 '"ai_vram_mb":0,"peak_vram_mb":2048'
+check unrelated-game 0 '"ai_vram_mb":0,"peak_vram_mb":1024'
 check held 1 '"ok":false'
-check unavailable 1 'unload request failed'
-check rejected 1 'HTTP 503'
+check hook-fail 1 'gaming yield hook failed'
 check malformed 1 'failed to read initial VRAM'
 check failed-sample 1 'failed to read VRAM during yield'
 check empty 0 '"ai_vram_mb":0'

@@ -258,10 +258,69 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
     }
 }
 
+/// Classifies whether a `/sys/class/drm/<connector>` entry represents an external
+/// display attached to a discrete GPU (excluding built-in laptop panels like `eDP-1`,
+/// `LVDS-1`, `DSI-1`, and excluding Intel iGPU `0x8086` connectors when a dGPU exists).
+pub fn is_external_dgpu_connector(
+    connector_name: &str,
+    pci_vendor_hex: Option<&str>,
+    has_discrete_gpu: bool,
+) -> bool {
+    let Some((card, conn)) = connector_name.split_once('-') else {
+        return false;
+    };
+    if !card.starts_with("card") || card.len() <= 4 || !card[4..].bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let upper = conn.to_ascii_uppercase();
+    if upper.starts_with("EDP")
+        || upper.starts_with("LVDS")
+        || upper.starts_with("DSI")
+        || upper.starts_with("VIRTUAL")
+    {
+        return false;
+    }
+    let is_external_kind = upper == "HDMI"
+        || upper.starts_with("HDMI-")
+        || upper == "DP"
+        || upper.starts_with("DP-")
+        || upper == "DVI"
+        || upper.starts_with("DVI-")
+        || upper == "VGA"
+        || upper.starts_with("VGA-");
+    if !is_external_kind {
+        return false;
+    }
+    if has_discrete_gpu {
+        if let Some(vendor) = pci_vendor_hex {
+            if vendor.trim().eq_ignore_ascii_case("0x8086") {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Minimum discrete/unified VRAM cap (MB) required to run GPU router presets safely.
+pub const MIN_GPU_ROUTER_VRAM_CAP_MB: u64 = 2_048;
+
+/// Returns whether `ai-gpu-router.service` should run for this profile.
+pub fn gpu_router_enabled(profile: &HardwareProfile) -> bool {
+    profile.topology != MemoryTopology::Tier0SafeFloor
+        && profile.on_ac_power
+        && profile.vram_cap_mb >= MIN_GPU_ROUTER_VRAM_CAP_MB
+}
+
+/// Returns whether `ai-cpu-router.service` should run for this profile.
+pub fn cpu_router_enabled(profile: &HardwareProfile) -> bool {
+    profile.topology != MemoryTopology::Tier0SafeFloor
+}
+
 /// Renders `/run/ai-os/gpu_preset.ini` for `llama-server` Router Mode (`:8080`, `--models-max 1`).
 pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
-    if profile.topology == MemoryTopology::Tier0SafeFloor || !profile.on_ac_power {
-        return "; GPU router disabled (Tier 0 safe floor or battery mode)\n".to_string();
+    if !gpu_router_enabled(profile) {
+        return "; GPU router disabled (Tier 0 safe floor, battery mode, or insufficient VRAM cap)\n"
+            .to_string();
     }
 
     let daily_ctx = if profile.external_dgpu_display {
@@ -280,29 +339,45 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
     ));
     out.push_str("version = 1\n\n");
 
-    out.push_str("[daily-flow]\n");
-    out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
-    out.push_str("n-gpu-layers = 99\n");
-    out.push_str(&format!("ctx-size = {daily_ctx}\n"));
-    out.push_str("cache-type-k = q8_0\n");
-    out.push_str("cache-type-v = q8_0\n");
-    out.push_str("flash-attn = on\n");
-    out.push_str("cache-reuse = 256\n");
-    out.push_str("parallel = 4\n");
-    out.push_str("min-p = 0.05\n\n");
+    if validate_preset_vram(
+        profile, 2_600, daily_ctx, 32, 4, 256, 0.25, KvQuant::Q8_0, 4, 0,
+    )
+    .is_ok()
+    {
+        out.push_str("[daily-flow]\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+        out.push_str("n-gpu-layers = 99\n");
+        out.push_str(&format!("ctx-size = {daily_ctx}\n"));
+        out.push_str("cache-type-k = q8_0\n");
+        out.push_str("cache-type-v = q8_0\n");
+        out.push_str("flash-attn = on\n");
+        out.push_str("cache-reuse = 256\n");
+        out.push_str("parallel = 4\n");
+        out.push_str("min-p = 0.05\n\n");
+    }
 
     if profile.external_dgpu_display && profile.total_vram_mb <= 6_144 {
-        out.push_str("[deep-architect]\n");
-        out.push_str("# External monitor cap (4,800 MB): prefer Qwen3.5-4B Q8_0 over 9B\n");
-        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q8_0.gguf\n");
-        out.push_str("n-gpu-layers = 99\n");
-        out.push_str("ctx-size = 8192\n");
-        out.push_str("cache-type-k = q4_0\n");
-        out.push_str("cache-type-v = q4_0\n");
-        out.push_str("flash-attn = on\n");
-        out.push_str("parallel = 1\n");
-        out.push_str("min-p = 0.05\n\n");
-    } else {
+        if validate_preset_vram(
+            profile, 2_600, 8_192, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0,
+        )
+        .is_ok()
+        {
+            out.push_str("[deep-architect]\n");
+            out.push_str("# External monitor cap (4,800 MB): pinned Qwen3.5-4B Q4_K_M replaces 9B\n");
+            out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+            out.push_str("n-gpu-layers = 99\n");
+            out.push_str("ctx-size = 8192\n");
+            out.push_str("cache-type-k = q4_0\n");
+            out.push_str("cache-type-v = q4_0\n");
+            out.push_str("flash-attn = on\n");
+            out.push_str("parallel = 1\n");
+            out.push_str("min-p = 0.05\n\n");
+        }
+    } else if validate_preset_vram(
+        profile, 4_200, 8_192, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0,
+    )
+    .is_ok()
+    {
         out.push_str("[deep-architect]\n");
         out.push_str("# v2.4 calibrated: UD-IQ3_XXS avoids PCIe spill & 2-bit syntax collapse on 6 GB VRAM\n");
         out.push_str("model = /var/lib/ai-os/models/Qwen3.5-9B-UD-IQ3_XXS.gguf\n");
@@ -316,29 +391,41 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
         out.push_str("stop-timeout = 120\n\n");
     }
 
-    out.push_str("[long-context]\n");
-    out.push_str("# 32K compressed KV-cache (q4_0) tuned for Qwen3.5 hybrid Gated DeltaNet\n");
-    out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
-    out.push_str("n-gpu-layers = 99\n");
-    out.push_str("ctx-size = 32768\n");
-    out.push_str("cache-type-k = q4_0\n");
-    out.push_str("cache-type-v = q4_0\n");
-    out.push_str("flash-attn = on\n");
-    out.push_str("cache-reuse = 256\n");
-    out.push_str("parallel = 1\n");
-    out.push_str("min-p = 0.05\n\n");
+    if validate_preset_vram(
+        profile, 2_600, 32_768, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0,
+    )
+    .is_ok()
+    {
+        out.push_str("[long-context]\n");
+        out.push_str("# 32K compressed KV-cache (q4_0) tuned for Qwen3.5 hybrid Gated DeltaNet\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+        out.push_str("n-gpu-layers = 99\n");
+        out.push_str("ctx-size = 32768\n");
+        out.push_str("cache-type-k = q4_0\n");
+        out.push_str("cache-type-v = q4_0\n");
+        out.push_str("flash-attn = on\n");
+        out.push_str("cache-reuse = 256\n");
+        out.push_str("parallel = 1\n");
+        out.push_str("min-p = 0.05\n\n");
+    }
 
-    out.push_str("[vision-copilot]\n");
-    out.push_str("# v2.4 calibrated: fits 4,800 MB external cap (replaces un-offloaded Gemma 4 E4B)\n");
-    out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
-    out.push_str("mmproj = /var/lib/ai-os/models/mmproj-F16.gguf\n");
-    out.push_str("n-gpu-layers = 99\n");
-    out.push_str("ctx-size = 8192\n");
-    out.push_str("cache-type-k = q8_0\n");
-    out.push_str("cache-type-v = q8_0\n");
-    out.push_str("flash-attn = on\n");
-    out.push_str("parallel = 1\n");
-    out.push_str("stop-timeout = 120\n");
+    if validate_preset_vram(
+        profile, 3_600, 8_192, 32, 4, 256, 0.25, KvQuant::Q8_0, 1, 0,
+    )
+    .is_ok()
+    {
+        out.push_str("[vision-copilot]\n");
+        out.push_str("# v2.4 calibrated: fits 4,800 MB external cap (replaces un-offloaded Gemma 4 E4B)\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+        out.push_str("mmproj = /var/lib/ai-os/models/mmproj-F16.gguf\n");
+        out.push_str("n-gpu-layers = 99\n");
+        out.push_str("ctx-size = 8192\n");
+        out.push_str("cache-type-k = q8_0\n");
+        out.push_str("cache-type-v = q8_0\n");
+        out.push_str("flash-attn = on\n");
+        out.push_str("parallel = 1\n");
+        out.push_str("stop-timeout = 120\n");
+    }
 
     if profile.allow_30b_moe {
         out.push_str("\n[moe-research]\n");
@@ -1060,6 +1147,41 @@ mod tests {
         assert_eq!(gpu_4gb.cpu_router_cores, vec![1, 2]);
         assert_eq!(gpu_4gb.voice_cores, vec![3]);
         assert!(!gpu_4gb.cpu_router_cores.contains(&0));
+
+        // 4 GB discrete GPU (3,252 MB cap) omits 9B [deep-architect] preset.
+        let ini_4gb = render_gpu_preset_ini(&gpu_4gb);
+        assert!(!ini_4gb.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
+    }
+
+    #[test]
+    fn zero_vram_cap_disables_gpu_router_and_no_gpu_layers_emitted() {
+        let low_vram = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 8_192,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(1_024),
+            physical_core_ids: vec![0, 1, 2, 3],
+            external_dgpu_display: true,
+            on_ac_power: true,
+            bar1_total_mb: None,
+        });
+        assert_eq!(low_vram.vram_cap_mb, 0);
+        assert!(!gpu_router_enabled(&low_vram));
+        assert!(cpu_router_enabled(&low_vram));
+        let ini = render_gpu_preset_ini(&low_vram);
+        assert!(!ini.contains("n-gpu-layers = 99"));
+        assert!(ini.contains("disabled"));
+    }
+
+    #[test]
+    fn classifies_external_dgpu_connectors_excluding_edp_and_igpu() {
+        assert!(!is_external_dgpu_connector("card0-eDP-1", Some("0x10de"), true));
+        assert!(!is_external_dgpu_connector("card1-eDP-1", Some("0x8086"), true));
+        assert!(!is_external_dgpu_connector("card0-LVDS-1", Some("0x10de"), true));
+        assert!(!is_external_dgpu_connector("card0-HDMI-A-1", Some("0x8086"), true));
+        assert!(is_external_dgpu_connector("card1-HDMI-A-1", Some("0x10de"), true));
+        assert!(is_external_dgpu_connector("card1-DP-1", Some("0x10de"), true));
+        assert!(is_external_dgpu_connector("card0-HDMI-A-1", Some("0x8086"), false));
+        assert!(!is_external_dgpu_connector("renderD128", Some("0x10de"), true));
     }
 
     #[test]

@@ -425,7 +425,7 @@ mod tests {
     fn format_presets_applies_external_monitor_and_battery_rules() {
         let ext = format_presets(&probe_reference_profile(true, false));
         assert!(ext.contains("VRAM Cap: 4800 MB"));
-        assert!(ext.contains("Qwen3.5-4B-Q8_0.gguf"));
+        assert!(ext.contains("Qwen3.5-4B-Q4_K_M.gguf"));
         assert!(!ext.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
 
         let bat = format_presets(&probe_reference_profile(false, true));

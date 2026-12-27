@@ -474,7 +474,9 @@ function classifyFit(scenario, vramMb = 6144, ramMb = 16384, externalMonitor = f
   const effectiveMinRam = minRam === 16384 ? 15000 : minRam;
   if (ramMb < effectiveMinRam) return 'GATED_RAM';
   if (String(scenario.device || 'gpu') === 'cpu') return 'FITS_CPU_ONLY';
-  const vramCap = externalMonitor && vramMb <= 6144 ? 4800 : vramMb <= 6144 ? 5300 : Math.max(0, vramMb - 800);
+  const reserve = vramMb <= 6144 ? (externalMonitor ? 1344 : 844) : (externalMonitor ? 1280 : 800);
+  const preferred = vramMb <= 6144 ? (externalMonitor ? 4800 : 5300) : vramMb;
+  const vramCap = Math.min(preferred, Math.max(0, vramMb - reserve));
   const reqVram = Number(
     externalMonitor ? (scenario.max_vram_external_mb ?? 4800) : (scenario.max_vram_internal_mb ?? 5300)
   );
