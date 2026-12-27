@@ -720,6 +720,22 @@ def _failed_live_gate(
     return result
 
 
+def _read_live_total_vram_mb(manifest: dict[str, Any]) -> int:
+    hw_target = manifest.get("hardware_target", {})
+    default_vram = int(hw_target.get("total_vram_mb", 6144))
+    hw_json_path = pathlib.Path("/run/ai-os/hardware.json")
+    if not hw_json_path.is_file():
+        return default_vram
+    try:
+        hw_info = json.loads(hw_json_path.read_text(encoding="utf-8"))
+        measured = hw_info.get("total_vram_mb")
+        if isinstance(measured, int) and not isinstance(measured, bool) and measured > 0:
+            return measured
+    except (OSError, ValueError):
+        return default_vram
+    return default_vram
+
+
 def run_live_benchmark(
     manifest: dict[str, Any],
     host_ram_mb: int = 16384,
@@ -737,16 +753,7 @@ def run_live_benchmark(
     measurements = {}
     results: list[GateResult] = []
     systemctl = _executable("systemctl", "/usr/bin/systemctl")
-    hw_target = manifest.get("hardware_target", {})
-    total_vram_mb = int(hw_target.get("total_vram_mb", 6144))
-    hw_json_path = pathlib.Path("/run/ai-os/hardware.json")
-    if hw_json_path.is_file():
-        try:
-            hw_info = json.loads(hw_json_path.read_text(encoding="utf-8"))
-            if isinstance(hw_info.get("total_vram_mb"), int) and hw_info["total_vram_mb"] > 0:
-                total_vram_mb = hw_info["total_vram_mb"]
-        except (OSError, json.JSONDecodeError, ValueError):
-            pass
+    total_vram_mb = _read_live_total_vram_mb(manifest)
     for scenario in manifest.get("scenarios", []):
         prepared = _prepare_live_scenario(
             models_dir, scenario, host_ram_mb, external_monitor, total_vram_mb

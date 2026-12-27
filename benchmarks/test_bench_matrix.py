@@ -1,5 +1,6 @@
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -315,9 +316,6 @@ class TestBootcAndContainerfile(unittest.TestCase):
             self.assertIn(token, cf_text)
 
     def test_preset_preamble_external_variant_and_sha_pin_gate(self) -> None:
-        import subprocess
-        import tempfile
-
         manifest = json.loads(
             (pathlib.Path(__file__).resolve().parent / "models.manifest.json").read_text(encoding="utf-8")
         )
