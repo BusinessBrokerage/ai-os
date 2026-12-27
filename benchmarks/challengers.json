@@ -1,0 +1,85 @@
+{
+  "schema_version": "2.4.0",
+  "status": "opt_in_challenger_unpinned_pending_stage1",
+  "replaces_production_manifest": false,
+  "hardware_target": {
+    "gpu": "NVIDIA RTX 3060 Laptop (6,144 MB GDDR6, sm_86)",
+    "cpu": "Intel Core i7-11800H (8C/16T, AVX-512 VNNI)",
+    "ram_mb": 16384,
+    "vram_cap_internal_mb": 5300,
+    "vram_cap_external_mb": 4800,
+    "ram_ceiling_mb": 13500
+  },
+  "challengers": [
+    {
+      "id": "challenger-gemma4-e2b-multimodal",
+      "name": "Gemma 4 E2B-it (Q4_K_M, Full-GPU Multimodal Challenger)",
+      "license": "Apache-2.0",
+      "device": "gpu",
+      "modalities": [
+        "text",
+        "vision",
+        "audio"
+      ],
+      "model_file": "gemma-4-E2B-it-Q4_K_M.gguf",
+      "min_host_ram_mb": 16384,
+      "max_vram_internal_mb": 5300,
+      "max_vram_external_mb": 4800,
+      "max_rss_mb": 4200,
+      "sha256": "PENDING_STAGE1_LOCAL_PIN",
+      "notes": "Real ~3.1-3.4 GB disk footprint multimodal challenger to Qwen3.5-4B + mmproj. Verify total VRAM including KV cache and multimodal projector stays under 4,800 MB external / 5,300 MB internal caps."
+    },
+    {
+      "id": "challenger-gemma4-e4b-ple-cpu",
+      "name": "Gemma 4 E4B-it (Q4_K_M, PLE Offloaded to CPU RAM)",
+      "license": "Apache-2.0",
+      "device": "hybrid",
+      "ple_offload": "cpu_ram",
+      "modalities": [
+        "text",
+        "vision",
+        "audio"
+      ],
+      "model_file": "gemma-4-E4B-it-Q4_K_M.gguf",
+      "min_host_ram_mb": 16384,
+      "max_vram_internal_mb": 5300,
+      "max_vram_external_mb": 4800,
+      "max_rss_mb": 8500,
+      "sha256": "PENDING_STAGE1_LOCAL_PIN",
+      "notes": "PROHIBITED from full-GPU loading on 6 GB RTX 3060 (~5.0-5.34 GB file, ~6.3-8.0 GB VRAM with 8K context + vision/audio). Benchmark strictly with Per-Layer Embeddings (PLE) offloaded to CPU RAM."
+    },
+    {
+      "id": "challenger-nemotron-3-nano-4b",
+      "name": "NVIDIA Nemotron-3-Nano-4B (Q4_K_M, Coding Challenger)",
+      "license": "NVIDIA Open Model License",
+      "device": "gpu",
+      "modalities": [
+        "text"
+      ],
+      "model_file": "NVIDIA-Nemotron-3-Nano-4B-Q4_K_M.gguf",
+      "min_host_ram_mb": 16384,
+      "max_vram_internal_mb": 5300,
+      "max_vram_external_mb": 4800,
+      "max_rss_mb": 3500,
+      "sha256": "PENDING_STAGE1_LOCAL_PIN",
+      "notes": "Opt-in coding and reasoning challenger evaluated against Qwen3.5-4B-Q4_K_M on RTX 3060 6 GB caps. Pin verified local SHA-256 only after Stage 1 benchmark passes."
+    },
+    {
+      "id": "challenger-parakeet-tdt-06b-v3-int8",
+      "name": "NVIDIA Parakeet-TDT-0.6B-v3 int8 ONNX (sherpa-onnx ASR)",
+      "license": "CC-BY-4.0",
+      "device": "cpu",
+      "runtime": "sherpa-onnx",
+      "modalities": [
+        "audio_asr"
+      ],
+      "model_file": "parakeet-tdt-0.6b-v3-int8.onnx",
+      "min_host_ram_mb": 8192,
+      "max_vram_internal_mb": 0,
+      "max_vram_external_mb": 0,
+      "max_rss_mb": 900,
+      "sha256": "PENDING_STAGE1_LOCAL_PIN",
+      "notes": "Zero GPU VRAM CPU speech recognition challenger running inside existing sherpa-onnx pipeline alongside moonshine-v2. Preserves AMD and Intel CPU portability without OpenVINO."
+    }
+  ]
+}
