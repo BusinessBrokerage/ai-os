@@ -1,6 +1,8 @@
 import pathlib
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -161,8 +163,44 @@ class TestBenchMatrix(unittest.TestCase):
             '{"n_prompt": 0, "n_gen": 128, "avg_ts": 108.4}]'
         )
         ttft_ms, tok_s = bench_matrix.parse_llama_bench_json(sample_json)
-        self.assertAlmostEqual(ttft_ms, 200.0, places=1)
+        self.assertIsNone(ttft_ms)
         self.assertAlmostEqual(tok_s, 108.4, places=1)
+
+    def test_process_rss_requires_vmrss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "42").mkdir()
+            status = root / "42/status"
+            status.write_text("VmRSS:\t3072 kB\n")
+            self.assertEqual(bench_matrix.process_rss_mb(42, root), 3)
+            status.write_text("VmSize:\t4096 kB\n")
+            with self.assertRaises(bench_matrix.MeasurementError):
+                bench_matrix.process_rss_mb(42, root)
+
+    def test_first_content_ignores_empty_events(self):
+        with patch.object(bench_matrix.http.client, "HTTPConnection") as conn, \
+                patch.object(bench_matrix.time, "monotonic", side_effect=[1.0, 1.125]):
+            response = conn.return_value.getresponse.return_value
+            response.status = 200
+            response.__iter__.return_value = [
+                b": ping", b'data: {"content":""}', b'data: {"content":"x"}',
+                b'data: {"stop":true,"timings":{"predicted_per_second":75}}',
+            ]
+            self.assertEqual(bench_matrix.stream_completion(8080, "daily-flow"), (125, 75))
+
+    def test_router_only_unloads_its_own_cold_model(self):
+        cold = {"data": [{"id": "daily-flow", "status": {"value": "unloaded"}}]}
+        warm = {"data": [{"id": "daily-flow", "status": {"value": "loaded"}}]}
+        with patch.object(bench_matrix, "router_request") as call, \
+                patch.object(bench_matrix, "sample_all") as sample, \
+                patch.object(bench_matrix, "stream_completion", return_value=(120, 45)):
+            call.side_effect = [cold, None, warm, None, warm]
+            result = bench_matrix.sample_router(8080, "daily-flow", 77)
+            self.assertIsNotNone(result[3])
+            self.assertEqual(call.call_args.args[1], "/models/unload")
+            sample.assert_called_with(77)
+            self.assertIsNone(bench_matrix.sample_router(8080, "daily-flow", 77)[3])
+            self.assertEqual(call.call_count, 5)
 
     def test_parse_llama_bench_json_invalid(self) -> None:
         with self.assertRaises(bench_matrix.MeasurementError):

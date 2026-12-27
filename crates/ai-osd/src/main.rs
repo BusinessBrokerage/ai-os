@@ -10,10 +10,10 @@ mod btrfs_snapshot;
 mod compiler_reflex;
 
 use ai_osd_core::hardware::{
-    compute_profile, estimate_kv_cache_mb, estimate_offload_advisory, evaluate_memory_pressure,
+    compute_profile, preset_kv_32k_mb, estimate_offload_advisory, evaluate_memory_pressure,
     evaluate_thermal_policy, parse_core_cpus_list, parse_psi_memory, render_hardware_json,
     select_lora_for_context, select_quant_preset, select_speculative_mode, HardwareProfile,
-    HardwareProbeInput, KvQuant, MemoryTopology, TaskDifficulty, ThermalReading,
+    HardwareProbeInput, MemoryTopology, TaskDifficulty, ThermalReading,
 };
 use ai_osd_core::intent::{
     is_allowed_container, is_allowed_service, is_scoped_path, is_safe_target, is_sensitive_path,
@@ -315,42 +315,7 @@ fn extract_json_u32_array(raw: &str, key: &str) -> Option<Vec<u32>> {
     )
 }
 
-/// Verifies that AI VRAM has been fully yielded (0 MB held by GPU). Reads VRAM total/used
-/// from `nvidia-smi` first, then falls back to AMD/sysfs DRM `mem_info_vram_used`.
-fn verify_ai_vram_yielded() -> bool {
-    // nvidia-smi used memory check.
-    if let Ok(output) = std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=memory.used",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    {
-        if let Ok(text) = String::from_utf8(output.stdout) {
-            if let Some(line) = text.lines().next() {
-                if let Ok(used_mb) = line.trim().parse::<u64>() {
-                    return used_mb == 0;
-                }
-            }
-        }
-    }
-    // AMD/sysfs fallback: sum mem_info_vram_used across DRM cards.
-    if let Ok(read_dir) = fs::read_dir("/sys/class/drm") {
-        let mut total_used = 0u64;
-        for entry in read_dir.flatten() {
-            let used_file = entry.path().join("device/mem_info_vram_used");
-            if let Ok(txt) = fs::read_to_string(&used_file) {
-                if let Ok(bytes) = txt.trim().parse::<u64>() {
-                    total_used = total_used.saturating_add(bytes / (1024 * 1024));
-                }
-            }
-        }
-        return total_used == 0;
-    }
-    false
-}
-
-/// Runs the gaming VRAM yield script and verifies 0 MB AI VRAM afterward.
+/// The installed hook exits zero only after checking per-process GPU memory.
 fn run_vram_yield(script_path: &Path) -> (bool, u32) {
     let start = std::time::Instant::now();
     let exit_ok = std::process::Command::new(script_path)
@@ -359,8 +324,15 @@ fn run_vram_yield(script_path: &Path) -> (bool, u32) {
         .map(|s| s.success())
         .unwrap_or(false);
     let elapsed_ms = start.elapsed().as_millis() as u32;
-    let zero_vram = if exit_ok { verify_ai_vram_yielded() } else { false };
-    (exit_ok && zero_vram && elapsed_ms <= 300, elapsed_ms)
+    (exit_ok, elapsed_ms)
+}
+
+fn yield_payload(verified: bool, elapsed_ms: u32) -> String {
+    let memory = if verified { "0" } else { "null" };
+    format!(
+        "{{\"yielded\":{verified},\"target\":\"gpu-router\",\"max_budget_ms\":300,\"within_budget\":{},\"ai_vram_mb\":{memory},\"elapsed_ms\":{elapsed_ms},\"exit_code\":{}}}",
+        elapsed_ms <= 300, i32::from(!verified)
+    )
 }
 
 fn extract_json_str(raw: &str, key: &str) -> Option<String> {
@@ -1484,16 +1456,9 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> Stri
                     &format!("{{\"error\":\"{code}\"}}"),
                 );
             }
-            let (ok, elapsed_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
-            let ai_vram_mb = if ok { 0u32 } else { 1u32 };
-            let payload = format!(
-                "{{\"yielded\":{},\"target\":\"gpu-router\",\"max_budget_ms\":300,\"ai_vram_mb\":{},\"elapsed_ms\":{},\"exit_code\":{}}}",
-                ok,
-                ai_vram_mb,
-                elapsed_ms,
-                if ok { 0 } else { 1 }
-            );
-            format_response_json(RpcMethod::YieldVramForGame, ok, &payload)
+            let (verified, elapsed_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
+            let payload = yield_payload(verified, elapsed_ms);
+            format_response_json(RpcMethod::YieldVramForGame, verified && elapsed_ms <= 300, &payload)
         }
         m if m == RpcMethod::SelectInferencePlan.as_str() => {
             let diff_str = extract_json_str(trimmed, "difficulty").unwrap_or_else(|| "standard".to_string());
@@ -1510,8 +1475,11 @@ pub fn handle_rpc_line(line: &str, gate: &IntentGate, runtime_dir: &str) -> Stri
                 "battery-cpu" => 0,
                 _ => 2_600,
             };
-            let kv_32k_q4_mb = estimate_kv_cache_mb(32_768, 32, 4, 128, 0.25, KvQuant::Q4_0);
-            let margin_mb = profile.vram_cap_mb.saturating_sub(model_est_mb + kv_32k_q4_mb);
+            let manifest = std::fs::read_to_string("/usr/share/ai-os/models.manifest.json")
+                .or_else(|_| std::fs::read_to_string("benchmarks/models.manifest.json"))
+                .unwrap_or_default();
+            let kv_32k_q4_mb = preset_kv_32k_mb(preset, &manifest);
+            let margin_mb = profile.vram_cap_mb.saturating_sub(model_est_mb).saturating_sub(kv_32k_q4_mb);
             let lora = select_lora_for_context(&ctx, margin_mb);
             let (lora_id_json, lora_name_json) = match lora {
                 Some(l) => (l.id.to_string(), format!("\"{}\"", l.name)),
@@ -1821,6 +1789,14 @@ mod tests {
             // with the detected GPU/display but must be a non-negative integer.
             assert!(vram_cap_mb <= total_ram_mb);
         }
+    }
+
+    #[test]
+    fn yield_reports_verified_memory_separately_from_latency() {
+        let slow = yield_payload(true, 501);
+        assert!(slow.contains("\"within_budget\":false"));
+        assert!(slow.contains("\"ai_vram_mb\":0"));
+        assert!(yield_payload(false, 20).contains("\"ai_vram_mb\":null"));
     }
 
     #[test]

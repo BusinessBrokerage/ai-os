@@ -6,6 +6,7 @@ on:
     tags: ["v*"]
     paths:
       - "os/**"
+      - "Dockerfile.builder"
       - "crates/**"
       - "Cargo.*"
       - "benchmarks/**"
@@ -61,6 +62,17 @@ jobs:
             ${{ runner.os }}-cargo-
       - name: Pre-build validation, Rust, Python and pre-boot fixtures
         run: ./scripts/pre-build.sh
+      - name: Check Linux feature build and shell entrypoints
+        run: |
+          cargo check --locked --features ai-osd/linux-baremetal
+          shellcheck scripts/qemu-preflight.sh os/scripts/gaming-vram-yield.sh
+      - name: Verify the base builder toolchain
+        run: docker build --target builder-base - < Dockerfile.builder
+      - name: Check QEMU accelerator startup (no guest OS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          bash scripts/qemu-preflight.sh
       - name: Test Linux feature paths without host enforcement
         run: cargo test --workspace --locked --features ai-osd/linux-baremetal
 
@@ -107,6 +119,10 @@ jobs:
           tags: ai-os:validation
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Verify installed systemd services in the image
+        run: |
+          docker run --rm --network none --entrypoint /usr/bin/systemd-analyze ai-os:validation \
+            verify ai-osd.service ai-hw-probe.service ai-gpu-router.service ai-cpu-router.service
       - name: Run live Linux container checks
         run: |
           docker run --rm -i --network none --entrypoint /bin/bash \

@@ -12,13 +12,16 @@ samples produce ERROR/UNVERIFIED status, never zero or passing values.
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
+import http.client
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -103,11 +106,13 @@ class Measurement:
     peak_power_w: float | None
     sampling_interval_ms: int
     sample_count: int
-    ttft_ms: float
+    ttft_ms: float | None
     decode_tok_s: float
     external_monitor: bool
     provenance: Provenance
     sample_timeseries: list[TelemetrySample] = field(default_factory=list)
+    model_load_ms: float | None = None
+    routing_overhead_ms: float | None = None
 
 
 @dataclass
@@ -208,8 +213,8 @@ def parse_nvidia_smi_vram_mb(raw_text: str) -> int:
     raise MeasurementError("nvidia-smi output contained no parseable VRAM value")
 
 
-def parse_llama_bench_json(raw_json: str) -> tuple[float, float]:
-    """Extracts (ttft_ms, decode_tok_s) from `llama-bench -o json` output.
+def parse_llama_bench_json(raw_json: str) -> tuple[None, float]:
+    """Extract decode throughput. Batch output has no first-token timestamp.
 
     Raises MeasurementError if the JSON is malformed or missing required fields.
     """
@@ -221,7 +226,6 @@ def parse_llama_bench_json(raw_json: str) -> tuple[float, float]:
     if not isinstance(rows, list) or not rows:
         raise MeasurementError("llama-bench output: expected non-empty JSON array")
 
-    pp_tok_s = 0.0
     tg_tok_s = 0.0
     for row in rows:
         if not isinstance(row, dict):
@@ -229,13 +233,10 @@ def parse_llama_bench_json(raw_json: str) -> tuple[float, float]:
         n_prompt = int(row.get("n_prompt", 0) or 0)
         n_gen = int(row.get("n_gen", 0) or 0)
         avg_ts = float(row.get("avg_ts", 0.0) or 0.0)
-        if n_prompt > 0 and n_gen == 0:
-            pp_tok_s = max(pp_tok_s, avg_ts)
-        elif n_gen > 0 and n_prompt == 0:
+        if n_gen > 0 and n_prompt == 0:
             tg_tok_s = max(tg_tok_s, avg_ts)
 
-    ttft_ms = (512.0 / pp_tok_s) * 1000.0 if pp_tok_s > 0.0 else 0.0
-    return round(ttft_ms, 1), round(tg_tok_s, 2)
+    return None, round(tg_tok_s, 2)
 
 
 def sample_vram_mb() -> int:
@@ -352,7 +353,18 @@ def sample_power_w() -> float:
     raise MeasurementError("nvidia-smi output contained no parseable power value")
 
 
-def sample_all() -> TelemetrySample:
+def process_rss_mb(pid: int, proc: pathlib.Path = pathlib.Path("/proc")) -> int:
+    try:
+        for line in (proc / str(pid) / "status").read_text().splitlines():
+            fields = line.split()
+            if len(fields) == 3 and fields[0] == "VmRSS:" and fields[2] == "kB":
+                return (int(fields[1]) + 1023) // 1024
+    except (OSError, ValueError) as exc:
+        raise MeasurementError(f"Cannot read VmRSS for PID {pid}: {exc}") from exc
+    raise MeasurementError(f"Missing VmRSS for PID {pid}")
+
+
+def sample_all(pid: int | None = None) -> TelemetrySample:
     """Sample all telemetry metrics at once.
 
     Raises MeasurementError if any required sample (VRAM, RSS, host RAM,
@@ -360,8 +372,8 @@ def sample_all() -> TelemetrySample:
     none may silently degrade to None.
     """
     vram = sample_vram_mb()
-    rss = sample_host_ram_mb()
-    total_ram = sample_host_ram_mb()  # same source, but separate call for clarity
+    rss = process_rss_mb(pid or os.getpid())
+    total_ram = sample_host_ram_mb()
     temp = sample_temp_c()
     power = sample_power_w()
     return TelemetrySample(
@@ -434,7 +446,7 @@ def sample_model_sha256(model_path: pathlib.Path) -> str:
 def sample_during_inference(
     cmd: list[str],
     interval_ms: int = SAMPLING_INTERVAL_MS,
-) -> tuple[TelemetrySeries, float, float]:
+) -> tuple[TelemetrySeries, None, float]:
     """Run a subprocess while sampling telemetry at the given interval.
 
     Returns (TelemetrySeries, ttft_ms, decode_tok_s).
@@ -467,7 +479,7 @@ def sample_during_inference(
             now = time.time()
             if now - last_sample_ts >= interval_ms / 1000.0:
                 try:
-                    sample = sample_all()
+                    sample = sample_all(proc.pid)
                 except MeasurementError as exc:
                     proc.kill()
                     proc.wait()
@@ -492,30 +504,110 @@ def sample_during_inference(
 
     ttft_ms, tok_s = parse_llama_bench_json(stdout)
 
-    series = TelemetrySample(
-        timestamp_ms=samples[0].timestamp_ms if samples else start_ts,
-        vram_mb=samples[0].vram_mb if samples else 0,
-        rss_mb=samples[0].rss_mb if samples else 0,
-        host_ram_mb=samples[0].host_ram_mb if samples else 0,
-        temp_c=samples[0].temp_c if samples else None,
-        power_w=samples[0].power_w if samples else None,
-    )
-    series_list = [TelemetrySample(
-        timestamp_ms=s.timestamp_ms,
-        vram_mb=s.vram_mb,
-        rss_mb=s.rss_mb,
-        host_ram_mb=s.host_ram_mb,
-        temp_c=s.temp_c,
-        power_w=s.power_w,
-    ) for s in samples]
-
     ts = TelemetrySeries(
-        samples=series_list,
+        samples=samples,
         interval_ms=interval_ms,
         start_ts=start_ts,
         end_ts=end_ts,
     )
     return ts, ttft_ms, tok_s
+
+
+def stream_completion(port: int, model: str) -> tuple[float, float]:
+    """Time the first non-empty SSE content, including the HTTP round trip."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+    payload = json.dumps({"model": model, "prompt": "Count from one to one hundred.",
+                          "stream": True, "n_predict": 128, "cache_prompt": False})
+    first = None
+    speed = 0.0
+    try:
+        start = time.monotonic()
+        conn.request("POST", "/completion", payload, {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise MeasurementError(f"Completion HTTP {response.status}")
+        for line in response:
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                break
+            event = json.loads(data)
+            if event.get("error"):
+                raise MeasurementError(str(event["error"]))
+            if first is None and event.get("content"):
+                first = (time.monotonic() - start) * 1000
+            if event.get("stop"):
+                speed = float(event.get("timings", {}).get("predicted_per_second", 0))
+                break
+        if first is None or not 0 < speed < float("inf"):
+            raise MeasurementError("Incomplete streamed content or decode timings")
+        return first, speed
+    finally:
+        conn.close()
+
+
+def router_request(port: int, path: str, model: str | None = None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+    try:
+        body = json.dumps({"model": model}) if model else None
+        conn.request("POST" if model else "GET", path, body, {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        if not 200 <= response.status < 300:
+            raise MeasurementError(f"{path}: HTTP {response.status}")
+        return json.load(response) if not model else None
+    finally:
+        conn.close()
+
+
+def sample_router(port: int, model: str, pid: int):
+    """Route by file, time cold load separately and leave preloaded models alone."""
+    started = time.monotonic()
+    inventory = router_request(port, "/models")["data"]
+    matches = [row for row in inventory if row["id"] == model]
+    if len(matches) != 1:
+        raise MeasurementError(f"Expected one router preset for {model}")
+    state = matches[0]["status"]["value"]
+    if state not in ("loaded", "unloaded"):
+        raise MeasurementError(f"Router preset unavailable: {state}")
+    cold = state == "unloaded"
+    if port == 8080 and any(row["id"] != model and row["status"]["value"] != "unloaded"
+                            for row in inventory):
+        raise MeasurementError("Another GPU model is resident; refusing to replace it")
+    routing_ms = (time.monotonic() - started) * 1000
+    load_ms = None
+    samples = []
+    requested = False
+    try:
+        if cold:
+            started = time.monotonic()
+            router_request(port, "/models/load", model)
+            requested = True
+            while True:
+                rows = router_request(port, "/models")["data"]
+                if any(r["id"] == model and r["status"]["value"] == "loaded" for r in rows):
+                    break
+                if time.monotonic() - started > 120:
+                    raise MeasurementError("Model did not become ready")
+                time.sleep(0.05)
+            load_ms = (time.monotonic() - started) * 1000
+        start_ms = int(time.time() * 1000)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            request = pool.submit(stream_completion, port, model)
+            while True:
+                samples.append(sample_all(pid))
+                try:
+                    ttft, speed = request.result(timeout=SAMPLING_INTERVAL_MS / 1000)
+                    break
+                except TimeoutError:
+                    if request.done():
+                        raise
+        series = TelemetrySeries(samples=samples, interval_ms=SAMPLING_INTERVAL_MS,
+                                 start_ts=start_ms, end_ts=int(time.time() * 1000))
+        return series, ttft, speed, load_ms, routing_ms
+    finally:
+        if requested:
+            router_request(port, "/models/unload", model)
 
 
 def run_live_benchmark(
@@ -524,22 +616,21 @@ def run_live_benchmark(
     external_monitor: bool = False,
 ) -> int:
     models_dir = pathlib.Path("/var/lib/ai-os/models")
-    llama_bench = subprocess.run(
-        ["which", "llama-bench"], capture_output=True, text=True, check=False
-    )
-    if llama_bench.returncode != 0 or not models_dir.exists():
+    if not sys.platform.startswith("linux") or not models_dir.exists():
         print(
-            "Live benchmark requires Linux target with `llama-bench` on PATH and models in /var/lib/ai-os/models/.",
+            "Live benchmark requires Linux routers and models in /var/lib/ai-os/models/.",
             file=sys.stderr,
         )
         print("Use `--dry-run` on non-target machines to validate gate logic.", file=sys.stderr)
         return 2
 
-    bench_bin = llama_bench.stdout.strip()
-    print(f"Found llama-bench: {bench_bin}")
+    measurements = {}
     results: list[GateResult] = []
     for scenario in manifest.get("scenarios", []):
         model_path = models_dir / scenario["model_file"]
+        if host_ram_mb < scenario["min_host_ram_mb"]:
+            print(f"[SKIP] insufficient RAM for {scenario['id']}", file=sys.stderr)
+            continue
         if not model_path.exists():
             print(f"[SKIP] missing model file: {model_path}", file=sys.stderr)
             continue
@@ -551,10 +642,13 @@ def run_live_benchmark(
         bazzite = sample_bazzite_release()
         host_id = sample_host_identifier()
 
+        device = "cpu" if scenario["device"] == "cpu" else "gpu"
+        port = 8081 if device == "cpu" else 8080
+        service = f"ai-{device}-router.service"
         provenance = Provenance(
             model_sha256=model_sha,
             model_filename=scenario["model_file"],
-            command_line=[str(model_path), "-ngl", "99", "-p", "512", "-n", "128", "-o", "json"],
+            command_line=[service, f"http://127.0.0.1:{port}/completion", str(model_path)],
             scenario_id=scenario["id"],
             kernel_version=kernel,
             driver_version=driver,
@@ -563,13 +657,21 @@ def run_live_benchmark(
             external_monitor=external_monitor,
         )
 
-        ngl = "0" if scenario.get("device") == "cpu" else "99"
-        cmd = [bench_bin, "-m", str(model_path), "-ngl", ngl, "-p", "512", "-n", "128", "-o", "json"]
         print(f"[RUN] {scenario['id']}: {scenario['model_file']}")
 
         try:
-            series, ttft_ms, tok_s = sample_during_inference(cmd)
-        except MeasurementError as exc:
+            pid = int(subprocess.check_output(
+                ["systemctl", "show", "-p", "MainPID", "--value", service], timeout=5))
+            if pid <= 0:
+                raise MeasurementError(f"{service} inactive")
+            preset = scenario["id"].split("-", 2)[2]
+            config = configparser.ConfigParser(interpolation=None)
+            config.read(f"/run/ai-os/{device}_preset.ini")
+            if config.get(preset, "model", fallback=None) != str(model_path):
+                raise MeasurementError(f"Preset {preset} does not match {model_path}")
+            series, ttft_ms, tok_s, load_ms, routing_ms = sample_router(port, preset, pid)
+        except (MeasurementError, OSError, ValueError, KeyError, TypeError, configparser.Error,
+                subprocess.SubprocessError, http.client.HTTPException) as exc:
             print(f"[ERROR] {scenario['id']}: {exc}", file=sys.stderr)
             # Record a failed measurement
             m = Measurement(
@@ -606,7 +708,10 @@ def run_live_benchmark(
             external_monitor=external_monitor,
             provenance=provenance,
             sample_timeseries=series.samples,
+            model_load_ms=load_ms,
+            routing_overhead_ms=routing_ms,
         )
+        measurements[m.scenario_id] = asdict(m)
         r = evaluate_gate(m, scenario, manifest["hardware_target"], host_ram_mb)
         results.append(r)
 
@@ -626,35 +731,8 @@ def run_live_benchmark(
     detail = {
         "schema_version": "2.4.0",
         "results": [asdict(r) for r in results],
-        "sample_timeseries": {
-            r.scenario_id: [asdict(s) for s in (next(
-                (m for m in [] if m.scenario_id == r.scenario_id), None
-            ) or Measurement(
-                scenario_id=r.scenario_id,
-                peak_vram_mb=0,
-                peak_rss_mb=0,
-                peak_host_ram_mb=0,
-                peak_temp_c=None,
-                peak_power_w=None,
-                sampling_interval_ms=0,
-                sample_count=0,
-                ttft_ms=0.0,
-                decode_tok_s=0.0,
-                external_monitor=False,
-                provenance=Provenance(
-                    model_sha256="",
-                    model_filename="",
-                    command_line=[],
-                    scenario_id=r.scenario_id,
-                    kernel_version="",
-                    driver_version=None,
-                    bazzite_release=None,
-                    host_identifier="",
-                    external_monitor=False,
-                ),
-                sample_timeseries=[],
-            )).sample_timeseries]
-        }
+        "measurements": measurements,
+        "sample_timeseries": {key: m["sample_timeseries"] for key, m in measurements.items()},
     }
     (out_dir / "latest_detail.json").write_text(
         json.dumps(detail, indent=2), encoding="utf-8"
@@ -771,7 +849,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="AI-OS v2.4 Stage 0 Benchmark Harness")
     parser.add_argument("--manifest", type=pathlib.Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--dry-run", action="store_true", help="Run synthetic Go/No-Go gate check")
-    parser.add_argument("--live", action="store_true", help="Run on Linux target with llama-bench")
+    parser.add_argument("--live", action="store_true", help="Stream from Linux llama-server routers")
     parser.add_argument("--json-out", type=pathlib.Path, default=None)
     parser.add_argument("--host-ram-mb", type=int, default=16384)
     parser.add_argument("--external-monitor", action="store_true")

@@ -606,6 +606,54 @@ pub fn estimate_kv_cache_mb(
     (total_bytes / (1024.0 * 1024.0)).ceil() as u64
 }
 
+/// Read the flat numeric fields of one shipped scenario. The compiled Qwen
+/// geometry is a lower bound, even if an old installed manifest says 128.
+pub fn preset_kv_32k_mb(preset: &str, manifest: &str) -> u64 {
+    let id = match preset {
+        "battery-cpu" => return 0, // No GPU KV reservation for CPU inference.
+        "deep-architect" => "scenario-2-deep-architect",
+        _ => "scenario-1-daily-flow",
+    };
+    let floor = estimate_kv_cache_mb(32_768, 32, 4, 256, 0.25, KvQuant::Q4_0);
+    let geometry = manifest.split('{').find_map(|part| {
+        let (object, _) = part.split_once('}')?;
+        let field = |key: &str| {
+            object.split(',').find_map(|pair| {
+                let (name, value) = pair.split_once(':')?;
+                (name.trim() == key).then(|| value.trim())
+            })
+        };
+        if field("\"id\"")?.strip_prefix('"')?.strip_suffix('"')? != id {
+            return None;
+        }
+        let layers = field("\"n_layers\"")?.parse::<u32>().ok()?;
+        let heads = field("\"n_kv_heads\"")?.parse::<u32>().ok()?;
+        let dim = field("\"head_dim\"")?.parse::<u32>().ok()?;
+        let ratio = field("\"attn_ratio\"")?.parse::<f32>().ok()?;
+        if !(0.0 < ratio && ratio <= 1.0) {
+            return None;
+        }
+        Some(estimate_kv_cache_mb(
+            32_768, layers.into(), heads.into(), dim.into(), ratio, KvQuant::Q4_0,
+        ))
+    });
+    geometry.unwrap_or(floor).max(floor)
+}
+
+#[test]
+fn preset_geometry_respects_runtime_manifest_and_qwen_floor() {
+    let manifest = include_str!("../../../benchmarks/models.manifest.json");
+    let floor = estimate_kv_cache_mb(32_768, 32, 4, 256, 0.25, KvQuant::Q4_0);
+    assert_eq!(preset_kv_32k_mb("daily-flow", ""), floor);
+    assert_eq!(preset_kv_32k_mb("battery-cpu", manifest), 0);
+    let larger = manifest.replacen("\"head_dim\": 256", "\"head_dim\": 512", 1);
+    assert_eq!(preset_kv_32k_mb("daily-flow", &larger), floor * 2);
+    assert_eq!(preset_kv_32k_mb("long-context", &larger), floor * 2);
+    assert_eq!(preset_kv_32k_mb("deep-architect", &larger), floor);
+    let stale = manifest.replace("\"head_dim\": 256", "\"head_dim\": 128");
+    assert_eq!(preset_kv_32k_mb("deep-architect", &stale), floor);
+}
+
 /// Bandwidth-reality-checked estimate for VRAM residency vs DDR4 spill on `batch=1` decode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffloadEstimate {
