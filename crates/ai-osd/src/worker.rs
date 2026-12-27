@@ -427,8 +427,12 @@ mod tests {
             WorkerCommand::CargoCheck
         );
         assert_eq!(
-            WorkerCommand::parse_argv(&["probe-read".to_string(), "/tmp/a".to_string()]).unwrap(),
-            WorkerCommand::ProbeRead(PathBuf::from("/tmp/a"))
+            WorkerCommand::parse_argv(&[
+                "probe-read".to_string(),
+                "/var/lib/ai-os/probe-input".to_string()
+            ])
+            .unwrap(),
+            WorkerCommand::ProbeRead(PathBuf::from("/var/lib/ai-os/probe-input"))
         );
         assert!(parse_csv_cpus("0,8").is_ok());
         assert!(parse_csv_cpus("").is_err());

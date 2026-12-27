@@ -678,7 +678,6 @@ mod tests {
             "/var/home2/user/file",
             "/var/home-other/file",
             "/opt/ai-os/bin/ai-osd",
-            "/tmp/aios-test/file",
             "/var/lib/ai-os/../etc/shadow",
             "/var/lib/ai-os/bad\npath",
             "/var/lib/ai-os/bad\0path",
@@ -687,5 +686,8 @@ mod tests {
         ] {
             assert!(!is_scoped_path(rejected), "expected rejected: {rejected:?}");
         }
+        assert!(!is_scoped_path(
+            &std::env::temp_dir().join("aios-test/file").to_string_lossy()
+        ));
     }
 }
