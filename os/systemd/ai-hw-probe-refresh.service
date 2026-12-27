@@ -8,4 +8,4 @@ RemainAfterExit=no
 RuntimeDirectory=ai-os
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/bin/ai-hw-probe --out-dir /run/ai-os
+ExecStart=/usr/bin/ai-hw-probe --out-dir /run/ai-os --coalesce

@@ -2309,14 +2309,21 @@ app.use((req, res, next) => {
   return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 
-const server = app.listen(PORT, HOST, () => {
-  process.stdout.write(`AI-OS Studio running at http://${HOST}:${PORT}\n`);
-});
+export { classifyFit };
 
-function shutdown(signal) {
-  process.stdout.write(`Received ${signal}, shutting down AI-OS Studio\n`);
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 3000).unref();
+const isMainModule =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  const server = app.listen(PORT, HOST, () => {
+    process.stdout.write(`AI-OS Studio running at http://${HOST}:${PORT}\n`);
+  });
+
+  function shutdown(signal) {
+    process.stdout.write(`Received ${signal}, shutting down AI-OS Studio\n`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  }
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));

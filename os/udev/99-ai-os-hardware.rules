@@ -7,7 +7,7 @@ SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x8086", SYMLINK+="dri/a
 SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x10de", SYMLINK+="dri/ai-os-dgpu"
 
 # Re-evaluate topology, VRAM cap, and D3cold eligibility on every AC unplug/replug transition
-SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ACTION=="change", RUN+="/usr/bin/systemctl start --no-block ai-hw-probe-refresh.service"
+SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ACTION=="change", RUN+="/usr/bin/ai-hw-probe --trigger-refresh"
 
 # Re-evaluate VRAM cap (5,300 MB internal <-> 4,800 MB external) on every display hotplug transition
-SUBSYSTEM=="drm", ACTION=="change", RUN+="/usr/bin/systemctl start --no-block ai-hw-probe-refresh.service"
+SUBSYSTEM=="drm", ACTION=="change", RUN+="/usr/bin/ai-hw-probe --trigger-refresh"

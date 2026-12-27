@@ -12,22 +12,35 @@ fi
 # --- helpers ---
 
 sample_vram_mb() {
-    # Query AI (llama-server) compute apps only so unrelated games/desktop apps cannot skew the gate.
-    local output total=0 line proc mem
-    output="$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null)" || return 1
+    # Query exact AI (llama-server or ai-gpu-router.service MainPID) compute apps only.
+    # Unrelated processes (including [N/A] memory rows) are skipped before memory validation.
+    local output total=0 line pid proc rest mem base router_pid="0"
+    if command -v systemctl >/dev/null 2>&1; then
+        router_pid="$(systemctl show -p MainPID --value ai-gpu-router.service 2>/dev/null || echo 0)"
+        [[ "$router_pid" =~ ^[1-9][0-9]*$ ]] || router_pid="0"
+    fi
+    output="$(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader,nounits 2>/dev/null)" || return 1
     if [[ -z "$output" ]]; then
         echo 0
         return
     fi
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        [[ "$line" == *,* ]] || return 1
-        proc="${line%,*}"
-        mem="${line##*,}"
-        [[ "$mem" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]] || return 1
-        if [[ "$proc" == *llama-server* ]]; then
-            total=$((total + 10#${BASH_REMATCH[1]}))
+        [[ "$line" == *,*,* ]] || return 1
+        pid="${line%%,*}"
+        rest="${line#*,}"
+        proc="${rest%,*}"
+        mem="${rest##*,}"
+        pid="${pid#"${pid%%[![:space:]]*}"}"
+        pid="${pid%"${pid##*[![:space:]]}"}"
+        proc="${proc#"${proc%%[![:space:]]*}"}"
+        proc="${proc%"${proc##*[![:space:]]}"}"
+        base="${proc##*/}"
+        if [[ "$base" != "llama-server" ]] && { [[ "$router_pid" == "0" ]] || [[ "$pid" != "$router_pid" ]]; }; then
+            continue
         fi
+        [[ "$mem" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]] || return 1
+        total=$((total + 10#${BASH_REMATCH[1]}))
     done <<< "$output"
     echo "$total"
 }

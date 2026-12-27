@@ -1,0 +1,10 @@
+[Unit]
+Description=AI-OS Hardware Hotplug Pending-Change Path Trigger
+After=local-fs.target
+
+[Path]
+PathExists=/run/ai-os/hw_probe.pending
+Unit=ai-hw-probe-refresh.service
+
+[Install]
+WantedBy=multi-user.target

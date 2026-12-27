@@ -577,14 +577,19 @@ test('Rejected high-priority VRAM reservation leaves active slot, monitor flag, 
     const engine = createBridgeEngine({ rootDir: ROOT, stateFilePath: tmpFile, getSeparationClean: () => true, getTickets: () => [] });
     const first = engine.reserveVram({ id: 'slot-a', model: 'Qwen3.5-4B', vram_mb: 2600, priority: 'InteractiveUser', external_monitor: false });
     assert.equal(first.ok, true);
-    const beforeIds = new Set(engine.getOverview().receipts.items.map((r) => r.id));
+    const beforeIds = new Set(engine.getOverview().receipts.items.map((r) => r.receipt_id));
 
     const denied = engine.reserveVram({ id: 'game-big', model: 'GameYieldBig', vram_mb: 5400, priority: 'GameYield', external_monitor: true });
     assert.equal(denied.ok, false);
     assert.equal(denied.status, 409);
     assert.equal(engine.getVramStatus().active_model.id, 'slot-a');
     assert.equal(engine.getVramStatus().external_monitor, false);
-    const added = engine.getOverview().receipts.items.filter((r) => !beforeIds.has(r.id));
+    const added = engine.getOverview().receipts.items.filter((r) => !beforeIds.has(r.receipt_id));
+    assert.equal(added.length, 1, 'Rejected reservation must emit exactly one receipt');
+    assert.ok(denied.receipt?.receipt_id && !beforeIds.has(denied.receipt.receipt_id), 'Expected unique receipt_id');
+    assert.equal(added[0].receipt_id, denied.receipt.receipt_id);
+    assert.equal(added[0].action, 'vram_reserve');
+    assert.equal(added[0].decision, 'vram_blocked');
     assert.equal(added.some((r) => r.action === 'YieldVramForGame' && r.decision === 'preempted'), false);
   } finally {
     try {
@@ -594,8 +599,22 @@ test('Rejected high-priority VRAM reservation leaves active slot, monitor flag, 
     }
   }
 
-  const serverSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'server.js'), 'utf8');
-  assert.ok(serverSrc.includes('Math.min(preferred, Math.max(0, vramMb - reserve))'));
-  assert.ok(!serverSrc.includes('const vramCap = externalMonitor && vramMb <= 6144 ? 4800 : vramMb <= 6144 ? 5300'));
+  const { classifyFit } = await import('../server.js');
+  // 0 MB GPU: only 0 MB requirement fits.
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 0 }, 0, 16384, false), 'FITS_INTERNAL');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 1 }, 0, 16384, false), 'OVER_VRAM_CAP');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_external_mb: 1 }, 0, 16384, true), 'OVER_VRAM_CAP');
+
+  // 4,096 MB GPU: 3,252 MB internal cap (844 reserve), 2,752 MB external cap (1,344 reserve).
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 3252 }, 4096, 16384, false), 'FITS_INTERNAL');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 3253 }, 4096, 16384, false), 'OVER_VRAM_CAP');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_external_mb: 2752 }, 4096, 16384, true), 'FITS_EXTERNAL');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_external_mb: 2753 }, 4096, 16384, true), 'OVER_VRAM_CAP');
+
+  // 6,144 MB GPU: 5,300 MB internal cap, 4,800 MB external cap.
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 5300 }, 6144, 16384, false), 'FITS_INTERNAL');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_internal_mb: 5301 }, 6144, 16384, false), 'OVER_VRAM_CAP');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_external_mb: 4800 }, 6144, 16384, true), 'FITS_EXTERNAL');
+  assert.equal(classifyFit({ device: 'gpu', min_host_ram_mb: 8192, max_vram_external_mb: 4801 }, 6144, 16384, true), 'OVER_VRAM_CAP');
 });
 

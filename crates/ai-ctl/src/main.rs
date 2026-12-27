@@ -425,8 +425,13 @@ mod tests {
     fn format_presets_applies_external_monitor_and_battery_rules() {
         let ext = format_presets(&probe_reference_profile(true, false));
         assert!(ext.contains("VRAM Cap: 4800 MB"));
-        assert!(ext.contains("Qwen3.5-4B-Q4_K_M.gguf"));
-        assert!(!ext.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
+        let deep_section = ext
+            .split("[deep-architect]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .expect("deep-architect section present");
+        assert!(deep_section.contains("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf"));
+        assert!(!deep_section.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
 
         let bat = format_presets(&probe_reference_profile(false, true));
         assert!(bat.contains("GPU router disabled"));

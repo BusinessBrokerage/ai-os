@@ -1,10 +1,30 @@
 """Unload router models and verify GPU memory before returning to the game."""
 import http.client
 import json
+import os
 import signal
 import subprocess
 import sys
 import time
+
+
+def _bin_override(env_name, default):
+    val = os.environ.get(env_name, "")
+    if val and os.path.isabs(val) and os.path.isfile(val) and os.access(val, os.X_OK):
+        return val
+    return default
+
+
+def _router_endpoint():
+    host = os.environ.get("AI_OS_GAMING_YIELD_HOST", "127.0.0.1") or "127.0.0.1"
+    raw_port = os.environ.get("AI_OS_GAMING_YIELD_PORT", "8080")
+    try:
+        port = int(raw_port)
+    except ValueError:
+        port = 8080
+    if not 1 <= port <= 65535:
+        port = 8080
+    return host, port
 
 
 def _deadline_expired(_signum, _frame):
@@ -13,12 +33,13 @@ def _deadline_expired(_signum, _frame):
 
 def unload():
     deadline = time.monotonic() + 0.5
+    host, port = _router_endpoint()
 
     def request(path, body=None):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("router deadline expired")
-        conn = http.client.HTTPConnection("127.0.0.1", 8080, timeout=remaining)
+        conn = http.client.HTTPConnection(host, port, timeout=remaining)
         try:
             conn.request("GET" if body is None else "POST", path, body,
                          {"Content-Type": "application/json"})
@@ -44,18 +65,24 @@ def unload():
 
 def clear():
     deadline = time.monotonic() + 0.3
+    nvidia_smi = _bin_override("AI_OS_NVIDIA_SMI_BIN", "/usr/bin/nvidia-smi")
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             rows = subprocess.check_output(
-                ["/usr/bin/nvidia-smi", "--query-compute-apps=process_name,used_memory",
+                [nvidia_smi, "--query-compute-apps=process_name,used_memory",
                  "--format=csv,noheader,nounits"], text=True, timeout=remaining)
             held = 0
             for row in rows.splitlines():
+                if not row.strip():
+                    continue
+                if "," not in row:
+                    return False
                 name, memory = row.rsplit(",", 1)
-                if "llama-server" in name.lower():
-                    if not memory.strip().isdigit():
-                        return False
-                    held += int(memory)
+                if os.path.basename(name.strip()).lower() != "llama-server":
+                    continue
+                if not memory.strip().isdigit():
+                    return False
+                held += int(memory.strip())
             if held == 0:
                 return True
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -65,8 +92,9 @@ def clear():
 
 
 def main(mode):
+    systemctl = _bin_override("AI_OS_SYSTEMCTL_BIN", "/usr/bin/systemctl")
     if mode in ("restore", "end"):
-        return subprocess.call(["/usr/bin/systemctl", "start", "ai-gpu-router.service"])
+        return subprocess.call([systemctl, "start", "ai-gpu-router.service"])
     if mode not in ("unload", "start"):
         return 2
     try:
@@ -83,7 +111,7 @@ def main(mode):
     else:
         if clear():
             return 0
-    if subprocess.call(["/usr/bin/systemctl", "stop", "ai-gpu-router.service"]):
+    if subprocess.call([systemctl, "stop", "ai-gpu-router.service"]):
         print("GPU router stop failed", file=sys.stderr)
         return 1
     if not clear():

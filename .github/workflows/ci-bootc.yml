@@ -129,7 +129,7 @@ jobs:
             pinned="${repo}-llama@${digest}"
             cosign verify \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-              --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@refs/(heads/(main|master)|tags/v)" \
+              --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$" \
               "$pinned" >/dev/null
             echo "Verified signed prebuilt llama.cpp artifact: $pinned"
             echo "llama_context=llama-builder=docker-image://${pinned}" >> "$GITHUB_OUTPUT"
@@ -193,7 +193,7 @@ jobs:
             pinned="${image}-llama@${digest}"
             cosign verify \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-              --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@refs/(heads/(main|master)|tags/v)" \
+              --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$" \
               "$pinned" >/dev/null
             echo "Verified signed prebuilt llama.cpp artifact: $pinned"
             echo "llama_context=llama-builder=docker-image://${pinned}" >> "$GITHUB_OUTPUT"
@@ -215,11 +215,16 @@ jobs:
           cache-to: type=registry,ref=${{ steps.tags.outputs.image }}:buildcache,mode=max
       - name: Sign and verify pushed candidate digest (keyless OIDC)
         run: |
+          if [[ ! "$GITHUB_REF" =~ ^(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$ ]]; then
+            echo "Refusing to verify unexpected workflow ref: $GITHUB_REF" >&2
+            exit 1
+          fi
           pinned="${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+          cert_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci-bootc.yml@${GITHUB_REF}"
           cosign sign --yes "$pinned"
           cosign verify \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/ci-bootc\\.yml@refs/(heads/(main|master)|tags/v)" \
+            --certificate-identity "$cert_identity" \
             "$pinned" >/dev/null
 
   smoke-test-linux:
@@ -260,9 +265,76 @@ jobs:
     environment: production
     permissions:
       contents: read
+      actions: read
       packages: write
       id-token: write
     steps:
+      - name: Verify production environment reviewers and named approval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          actor = os.environ["GITHUB_ACTOR"].strip().lower()
+          token = os.environ["GH_TOKEN"]
+          forbidden = {"auto", "bot", "model", "assistant", "judge", "ai"}
+
+          def api_get(path: str):
+              req = urllib.request.Request(
+                  f"https://api.github.com{path}",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError) as exc:
+                  raise SystemExit(f"FAIL: cannot verify {path}: {exc}")
+
+          env_info = api_get(f"/repos/{repo}/environments/production")
+          rules = env_info.get("protection_rules") or []
+          reviewer_rules = [r for r in rules if r.get("type") == "required_reviewers"]
+          if not reviewer_rules:
+              raise SystemExit("FAIL: production environment lacks required_reviewers protection rule")
+          if not any(
+              bool(r.get("reviewers")) and r.get("prevent_self_review") is True
+              for r in reviewer_rules
+          ):
+              raise SystemExit("FAIL: production required_reviewers must list >=1 reviewer and set prevent_self_review=true")
+
+          approvals = api_get(f"/repos/{repo}/actions/runs/{run_id}/approvals")
+          valid_approvers = []
+          for entry in approvals if isinstance(approvals, list) else []:
+              env = entry.get("environment") or {}
+              user = entry.get("user") or {}
+              login = str(user.get("login") or "").strip()
+              if (
+                  env.get("name") == "production"
+                  and entry.get("state") == "approved"
+                  and user.get("type") == "User"
+                  and login
+                  and login.lower() not in forbidden
+                  and login.lower() != actor
+              ):
+                  valid_approvers.append(login)
+
+          if not valid_approvers:
+              raise SystemExit("FAIL: no independent named human production approval recorded for this run")
+          print(f"Verified independent named human approver(s): {', '.join(sorted(set(valid_approvers)))}")
+          PY
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -276,13 +348,28 @@ jobs:
           IMAGE_DIGEST: ${{ needs.build-bootc.outputs.image_digest }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "Refusing to promote invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
           pinned="${IMAGE_NAME}@${IMAGE_DIGEST}"
+          cert_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci-bootc.yml@refs/tags/${RELEASE_TAG}"
           cosign verify \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/ci-bootc\\.yml@refs/tags/v" \
+            --certificate-identity "$cert_identity" \
             "$pinned" >/dev/null
-          docker buildx imagetools create \
+          docker buildx imagetools create --prefer-index=false \
             -t "${IMAGE_NAME}:stable" \
             -t "${IMAGE_NAME}:${RELEASE_TAG}" \
             "$pinned"
-          cosign sign --yes "$pinned"
+          for tag in stable "$RELEASE_TAG"; do
+            resolved="$(docker buildx imagetools inspect "${IMAGE_NAME}:${tag}" --format '{{.Manifest.Digest}}')"
+            if [[ "$resolved" != "$IMAGE_DIGEST" ]]; then
+              echo "FAIL: promoted tag ${IMAGE_NAME}:${tag} resolved to ${resolved}, expected ${IMAGE_DIGEST}" >&2
+              exit 1
+            fi
+            cosign verify \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              --certificate-identity "$cert_identity" \
+              "${IMAGE_NAME}@${resolved}" >/dev/null
+          done

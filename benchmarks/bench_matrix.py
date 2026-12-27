@@ -623,12 +623,19 @@ def _executable(name: str, fallback: str) -> str:
     return found if found and os.path.isabs(found) else fallback
 
 
-def resolve_scenario_variant(scenario: dict[str, Any], external_monitor: bool) -> dict[str, Any]:
-    """Apply pinned external_variant metadata when benchmarking with an external dGPU display."""
-    if external_monitor and isinstance(scenario.get("external_variant"), dict):
-        merged = dict(scenario)
-        merged.update(scenario["external_variant"])
-        return merged
+def resolve_scenario_variant(
+    scenario: dict[str, Any],
+    external_monitor: bool,
+    total_vram_mb: int = 6144,
+) -> dict[str, Any]:
+    """Apply pinned external_variant metadata using the same VRAM threshold as hardware.rs."""
+    ext = scenario.get("external_variant")
+    if external_monitor and isinstance(ext, dict):
+        max_vram = int(ext.get("max_total_vram_mb", 6144))
+        if total_vram_mb <= max_vram:
+            merged = dict(scenario)
+            merged.update(ext)
+            return merged
     return scenario
 
 
@@ -656,8 +663,9 @@ def _prepare_live_scenario(
     scenario: dict[str, Any],
     host_ram_mb: int,
     external_monitor: bool,
+    total_vram_mb: int = 6144,
 ) -> tuple[pathlib.Path, str, int, str, Provenance, dict[str, Any]] | None:
-    active = resolve_scenario_variant(scenario, external_monitor)
+    active = resolve_scenario_variant(scenario, external_monitor, total_vram_mb)
     model_path = models_dir / active["model_file"]
     if host_ram_mb < active["min_host_ram_mb"]:
         print(f"[SKIP] insufficient RAM for {active['id']}", file=sys.stderr)
@@ -729,8 +737,20 @@ def run_live_benchmark(
     measurements = {}
     results: list[GateResult] = []
     systemctl = _executable("systemctl", "/usr/bin/systemctl")
+    hw_target = manifest.get("hardware_target", {})
+    total_vram_mb = int(hw_target.get("total_vram_mb", 6144))
+    hw_json_path = pathlib.Path("/run/ai-os/hardware.json")
+    if hw_json_path.is_file():
+        try:
+            hw_info = json.loads(hw_json_path.read_text(encoding="utf-8"))
+            if isinstance(hw_info.get("total_vram_mb"), int) and hw_info["total_vram_mb"] > 0:
+                total_vram_mb = hw_info["total_vram_mb"]
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
     for scenario in manifest.get("scenarios", []):
-        prepared = _prepare_live_scenario(models_dir, scenario, host_ram_mb, external_monitor)
+        prepared = _prepare_live_scenario(
+            models_dir, scenario, host_ram_mb, external_monitor, total_vram_mb
+        )
         if prepared is None:
             continue
         model_path, device, port, service, provenance, active = prepared

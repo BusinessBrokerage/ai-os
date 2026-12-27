@@ -3,13 +3,21 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{mpsc, Mutex, MutexGuard};
 #[cfg(unix)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 const MAX_UNIX_CONNECTIONS: usize = 16;
 #[cfg(unix)]
 const MAX_HUD_WATCH_CONNECTIONS: usize = 4;
+#[cfg(unix)]
+const UNIX_CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(unix)]
+const UNIX_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn yield_succeeded(verified: bool, elapsed_ms: u32) -> bool {
+    verified && elapsed_ms <= 300
+}
 
 fn lock_gate(gate: &Mutex<IntentGate>) -> MutexGuard<'_, IntentGate> {
     gate.lock().unwrap_or_else(|err| err.into_inner())
@@ -812,41 +820,17 @@ fn live_hardware_json() -> String {
         let measured_ram = read_proc_meminfo_mb().0;
         let total_ram_mb = measured_ram.unwrap_or(16_384);
 
-        // Detect discrete VRAM via nvidia-smi or AMD sysfs; preserve the
-        // reference 6 GB profile in GPU-less containers/CI runners.
+        // Detect discrete VRAM via nvidia-smi or AMD sysfs; determine real dGPU ownership
+        // before applying the 6 GB fallback capacity for GPU-less containers/CI runners.
         let measured_vram = detect_linux_vram_mb();
+        let has_discrete_gpu = measured_vram.is_some();
         let discrete_vram_mb = measured_vram.or(Some(6_144));
-        let has_discrete_gpu = discrete_vram_mb.is_some();
 
-        // Detect external dGPU display via /sys/class/drm (excludes internal eDP/LVDS/DSI and iGPU)
-        let external_dgpu_display = std::fs::read_dir("/sys/class/drm")
-            .ok()
-            .and_then(|read_dir| {
-                read_dir.flatten().find_map(|entry| {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let vendor = std::fs::read_to_string(entry.path().join("device/vendor"))
-                        .ok()
-                        .or_else(|| {
-                            let (card, _) = name.split_once('-')?;
-                            std::fs::read_to_string(
-                                std::path::Path::new("/sys/class/drm")
-                                    .join(card)
-                                    .join("device/vendor"),
-                            )
-                            .ok()
-                        });
-                    if ai_osd_core::hardware::is_external_dgpu_connector(
-                        &name,
-                        vendor.as_deref(),
-                        has_discrete_gpu,
-                    ) {
-                        fs_read_status_connected(entry.path().join("status"))
-                    } else {
-                        None
-                    }
-                })
-            })
-            .unwrap_or(false);
+        // Detect external dGPU display via shared /sys/class/drm classifier.
+        let external_dgpu_display = ai_osd_core::hardware::detect_external_drm_in_dir(
+            Path::new("/sys/class/drm"),
+            has_discrete_gpu,
+        );
 
         // Detect AC power from sysfs
         let on_ac_power = read_ac_online();
@@ -910,13 +894,6 @@ fn live_hardware_json() -> String {
         });
         profile_json(&profile, true)
     }
-}
-
-#[cfg(target_os = "linux")]
-fn fs_read_status_connected(path: std::path::PathBuf) -> Option<bool> {
-    std::fs::read_to_string(&path)
-        .ok()
-        .map(|s| s.trim() == "connected")
 }
 
 #[cfg(target_os = "linux")]
@@ -1221,7 +1198,8 @@ fn handle_upgrade_bootc(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let decision = lock_gate(gate).evaluate(
+    let mut gate_guard = lock_gate(gate);
+    let decision = gate_guard.evaluate(
         &IntentRequest {
             verb: IntentVerb::UpgradeBootc,
             target: "bootc".to_string(),
@@ -1237,7 +1215,7 @@ fn handle_upgrade_bootc(
     }
     match run_fixed_argv("bootc", &["upgrade"]) {
         Ok(output) => {
-            lock_gate(gate).record_success();
+            gate_guard.record_success();
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&output)
@@ -1245,7 +1223,7 @@ fn handle_upgrade_bootc(
             format_response_json(RpcMethod::UpgradeBootc, true, &payload)
         }
         Err(err) => {
-            lock_gate(gate).record_failure();
+            gate_guard.record_failure();
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&err)
@@ -1298,7 +1276,8 @@ fn handle_control_service(
         verb: intent_verb,
         target: unit.clone(),
     };
-    let decision = lock_gate(gate).evaluate(&intent_req, &taints);
+    let mut gate_guard = lock_gate(gate);
+    let decision = gate_guard.evaluate(&intent_req, &taints);
 
     if let Some(code) = control_service_decision_error(decision, is_mutating) {
         return format_response_json(
@@ -1337,7 +1316,7 @@ fn handle_control_service(
     };
     match run_fixed_argv("systemctl", &["--no-pager", systemctl_verb, &unit]) {
         Ok(output) => {
-            lock_gate(gate).record_success();
+            gate_guard.record_success();
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&unit),
@@ -1347,7 +1326,7 @@ fn handle_control_service(
             format_response_json(RpcMethod::ControlService, true, &payload)
         }
         Err(err) => {
-            lock_gate(gate).record_failure();
+            gate_guard.record_failure();
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&unit),
@@ -1518,7 +1497,8 @@ fn handle_scoped_write_file(
         verb: IntentVerb::WriteScopedFile,
         target: "scoped-write".to_string(),
     };
-    let decision = lock_gate(gate).evaluate(&intent_req, &taints);
+    let mut gate_guard = lock_gate(gate);
+    let decision = gate_guard.evaluate(&intent_req, &taints);
     if let Some(code) = gate_denial_error(decision) {
         return format_response_json(
             RpcMethod::ScopedWriteFile,
@@ -1530,16 +1510,16 @@ fn handle_scoped_write_file(
     let canonical = match resolve_scoped_write_path(&path) {
         Ok(target) => target,
         Err(err) => {
-            lock_gate(gate).record_failure();
+            gate_guard.record_failure();
             return scoped_path_error(&path, &err);
         }
     };
     let target = canonical.to_string_lossy();
     if let Err(err) = std::fs::write(&canonical, &content) {
-        lock_gate(gate).record_failure();
+        gate_guard.record_failure();
         return scoped_path_error(&target, &err.to_string());
     }
-    lock_gate(gate).record_success();
+    gate_guard.record_success();
     let payload = format!(
         "{{\"path\":\"{}\",\"ok\":true,\"bytes_written\":{}}}",
         json_escape(&target),
@@ -1562,7 +1542,8 @@ fn handle_yield_vram(
         extract_json_bool(trimmed, "secret_read"),
     );
     let taints = effective.to_trust_levels();
-    let decision = lock_gate(gate).evaluate(
+    let mut gate_guard = lock_gate(gate);
+    let decision = gate_guard.evaluate(
         &IntentRequest {
             verb: IntentVerb::YieldVramForGame,
             target: "gpu-router".to_string(),
@@ -1577,13 +1558,14 @@ fn handle_yield_vram(
         );
     }
     let (verified, elapsed_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
-    if verified {
-        lock_gate(gate).record_success();
+    let ok = yield_succeeded(verified, elapsed_ms);
+    if ok {
+        gate_guard.record_success();
     } else {
-        lock_gate(gate).record_failure();
+        gate_guard.record_failure();
     }
     let payload = yield_payload(verified, elapsed_ms);
-    format_response_json(RpcMethod::YieldVramForGame, verified && elapsed_ms <= 300, &payload)
+    format_response_json(RpcMethod::YieldVramForGame, ok, &payload)
 }
 
 fn topology_label(topology: ai_osd_core::hardware::MemoryTopology) -> &'static str {
@@ -1745,6 +1727,7 @@ fn handle_hud_watch(
     _gate: &Mutex<IntentGate>,
     taint_state: &ServerTaintState,
     runtime_dir: &str,
+    shutdown: Option<&AtomicBool>,
 ) -> std::io::Result<()> {
     use std::io::Write;
 
@@ -1758,6 +1741,9 @@ fn handle_hud_watch(
     let mut last_heartbeat = Instant::now();
 
     loop {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Ok(());
+        }
         // Check whether `seq` has advanced (i.e., inputs changed and cache was recomputed).
         {
             let cache = hud_state_cache();
@@ -1795,9 +1781,12 @@ fn handle_unix_connection(
     policy: &PeerPolicy,
     runtime_dir: &str,
     hud_watch_conns: &Arc<AtomicUsize>,
+    shutdown: Option<&AtomicBool>,
 ) {
     use std::io::BufReader;
 
+    let _ = stream.set_read_timeout(Some(UNIX_CLIENT_IDLE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(UNIX_CLIENT_WRITE_TIMEOUT));
     let identity = match peer_auth::authenticate_stream(&stream, policy) {
         Ok(id) => id,
         Err(_) => {
@@ -1820,6 +1809,9 @@ fn handle_unix_connection(
     };
     let reader = BufReader::new(stream);
     for line in reader.lines() {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            break;
+        }
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
@@ -1833,14 +1825,15 @@ fn handle_unix_connection(
                     false,
                     "{\"error\":\"hud_watch_limit_reached\"}",
                 );
-                if writeln!(writer, "{resp}").is_err() || writer.flush().is_err() {
-                    break;
-                }
-                continue;
+                let _ = writeln!(writer, "{resp}");
+                let _ = writer.flush();
+                let _ = writer.shutdown(std::net::Shutdown::Write);
+                break;
             };
-            if handle_hud_watch(&mut writer, gate, taint_state, runtime_dir).is_err() {
+            if handle_hud_watch(&mut writer, gate, taint_state, runtime_dir, shutdown).is_err() {
                 break;
             }
+            break;
         } else {
             let resp =
                 handle_rpc_line_with_context(&line, gate, taint_state, &caller, runtime_dir);
@@ -1852,7 +1845,12 @@ fn handle_unix_connection(
 }
 
 #[cfg(unix)]
-fn serve_unix(socket_path: &str, runtime_dir: &str, policy: &PeerPolicy) -> std::io::Result<()> {
+fn serve_unix_until(
+    socket_path: &str,
+    runtime_dir: &str,
+    policy: &PeerPolicy,
+    shutdown: Option<&Arc<AtomicBool>>,
+) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
@@ -1870,25 +1868,29 @@ fn serve_unix(socket_path: &str, runtime_dir: &str, policy: &PeerPolicy) -> std:
         std::fs::Permissions::from_mode(0o600)
     };
     std::fs::set_permissions(path, perms)?;
+    if shutdown.is_some() {
+        listener.set_nonblocking(true)?;
+    }
     let gate = Arc::new(Mutex::new(IntentGate::default()));
     let taint_state = Arc::new(ServerTaintState::default());
     let shared_policy = Arc::new(policy.clone());
     let shared_runtime: Arc<str> = Arc::from(runtime_dir);
     let active_conns = Arc::new(AtomicUsize::new(0));
     let hud_watch_conns = Arc::new(AtomicUsize::new(0));
+    let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::default();
 
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(mut stream) => {
+    loop {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            break;
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
                 let Some(slot_guard) = try_acquire_slot(&active_conns, MAX_UNIX_CONNECTIONS)
                 else {
-                    let resp = format_response_json(
-                        RpcMethod::GetStatus,
-                        false,
-                        "{\"error\":\"server_busy\"}",
-                    );
+                    let resp = "{\"method\":\"transport\",\"ok\":false,\"payload\":{\"error\":\"server_busy\"}}";
                     let _ = writeln!(stream, "{resp}");
                     let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
                     continue;
                 };
                 let g = Arc::clone(&gate);
@@ -1896,17 +1898,30 @@ fn serve_unix(socket_path: &str, runtime_dir: &str, policy: &PeerPolicy) -> std:
                 let p = Arc::clone(&shared_policy);
                 let r = Arc::clone(&shared_runtime);
                 let hw = Arc::clone(&hud_watch_conns);
-                std::thread::spawn(move || {
+                let sd = shutdown.cloned();
+                workers.retain(|h| !h.is_finished());
+                workers.push(std::thread::spawn(move || {
                     let _guard = slot_guard;
-                    handle_unix_connection(stream, &g, &t, &p, &r, &hw);
-                });
+                    handle_unix_connection(stream, &g, &t, &p, &r, &hw, sd.as_deref());
+                }));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(15));
             }
             Err(err) => {
                 eprintln!("ai-osd accept error: {err}");
             }
         }
     }
+    for handle in workers {
+        let _ = handle.join();
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+fn serve_unix(socket_path: &str, runtime_dir: &str, policy: &PeerPolicy) -> std::io::Result<()> {
+    serve_unix_until(socket_path, runtime_dir, policy, None)
 }
 
 fn main() {
@@ -2649,6 +2664,70 @@ mod tests {
         assert!(eval.contains("DENY_CIRCUIT_BREAKER_LOCKED"), "{eval}");
     }
 
+    #[test]
+    fn yield_succeeded_rejects_verified_yield_over_300ms() {
+        assert!(yield_succeeded(true, 300));
+        assert!(!yield_succeeded(true, 301));
+        assert!(!yield_succeeded(false, 50));
+
+        let mut gate = IntentGate::default();
+        let slow_ok = yield_succeeded(true, 301);
+        for _ in 0..3 {
+            if slow_ok {
+                gate.record_success();
+            } else {
+                gate.record_failure();
+            }
+        }
+        assert!(gate.is_locked());
+    }
+
+    #[test]
+    fn concurrent_circuit_breaker_serializes_lockout_and_allows_human_reset() {
+        let gate = Arc::new(Mutex::new(IntentGate::default()));
+        let taint = Arc::new(ServerTaintState::default());
+        let barrier = Arc::new(std::sync::Barrier::new(6));
+        let mut handles: Vec<std::thread::JoinHandle<String>> = Vec::default();
+
+        for _ in 0..6 {
+            let g = Arc::clone(&gate);
+            let t = Arc::clone(&taint);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let caller = CallerContext::local_stdio();
+                let req = "{\"method\":\"org.aios.Engine.ControlService\",\"priority\":2,\"params\":{\"verb\":\"status\",\"unit\":\"aios-nonexistent-unit.service\"}}";
+                b.wait();
+                handle_rpc_line_with_context(req, &g, &t, &caller, DEFAULT_RUNTIME_DIR)
+            }));
+        }
+
+        let mut locked_count = 0usize;
+        let mut executed_fail_count = 0usize;
+        for handle in handles {
+            let resp = handle.join().expect("join worker");
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            if resp.contains("\"error\":\"circuit_breaker_locked\"") {
+                locked_count += 1;
+            } else {
+                executed_fail_count += 1;
+            }
+        }
+        assert_eq!(executed_fail_count, 3, "only 3 concurrent calls may execute before lockout");
+        assert_eq!(locked_count, 3, "remaining 3 calls must be denied by locked breaker");
+
+        // Human reset restores execution eligibility.
+        lock_gate(&gate).reset_lock();
+        let caller = CallerContext::local_stdio();
+        let after_reset = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"query_status\",\"target\":\"ai-osd.service\"}}",
+            &gate,
+            &taint,
+            &caller,
+            DEFAULT_RUNTIME_DIR,
+        );
+        assert!(after_reset.contains("ALLOW_EXECUTE"), "{after_reset}");
+    }
+
     #[cfg(all(unix, target_os = "linux"))]
     #[test]
     fn handle_unix_connection_authorizes_and_denies_peers() {
@@ -2671,6 +2750,7 @@ mod tests {
                 &allow,
                 DEFAULT_RUNTIME_DIR,
                 &hw_ok,
+                None,
             );
         });
         writeln!(
@@ -2703,6 +2783,7 @@ mod tests {
                     &deny,
                     DEFAULT_RUNTIME_DIR,
                     &hw_deny,
+                    None,
                 );
             });
             let _ = client_deny.write_all(payload.as_bytes());
@@ -2737,31 +2818,63 @@ mod tests {
         let sock_path = sock_dir.join("ai-osd.sock");
         let sock_server = sock_path.to_string_lossy().into_owned();
         let euid = peer_auth::current_euid();
-        std::thread::spawn(move || {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let sd_server = Arc::clone(&shutdown);
+        let server_handle = std::thread::spawn(move || {
             let policy = PeerPolicy::for_daemon(euid, &[]);
-            let _ = serve_unix(&sock_server, DEFAULT_RUNTIME_DIR, &policy);
+            serve_unix_until(&sock_server, DEFAULT_RUNTIME_DIR, &policy, Some(&sd_server))
+                .expect("serve unix until shutdown");
         });
 
-        let mut connected = None;
-        for _ in 0..50 {
-            if let Ok(s) = UnixStream::connect(&sock_path) {
-                connected = Some(s);
-                break;
+        // Saturate all MAX_HUD_WATCH_CONNECTIONS slots with bounded read timeouts.
+        let mut watch_clients: Vec<UnixStream> = Vec::default();
+        for idx in 0..MAX_HUD_WATCH_CONNECTIONS {
+            let mut connected = None;
+            for _ in 0..50 {
+                if let Ok(s) = UnixStream::connect(&sock_path) {
+                    connected = Some(s);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
+            let mut watch_client = connected.unwrap_or_else(|| panic!("connect watch {idx}"));
+            watch_client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("watch timeout");
+            writeln!(
+                watch_client,
+                "{{\"method\":\"org.aios.Engine.HudWatch\",\"priority\":2,\"params\":{{}}}}"
+            )
+            .expect("send hud watch");
+            let mut watch_line = String::default();
+            BufReader::new(watch_client.try_clone().expect("clone watch"))
+                .read_line(&mut watch_line)
+                .expect("read initial hud watch");
+            assert!(watch_line.contains("\"ok\":true"), "{watch_line}");
+            watch_clients.push(watch_client);
         }
-        let mut watch_client = connected.expect("connect watch client");
-        writeln!(
-            watch_client,
-            "{{\"method\":\"org.aios.Engine.HudWatch\",\"priority\":2,\"params\":{{}}}}"
-        )
-        .expect("send hud watch");
-        let mut watch_line = String::default();
-        BufReader::new(watch_client.try_clone().expect("clone watch"))
-            .read_line(&mut watch_line)
-            .expect("read initial hud watch");
-        assert!(watch_line.contains("\"ok\":true"), "{watch_line}");
 
+        // Rejected HudWatch clients must receive limit error and be closed promptly.
+        for _ in 0..2 {
+            let mut rejected = UnixStream::connect(&sock_path).expect("connect rejected watch");
+            rejected
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("rejected timeout");
+            writeln!(
+                rejected,
+                "{{\"method\":\"org.aios.Engine.HudWatch\",\"priority\":2,\"params\":{{}}}}"
+            )
+            .expect("send rejected watch");
+            let mut reader = BufReader::new(rejected);
+            let mut err_line = String::default();
+            reader.read_line(&mut err_line).expect("read rejected watch error");
+            assert!(err_line.contains("hud_watch_limit_reached"), "{err_line}");
+            let mut eof_line = String::default();
+            let eof_bytes = reader.read_line(&mut eof_line).expect("expect EOF after rejection");
+            assert_eq!(eof_bytes, 0, "rejected watch must close connection");
+        }
+
+        // Ordinary GetStatus must still succeed immediately under watch saturation.
         let mut status_client = UnixStream::connect(&sock_path).expect("connect status client");
         status_client
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -2774,9 +2887,13 @@ mod tests {
         let mut status_line = String::default();
         BufReader::new(&status_client)
             .read_line(&mut status_line)
-            .expect("read status while watch open");
+            .expect("read status while watches saturated");
         assert!(status_line.contains("\"status\":\"serving\""), "{status_line}");
-        drop(watch_client);
+
+        drop(status_client);
+        drop(watch_clients);
+        shutdown.store(true, Ordering::Release);
+        server_handle.join().expect("join server");
         let _ = std::fs::remove_dir_all(&sock_dir);
     }
 }
