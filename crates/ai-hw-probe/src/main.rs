@@ -11,7 +11,7 @@ use ai_osd_core::hardware::{
     render_voice_affinity_dropin, HardwareProbeInput,
 };
 #[cfg(target_os = "linux")]
-use ai_osd_core::hardware::compute_slice_allowed_cpus;
+use ai_osd_core::hardware::{compute_slice_allowed_cpus, HardwareProfile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterReconcileAction {
@@ -103,13 +103,12 @@ where
     }
 }
 
-fn run_single_probe(
-    out_dir: Option<&std::path::Path>,
+fn collect_probe_input(
     simulate_rtx3060: bool,
     external_monitor: bool,
     on_battery: bool,
-) -> Result<(), String> {
-    let (input, raw_cpu_entries) = if simulate_rtx3060 || !cfg!(target_os = "linux") {
+) -> Result<(HardwareProbeInput, Vec<String>), String> {
+    if simulate_rtx3060 || !cfg!(target_os = "linux") {
         let tiger_lake_entries = vec![
             "0,8".to_string(),
             "1,9".to_string(),
@@ -121,7 +120,7 @@ fn run_single_probe(
             "7,15".to_string(),
         ];
         let refs: Vec<&str> = tiger_lake_entries.iter().map(String::as_str).collect();
-        (
+        return Ok((
             HardwareProbeInput {
                 total_ram_mb: 16_384,
                 uma_carveout_mb: 0,
@@ -132,13 +131,127 @@ fn run_single_probe(
                 bar1_total_mb: None,
             },
             tiger_lake_entries,
-        )
-    } else {
-        read_linux_sysfs(external_monitor, !on_battery).map_err(|err| {
-            format!("failed to read hardware topology: {err} (refusing to emit guessed values)")
-        })?
-    };
+        ));
+    }
+    read_linux_sysfs(external_monitor, !on_battery).map_err(|err| {
+        format!("failed to read hardware topology: {err} (refusing to emit guessed values)")
+    })
+}
 
+fn write_profile_files(
+    dir: &std::path::Path,
+    files: &[(&str, &str)],
+    errors: &mut Vec<String>,
+) -> bool {
+    let mut profile_ok = true;
+    for &(name, content) in files {
+        if let Err(err) = write_atomic(dir, name, content) {
+            errors.push(err);
+            profile_ok = false;
+        }
+    }
+    profile_ok
+}
+
+fn sync_marker_collecting(
+    dir: &std::path::Path,
+    file_name: &str,
+    enabled: bool,
+    errors: &mut Vec<String>,
+) -> bool {
+    match sync_router_enabled_marker(dir, file_name, enabled) {
+        Ok(()) => true,
+        Err(err) => {
+            errors.push(err);
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxRuntimeSync<'a> {
+    dir: &'a std::path::Path,
+    profile: &'a HardwareProfile,
+    cpu_refs: &'a [&'a str],
+    slice_dropin: &'a str,
+    cpu_dropin: &'a str,
+    gpu_ini: &'a str,
+    cpu_ini: &'a str,
+    gpu_ready: bool,
+    cpu_ready: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn install_runtime_dropin(
+    dropin_dir: &std::path::Path,
+    file_name: &str,
+    content: &str,
+    label: &str,
+) {
+    if let Err(err) = fs::create_dir_all(dropin_dir)
+        .map_err(|e| format!("cannot create {}: {e}", dropin_dir.display()))
+        .and_then(|()| write_atomic(dropin_dir, file_name, content))
+    {
+        eprintln!("ai-hw-probe: warning: unable to install runtime {label} drop-in: {err}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sync_linux_runtime_systemd(ctx: &LinuxRuntimeSync<'_>, errors: &mut Vec<String>) {
+    install_runtime_dropin(
+        std::path::Path::new("/run/systemd/system/ai-core.slice.d"),
+        "10-topology.conf",
+        ctx.slice_dropin,
+        "slice",
+    );
+    install_runtime_dropin(
+        std::path::Path::new("/run/systemd/system/ai-cpu-router.service.d"),
+        "10-affinity.conf",
+        ctx.cpu_dropin,
+        "cpu-router",
+    );
+    let allowed_cpus = compute_slice_allowed_cpus(ctx.cpu_refs);
+    if !allowed_cpus.is_empty() {
+        apply_systemd_runtime_property("ai-core.slice", "AllowedCPUs", &allowed_cpus);
+    }
+    if !ctx.profile.cpu_router_cores.is_empty() {
+        apply_systemd_runtime_property(
+            "ai-cpu-router.service",
+            "CPUAffinity",
+            &ctx.profile.cpu_router_cores,
+        );
+    }
+    // Attempt all mandatory safety shutdowns independently and aggregate errors.
+    if let Err(err) = reconcile_router_unit(
+        ctx.dir,
+        "ai-gpu-router.service",
+        "gpu_router.policy_stopped",
+        "gpu_preset.applied",
+        ctx.gpu_ready,
+        ctx.gpu_ini,
+    ) {
+        errors.push(err);
+    }
+    if let Err(err) = reconcile_router_unit(
+        ctx.dir,
+        "ai-cpu-router.service",
+        "cpu_router.policy_stopped",
+        "cpu_preset.applied",
+        ctx.cpu_ready,
+        ctx.cpu_ini,
+    ) {
+        errors.push(err);
+    }
+}
+
+fn run_single_probe(
+    out_dir: Option<&std::path::Path>,
+    simulate_rtx3060: bool,
+    external_monitor: bool,
+    on_battery: bool,
+) -> Result<(), String> {
+    let (input, raw_cpu_entries) =
+        collect_probe_input(simulate_rtx3060, external_monitor, on_battery)?;
     let cpu_refs: Vec<&str> = raw_cpu_entries.iter().map(String::as_str).collect();
     let profile = compute_profile(&input);
     if profile.bar1_warning {
@@ -148,6 +261,11 @@ fn run_single_probe(
         );
     }
     let hw_json = render_hardware_json(&profile);
+    let Some(dir) = out_dir else {
+        print!("{hw_json}");
+        return Ok(());
+    };
+
     let gpu_ini = render_gpu_preset_ini(&profile);
     let cpu_ini = render_cpu_preset_ini(&profile);
     let cpu_dropin = render_cpu_affinity_dropin(&profile.cpu_router_cores);
@@ -156,109 +274,51 @@ fn run_single_probe(
     let gpu_enabled = gpu_router_enabled(&profile);
     let cpu_enabled = cpu_router_enabled(&profile);
 
-    if let Some(dir) = out_dir {
-        fs::create_dir_all(dir)
-            .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
-        let mut errors: Vec<String> = Vec::default();
-
-        let writes = [
-            ("hardware.json", hw_json.as_str()),
-            ("gpu_preset.ini", gpu_ini.as_str()),
-            ("cpu_preset.ini", cpu_ini.as_str()),
-            ("cpu-router-affinity.conf", cpu_dropin.as_str()),
-            ("voice-affinity.conf", voice_dropin.as_str()),
-            ("ai-core-slice-topology.conf", slice_dropin.as_str()),
-        ];
-        let mut profile_ok = true;
-        for (name, content) in writes {
-            if let Err(err) = write_atomic(dir, name, content) {
-                errors.push(err);
-                profile_ok = false;
-            }
-        }
-        let gpu_marker_ok = match sync_router_enabled_marker(
+    fs::create_dir_all(dir)
+        .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
+    let mut errors: Vec<String> = Vec::default();
+    let files = [
+        ("hardware.json", hw_json.as_str()),
+        ("gpu_preset.ini", gpu_ini.as_str()),
+        ("cpu_preset.ini", cpu_ini.as_str()),
+        ("cpu-router-affinity.conf", cpu_dropin.as_str()),
+        ("voice-affinity.conf", voice_dropin.as_str()),
+        ("ai-core-slice-topology.conf", slice_dropin.as_str()),
+    ];
+    let profile_ok = write_profile_files(dir, &files, &mut errors);
+    let gpu_marker_ok = sync_marker_collecting(
+        dir,
+        "gpu_router.enabled",
+        gpu_enabled && profile_ok,
+        &mut errors,
+    );
+    let cpu_marker_ok = sync_marker_collecting(
+        dir,
+        "cpu_router.enabled",
+        cpu_enabled && profile_ok,
+        &mut errors,
+    );
+    #[cfg(target_os = "linux")]
+    if !simulate_rtx3060 && dir == std::path::Path::new("/run/ai-os") {
+        let sync_ctx = LinuxRuntimeSync {
             dir,
-            "gpu_router.enabled",
-            gpu_enabled && profile_ok,
-        ) {
-            Ok(()) => true,
-            Err(err) => {
-                errors.push(err);
-                false
-            }
+            profile: &profile,
+            cpu_refs: &cpu_refs,
+            slice_dropin: &slice_dropin,
+            cpu_dropin: &cpu_dropin,
+            gpu_ini: &gpu_ini,
+            cpu_ini: &cpu_ini,
+            gpu_ready: gpu_enabled && profile_ok && gpu_marker_ok,
+            cpu_ready: cpu_enabled && profile_ok && cpu_marker_ok,
         };
-        let cpu_marker_ok = match sync_router_enabled_marker(
-            dir,
-            "cpu_router.enabled",
-            cpu_enabled && profile_ok,
-        ) {
-            Ok(()) => true,
-            Err(err) => {
-                errors.push(err);
-                false
-            }
-        };
-        #[cfg(target_os = "linux")]
-        if !simulate_rtx3060 && dir == std::path::Path::new("/run/ai-os") {
-            let slice_dropin_dir = std::path::Path::new("/run/systemd/system/ai-core.slice.d");
-            if let Err(err) = fs::create_dir_all(slice_dropin_dir)
-                .map_err(|e| format!("cannot create {}: {e}", slice_dropin_dir.display()))
-                .and_then(|()| write_atomic(slice_dropin_dir, "10-topology.conf", &slice_dropin))
-            {
-                eprintln!("ai-hw-probe: warning: unable to install runtime slice drop-in: {err}");
-            }
-            let cpu_dropin_dir =
-                std::path::Path::new("/run/systemd/system/ai-cpu-router.service.d");
-            if let Err(err) = fs::create_dir_all(cpu_dropin_dir)
-                .map_err(|e| format!("cannot create {}: {e}", cpu_dropin_dir.display()))
-                .and_then(|()| write_atomic(cpu_dropin_dir, "10-affinity.conf", &cpu_dropin))
-            {
-                eprintln!(
-                    "ai-hw-probe: warning: unable to install runtime cpu-router drop-in: {err}"
-                );
-            }
-            let allowed_cpus = compute_slice_allowed_cpus(&cpu_refs);
-            if !allowed_cpus.is_empty() {
-                apply_systemd_runtime_property("ai-core.slice", "AllowedCPUs", &allowed_cpus);
-            }
-            if !profile.cpu_router_cores.is_empty() {
-                apply_systemd_runtime_property(
-                    "ai-cpu-router.service",
-                    "CPUAffinity",
-                    &profile.cpu_router_cores,
-                );
-            }
-            // Attempt all mandatory safety shutdowns independently and aggregate errors.
-            if let Err(err) = reconcile_router_unit(
-                dir,
-                "ai-gpu-router.service",
-                "gpu_router.policy_stopped",
-                "gpu_preset.applied",
-                gpu_enabled && profile_ok && gpu_marker_ok,
-                &gpu_ini,
-            ) {
-                errors.push(err);
-            }
-            if let Err(err) = reconcile_router_unit(
-                dir,
-                "ai-cpu-router.service",
-                "cpu_router.policy_stopped",
-                "cpu_preset.applied",
-                cpu_enabled && profile_ok && cpu_marker_ok,
-                &cpu_ini,
-            ) {
-                errors.push(err);
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (gpu_marker_ok, cpu_marker_ok);
-        if !errors.is_empty() {
-            return Err(errors.join("; "));
-        }
-        println!("wrote AI-OS hardware profile to {}", dir.display());
-    } else {
-        print!("{hw_json}");
+        sync_linux_runtime_systemd(&sync_ctx, &mut errors);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (gpu_marker_ok, cpu_marker_ok);
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    println!("wrote AI-OS hardware profile to {}", dir.display());
     Ok(())
 }
 
@@ -308,6 +368,71 @@ where
 }
 
 #[cfg(target_os = "linux")]
+fn run_systemctl_action(action: &str, unit: &str) -> Result<(), String> {
+    let status = std::process::Command::new("systemctl")
+        .args([action, unit])
+        .status()
+        .map_err(|e| format!("systemctl {action} {unit} failed: {e}"))?;
+    if !status.success() {
+        return Err(format!("systemctl {action} {unit} exited with {status}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn reconcile_stop_unit(
+    dir: &std::path::Path,
+    unit: &str,
+    policy_marker: &str,
+    applied_path: &std::path::Path,
+    state: &str,
+) -> Result<(), String> {
+    // Always persist policy ownership even if the unit starts inactive (e.g. battery boot).
+    sync_router_enabled_marker(dir, policy_marker, true)?;
+    if !is_terminal_inactive_state(state) {
+        run_systemctl_action("stop", unit)?;
+        let _ = wait_for_unit_state(unit, is_terminal_inactive_state)?;
+    }
+    remove_file_if_present(applied_path)
+}
+
+#[cfg(target_os = "linux")]
+fn reconcile_start_unit(
+    dir: &std::path::Path,
+    unit: &str,
+    policy_marker: &str,
+    applied_file: &str,
+    preset_content: &str,
+) -> Result<(), String> {
+    if dir.join("gaming_yield.active").exists() {
+        return Ok(());
+    }
+    run_systemctl_action("start", unit)?;
+    let _ = wait_for_unit_state(unit, |s| s == "active")?;
+    sync_router_enabled_marker(dir, policy_marker, false)?;
+    write_atomic(dir, applied_file, preset_content)
+}
+
+#[cfg(target_os = "linux")]
+fn reconcile_restart_unit(
+    dir: &std::path::Path,
+    unit: &str,
+    applied_file: &str,
+    preset_content: &str,
+) -> Result<(), String> {
+    if dir.join("gaming_yield.active").exists() {
+        return Ok(());
+    }
+    // try-restart is a no-op if an intervening gaming/operator stop occurred.
+    run_systemctl_action("try-restart", unit)?;
+    let post_state = query_unit_active_state(unit)?;
+    if post_state == "active" {
+        write_atomic(dir, applied_file, preset_content)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn reconcile_router_unit(
     dir: &std::path::Path,
     unit: &str,
@@ -324,52 +449,13 @@ fn reconcile_router_unit(
     let preset_changed = applied_prev.as_deref() != Some(preset_content);
     match plan_router_reconciliation(enabled, is_active, policy_stopped, preset_changed) {
         RouterReconcileAction::StopAndMarkPolicyStopped => {
-            // Always persist policy ownership even if the unit starts inactive (e.g. battery boot).
-            sync_router_enabled_marker(dir, policy_marker, true)?;
-            if !is_terminal_inactive_state(&state) {
-                let status = std::process::Command::new("systemctl")
-                    .args(["stop", unit])
-                    .status()
-                    .map_err(|e| format!("systemctl stop {unit} failed: {e}"))?;
-                if !status.success() {
-                    return Err(format!("systemctl stop {unit} exited with {status}"));
-                }
-                let _ = wait_for_unit_state(unit, is_terminal_inactive_state)?;
-            }
-            remove_file_if_present(&applied_path)
+            reconcile_stop_unit(dir, unit, policy_marker, &applied_path, &state)
         }
         RouterReconcileAction::StartAndClearPolicyStopped => {
-            if dir.join("gaming_yield.active").exists() {
-                return Ok(());
-            }
-            let status = std::process::Command::new("systemctl")
-                .args(["start", unit])
-                .status()
-                .map_err(|e| format!("systemctl start {unit} failed: {e}"))?;
-            if !status.success() {
-                return Err(format!("systemctl start {unit} exited with {status}"));
-            }
-            let _ = wait_for_unit_state(unit, |s| s == "active")?;
-            sync_router_enabled_marker(dir, policy_marker, false)?;
-            write_atomic(dir, applied_file, preset_content)
+            reconcile_start_unit(dir, unit, policy_marker, applied_file, preset_content)
         }
         RouterReconcileAction::RestartForPresetChange => {
-            if dir.join("gaming_yield.active").exists() {
-                return Ok(());
-            }
-            // try-restart is a no-op if an intervening gaming/operator stop occurred.
-            let status = std::process::Command::new("systemctl")
-                .args(["try-restart", unit])
-                .status()
-                .map_err(|e| format!("systemctl try-restart {unit} failed: {e}"))?;
-            if !status.success() {
-                return Err(format!("systemctl try-restart {unit} exited with {status}"));
-            }
-            let post_state = query_unit_active_state(unit)?;
-            if post_state == "active" {
-                write_atomic(dir, applied_file, preset_content)?;
-            }
-            Ok(())
+            reconcile_restart_unit(dir, unit, applied_file, preset_content)
         }
         RouterReconcileAction::None => {
             if enabled && state == "active" && !applied_path.exists() {

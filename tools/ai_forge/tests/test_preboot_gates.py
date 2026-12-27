@@ -169,7 +169,13 @@ class PrebootGateTests(unittest.TestCase):
         self.assertIn('--certificate-identity "$cert_identity"', ci)
         self.assertNotIn("type=gha,mode=max", ci)
         # Verify production approval parser against positive and negative GitHub API fixtures.
-        from scripts.verify_production_approval import verify_approval_records
+        from scripts.verify_production_approval import (
+            _github_api_get,
+            verify_approval_records,
+        )
+
+        with self.assertRaises(SystemExit):
+            _github_api_get("https://evil.example/x", "tok")
 
         env_ok = {
             "id": 42,

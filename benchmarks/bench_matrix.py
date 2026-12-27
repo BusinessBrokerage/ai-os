@@ -26,7 +26,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-
 DEFAULT_MANIFEST = pathlib.Path(__file__).with_name("models.manifest.json")
 
 SAMPLING_INTERVAL_MS = 1000  # 1 second between samples during inference
@@ -741,6 +740,124 @@ def _read_live_total_vram_mb(
     )
 
 
+def _missing_vram_provenance(scenario: dict[str, Any], external_monitor: bool) -> Provenance:
+    """Build provenance for a fail-closed scenario lacking measured VRAM."""
+    return Provenance(
+        model_sha256="",
+        model_filename=str(scenario.get("model_file", "")),
+        command_line=[],
+        scenario_id=str(scenario.get("id", "unknown")),
+        kernel_version=sample_kernel_version(),
+        driver_version=sample_driver_version(),
+        bazzite_release=sample_bazzite_release(),
+        host_identifier=sample_host_identifier(),
+        external_monitor=external_monitor,
+    )
+
+
+def _execute_live_sample(
+    model_path: pathlib.Path,
+    device: str,
+    port: int,
+    service: str,
+    provenance: Provenance,
+    active: dict[str, Any],
+    systemctl: str,
+) -> tuple[Any, float, float, float, float]:
+    """Verify model pin, active router PID, and preset match, then sample router."""
+    verify_model_pin(model_path, str(active.get("sha256", "")), provenance.model_sha256)
+    pid = int(subprocess.check_output(
+        [systemctl, "show", "-p", "MainPID", "--value", service], timeout=5))
+    if pid <= 0:
+        raise MeasurementError(f"{service} inactive")
+    preset = active["id"].split("-", 2)[2]
+    preset_text = pathlib.Path(f"/run/ai-os/{device}_preset.ini").read_text(encoding="utf-8")
+    config = parse_router_preset_ini(preset_text)
+    if config.get(preset, "model", fallback=None) != str(model_path):
+        raise MeasurementError(f"Preset {preset} does not match {model_path}")
+    return sample_router(port, preset, pid)
+
+
+def _run_single_live_scenario(
+    scenario: dict[str, Any],
+    manifest: dict[str, Any],
+    models_dir: pathlib.Path,
+    host_ram_mb: int,
+    external_monitor: bool,
+    systemctl: str,
+    total_vram_mb: int | None,
+    hw_error: MeasurementError | None,
+) -> tuple[GateResult | None, Measurement | None]:
+    """Prepare, execute, and evaluate a single live benchmark scenario."""
+    needs_measured_vram = external_monitor and isinstance(scenario.get("external_variant"), dict)
+    if needs_measured_vram and (hw_error is not None or total_vram_mb is None):
+        err = hw_error or MeasurementError(
+            "Missing measured total_vram_mb in /run/ai-os/hardware.json for external-display variant"
+        )
+        empty_prov = _missing_vram_provenance(scenario, external_monitor)
+        return _failed_live_gate(scenario, manifest, host_ram_mb, external_monitor, empty_prov, err), None
+
+    effective_vram = total_vram_mb if total_vram_mb is not None else 6144
+    prepared = _prepare_live_scenario(
+        models_dir, scenario, host_ram_mb, external_monitor, effective_vram
+    )
+    if prepared is None:
+        return None, None
+    model_path, device, port, service, provenance, active = prepared
+
+    print(f"[RUN] {active['id']}: {active['model_file']}")
+    try:
+        series, ttft_ms, tok_s, load_ms, routing_ms = _execute_live_sample(
+            model_path, device, port, service, provenance, active, systemctl
+        )
+    except (MeasurementError, OSError, ValueError, KeyError, TypeError, configparser.Error,
+            subprocess.SubprocessError, http.client.HTTPException) as exc:
+        return _failed_live_gate(active, manifest, host_ram_mb, external_monitor, provenance, exc), None
+
+    measurement = Measurement(
+        scenario_id=scenario["id"],
+        peak_vram_mb=series.peak_vram_mb,
+        peak_rss_mb=series.peak_rss_mb,
+        peak_host_ram_mb=series.peak_host_ram_mb,
+        peak_temp_c=series.peak_temp_c,
+        peak_power_w=series.peak_power_w,
+        sampling_interval_ms=series.interval_ms,
+        sample_count=series.sample_count,
+        ttft_ms=ttft_ms,
+        decode_tok_s=tok_s,
+        external_monitor=external_monitor,
+        provenance=provenance,
+        sample_timeseries=series.samples,
+        model_load_ms=load_ms,
+        routing_overhead_ms=routing_ms,
+    )
+    return evaluate_gate(measurement, scenario, manifest["hardware_target"], host_ram_mb), measurement
+
+
+def _write_live_benchmark_results(
+    results: list[GateResult],
+    measurements: dict[str, Any],
+) -> None:
+    """Print the Markdown summary table and persist benchmark artifacts."""
+    table = format_markdown_table(results)
+    print(table)
+    out_dir = pathlib.Path(__file__).resolve().parent / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "latest.md").write_text(table + "\n", encoding="utf-8")
+    (out_dir / "latest.json").write_text(
+        json.dumps([asdict(r) for r in results], indent=2) + "\n", encoding="utf-8"
+    )
+    detail = {
+        "schema_version": "2.4.0",
+        "results": [asdict(r) for r in results],
+        "measurements": measurements,
+        "sample_timeseries": {key: m["sample_timeseries"] for key, m in measurements.items()},
+    }
+    (out_dir / "latest_detail.json").write_text(
+        json.dumps(detail, indent=2), encoding="utf-8"
+    )
+
+
 def run_live_benchmark(
     manifest: dict[str, Any],
     host_ram_mb: int = 16384,
@@ -755,7 +872,7 @@ def run_live_benchmark(
         print("Use `--dry-run` on non-target machines to validate gate logic.", file=sys.stderr)
         return 2
 
-    measurements = {}
+    measurements: dict[str, Any] = {}
     results: list[GateResult] = []
     systemctl = _executable("systemctl", "/usr/bin/systemctl")
     hw_error: MeasurementError | None = None
@@ -764,98 +881,22 @@ def run_live_benchmark(
         total_vram_mb = _read_live_total_vram_mb()
     except MeasurementError as exc:
         hw_error = exc
+
     for scenario in manifest.get("scenarios", []):
-        needs_measured_vram = external_monitor and isinstance(scenario.get("external_variant"), dict)
-        if needs_measured_vram and (hw_error is not None or total_vram_mb is None):
-            err = hw_error or MeasurementError(
-                "Missing measured total_vram_mb in /run/ai-os/hardware.json for external-display variant"
-            )
-            empty_prov = Provenance(
-                model_sha256="",
-                model_filename=str(scenario.get("model_file", "")),
-                command_line=[],
-                scenario_id=str(scenario.get("id", "unknown")),
-                kernel_version=sample_kernel_version(),
-                driver_version=sample_driver_version(),
-                bazzite_release=sample_bazzite_release(),
-                host_identifier=sample_host_identifier(),
-                external_monitor=external_monitor,
-            )
-            results.append(
-                _failed_live_gate(scenario, manifest, host_ram_mb, external_monitor, empty_prov, err)
-            )
-            continue
-        effective_vram = total_vram_mb if total_vram_mb is not None else 6144
-        prepared = _prepare_live_scenario(
-            models_dir, scenario, host_ram_mb, external_monitor, effective_vram
+        result, measurement = _run_single_live_scenario(
+            scenario, manifest, models_dir, host_ram_mb,
+            external_monitor, systemctl, total_vram_mb, hw_error,
         )
-        if prepared is None:
-            continue
-        model_path, device, port, service, provenance, active = prepared
-
-        print(f"[RUN] {active['id']}: {active['model_file']}")
-
-        try:
-            verify_model_pin(model_path, str(active.get("sha256", "")), provenance.model_sha256)
-            pid = int(subprocess.check_output(
-                [systemctl, "show", "-p", "MainPID", "--value", service], timeout=5))
-            if pid <= 0:
-                raise MeasurementError(f"{service} inactive")
-            preset = active["id"].split("-", 2)[2]
-            preset_text = pathlib.Path(f"/run/ai-os/{device}_preset.ini").read_text(encoding="utf-8")
-            config = parse_router_preset_ini(preset_text)
-            if config.get(preset, "model", fallback=None) != str(model_path):
-                raise MeasurementError(f"Preset {preset} does not match {model_path}")
-            series, ttft_ms, tok_s, load_ms, routing_ms = sample_router(port, preset, pid)
-        except (MeasurementError, OSError, ValueError, KeyError, TypeError, configparser.Error,
-                subprocess.SubprocessError, http.client.HTTPException) as exc:
-            results.append(_failed_live_gate(active, manifest, host_ram_mb,
-                                             external_monitor, provenance, exc))
-            continue
-
-        m = Measurement(
-            scenario_id=scenario["id"],
-            peak_vram_mb=series.peak_vram_mb,
-            peak_rss_mb=series.peak_rss_mb,
-            peak_host_ram_mb=series.peak_host_ram_mb,
-            peak_temp_c=series.peak_temp_c,
-            peak_power_w=series.peak_power_w,
-            sampling_interval_ms=series.interval_ms,
-            sample_count=series.sample_count,
-            ttft_ms=ttft_ms,
-            decode_tok_s=tok_s,
-            external_monitor=external_monitor,
-            provenance=provenance,
-            sample_timeseries=series.samples,
-            model_load_ms=load_ms,
-            routing_overhead_ms=routing_ms,
-        )
-        measurements[m.scenario_id] = asdict(m)
-        r = evaluate_gate(m, scenario, manifest["hardware_target"], host_ram_mb)
-        results.append(r)
+        if result is not None:
+            results.append(result)
+        if measurement is not None:
+            measurements[measurement.scenario_id] = asdict(measurement)
 
     if not results:
         print("No models found in /var/lib/ai-os/models/.", file=sys.stderr)
         return 2
 
-    table = format_markdown_table(results)
-    print(table)
-    out_dir = pathlib.Path(__file__).resolve().parent / "results"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "latest.md").write_text(table + "\n", encoding="utf-8")
-    (out_dir / "latest.json").write_text(
-        json.dumps([asdict(r) for r in results], indent=2) + "\n", encoding="utf-8"
-    )
-    # Also write detailed provenance + timeseries
-    detail = {
-        "schema_version": "2.4.0",
-        "results": [asdict(r) for r in results],
-        "measurements": measurements,
-        "sample_timeseries": {key: m["sample_timeseries"] for key, m in measurements.items()},
-    }
-    (out_dir / "latest_detail.json").write_text(
-        json.dumps(detail, indent=2), encoding="utf-8"
-    )
+    _write_live_benchmark_results(results, measurements)
     return 1 if any(r.status in ("FAIL", "ERROR") for r in results) else 0
 
 
