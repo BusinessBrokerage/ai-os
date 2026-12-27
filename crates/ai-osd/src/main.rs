@@ -269,6 +269,8 @@ fn read_hardware_profile(runtime_dir: &str) -> Option<HardwareProfile> {
     let on_ac_power = extract_json_bool(&text, "on_ac_power")?;
     let d3cold_eligible = extract_json_bool(&text, "d3cold_eligible")?;
     let allow_30b_moe = extract_json_bool(&text, "allow_30b_moe")?;
+    let bar1_total_mb = extract_json_u64(&text, "bar1_total_mb");
+    let bar1_warning = extract_json_bool(&text, "bar1_warning").unwrap_or(false);
     let cpu_router_cores = extract_json_u32_array(&text, "cpu_router_cores").unwrap_or_default();
     let voice_cores = extract_json_u32_array(&text, "voice_cores").unwrap_or_default();
 
@@ -293,6 +295,8 @@ fn read_hardware_profile(runtime_dir: &str) -> Option<HardwareProfile> {
         on_ac_power,
         d3cold_eligible,
         allow_30b_moe,
+        bar1_total_mb,
+        bar1_warning,
     })
 }
 
@@ -822,6 +826,7 @@ fn live_hardware_json() -> String {
             physical_core_ids,
             external_dgpu_display,
             on_ac_power,
+            bar1_total_mb: None,
         };
         let mut profile = compute_profile(&input);
         // Safe non-zero floors for the GPU-less / reference 6 GB fallback profile:
@@ -848,6 +853,7 @@ fn live_hardware_json() -> String {
             physical_core_ids: parse_core_cpus_list(&entries),
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         profile_json(&profile, true)
     }
@@ -1077,6 +1083,7 @@ fn simulated_profile(external_dgpu_display: bool, on_ac_power: bool) -> Hardware
         physical_core_ids: parse_core_cpus_list(&entries),
         external_dgpu_display,
         on_ac_power,
+        bar1_total_mb: None,
     })
 }
 

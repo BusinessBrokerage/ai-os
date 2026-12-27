@@ -1,6 +1,6 @@
 [Unit]
 Description=AI-OS v2.4 First Boot Initialization
-After=ai-hw-probe.service systemd-sysusers.service
+After=ai-hw-probe.service systemd-sysusers.service systemd-tmpfiles-setup.service
 Before=ai-osd.service ai-cpu-router.service ai-gpu-router.service
 # Run only once: marker file absent means first boot has not completed
 ConditionPathExists=!/var/lib/ai-os/.first-boot-complete

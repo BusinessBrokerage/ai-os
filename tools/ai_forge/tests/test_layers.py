@@ -33,7 +33,15 @@ class TestLayers(unittest.TestCase):
         self.assertIn("strip target/release/ai-osd", cf)
         self.assertIn("--depth 1", cf)
         self.assertIn("-DGGML_NATIVE=OFF", cf)
-        self.assertIn("-DGGML_CUDA_FA_ALL_QUANTS=ON", cf)
+        self.assertIn("-DGGML_AVX2=ON", cf)
+        self.assertIn("-DGGML_FMA=ON", cf)
+        self.assertIn("-DGGML_F16C=ON", cf)
+        self.assertIn(
+            '-DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;q8_0-q4_0;q8_0-q5_0;f16-f16;bf16-bf16"',
+            cf,
+        )
+        self.assertNotIn("-DGGML_AVX512=ON", cf)
+        self.assertIn("/var/lib/ai-os/projects", cf)
         self.assertIn("ai-os-sigstore.yaml", cf)
         self.assertIn("strip /llama.cpp/build/bin/llama-server", cf)
         self.assertIn("RUN bootc container lint", cf)
@@ -151,6 +159,36 @@ class TestLayers(unittest.TestCase):
         dnf_end = cf.index("rm -rf /tmp/*", dnf_start)
         dnf_block = cf[dnf_start:dnf_end]
         self.assertNotIn("hyprland", dnf_block)
+
+    def test_first_boot_llama_artifact_and_iso_hardening(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+
+        llama_cf = (repo_root / "os" / "Containerfile.llama").read_text(encoding="utf-8")
+        self.assertIn("-DGGML_AVX2=ON", llama_cf)
+        self.assertIn("-DGGML_FMA=ON", llama_cf)
+        self.assertIn("-DGGML_F16C=ON", llama_cf)
+        self.assertIn(
+            '-DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;q8_0-q4_0;q8_0-q5_0;f16-f16;bf16-bf16"',
+            llama_cf,
+        )
+        self.assertNotIn("-DGGML_AVX512=ON", llama_cf)
+
+        first_boot = (repo_root / "os" / "scripts" / "ai-os-first-boot.sh").read_text(encoding="utf-8")
+        self.assertNotIn("vram_cap_mb_internal", first_boot)
+        self.assertNotIn('"created_at": "$(date', first_boot)
+        self.assertIn("create_dir 0700", first_boot)
+        self.assertIn("create_dir 0750", first_boot)
+        self.assertIn('"bar1_total_mb": null', first_boot)
+        self.assertIn('"bar1_warning": false', first_boot)
+
+        first_boot_unit = (repo_root / "os" / "systemd" / "ai-os-first-boot.service").read_text(encoding="utf-8")
+        self.assertIn("systemd-tmpfiles-setup.service", first_boot_unit)
+
+        build_iso = (repo_root / ".github" / "workflows" / "build-iso.yml").read_text(encoding="utf-8")
+        self.assertIn("- qcow2", build_iso)
+        self.assertIn("mkdir -p output/image", build_iso)
+        self.assertIn("output/qcow2/disk.qcow2", build_iso)
+        self.assertNotIn('password = "ai-os"', build_iso)
 
 
 if __name__ == "__main__":

@@ -118,7 +118,10 @@ class PrebootGateTests(unittest.TestCase):
             self.assertIn("--features ai-osd/linux-baremetal",content)
             self.assertIn("-DGGML_STATIC=ON",content)
             self.assertIn("-DGGML_CUDA_NCCL=OFF",content)
-            self.assertIn("-DGGML_CUDA_FA_ALL_QUANTS=ON",content)
+            self.assertIn(
+                '-DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;q8_0-q4_0;q8_0-q5_0;f16-f16;bf16-bf16"',
+                content,
+            )
             self.assertIn("FROM os-final AS verify",content)
             self.assertIn("for bin in llama-server llama-bench",content)
             self.assertIn("not found|libnccl",content)
@@ -126,7 +129,10 @@ class PrebootGateTests(unittest.TestCase):
             for token in ("dnf5 install -y greenboot", "systemctl enable greenboot-healthcheck.service", "os/greenboot/20-ai-os-health.sh", "/etc/greenboot/check/required.d/20-ai-os-health.sh", "os/prompts/boot-system-prompt.txt", "os/presets/goals.schema.json", "/var/lib/ai-os/skills/candidates 0750 root root"):
                 self.assertIn(token,content)
         llama_cf = (ROOT / "os/Containerfile.llama").read_text(encoding="utf-8")
-        self.assertIn("-DGGML_CUDA_FA_ALL_QUANTS=ON", llama_cf)
+        self.assertIn(
+            '-DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;q8_0-q4_0;q8_0-q5_0;f16-f16;bf16-bf16"',
+            llama_cf,
+        )
         self.assertIn("-DGGML_STATIC=ON", llama_cf)
         kargs = (ROOT / "os/bootc/20-ai-os-kargs.toml").read_text(encoding="utf-8")
         self.assertIn("lsm=lockdown,yama,landlock,integrity,selinux,bpf", kargs)

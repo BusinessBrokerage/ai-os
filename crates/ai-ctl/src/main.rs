@@ -24,6 +24,7 @@ fn probe_reference_profile(external: bool, battery: bool) -> HardwareProfile {
         physical_core_ids: parse_core_cpus_list(&entries),
         external_dgpu_display: external,
         on_ac_power: !battery,
+        bar1_total_mb: None,
     })
 }
 

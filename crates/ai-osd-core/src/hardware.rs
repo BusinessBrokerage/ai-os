@@ -39,6 +39,8 @@ pub struct HardwareProfile {
     pub on_ac_power: bool,
     pub d3cold_eligible: bool,
     pub allow_30b_moe: bool,
+    pub bar1_total_mb: Option<u64>,
+    pub bar1_warning: bool,
 }
 
 /// Inputs gathered from sysfs/DRM/NVML/UPower (or simulation flags).
@@ -50,6 +52,7 @@ pub struct HardwareProbeInput {
     pub physical_core_ids: Vec<u32>,
     pub external_dgpu_display: bool,
     pub on_ac_power: bool,
+    pub bar1_total_mb: Option<u64>,
 }
 
 /// Parses Linux `/sys/devices/system/cpu/cpu*/topology/core_cpus_list` entries
@@ -165,6 +168,8 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
             on_ac_power: input.on_ac_power,
             d3cold_eligible,
             allow_30b_moe: false,
+            bar1_total_mb: input.bar1_total_mb,
+            bar1_warning: false,
         };
     }
 
@@ -238,6 +243,9 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
         on_ac_power: input.on_ac_power,
         d3cold_eligible,
         allow_30b_moe,
+        bar1_total_mb: input.bar1_total_mb,
+        bar1_warning: topology == MemoryTopology::DiscreteVram
+            && matches!(input.bar1_total_mb, Some(mb) if mb <= 256),
     }
 }
 
@@ -502,8 +510,12 @@ pub fn render_slice_topology_dropin(entries: &[&str]) -> String {
 
 /// Renders `/run/ai-os/hardware.json`.
 pub fn render_hardware_json(profile: &HardwareProfile) -> String {
+    let bar1_json = match profile.bar1_total_mb {
+        Some(mb) => mb.to_string(),
+        None => "null".to_string(),
+    };
     format!(
-        "{{\n  \"topology\": \"{}\",\n  \"total_ram_mb\": {},\n  \"uma_carveout_mb\": {},\n  \"total_vram_mb\": {},\n  \"vram_cap_mb\": {},\n  \"ram_ceiling_mb\": {},\n  \"physical_cores\": {},\n  \"cpu_router_cores\": [{}],\n  \"voice_cores\": [{}],\n  \"external_dgpu_display\": {},\n  \"on_ac_power\": {},\n  \"d3cold_eligible\": {},\n  \"allow_30b_moe\": {}\n}}\n",
+        "{{\n  \"topology\": \"{}\",\n  \"total_ram_mb\": {},\n  \"uma_carveout_mb\": {},\n  \"total_vram_mb\": {},\n  \"vram_cap_mb\": {},\n  \"ram_ceiling_mb\": {},\n  \"physical_cores\": {},\n  \"cpu_router_cores\": [{}],\n  \"voice_cores\": [{}],\n  \"external_dgpu_display\": {},\n  \"on_ac_power\": {},\n  \"d3cold_eligible\": {},\n  \"allow_30b_moe\": {},\n  \"bar1_total_mb\": {},\n  \"bar1_warning\": {}\n}}\n",
         profile.topology.as_str(),
         profile.total_ram_mb,
         profile.uma_carveout_mb,
@@ -517,6 +529,8 @@ pub fn render_hardware_json(profile: &HardwareProfile) -> String {
         profile.on_ac_power,
         profile.d3cold_eligible,
         profile.allow_30b_moe,
+        bar1_json,
+        profile.bar1_warning,
     )
 }
 
@@ -925,6 +939,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: true,
             on_ac_power: false,
+            bar1_total_mb: None,
         });
         assert_eq!(profile.topology, MemoryTopology::DiscreteVram);
         assert_eq!(profile.vram_cap_mb, 4_800);
@@ -943,6 +958,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: false,
+            bar1_total_mb: None,
         });
         assert_eq!(profile.vram_cap_mb, 5_300);
         assert!(profile.d3cold_eligible);
@@ -957,6 +973,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         assert_eq!(tier0.topology, MemoryTopology::Tier0SafeFloor);
         assert_eq!(tier0.vram_cap_mb, 0);
@@ -968,6 +985,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         assert_eq!(apu.topology, MemoryTopology::UnifiedMem);
         assert_eq!(apu.vram_cap_mb, (30_720 * 45) / 100);
@@ -983,6 +1001,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         let gpu_ini = render_gpu_preset_ini(&profile);
         assert!(gpu_ini.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
@@ -1002,6 +1021,7 @@ mod tests {
             physical_core_ids: parse_core_cpus_list(&tiger_lake_entries),
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         for c in &profile.voice_cores {
             assert!(!profile.cpu_router_cores.contains(c), "voice overlaps router core {c}");
@@ -1083,6 +1103,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         assert_eq!(select_quant_preset(&ac_internal, TaskDifficulty::Standard), "daily-flow");
         assert_eq!(select_quant_preset(&ac_internal, TaskDifficulty::Architectural), "deep-architect");
@@ -1132,6 +1153,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         // Qwen3.5-4B Q4_K_M (~2600 MB), 32K ctx GDN q4_0 KV, parallel=4, no LoRA.
         let result = validate_preset_vram(
@@ -1158,6 +1180,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         // 14B model + large q8_0 KV at parallel=4 should exceed 5,300 MB cap.
         let result = validate_preset_vram(
@@ -1212,5 +1235,50 @@ mod tests {
         let single_core = render_slice_topology_dropin(&["0"]);
         assert!(single_core.starts_with("[Slice]\n# Single-core"));
         assert!(!single_core.contains("AllowedCPUs="));
+    }
+
+    #[test]
+    fn bar1_warning_flags_small_bar1_on_discrete_gpu_and_renders_json() {
+        let small = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: Some(256),
+        });
+        assert!(small.bar1_warning);
+        let small_json = render_hardware_json(&small);
+        assert!(small_json.contains("\"bar1_total_mb\": 256"));
+        assert!(small_json.contains("\"bar1_warning\": true"));
+
+        let rebar = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: Some(8_192),
+        });
+        assert!(!rebar.bar1_warning);
+        let rebar_json = render_hardware_json(&rebar);
+        assert!(rebar_json.contains("\"bar1_total_mb\": 8192"));
+        assert!(rebar_json.contains("\"bar1_warning\": false"));
+
+        let unknown = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: None,
+        });
+        assert!(!unknown.bar1_warning);
+        let unknown_json = render_hardware_json(&unknown);
+        assert!(unknown_json.contains("\"bar1_total_mb\": null"));
+        assert!(unknown_json.contains("\"bar1_warning\": false"));
     }
 }

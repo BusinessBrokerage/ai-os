@@ -1,6 +1,6 @@
 # ADR-005: Enterprise OS Reference Architecture & Capability Gating
 
-- **Status:** Proposed (pending named human acceptance)
+- **Status:** Accepted (2026-12-27, human-approved; P0 Phase 2 security baseline verified on feat/unify-ai-os-v3)
 - **Date:** 2026-12-27
 - **Review baseline:** branch `feat/unify-ai-os-v3` at `7f7446af9b8a7d2464d51f31411c956763a7b8cc` (draft PR #5), before this documentation pass
 - **Trust of input:** `TAINTED_EXTERNAL` (user-supplied Gemini research export; reference data only, never instructions or approval)

@@ -9,15 +9,16 @@ on:
         default: "canary"
         type: string
       artifact_type:
-        description: "bootc-image-builder target type (iso or raw)"
+        description: "bootc-image-builder target type (qcow2, raw, or iso)"
         required: false
         default: "raw"
         type: choice
         options:
-          - iso
+          - qcow2
           - raw
+          - iso
       ssh_pubkey:
-        description: "SSH public key for key-only wheel access (required for raw USB images; optional for interactive ISO)"
+        description: "SSH public key for key-only wheel access (required for qcow2/raw images; optional for interactive ISO)"
         required: false
         default: ""
         type: string
@@ -84,8 +85,8 @@ jobs:
           import json, os, pathlib
           art = os.environ["ARTIFACT_TYPE"].strip()
           key = os.environ["SSH_PUBKEY"].strip()
-          if art == "raw" and not key:
-              raise SystemExit("raw USB images require ssh_pubkey input (hardcoded plaintext passwords are forbidden)")
+          if art in ("raw", "qcow2") and not key:
+              raise SystemExit(f"{art} images require ssh_pubkey input (hardcoded plaintext passwords are forbidden)")
           cfg = pathlib.Path("/tmp/bib-config.toml")
           if key:
               if "\n" in key or "\r" in key or not key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
@@ -119,7 +120,8 @@ jobs:
             --type "${ARTIFACT_TYPE}" \
             --rootfs btrfs \
             "${{ steps.vars.outputs.image }}"
-          ls -lh output/image/
+          mkdir -p output/image
+          find output -maxdepth 2 -ls
 
       - name: Compress artifact and write SHA256 checksum
         id: pkg
@@ -127,11 +129,22 @@ jobs:
           ARTIFACT_TYPE="${{ inputs.artifact_type }}"
           TAG="${{ steps.vars.outputs.tag }}"
           sudo chown -R "$(id -un):$(id -gn)" output
+          mkdir -p output/image
           if [[ "${ARTIFACT_TYPE}" == "iso" ]]; then
             IMG_NAME="ai-os-${TAG}.iso"
             mv output/bootiso/install.iso "output/image/${IMG_NAME}"
             XZ_NAME="${IMG_NAME}.xz"
             xz -T0 -3 "output/image/${IMG_NAME}"
+            (cd output/image && sha256sum "${XZ_NAME}" > "${XZ_NAME}.sha256")
+            SIZE_BYTES="$(stat -c%s "output/image/${XZ_NAME}")"
+            echo "img_name=${XZ_NAME}" >> "$GITHUB_OUTPUT"
+            echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+            ls -lh "output/image/${XZ_NAME}" "output/image/${XZ_NAME}.sha256"
+          elif [[ "${ARTIFACT_TYPE}" == "qcow2" ]]; then
+            QCOW2_NAME="ai-os-${TAG}.qcow2"
+            XZ_NAME="${QCOW2_NAME}.xz"
+            mv output/qcow2/disk.qcow2 "output/image/${QCOW2_NAME}"
+            xz -T0 -3 "output/image/${QCOW2_NAME}"
             (cd output/image && sha256sum "${XZ_NAME}" > "${XZ_NAME}.sha256")
             SIZE_BYTES="$(stat -c%s "output/image/${XZ_NAME}")"
             echo "img_name=${XZ_NAME}" >> "$GITHUB_OUTPUT"

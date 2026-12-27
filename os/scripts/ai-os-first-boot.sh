@@ -28,63 +28,57 @@ if [[ -f "$MARKER_FILE" ]]; then
     exit 0
 fi
 
-# --- 2. Create mutable state directories with correct permissions ---
-for dir in \
-    "$STATE_DIR" \
-    "$MODELS_DIR" \
-    "$LORAS_DIR" \
-    "$SKILLS_DIR" \
-    "$CANDIDATES_DIR" \
-    "$MEMORY_DIR" \
-    "$KV_CACHE_DIR" \
-    "$SNAPSHOTS_DIR" \
-    "$RUN_DIR" \
-    /var/lib/ai-os/projects; do
+# --- 2. Create mutable state directories with hardened permissions matching tmpfiles.d ---
+create_dir() {
+    local mode="$1"
+    local dir="$2"
     if [[ ! -d "$dir" ]]; then
-        install -d -m 0755 "$dir" 2>/dev/null || mkdir -p "$dir" 2>/dev/null || true
-        log "created $dir"
+        install -d -m "$mode" "$dir" 2>/dev/null || { mkdir -p "$dir" 2>/dev/null && chmod "$mode" "$dir" 2>/dev/null; } || true
+        log "created $dir (mode $mode)"
     fi
-done
+}
 
-# --- 3. Initialize hardware.json if absent (honest: leaves values as defaults) ---
+create_dir 0755 "$STATE_DIR"
+create_dir 0755 "$MODELS_DIR"
+create_dir 0755 "$LORAS_DIR"
+create_dir 0755 "$SKILLS_DIR"
+create_dir 0750 "$CANDIDATES_DIR"
+create_dir 0700 "$MEMORY_DIR"
+create_dir 0700 "$KV_CACHE_DIR"
+create_dir 0750 "$SNAPSHOTS_DIR"
+create_dir 0755 /var/lib/ai-os/projects
+create_dir 0755 "$RUN_DIR"
+
+# --- 3. Initialize hardware.json if absent (canonical ai-hw-probe schema fallback) ---
 if [[ ! -f "$HARDWARE_JSON" ]]; then
     cat > "$HARDWARE_JSON" <<'EOF'
 {
-  "vram_cap_mb": 5300,
-  "vram_cap_mb_external": 4800,
-  "vram_cap_mb_internal": 5300,
+  "topology": "DISCRETE_VRAM",
   "total_ram_mb": 16384,
-  "uma_cap_mb": 7372,
+  "uma_carveout_mb": 0,
+  "total_vram_mb": 6144,
+  "vram_cap_mb": 5300,
   "ram_ceiling_mb": 13500,
   "physical_cores": 8,
-  "cpu_router_cores": [0, 1, 2, 3],
-  "voice_cores": [4, 5],
+  "cpu_router_cores": [1,2,3,4],
+  "voice_cores": [5,6],
   "external_dgpu_display": false,
   "on_ac_power": true,
   "d3cold_eligible": false,
   "allow_30b_moe": false,
-  "nvidia_smi_total_mb": 6144,
-  "nvidia_smi_used_mb": 0,
-  "kernel_lsm": "lockdown,yama,integrity,selinux,bpf",
-  "psi_enabled": true,
-  "intel_pstate": "passive"
+  "bar1_total_mb": null,
+  "bar1_warning": false
 }
 EOF
     chmod 0644 "$HARDWARE_JSON"
-    log "initialized $HARDWARE_JSON (defaults; ai-hw-probe will override on next run)"
+    log "initialized $HARDWARE_JSON (canonical defaults; ai-hw-probe overrides on probe)"
 fi
 
 # --- 4. Initialize project registry if absent ---
 if [[ ! -f "$PROJECT_REGISTRY" ]]; then
-    install -d -m 0755 /var/lib/ai-os/projects 2>/dev/null || mkdir -p /var/lib/ai-os/projects 2>/dev/null || true
-    cat > "$PROJECT_REGISTRY" <<'EOF'
-{
-  "version": 1,
-  "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)",
-  "projects": [],
-  "source_of_truth": "/var/lib/ai-os/projects/registry.json"
-}
-EOF
+    create_dir 0755 /var/lib/ai-os/projects
+    created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    printf '{\n  "version": 1,\n  "created_at": "%s",\n  "projects": [],\n  "source_of_truth": "/var/lib/ai-os/projects/registry.json"\n}\n' "$created_at" > "$PROJECT_REGISTRY"
     chmod 0644 "$PROJECT_REGISTRY"
     log "initialized $PROJECT_REGISTRY"
 fi

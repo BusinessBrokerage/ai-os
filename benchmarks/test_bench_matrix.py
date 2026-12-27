@@ -302,8 +302,10 @@ class TestBootcAndContainerfile(unittest.TestCase):
         cf_text = (repo_root / "os" / "Containerfile").read_text(encoding="utf-8")
         for token in (
             "CMAKE_CUDA_ARCHITECTURES=86",
-            "GGML_AVX512_VNNI=ON",
-            "GGML_CUDA_FA_ALL_QUANTS=ON",
+            "GGML_AVX2=ON",
+            "GGML_FMA=ON",
+            "GGML_F16C=ON",
+            'GGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;q8_0-q4_0;q8_0-q5_0;f16-f16;bf16-bf16"',
             "h /var/lib/ai-os/models - - - - +C",
             "/var/lib/ai-os/snapshots",
             "20-ai-os-kargs.toml",

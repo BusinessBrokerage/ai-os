@@ -45,6 +45,7 @@ fn main() {
                 physical_core_ids: parse_core_cpus_list(&refs),
                 external_dgpu_display: external_monitor,
                 on_ac_power: !on_battery,
+                bar1_total_mb: None,
             },
             tiger_lake_entries,
         )
@@ -61,6 +62,12 @@ fn main() {
 
     let cpu_refs: Vec<&str> = raw_cpu_entries.iter().map(String::as_str).collect();
     let profile = compute_profile(&input);
+    if profile.bar1_warning {
+        eprintln!(
+            "ai-hw-probe: warning: BAR1 is {} MiB (<= 256 MiB); enable Resizable BAR in BIOS to avoid Ampere open-driver Xid 8/56 / KWin lockups",
+            profile.bar1_total_mb.unwrap_or(0)
+        );
+    }
     let hw_json = render_hardware_json(&profile);
     let gpu_ini = render_gpu_preset_ini(&profile);
     let cpu_ini = render_cpu_preset_ini(&profile);
@@ -161,6 +168,7 @@ fn read_linux_sysfs(
 
     // --- Discrete VRAM: optional (None = integrated graphics / no discrete GPU) ---
     let discrete_vram_mb = detect_linux_vram_mb();
+    let bar1_total_mb = detect_linux_bar1_mb();
 
     Ok((
         HardwareProbeInput {
@@ -170,9 +178,56 @@ fn read_linux_sysfs(
             physical_core_ids,
             external_dgpu_display,
             on_ac_power,
+            bar1_total_mb,
         },
         cpu_entries,
     ))
+}
+
+/// Parses `nvidia-smi -q -d MEMORY` output and extracts BAR1 Memory Usage Total (in MiB).
+pub fn parse_nvidia_smi_bar1_mb(raw: &str) -> Option<u64> {
+    let mut in_bar1 = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !in_bar1 {
+            if trimmed.to_ascii_lowercase().contains("bar1 memory usage") {
+                in_bar1 = true;
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Total") {
+            let Some(val_part) = rest.trim_start().strip_prefix(':') else {
+                continue;
+            };
+            let mb = val_part
+                .split_whitespace()
+                .next()
+                .and_then(|tok| tok.parse::<u64>().ok())
+                .filter(|v| *v > 0);
+            return mb;
+        }
+        if !trimmed.contains(':') {
+            break;
+        }
+    }
+    None
+}
+
+/// Non-fatal BAR1 aperture detection via `nvidia-smi -q -d MEMORY`.
+/// Returns `None` on VMs, non-NVIDIA GPUs, or when `nvidia-smi` is unavailable.
+fn detect_linux_bar1_mb() -> Option<u64> {
+    let output = std::process::Command::new("nvidia-smi")
+        .args(["-q", "-d", "MEMORY"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    parse_nvidia_smi_bar1_mb(text)
 }
 
 /// Parses `nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits` output.
@@ -285,6 +340,50 @@ mod tests {
         assert_eq!(parse_nvidia_smi_total_mb("  12288 \r\n"), Some(12288));
         assert_eq!(parse_nvidia_smi_total_mb(""), None);
         assert_eq!(parse_nvidia_smi_total_mb("N/A"), None);
+    }
+
+    #[test]
+    fn parses_nvidia_smi_bar1_mb_without_confusing_fb_memory() {
+        let small_bar1 = r#"
+GPU 00000000:01:00.0
+    FB Memory Usage
+        Total                             : 6144 MiB
+        Used                              : 120 MiB
+        Free                              : 6024 MiB
+    BAR1 Memory Usage
+        Total                             : 256 MiB
+        Used                              : 2 MiB
+        Free                              : 254 MiB
+"#;
+        assert_eq!(parse_nvidia_smi_bar1_mb(small_bar1), Some(256));
+
+        let rebar = r#"
+    FB Memory Usage
+        Total                             : 6144 MiB
+    BAR1 Memory Usage
+        Total                             : 8192 MiB
+"#;
+        assert_eq!(parse_nvidia_smi_bar1_mb(rebar), Some(8192));
+
+        let na_bar1 = r#"
+    BAR1 Memory Usage
+        Total                             : N/A
+"#;
+        assert_eq!(parse_nvidia_smi_bar1_mb(na_bar1), None);
+
+        let missing = r#"
+    FB Memory Usage
+        Total                             : 6144 MiB
+"#;
+        assert_eq!(parse_nvidia_smi_bar1_mb(missing), None);
+
+        let next_section = r#"
+    BAR1 Memory Usage
+        Used                              : 2 MiB
+    Conf Compute Protected Memory Usage
+        Total                             : 0 MiB
+"#;
+        assert_eq!(parse_nvidia_smi_bar1_mb(next_section), None);
     }
 
     #[test]
