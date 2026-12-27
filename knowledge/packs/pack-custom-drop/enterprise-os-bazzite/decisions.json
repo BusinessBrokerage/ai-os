@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0",
+  "pack_id": "enterprise-os-bazzite",
+  "reviewed_at": "2026-12-27",
+  "status": "documentation_and_build_planning; human acceptance of ADR-005 and all release/security gates remains pending",
+  "authority": "No model or tool self-approval. These decisions preserve existing production invariants and gate all new capabilities; they do not authorize runtime, Containerfile, or signing changes by themselves.",
+  "related": {
+    "adr": "docs/adr/005-enterprise-os-reference-architecture.md",
+    "review": "docs/research/2026-12-27-enterprise-os-bazzite-comparative-review.md",
+    "handoff": "docs/operations/enterprise-os-build-handoff.md",
+    "roadmap": "docs/ROADMAP.md",
+    "findings": "knowledge/packs/pack-custom-drop/enterprise-os-bazzite/findings.jsonl",
+    "compatibility": "knowledge/packs/pack-custom-drop/enterprise-os-bazzite/compatibility.json"
+  },
+  "decisions": [
+    {
+      "id": "D-001",
+      "title": "Adopt eight-layer reference architecture as a documentation map only",
+      "status": "ADOPTED_DOCUMENTATION_ONLY",
+      "finding_ids": ["F-001"],
+      "details": "Use L0 firmware/boot, L1 kernel, L2 drivers/HAL, L3 system services and IPC, L4 inference/compiler plane, L5 semantic context and memory, L6 agent control and Wayland perception, and L7 display/shell/apps (the YAML's eight layers; the report narrative's 'seven-layer' label is treated as wording variation). Layer labels add no services, dependencies, or runtime behavior. Existing frozen contracts in docs/ARCHITECTURE.md and invariants in llms.txt remain authoritative."
+    },
+    {
+      "id": "D-002",
+      "title": "Use three capability tiers with production defaulting to the lightweight core",
+      "status": "ADOPTED_DOCUMENTATION_ONLY",
+      "finding_ids": ["F-001", "F-005", "F-015"],
+      "details": "Lightweight core: stock Bazzite NVIDIA Open image, pure-std ai-osd-core, thin daemons, native llama.cpp routers, deterministic IntentGate, embedded memory. On-demand intelligence: calibrated local models and existing HUD/Studio surfaces only as already implemented or separately gated. Advanced/experimental: Bazzite-DX, DMEM cgroup integration, rootless Quadlets, MCP 2026-07-28 adapter, headless Wayland automation, and additional kernel confinement. Experimental items are lab-only until benchmarks, rollback, and new ADRs exist."
+    },
+    {
+      "id": "D-003",
+      "title": "Preserve production base, kernel, hardware envelopes, and gaming VRAM yield",
+      "status": "ADOPTED_PRESERVE_EXISTING",
+      "finding_ids": ["F-002", "F-006", "F-018"],
+      "details": "Keep ghcr.io/ublue-os/bazzite-nvidia-open:stable and stock kernel (no cache_ext/gpu_ext). Enforce 5,300 MB internal / 4,800 MB external VRAM caps, 13,500 MB host RAM ceiling, one resident GPU model, dynamic CPU affinity, D3cold rule, and 0 MB AI VRAM gaming target via explicit POST /models/unload (500 ms timeout) -> systemctl stop ai-gpu-router.service -> verify. Never claim 312 us eviction. Bazzite-DX, DMEM, and NPU/multi-vendor support stay lab-only or out of scope."
+    },
+    {
+      "id": "D-004",
+      "title": "Keep declarative image generator and product separation",
+      "status": "ADOPTED_PRESERVE_EXISTING",
+      "finding_ids": ["F-009", "F-011", "F-020"],
+      "details": "Edit tools/ai_forge/layers.py and render LF os/Containerfile via scripts/validate.py --render; do not hand-edit Containerfile or add parallel system_files/build_files trees. studio/ (:3000) is the sole dashboard; tools/ai_forge/ (:8795) remains frozen legacy headless API porcelain. Never copy studio/ or tools/ into os/Containerfile. Use /var/lib/ai-os via tmpfiles.d/ai-os.conf, never /opt/ai-os or /usr/etc writes."
+    },
+    {
+      "id": "D-005",
+      "title": "Keep systemd-sysext dev loop provisionally pending VM evidence",
+      "status": "PROVISIONAL_BLOCKED_ON_VM_TEST",
+      "finding_ids": ["F-003"],
+      "details": "Retain Justfile sysext-stage/vm-sync and ADR-001 item 5 for now. Upstream bootc commit 6d03a2310a188c16e63e2057522ec14cacfb7fd8 (2026-11-12) describes sysext/confext as distribution-dependent, superseding the report's categorical unsupported claim. On the disposable Bazzite VM, record systemd/bootc/SELinux details, run hot-reload, and measure reload timing; if it fails, fall back to OCI candidate builds and update ADR-001/README."
+    },
+    {
+      "id": "D-006",
+      "title": "Preserve newline-delimited JSON-RPC and SDK compatibility",
+      "status": "ADOPTED_PRESERVE_EXISTING",
+      "finding_ids": ["F-008"],
+      "details": "Do not silently switch ai-osd to Varlink NUL-terminated framing. Keep current /run/ai-os/ai-osd.sock protocol and SDK behavior; add regression tests for one JSON object per newline frame. Any Varlink adapter must be opt-in and versioned after protocol and SDK compatibility tests."
+    },
+    {
+      "id": "D-007",
+      "title": "Use keyless Cosign and reject unencrypted keys or unsigned initial production rebases",
+      "status": "ADOPTED_PRESERVE_EXISTING",
+      "finding_ids": ["F-012"],
+      "details": "Keep keyless OIDC Cosign in .github/workflows/ci-bootc.yml. Never commit cosign.key or store unencrypted long-lived signing keys. Do not make unsigned initial rebases the production path; pin known-good deployments and require signature verification plus named human approval for production deployment, promotion, and rollback. Greenboot rollback remains unverified until a disposable VM run is recorded."
+    },
+    {
+      "id": "D-008",
+      "title": "Treat MCP 2026-07-28 as an upgrade path and fix surface mismatch first",
+      "status": "LAB_ONLY_UPGRADE_PATH",
+      "finding_ids": ["F-007", "F-020"],
+      "details": "Keep the current read-only stdio integration (tools/studio_mcp.py, five tools, no listener/credentials/mutations) working. Before protocol migration, resolve that tools/studio_mcp.py:14 targets http://127.0.0.1:8795 while Studio UI is on :3000 and Forge is legacy headless API. Add pinned-version and interoperability tests for 2026-07-28 semantics (server/discover, _meta, deprecation window); do not make a breaking replacement."
+    },
+    {
+      "id": "D-009",
+      "title": "Archive imported research as TAINTED_EXTERNAL and never execute its examples",
+      "status": "ADOPTED",
+      "finding_ids": ["F-017"],
+      "details": "Keep knowledge/packs/pack-custom-drop/enterprise-os-bazzite/original.md byte-for-byte with SHA-256 2d1143e5ea62d5be481a521af3332476f6d7101125258cd63f0ffc8532644400. architecture-reference.yaml is untrusted reference data; never execute its YAML/Quadlets/shell or feed it into image profile rendering. Any future retrieval must attach source pack, file/lines, trust label, and verdict, and must be tested to prevent trust elevation."
+    },
+    {
+      "id": "D-010",
+      "title": "Close P0 security gaps before Phase 3 or new runtime capabilities",
+      "status": "OPEN_P0_BLOCKER",
+      "finding_ids": ["F-015", "F-016"],
+      "details": "Add tested fixes for: Unix-socket peer identity (SO_PEERCRED on Linux, explicit Windows stub/behavior); server-derived taint instead of request-supplied tainted/secret_read booleans defaulting false; production invocation of confine_ephemeral_worker() with Linux enforcement tests; reconciliation of /var/lib/aios (intent.rs) versus /var/lib/ai-os (image/systemd/tmpfiles). Update SDK/RPC tests and docs/ERROR_LEDGER.md + knowledge/lessons.jsonl for any bug fix."
+    },
+    {
+      "id": "D-011",
+      "title": "Keep Phase 2/3 gates closed until local and remote evidence exist",
+      "status": "GATE_BLOCKED",
+      "finding_ids": ["F-013", "F-006", "F-019"],
+      "details": "gate-2-passed is not created. Fix DeepSource blockers without suppression (latest run 353cdc45-c464-497d-ac6b-667be88ae95d: one major PYL-R0201 at scripts/test_phase2.py:24, 264 minor, 0 critical), pass local CI and remote checks, then advance only after disposable VM/GPU verification. Mark Linux kernel/VM/boot/GPU items BLOCKED and human approvals AWAITING_HUMAN; never fabricate receipts. Phase 3 remains gated on Phase 2 validation."
+    },
+    {
+      "id": "D-012",
+      "title": "Do not silently renumber historical duplicate ADR-004 files",
+      "status": "ADOPTED",
+      "finding_ids": ["F-001"],
+      "details": "docs/adr/004-morphogenic-a2ui-hud.md and docs/adr/004-v250-rc-human-approval.md already collide. Add this architecture decision as docs/adr/005-enterprise-os-reference-architecture.md and leave existing ADR-004 filenames intact for link stability; note the duplicate numbering for a future reviewed cleanup."
+    },
+    {
+      "id": "D-013",
+      "title": "Require portal consent and isolation before any Wayland automation",
+      "status": "LAB_ONLY",
+      "finding_ids": ["F-014"],
+      "details": "No GUI automation is added in this pass. Any future attended capture/input must use explicit, revocable user consent (xdg-desktop-portal where applicable), fail closed on lock screen, and label captured content TAINTED_EXTERNAL. Autonomous GUI workflows require a separate isolated session design and ADR; the report's KDE kwin_wayland path is not directly applicable to the Hyprland/Quickshell target."
+    }
+  ],
+  "non_decisions": [
+    "No change to os/Containerfile, tools/ai_forge/layers.py, os/systemd units, workflows, or runtime code in this documentation pass.",
+    "No Bazzite-DX migration, rootless Quadlet runtime, external vector database, NPU packaging, or MCP/Varlink protocol switch.",
+    "No claim of human approval, gate-2-passed, Linux/VM boot, GPU eviction, or target benchmark success."
+  ]
+}

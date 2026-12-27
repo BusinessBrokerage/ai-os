@@ -1,0 +1,178 @@
+schema_version: "1.0.0"
+manifest_type: "verified_os_and_ai_os_architecture_spec"
+data_vintage: "2026-12"
+
+global_engineering_invariants:
+  memory_safety_policy:
+    new_systems_code_default: "Rust"
+    legacy_c_hardening: ["Clang -fbounds-safety", "hardened_allocator_guard_pages", "fuzzing", "ASan/KASAN"]
+    unsafe_rust_rules:
+      - "Isolate all FFI and raw pointer access in thin *-sys or bindings crates."
+      - "Require explicit // SAFETY: justification comment above every unsafe block."
+      - "Never perform naive line-by-line automated C-to-Rust rewrites of stable, working C drivers."
+  abi_and_ffi_rules:
+    cross_language_binary_boundary: "C ABI (extern \"C\") or schema-compiled IDL (FIDL, AIDL, MIDL 3.0, Varlink, MCP)"
+    rust_abi_warning: "Rust has no stable native ABI; never expose raw Rust ABI across dynamically linked OS boundaries."
+    approved_ffi_bridges:
+      c_to_rust: "bindgen"
+      rust_to_c: "cbindgen"
+      cpp_to_rust: ["cxx", "autocxx", "cxx-qt"]
+      rust_to_python: ["PyO3", "maturin"]
+      cpp_to_python: "nanobind"
+      rust_multi_language: ["UniFFI", "Diplomat"]
+      zero_copy_tensors: "DLPack (dlpark)"
+
+os_stack_a_to_z_layers:
+  - id: "L0_firmware_and_boot"
+    purpose: "Hardware initialization, root of trust, Secure Boot, hardware topology handoff, kernel loading."
+    primary_languages: ["C", "Assembly", "Rust (no_std)"]
+    dsls_and_configs: ["Devicetree (.dts/.dtsi/.dtbo)", "ACPI (ASL/AML)", "Linker Scripts (GNU ld / LLVM lld)"]
+    verified_implementations:
+      uefi_firmware: ["TianoCore EDK II", "Coreboot"]
+      memory_safe_firmware: ["Arm Rusted Firmware-A BL31 (Rust)", "Oreboot (Rust)", "Apple sepOS (L4 microkernel + Embedded Swift)", "Apple iBoot (memory-safe implementation)"]
+      bootloaders: ["GRUB2", "systemd-boot", "Limine", "U-Boot", "uefi-rs (Rust)"]
+    engine_rules:
+      - "On x86_64 PCs and Bazzite dual-boot systems, default to UEFI + shim + GRUB2 with Secure Boot MOK signing."
+      - "On ARM/RISC-V boards, generate Devicetree (.dts) while avoiding mutually exclusive ACPI/Devicetree driver configs."
+
+  - id: "L1_core_kernel"
+    purpose: "Scheduling, virtual memory, interrupts/IRQL, IPC primitives, VFS, security LSM/MAC hooks."
+    primary_languages: ["C (-std=gnu11)", "Assembly", "Rust (no_std, Linux 6.18+/7.x permanent)", "C++ (Zircon/IOKit)"]
+    prohibited_languages: ["Python", "Go", "Java", "JavaScript", "C#", "any garbage-collected runtime"]
+    verified_toolchains: ["GCC + GNU binutils", "Clang/LLVM (LLVM=1, ld.lld)", "rustc >= 1.85"]
+    ai_kernel_primitives:
+      npu_subsystem: "drivers/accel/ (amdxdna for AMD XDNA, ivpu/intel_vpu for Intel NPU, qaic, rocket)"
+      vram_isolation: "Linux 6.14+ dmem cgroup (device memory limits, eviction priority, overcommit protection)"
+      zero_copy_storage: "Linux 7.4+ GPU-to-NVMe DMA-BUF io_uring"
+      android_compat_note: "Linux 7.4 removed C Binder; Waydroid requires CONFIG_ANDROID_BINDER_IPC_RUST=y"
+
+  - id: "L2_drivers_and_hal"
+    purpose: "Hardware abstraction, GPU/NPU/storage/network drivers, userspace driver isolation."
+    primary_languages: ["C", "Rust", "C++"]
+    verified_models:
+      linux: "In-tree C/Rust drivers (nova-core, tyr, rust_binder) + userspace UMD (Mesa, XRT, Level Zero)"
+      windows: "WDF KMDF/UMDF in C/C++ (windows-drivers-rs experimental in 2026)"
+      apple: "Userspace DriverKit (.dext) in C++ + .iig; KernelKit Embedded Swift infrastructure in macOS 27"
+      android: "VINTF-stable AIDL HALs in C++/Rust"
+      fuchsia: "Userspace drivers communicating via FIDL"
+
+  - id: "L3_system_services_and_ipc"
+    purpose: "PID 1 init, service supervision, immutable image updates, security policy, system IPC."
+    primary_languages: ["Rust (preferred for new daemons)", "C (systemd/glibc/musl)", "C++"]
+    ipc_standards:
+      local_os_control: "systemd Varlink (JSON over AF_UNIX, early-boot safe, no central broker, io.systemd.*)"
+      desktop_session_bus: "D-Bus (Rust zbus / C sd-bus, xdg-desktop-portal)"
+      cross_process_typed: ["FIDL", "AIDL", "MIDL 3.0"]
+    sandboxing_primitives: ["SELinux (Enforcing + Udica CIL)", "Landlock", "seccomp-bpf", "BPF LSM", "Polkit (.policy XML + rules.d JS)"]
+
+  - id: "L4_ai_inference_and_compiler_plane"
+    purpose: "Hardware-accelerated model compilation, tensor execution, KV-cache scheduling, container isolation."
+    compiler_stack: ["MLIR", "OpenAI Triton (Python DSL -> TIR/TTGIR -> LLVM -> PTX/CUDA Tile IR/SPIR-V)", "IREE (MLIR AOT)", "CubeCL (Rust JIT)", "NVCC/HIPCC"]
+    inference_engines:
+      local_single_user_edge: ["llama.cpp (C/C++, GGUF)", "Ollama (Go + llama-server/MLX)", "RamaLama (OCI/Podman wrapper)"]
+      multi_user_high_throughput: ["vLLM (Python GPU serving engine, PagedAttention)", "vllm.cpp (C/C++ ABI)"]
+      embedded_rust_native: ["Candle (Rust)", "Burn + CubeCL (Rust)", "mistral.rs (Rust)"]
+      cross_vendor_npu_onnx: ["ONNX Runtime (C++ + Rust ort)", "Microsoft Foundry Local (C#/C++/Rust/Py/JS)", "Google LiteRT 2.5 (C++/Kotlin)", "OpenVINO"]
+    deployment_standard_on_bazzite: "Podman Quadlets (.container/.volume/.network) with CDI GPU/NPU passthrough"
+
+  - id: "L5_semantic_context_and_memory_plane"
+    purpose: "Local embeddings, hybrid lexical+vector retrieval, RAG packaging, scoped document indexing."
+    vector_engines:
+      embedded_in_process: ["LanceDB (Rust, columnar disk ANN)", "sqlite-vec (C, zero-dep SQLite)"]
+      local_service_daemon: ["Qdrant (Rust, HNSW + in-graph payload filters + quantization)", "pgvector (C, PostgreSQL)"]
+    ingestion_and_packaging: ["RamaLama RAG + Docling (OCI-packaged vector datasets)", "Allowlisted folder indexing only (cgroup CPU/IO throttled)"]
+
+  - id: "L6_agent_control_plane_and_desktop_perception"
+    purpose: "Tool discovery, structured generation, permission brokering, safe Wayland GUI automation."
+    protocol_standard:
+      name: "Model Context Protocol (MCP)"
+      spec_version: "2026-07-28"
+      architecture: "Stateless JSON-RPC 2.0 (no initialize handshake, no Mcp-Session-Id)"
+      transports: ["stdio (local subprocesses)", "Streamable HTTP (remote/container services; HTTP+SSE deprecated)"]
+      required_rpcs_and_headers: ["server/discover", "tools/list", "tools/call", "subscriptions/listen", "Mcp-Method", "Mcp-Name", "W3C traceparent in _meta"]
+      deprecated_features_avoid: ["Roots", "Sampling", "Logging", "HTTP+SSE", "initialize handshake"]
+    wayland_automation_stack:
+      attended_user_session: ["xdg-desktop-portal ScreenCast + RemoteDesktop (persist_mode + restore_token)", "PipeWire", "AT-SPI2 semantic tree", "local OCR"]
+      autonomous_headless_session: ["Isolated kwin_wayland --virtual or headless Mutter", "private dbus-run-session", "scoped EIS input injection"]
+
+  - id: "L7_display_shell_and_apps"
+    purpose: "Window composition, human-in-the-loop approval UI, user applications."
+    primary_languages:
+      linux_qt_kde: ["C++", "Qt", "QML", "Rust via CXX-Qt"]
+      linux_gnome: ["C (Mutter/GTK)", "JavaScript (GJS)", "Rust (gtk-rs)", "Vala", "Python"]
+      linux_cosmic: ["Rust (smithay + iced)"]
+      windows: ["C++ (C++/WinRT)", "C# (.NET 10 Native AOT)", "XAML (WinUI 3)"]
+      apple: ["Swift (Swift 6 / SwiftUI / Foundation Models @Generable)", "Objective-C"]
+      android: ["Kotlin", "Java"]
+      openharmony: ["ArkTS (ArkUI)", "Cangjie"]
+
+bazzite_ai_os_rules:
+  verified_base_images:
+    amd_intel_ai_workstation: "ghcr.io/ublue-os/bazzite-dx:stable"
+    nvidia_open_ai_workstation: "ghcr.io/ublue-os/bazzite-dx-nvidia-open:stable"
+    nvidia_legacy_ai_workstation: "ghcr.io/ublue-os/bazzite-dx-nvidia:stable"
+    variant_selection_note: "Verify exact GNOME/Deck DX tags at dev.bazzite.gg or ghcr.io/ublue-os before pinning in Containerfile."
+    rationale: "Bazzite 44 moved ROCm and QEMU/libvirt from standard Bazzite into Bazzite-DX while retaining the OGC kernel, dmemcg-booster VRAM protection, and SELinux."
+  filesystem_three_zone_contract:
+    immutable_root:
+      paths: ["/", "/usr"]
+      backend: "OSTree + composefs (EROFS); optional fsverity via /usr/lib/ostree/prepare-root.conf [composefs] enabled=verity"
+      build_time_only: true
+    merged_config:
+      path: "/etc"
+      semantics: "Persistent 3-way merge on upgrade via ostree-finalize-staged.service; inspect with ostree admin config-diff"
+    persistent_state:
+      path: "/var"
+      semantics: "Docker VOLUME semantics: unpacked ONLY at initial OS install, NEVER overwritten by image updates."
+      mandatory_symlinks: ["/home -> /var/home", "/opt -> /var/opt", "/root -> /var/roothome", "/srv -> /var/srv", "/mnt -> /var/mnt", "/usr/local -> /var/usrlocal"]
+      state_reconciliation: "ALWAYS declare runtime /var directories via /usr/lib/tmpfiles.d/*.conf or systemd StateDirectory=."
+  hard_prohibitions:
+    - "NEVER place files directly in /usr/etc during image builds (client-generated internal tree; fails bootc container lint)."
+    - "NEVER depend on systemd-sysext or systemd-confext on bootc (unsupported in bootc 1.16.13 / PR #2436 due to FILESYSTEM_MAX_STACK_DEPTH 2-layer limit)."
+    - "NEVER leave /var/cache populated after Containerfile RUN steps (persists stale caches across updates)."
+    - "NEVER run dnf/yum directly on a live Bazzite host; use Distrobox or bake into Containerfile."
+    - "NEVER use --security-opt=label=disable to bypass SELinux for GPU containers; enable container_use_devices / container_use_xserver_devices booleans or compile a Udica CIL module."
+    - "NEVER place custom ujust recipes in arbitrary filenames; ONLY /usr/share/ublue-os/just/60-custom.just is imported by 00-entry.just."
+  software_placement_hierarchy:
+    - "1. Custom OCI Image (Containerfile / BlueBuild) for OS daemons, drivers, ujust, Quadlets, SELinux/Polkit policies."
+    - "2. Podman Quadlets for persistent AI inference servers, vector DBs, and MCP servers."
+    - "3. Flatpak (Bazaar) for sandboxed desktop GUI apps."
+    - "4. Homebrew (brew) for host CLI utilities."
+    - "5. Distrobox for isolated dev toolchains and mutable ROCm/Python experiments."
+    - "6. rpm-ostree layering: LAST RESORT ONLY (complicates updates and disables direct bootc upgrade)."
+
+canonical_repo_trees:
+  bazzite_ai_os_image_repo:
+    - "Containerfile"
+    - "image-template.env"
+    - "Justfile"
+    - "cosign.pub"
+    - "build_files/build.sh"
+    - "build_files/00-common.sh"
+    - "build_files/10-ai-base-packages.sh"
+    - "build_files/20-accelerator-cdi-selinux.sh"
+    - "build_files/30-mcp-and-agent-runtime.sh"
+    - "build_files/90-cleanup-and-lint.sh"
+    - "system_files/usr/share/ublue-os/just/60-custom.just"
+    - "system_files/usr/share/containers/systemd/users/ai-internal.network"
+    - "system_files/usr/share/containers/systemd/users/ai-inference.container"
+    - "system_files/usr/share/containers/systemd/users/ai-vectordb.container"
+    - "system_files/usr/share/containers/systemd/users/ai-mcp-gateway.container"
+    - "system_files/usr/lib/tmpfiles.d/ai-os-state.conf"
+    - "system_files/usr/share/polkit-1/actions/org.aios.agent.policy"
+    - "system_files/etc/polkit-1/rules.d/50-aios-agent.rules"
+    - "system_files/etc/security/limits.d/99-amdxdna.conf"
+    - "system_files/etc/selinux/aios-gpu-container.cil"
+    - "disk_config/iso.toml"
+    - ".github/workflows/build.yml"
+    - ".github/workflows/build-disk.yml"
+  from_scratch_os_repo_fuchsia_hybrid:
+    - "boot/ (L0 UEFI/Coreboot/linker scripts)"
+    - "kernel/ (L1 arch/, mm/, sched/, ipc/, security/, rust/)"
+    - "drivers/ (L2 gpu/, accel/, block/, net/, usb/)"
+    - "sdk/idl/ (L3 FIDL/Varlink/MCP schemas)"
+    - "services/ (L3-L6 Rust system daemons, inference broker, vector indexer, MCP gateway)"
+    - "ui/ (L7 Wayland compositor, approval shell)"
+    - "third_party/ (isolated external code)"
+    - "products/ (product assembly manifests)"
+    - "build/ (GN/Ninja or Cargo workspace rules)"

@@ -50,3 +50,18 @@
 - [x] Rust/C ABI compiled library bindings for `libaios` (`crates/libaios`: `aios_rpc_call`, `aios_evaluate_intent` FFI, 9 unit tests + Unix round-trip tests on Linux CI)
 - [ ] Full QML Wayland overlay widget (HUD rendering; `hud/` scripts + QML already present, Linux Wayland session blocked)
 - [ ] Reproducible direct-boot USB image / ISO installer (`build-iso.yml`)
+
+## v3.0 Build Preparation - Enterprise OS Blueprint Screening (2026-12-27)
+
+> Scope: documentation, research archive, and build handoff only. No production image, runtime, workflow, signing, or protocol changes. See [ADR-005](adr/005-enterprise-os-reference-architecture.md) and [enterprise-os-build-handoff.md](operations/enterprise-os-build-handoff.md).
+
+- [x] Archived imported research byte-for-byte as `TAINTED_EXTERNAL` in `knowledge/packs/pack-custom-drop/enterprise-os-bazzite/` with SHA-256 provenance, extracted `architecture-reference.yaml`, 272-reference `sources.json`, 20 findings, compatibility matrix, decisions, and README. Never execute archived YAML/Quadlets/shell.
+- [x] Saved comparative review packet `docs/research/2026-12-27-enterprise-os-bazzite-comparative-review.md` (5-point gate, verdicts, repo gaps, limitations). All 272 references were extracted mechanically; full reference audit and four embedded diagrams remain outstanding.
+- [x] Proposed ADR-005: eight-layer L0-L7 documentation map, three capability tiers, preserved production base/VRAM/RAM/Studio-separation invariants, provisional sysext pending VM test, newline JSON-RPC preserved (not Varlink NUL framing), keyless OIDC Cosign preserved, MCP 2026-07-28 as lab upgrade path. Status: Proposed; AWAITING_HUMAN.
+- [x] Updated non-normative pointers in `docs/ARCHITECTURE.md` and invariants/key paths in `llms.txt`.
+- [ ] **P0 (Phase 2 blocker):** fix DeepSource major `PYL-R0201` at `scripts/test_phase2.py:24` without suppression and triage the remaining minor findings; recheck PR #5 checks (latest known run `353cdc45-c464-497d-ac6b-667be88ae95d`: 0 critical, 1 major, 264 minor; Python 17, JavaScript 245, Rust 3; minor issues are not ignored in check status).
+- [ ] **P0 (before Phase 3/new runtime capability):** Unix socket peer identity (`SO_PEERCRED`), server-derived taint (not request JSON default false), invoke `confine_ephemeral_worker()` on production path, reconcile `/var/lib/aios` vs `/var/lib/ai-os`; add tests plus `docs/ERROR_LEDGER.md`/`knowledge/lessons.jsonl` entries for bug fixes.
+- [ ] **P1:** resolve MCP adapter endpoint mismatch (`tools/studio_mcp.py:14` targets `:8795` while Studio is `:3000`; Forge `:8795` is legacy headless API) with tests before protocol migration.
+- [ ] **BLOCKED (disposable Bazzite VM):** verify `systemd-sysext` + virtiofs behavior/timing (bootc now describes it as distribution-dependent; fallback OCI candidate builds), OCI/VM boot, Greenboot rollback, state preservation, `systemd-analyze verify`, kernel enforcement proof.
+- [ ] **BLOCKED (RTX 3060 target):** real 0 MB gaming VRAM yield, `benchmarks/bench_matrix.py --live`, SHA-256 model pins; DMEM/Bazzite-DX/rootless Quadlets/alternate runtimes remain lab-only pending measured VRAM/RSS/disk/latency and rollback.
+- [ ] **AWAITING_HUMAN:** ADR-005 acceptance, security sign-off, `gate-2-passed`, Phase 3, promotion/rollback, stable publication. No model self-approval; do not fabricate receipts.

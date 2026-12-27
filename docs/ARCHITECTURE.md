@@ -7,6 +7,8 @@ This document locks the architectural boundaries, data structures, and IPC/secur
 
 > **v2.5.0-rc Local Implementation Note:** Deterministic local work landed on `v2.5.0-rc-implementation` without changing these frozen contracts: `crates/ai-osd-core` remains pure-`std`/serde-free, no Stage 1 runtime dependencies were enabled, and no new Python modules were added to `tools/ai_forge/` (supervision, gateway logging/benchmark, and heal watchdog logging extend existing `engine.py`, `backends.py`, `heal.py`, `cli.py`). Linux runtime/VM gates in §4 remain unverified and block stable/security release claims.
 
+> **v3.0 Build-Preparation Pointer (2026-12-27, non-normative):** This baseline stays frozen; [ADR-005](adr/005-enterprise-os-reference-architecture.md) (Proposed) adds an organizational L0-L7 reference map and capability gates only, with no runtime change. For product surfaces, `studio/` (`:3000`) is the sole dashboard; `tools/ai_forge/webapp.py` (`:8795`) is legacy headless API porcelain and is never packaged into `os/Containerfile`. Historical mentions of `tools/ai_forge` at `:8795` in this frozen baseline describe that legacy API, not the current Studio UI. For IPC, "Varlink-style" below refers only to the repository's newline-delimited JSON-RPC over `/run/ai-os/ai-osd.sock`; it is not systemd Varlink's NUL-terminated JSON framing, and existing framing/SDK compatibility must be preserved. Imported research under `knowledge/packs/pack-custom-drop/enterprise-os-bazzite/` is `TAINTED_EXTERNAL` reference data only.
+
 ---
 
 ## 1. Core Architectural Principle (Plumbing vs. Porcelain)
@@ -99,3 +101,4 @@ Related ADRs:
 - [001-kernel-and-os-base.md](adr/001-kernel-and-os-base.md)
 - [002-hardware-and-model-matrix.md](adr/002-hardware-and-model-matrix.md)
 - [003-taint-security-and-sandbox.md](adr/003-taint-security-and-sandbox.md)
+- [005-enterprise-os-reference-architecture.md](adr/005-enterprise-os-reference-architecture.md) (Proposed; documentation-only map and capability gates)
