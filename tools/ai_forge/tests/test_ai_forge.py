@@ -1095,6 +1095,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_research.py",
                 "tests/test_research_radar.py",
                 "tests/test_r4_shadow.py",
+                "tests/test_studio_mcp.py",
             ]
         )
         self.assertEqual(actual_py, expected_py)
