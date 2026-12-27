@@ -4,8 +4,6 @@ use std::path::Path;
 use std::sync::{mpsc, Mutex, MutexGuard};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(unix)]
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -2723,12 +2721,21 @@ mod tests {
     #[test]
     fn unix_server_serves_status_while_hud_watch_is_open() {
         use std::io::BufReader;
+        use std::os::unix::fs::PermissionsExt;
 
-        let sock_path = format!(
-            "/tmp/ai-osd-watch-conc-{}.sock",
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let sock_dir = std::env::temp_dir().join(format!(
+            "ai-osd-watch-conc-{}-{nonce:x}",
             std::process::id()
-        );
-        let sock_server = sock_path.clone();
+        ));
+        std::fs::create_dir(&sock_dir).expect("create socket dir");
+        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod socket dir");
+        let sock_path = sock_dir.join("ai-osd.sock");
+        let sock_server = sock_path.to_string_lossy().into_owned();
         let euid = peer_auth::current_euid();
         std::thread::spawn(move || {
             let policy = PeerPolicy::for_daemon(euid, &[]);
@@ -2749,7 +2756,7 @@ mod tests {
             "{{\"method\":\"org.aios.Engine.HudWatch\",\"priority\":2,\"params\":{{}}}}"
         )
         .expect("send hud watch");
-        let mut watch_line = String::new();
+        let mut watch_line = String::default();
         BufReader::new(watch_client.try_clone().expect("clone watch"))
             .read_line(&mut watch_line)
             .expect("read initial hud watch");
@@ -2764,12 +2771,12 @@ mod tests {
             "{{\"method\":\"org.aios.Engine.GetStatus\",\"priority\":2,\"params\":{{}}}}"
         )
         .expect("send status");
-        let mut status_line = String::new();
+        let mut status_line = String::default();
         BufReader::new(&status_client)
             .read_line(&mut status_line)
             .expect("read status while watch open");
         assert!(status_line.contains("\"status\":\"serving\""), "{status_line}");
         drop(watch_client);
-        let _ = std::fs::remove_file(&sock_path);
+        let _ = std::fs::remove_dir_all(&sock_dir);
     }
 }

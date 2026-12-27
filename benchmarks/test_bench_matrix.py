@@ -330,7 +330,13 @@ class TestBootcAndContainerfile(unittest.TestCase):
         manifest = json.loads(
             (pathlib.Path(__file__).resolve().parent / "models.manifest.json").read_text(encoding="utf-8")
         )
-        deep = next(s for s in manifest["scenarios"] if s["id"] == "scenario-2-deep-architect")
+        matches = [
+            s
+            for s in manifest["scenarios"]
+            if s["id"] == "scenario-2-deep-architect"
+        ]
+        self.assertEqual(len(matches), 1)
+        deep = matches[0]
         ext = bench_matrix.resolve_scenario_variant(deep, external_monitor=True)
         self.assertEqual(ext["model_file"], "Qwen3.5-4B-Q4_K_M.gguf")
         self.assertEqual(
