@@ -333,32 +333,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let socket_path = DEFAULT_SOCKET_PATH;
                 if std::path::Path::new(socket_path).exists() {
-                    match UnixStream::connect(socket_path) {
-                        Ok(mut stream) => {
-                            let req = format!("{{\"method\":\"{}\",\"priority\":2,\"params\":{{}}}}\n", RpcMethod::HudWatch.as_str());
-                            stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-                            let mut reader = std::io::BufReader::new(stream);
-                            let mut line = String::new();
-                            loop {
-                                line.clear();
-                                match reader.read_line(&mut line) {
-                                    Ok(0) => break, // EOF
-                                    Ok(_) => {
-                                        print!("{}", line);
-                                        std::io::stdout().flush().map_err(|e| {
-                                            eprintln!("daemon error: {e}");
-                                            std::process::exit(1);
-                                        })?;
-                                    }
-                                    Err(e) => {
-                                        eprintln!("daemon error: {e}");
-                                        std::process::exit(1);
-                                    }
-                                }
+                    if let Ok(mut stream) = UnixStream::connect(socket_path) {
+                        send_request(&mut stream, RpcMethod::HudWatch.as_str(), "{}")?;
+                        let mut reader = BufReader::new(stream);
+                        let mut line = String::default();
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                                break;
                             }
-                            return Ok(());
+                            print!("{line}");
+                            std::io::stdout().flush().map_err(|e| e.to_string())?;
                         }
-                        Err(_) => {}
+                        return Ok(());
                     }
                 }
             }
@@ -400,21 +387,23 @@ fn json_escape(raw: &str) -> String {
 
 /// Calls the running `ai-osd` daemon over the AF_UNIX socket (Unix only),
 /// falling back to local stdio invocation when the socket is unavailable.
+#[cfg(unix)]
+fn send_request(stream: &mut UnixStream, method: &str, params: &str) -> Result<(), String> {
+    writeln!(stream, "{{\"method\":\"{method}\",\"priority\":2,\"params\":{params}}}")
+        .map_err(|e| e.to_string())
+}
+
 fn call_daemon(method: &str, params_json: &str) -> Result<String, String> {
     #[cfg(unix)]
     {
         let socket_path = DEFAULT_SOCKET_PATH;
         if std::path::Path::new(socket_path).exists() {
-            match UnixStream::connect(socket_path) {
-                Ok(mut stream) => {
-                    let req = format!("{{\"method\":\"{}\",\"priority\":2,\"params\":{}}}\n", method, params_json);
-                    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-                    let mut reader = std::io::BufReader::new(stream);
-                    let mut line = String::new();
-                    reader.read_line(&mut line).map_err(|e| e.to_string())?;
-                    return Ok(line.trim().to_string());
-                }
-                Err(_) => {}
+            if let Ok(mut stream) = UnixStream::connect(socket_path) {
+                send_request(&mut stream, method, params_json)?;
+                let mut reader = BufReader::new(stream);
+                let mut line = String::default();
+                reader.read_line(&mut line).map_err(|e| e.to_string())?;
+                return Ok(line.trim().to_string());
             }
         }
     }
@@ -449,6 +438,20 @@ fn call_stdio_fallback(method: &str, params_json: &str) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_request_is_one_json_line() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        send_request(&mut client, "test", "{\"sample\":1}").unwrap();
+        drop(client);
+        let mut lines = BufReader::new(server).lines();
+        assert_eq!(
+            lines.next().unwrap().unwrap(),
+            r#"{"method":"test","priority":2,"params":{"sample":1}}"#
+        );
+        assert!(lines.next().is_none());
+    }
 
     #[test]
     fn format_presets_renders_gpu_and_cpu_sections_for_ac_internal() {

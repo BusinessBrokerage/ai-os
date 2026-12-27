@@ -102,7 +102,7 @@ fn compute_inputs_hash() -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    let mut h = DefaultHasher::new();
+    let mut h = DefaultHasher::default();
 
     // AC power state
     read_ac_online().hash(&mut h);
@@ -196,8 +196,7 @@ fn recompute_hud_state_if_changed() -> HudStateResponse {
     let seq = guard.state.seq + 1;
     let timestamp_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis() as u64);
 
     let new_state = HudStateResponse {
         schema_version: HudStateResponse::SCHEMA_VERSION,
@@ -225,7 +224,7 @@ fn recompute_hud_state_if_changed() -> HudStateResponse {
         },
     };
 
-    guard.state = new_state.clone();
+    guard.state.clone_from(&new_state);
     guard.last_inputs_hash = current_hash;
     new_state
 }
@@ -333,8 +332,7 @@ fn run_vram_yield(script_path: &Path) -> (bool, u32) {
     let exit_ok = std::process::Command::new(script_path)
         .arg("unload")
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|s| s.success());
     let elapsed_ms = start.elapsed().as_millis() as u32;
     (exit_ok, elapsed_ms)
 }
@@ -353,7 +351,7 @@ fn extract_json_str(raw: &str, key: &str) -> Option<String> {
     let rest = raw[idx + needle.len()..].trim_start();
     let rest = rest.strip_prefix(':')?.trim_start();
     let rest = rest.strip_prefix('"')?;
-    let mut out = String::new();
+    let mut out = String::default();
     let mut chars = rest.chars();
     while let Some(ch) = chars.next() {
         match ch {
@@ -659,8 +657,7 @@ fn parse_proc_meminfo_mb(raw: &str) -> (Option<u64>, Option<u64>) {
 
 fn read_proc_meminfo_mb() -> (Option<u64>, Option<u64>) {
     std::fs::read_to_string("/proc/meminfo")
-        .map(|raw| parse_proc_meminfo_mb(&raw))
-        .unwrap_or((None, None))
+        .map_or((None, None), |raw| parse_proc_meminfo_mb(&raw))
 }
 
 fn parse_proc_loadavg(raw: &str) -> Option<(f64, f64, f64)> {
@@ -760,8 +757,7 @@ fn read_proc_uptime() -> String {
             .split_whitespace()
             .next()
             .and_then(|s| s.parse::<f64>().ok())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "unavailable".to_string()),
+            .map_or_else(|| "unavailable".to_string(), |s| s.to_string()),
         Err(_) => "unavailable".to_string(),
     }
 }
@@ -921,8 +917,7 @@ fn current_status_payload(runtime_dir: &str) -> String {
     let psi_action = std::fs::read_to_string("/proc/pressure/memory")
         .ok()
         .and_then(|s| parse_psi_memory(&s))
-        .map(|r| evaluate_memory_pressure(&r).as_str())
-        .unwrap_or("UNKNOWN");
+        .map_or("UNKNOWN", |r| evaluate_memory_pressure(&r).as_str());
     let _ = runtime_dir;
     let thermal_action = current_thermal_action();
     let (mem_total_mb, mem_available_mb) = read_proc_meminfo_mb();
@@ -1089,8 +1084,7 @@ fn profile_json(profile: &HardwareProfile, simulated: bool) -> String {
 
 fn hardware_json_payload(runtime_dir: &str) -> String {
     read_hardware_profile(runtime_dir)
-        .map(|profile| profile_json(&profile, false))
-        .unwrap_or_else(live_hardware_json)
+        .map_or_else(live_hardware_json, |profile| profile_json(&profile, false))
 }
 
 /// Dispatches a single newline-delimited JSON-RPC frame through `IntentGate`.
@@ -1758,7 +1752,7 @@ mod tests {
         let start = pos + key.len();
         let end = json[start..]
             .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(json[start..].len());
+            .unwrap_or_else(|| json.len() - start);
         json[start..start + end].parse::<u64>().ok()
     }
 

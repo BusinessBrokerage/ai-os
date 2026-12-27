@@ -7,12 +7,16 @@ import { buildOsReadiness } from '../os-readiness.js';
 import express from 'express';
 import { once } from 'node:events';
 import { registerGithubOAuthRoutes, createOAuthState, consumeOAuthState } from '../github-oauth.js';
+import { createGithubControl } from '../github-control.js';
 
 test('OAuth state is single use and status polling is rate limited', async () => {
-  const { state, nonce } = createOAuthState();
+  const nonce = 'test-browser';
+  const state = createOAuthState(nonce);
+  assert.equal(consumeOAuthState(createOAuthState(nonce), 'other-browser'), false);
   assert.equal(consumeOAuthState(state, nonce), true);
   assert.equal(consumeOAuthState(state, nonce), false);
   const app = express();
+  createGithubControl().registerRoutes(app, { getReadyTickets: () => [] });
   registerGithubOAuthRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   try {

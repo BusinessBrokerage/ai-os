@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn blackboard_trusted_channel() {
-        let mut bb = BlackboardState::new();
+        let mut bb = BlackboardState::default();
         bb.insert_trusted("plan".into(), "step1".into());
         let (val, taint) = bb.get("plan");
         assert_eq!(val.map(|s| s.as_str()), Some("step1"));
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn blackboard_untrusted_channel_is_tainted() {
-        let mut bb = BlackboardState::new();
+        let mut bb = BlackboardState::default();
         bb.insert_untrusted("obs".into(), "external data".into());
         let (val, taint) = bb.get("obs");
         assert_eq!(val.map(|s| s.as_str()), Some("external data"));
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn merge_child_result_propagates_taint() {
-        let mut bb = BlackboardState::new();
+        let mut bb = BlackboardState::default();
         let mut results = HashMap::new();
         results.insert("out".into(), "data".into());
         bb.merge_child_result("subagent-0", results, Taint::tainted());

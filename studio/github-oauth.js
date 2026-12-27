@@ -95,15 +95,15 @@ function pruneMap(map, maxEntries) {
   }
 }
 
-export function createOAuthState() {
+export function createOAuthState(browserId) {
+  if (!browserId) throw new Error('Missing browser binding');
   pruneMap(pendingStates, MAX_PENDING_STATES);
   const state = crypto.randomBytes(32).toString('hex');
-  const nonce = sha256Hex(crypto.randomBytes(32).toString('hex'));
   pendingStates.set(state, {
-    nonceHash: sha256Hex(nonce),
+    nonceHash: sha256Hex(browserId),
     expiresAt: Date.now() + STATE_TTL_MS,
   });
-  return { state, nonce };
+  return state;
 }
 
 export function consumeOAuthState(incomingState, cookieNonce) {
@@ -200,8 +200,9 @@ export function registerGithubOAuthRoutes(app) {
       });
     }
 
-    const { state, nonce } = createOAuthState();
-    res.cookie(STATE_COOKIE_NAME, nonce, {
+    const browserId = crypto.randomUUID();
+    const state = createOAuthState(browserId);
+    res.cookie(STATE_COOKIE_NAME, browserId, {
       httpOnly: true, secure: true, sameSite: 'none', path: '/auth/callback',
       maxAge: STATE_TTL_MS,
     });

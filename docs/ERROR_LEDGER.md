@@ -30,3 +30,5 @@
 | P2 | PR5 Ruff F821 and broken performance API | Stale UI cache and dead batch code | Remove stale references, verify headless API reports zero static entries | Forge tests and Ruff |
 | P2 | PR5 public test jail | Temporary directory allowed by production gate | Accept only production roots; isolate Unix fixture in private test-only directory | `is_scoped_path_allows_only_jailed_roots` |
 | P2 | PR5 Studio OAuth and request limits | Loose avatar host suffix and unbounded reads | Exact avatar host, explicit secure cookies, rate limits and single-use state checks | Studio OAuth tests and CodeQL |
+| P2 | Unix CLI Clippy failure | Windows skipped Unix socket branches | Share request writer and check Linux target | `socket_request_is_one_json_line` |
+| P2 | Studio GitHub routes fail to register | Rate limit state shadows middleware | Alias middleware and register routes in integration test; bind OAuth state to browser UUID | Studio OAuth integration test |

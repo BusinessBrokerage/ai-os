@@ -39,8 +39,9 @@ class RouterExpert:
 
     def classify_intent(self, ticket_data: dict[str, Any]) -> str:
         """Auto-classify intent based on keywords in the ticket content."""
-        text = (ticket_data.get("title", "") + " " + 
-                 "".join(ticket_data.get("content") or [])).lower()
+        content = ticket_data.get("content")
+        body = "" if content is None else "".join(content)
+        text = f"{ticket_data.get('title', '')} {body}".lower()
 
         for expert in self.DOMAIN_EXPERTS:
             for keyword in expert["intent_keywords"]:

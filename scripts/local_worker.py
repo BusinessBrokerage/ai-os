@@ -348,8 +348,10 @@ def run_self_test() -> int:
     state: dict[str, Any] = {"mode": "good", "origin_seen": False, "v1_models_hit": False, "calls": 0}
 
     class MockHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:
-            return
+        def log_message(self, fmt: str, *args: Any) -> None:
+            # Keep mock HTTP logs off the worker's structured stdout.
+            if os.environ.get("AIOS_SELF_TEST_DEBUG"):
+                super().log_message(fmt, *args)
 
         def do_GET(self) -> None:
             if self.headers.get("Origin"):

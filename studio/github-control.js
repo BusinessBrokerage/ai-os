@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { rateLimit } from 'express-rate-limit';
+import { rateLimit as createRateLimiter } from 'express-rate-limit';
 import {
   getRedirectUri,
   getSessionFromRequest,
@@ -1126,7 +1126,7 @@ export function createGithubControl() {
 
   function registerRoutes(app, { getReadyTickets }) {
     app.use(['/api/github', '/api/ci-status', '/api/ci-logs', '/api/ci-trigger'],
-      rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true }));
+      createRateLimiter({ windowMs: 60_000, limit: 180, standardHeaders: true }));
     app.get('/api/github/overview', async (req, res) => {
       try {
         res.json(await getOverview(resolveAuthContext(req)));
