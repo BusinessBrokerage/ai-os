@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "os/presets/skill-manifest.schema.json",
+  "title": "AI-OS Skill Registry Manifest Schema v1.0",
+  "description": "Strict schema for /var/lib/ai-os/skills/registry.json enforcing dual-gate provenance, SHA-256 tree pinning, and mandatory human approval before PromoteSkill.",
+  "version": "1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/skill_entry"
+      }
+    }
+  },
+  "$defs": {
+    "skill_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slug": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_origin": {
+          "type": "string",
+          "enum": [
+            "nvidia_verified",
+            "local_custom"
+          ]
+        },
+        "oms_verified": {
+          "type": "boolean"
+        },
+        "sha256_tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "requires_network": {
+          "type": "boolean"
+        },
+        "requires_human_approval": {
+          "type": "boolean",
+          "const": true
+        },
+        "approved_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "promoted_at": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "slug",
+        "version",
+        "license",
+        "source_origin",
+        "oms_verified",
+        "sha256_tree",
+        "requires_network",
+        "requires_human_approval",
+        "approved_by",
+        "promoted_at"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source_origin": {
+                "const": "nvidia_verified"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "oms_verified": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "skills"
+  ]
+}
