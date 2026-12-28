@@ -96,8 +96,20 @@ kernel locking and crash behavior still need isolated Linux evidence. It is not 
 for automatic execution. Its sampler reports unknown job inventory, so previews hold.
 The socket does not accept reservations even with complete mocked telemetry.
 The listener tests on Windows
-mock filesystem security and socket creation; the real Linux root fixture has
-not run. Its security properties and restart behavior require independent Linux
+mock filesystem security and socket creation; the privileged Linux tests are
+explicitly opt-in and have not run. In a separately verified disposable Linux
+environment only, as root with a local filesystem, run from the checkout:
+
+```sh
+AIOS_GOVERNOR_LINUX_FIXTURE=1 python -B -m unittest -v tools.ai_forge.tests.test_governor_broker tools.ai_forge.tests.test_governor_ipc
+```
+
+The flag is an operator assertion, not proof of isolation. Tests use private
+temporary directories and a disposable abstract socket; they check mode 0600,
+a separate UID's filesystem denial and kernel credential rejection, competing
+broker exclusion, abrupt child exit, stale endpoint retention and conservative
+budget reconciliation. Never run privileged fixtures against production state.
+A skip, a Windows mock or a successful syntax check is not Linux evidence. Its security properties and restart behavior require independent Linux
 review and testing. It is not a host-wide authority or a production broker.
 There is no authenticated release, daemon integration, canonical shared state
 location, or Windows named-pipe equivalent.

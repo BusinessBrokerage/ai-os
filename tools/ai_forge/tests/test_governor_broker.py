@@ -3,11 +3,13 @@ import os
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import uuid
 from pathlib import Path
 from contextlib import ExitStack, closing
 from types import SimpleNamespace
@@ -16,6 +18,14 @@ from unittest.mock import Mock, patch
 from tools.ai_forge.governor import Snapshot
 from tools.ai_forge.governor_broker import ShadowBroker, _acquire_database_lock, _validate_metadata
 from tools.ai_forge.governor_managed import ShadowManagedStore
+from tools.ai_forge.governor_ipc import _peer_credentials, handle_shadow_connection
+
+
+ISOLATED_LINUX_ROOT = (sys.platform.startswith("linux")
+                       and getattr(os, "geteuid", lambda: -1)() == 0
+                       and hasattr(socket, "SO_PEERCRED")
+                       and os.environ.get("AIOS_GOVERNOR_LINUX_FIXTURE") == "1")
+LINUX_FIXTURE_REASON = "requires explicitly opted-in isolated root Linux fixture"
 
 
 def _info(mode, uid=0, links=1):
@@ -292,8 +302,7 @@ class BrokerTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT state,ram_mib FROM managed_jobs WHERE job_id='prior'").fetchone(),
                                  ("UNCERTAIN", 1500))
 
-    @unittest.skipUnless(sys.platform.startswith("linux") and getattr(os, "geteuid", lambda: -1)() == 0,
-                         "requires isolated root Linux test environment")
+    @unittest.skipUnless(ISOLATED_LINUX_ROOT, LINUX_FIXTURE_REASON)
     def test_linux_real_socket_peer_and_restart(self):
         with tempfile.TemporaryDirectory(dir="/root") as root:
             directory = Path(root)
@@ -330,6 +339,129 @@ class BrokerTests(unittest.TestCase):
             restarted.close()
             self.assertEqual(store.begin_fixture(job_id="later", ram_mib=1500, vram_mib=0,
                                                gpu=False, sample=snap)["decision"], "HOLD")
+
+
+    @unittest.skipUnless(ISOLATED_LINUX_ROOT, LINUX_FIXTURE_REASON)
+    def test_linux_distinct_uid_denied_by_socket_permissions_and_peer_auth(self):
+        # Never change production socket permissions. The abstract listener is a
+        # separate kernel-only fixture to exercise peer auth independently of DAC.
+        with tempfile.TemporaryDirectory(dir="/root") as root:
+            directory = Path(root)
+            database, endpoint = directory / "state.sqlite", directory / "broker.sock"
+            store = ShadowManagedStore.create_fixture(database)
+            os.chmod(database, 0o600)
+            broker = ShadowBroker.open(socket_path=endpoint, database_path=database)
+            try:
+                self.assertEqual(stat.S_IMODE(endpoint.lstat().st_mode), 0o600)
+                denied = subprocess.run([sys.executable, "-I", "-B", "-c", """
+import socket, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+    conn.settimeout(3)
+    try:
+        conn.connect(sys.argv[1])
+    except PermissionError:
+        sys.exit(0)
+    sys.exit(1)
+""", str(endpoint)], user=65534, group=65534, extra_groups=[], cwd="/",
+                                        capture_output=True, timeout=5)
+                self.assertEqual(denied.returncode, 0, denied.stderr)
+                before = database.read_bytes()
+                sample = Mock(side_effect=AssertionError("unauthorized peer reached sampler"))
+                address = "aios-governor-fixture-" + uuid.uuid4().hex
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                    listener.bind("\0" + address)
+                    listener.listen(1)
+                    listener.settimeout(5)
+                    child = subprocess.Popen([sys.executable, "-I", "-B", "-c", """
+import json, socket, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+    conn.settimeout(3)
+    conn.connect(chr(0) + sys.argv[1])
+    try:
+        conn.sendall(json.dumps(dict(method='shadow_preview', ram_mib=1,
+                                    vram_mib=0, gpu=False)).encode() + bytes([10]))
+        assert conn.recv(4096) == b''
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+""", address], user=65534, group=65534, extra_groups=[], cwd="/",
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        conn, _ = listener.accept()
+                        with conn:
+                            self.assertEqual(_peer_credentials(conn), (child.pid, 65534, 65534))
+                            handle_shadow_connection(conn, allowed_uids=frozenset({0}),
+                                                     store=store, sample=sample)
+                        _, err = child.communicate(timeout=5)
+                        self.assertEqual(child.returncode, 0, err)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                        child.communicate(timeout=5)
+                sample.assert_not_called()
+                self.assertEqual(database.read_bytes(), before)
+            finally:
+                broker.close()
+
+    @unittest.skipUnless(ISOLATED_LINUX_ROOT, LINUX_FIXTURE_REASON)
+    def test_linux_abrupt_broker_exit_preserves_uncertain_budget(self):
+        with tempfile.TemporaryDirectory(dir="/root") as root:
+            directory = Path(root)
+            database, endpoint = directory / "state.sqlite", directory / "broker.sock"
+            ready = directory / "ready"
+            store = ShadowManagedStore.create_fixture(database)
+            os.chmod(database, 0o600)
+            snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+            prior = store.begin_fixture(job_id="prior", ram_mib=1500, vram_mib=0,
+                                        gpu=False, sample=snap)
+            self.assertEqual(prior["decision"], "SHADOW_RESERVED")
+            child = subprocess.Popen([sys.executable, "-B", "-c", """
+import os, sys, time
+from pathlib import Path
+from tools.ai_forge.governor_broker import ShadowBroker
+from tools.ai_forge.governor_managed import ShadowManagedStore
+path, endpoint, ready = map(Path, sys.argv[1:])
+assert ShadowManagedStore(path).bind_fixture('prior', os.getpid())['state'] == 'OBSERVED'
+broker = ShadowBroker.open(socket_path=endpoint, database_path=path)
+ready.touch(exist_ok=False)
+time.sleep(20)
+""", str(database), str(endpoint), str(ready)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                deadline = time.monotonic() + 8
+                while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists() and child.poll() is None, "fixture broker did not start")
+                with closing(sqlite3.connect(database)) as db:
+                    self.assertEqual(db.execute("SELECT state,pid FROM managed_jobs").fetchall(),
+                                     [("OBSERVED", child.pid)])
+                alternate = directory / "alternate.sock"
+                with self.assertRaises(BlockingIOError):
+                    ShadowBroker.open(socket_path=alternate, database_path=database)
+                self.assertFalse(alternate.exists())
+                child.kill()  # only this spawned disposable fixture process
+                child.communicate(timeout=5)
+                self.assertLess(child.returncode, 0)
+                self.assertTrue(stat.S_ISSOCK(endpoint.lstat().st_mode))
+                with self.assertRaises(OSError):
+                    ShadowBroker.open(socket_path=endpoint, database_path=database)
+                with closing(sqlite3.connect(database)) as db:
+                    self.assertEqual(db.execute("SELECT state FROM managed_jobs").fetchall(), [("OBSERVED",)])
+                endpoint.unlink()  # own fixture socket, after confirmed child exit
+                restarted = ShadowBroker.open(socket_path=endpoint, database_path=database)
+                try:
+                    self.assertEqual(store.begin_fixture(job_id="later", ram_mib=1500,
+                                                         vram_mib=0, gpu=False, sample=snap)["decision"], "HOLD")
+                    with closing(sqlite3.connect(database)) as db:
+                        self.assertEqual(db.execute("SELECT state,ram_mib,token FROM managed_jobs").fetchall(),
+                                         [("UNCERTAIN", 1500, prior["token"])])
+                        self.assertEqual(db.execute("SELECT state FROM events ORDER BY id").fetchall(),
+                                         [("PENDING",), ("OBSERVED",), ("UNCERTAIN",)])
+                finally:
+                    restarted.close()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.communicate(timeout=5)
 
 
 if __name__ == "__main__":
