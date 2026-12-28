@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "kind": "LOCAL_WORKER_ASSIGNMENTS_NOT_EXECUTION_QUEUE",
+  "base_revision": "5d483abf12f76b05fabac8d2704e4123165c0e01",
+  "dispatch_authorized": false,
+  "tickets": [
+    {
+      "id": "PIR-02A",
+      "title": "Bounded monotonic in-memory span buffer",
+      "tier": "tier2_builder",
+      "model_preference": "qwen3.5-4b-mtp",
+      "target_files": [
+        "studio/performance-timing.js",
+        "studio/tests/performance-timing.test.mjs"
+      ],
+      "goal": "Pure opt-in timer/buffer helper: injected monotonic clock, fixed allowlisted operation IDs, finite nonnegative durations, bounded FIFO with explicit drop count; disabled no sampling, no I/O. Tests cover disabled, invalid duration, overflow and snapshots. No server wiring.",
+      "verify_cmd": "node --test studio/tests/performance-timing.test.mjs",
+      "performance_operations": [
+        "api.request",
+        "ui.render"
+      ],
+      "dependencies": [],
+      "status": "HOLD",
+      "assigned_to": "local_builder",
+      "attempts": 0,
+      "max_attempts": 2,
+      "dispatch_authorized": false,
+      "constraints": [
+        "Work only in integration checkout on feat/integration-pr5-staging; read AGENTS.md and llms.txt.",
+        "No dispatch, model load, recovery, routing change, external requests or approval changes. No commit/push by worker.",
+        "Bound context to 4K-8K, max two local attempts, deterministic verification; record actual model and timing if available."
+      ],
+      "hold_reason": "Protected host-wide IPC, trusted telemetry and shared reservation admission not verified; assignment only."
+    },
+    {
+      "id": "PIR-05A",
+      "title": "Validate the pinned CLI navigation receipt",
+      "tier": "tier2_builder",
+      "model_preference": "qwen3.5-4b-mtp",
+      "target_files": [
+        "studio/navigation-receipt.js",
+        "studio/tests/navigation-receipt.test.mjs"
+      ],
+      "goal": "Pure validation of the existing pir-navigation-baseline fixture shape; accept only bounded sample counts, known operation IDs, exact revision, monotonic duration and integer byte counts; null missing tokens; reject malformed/overflow/duplicate identifiers. No file reads, catalog mutation or server wiring. Preserve historical/unverified provenance.",
+      "verify_cmd": "node --test studio/tests/navigation-receipt.test.mjs",
+      "performance_operations": [
+        "retrieval.context",
+        "agent.handoff"
+      ],
+      "dependencies": [],
+      "status": "HOLD",
+      "assigned_to": "local_builder",
+      "attempts": 0,
+      "max_attempts": 2,
+      "dispatch_authorized": false,
+      "constraints": [
+        "Work only in integration checkout on feat/integration-pr5-staging; read AGENTS.md and llms.txt.",
+        "No dispatch, model load, recovery, routing change, external requests or approval changes. No commit/push by worker.",
+        "Bound context to 4K-8K, max two local attempts, deterministic verification; record actual model and timing if available."
+      ],
+      "hold_reason": "Protected host-wide IPC, trusted telemetry and shared reservation admission not verified; assignment only."
+    },
+    {
+      "id": "PIR-06A",
+      "title": "Deterministic paired latency statistics",
+      "tier": "tier2_builder",
+      "model_preference": "qwen3.5-4b-mtp",
+      "target_files": [
+        "studio/performance-statistics.js",
+        "studio/tests/performance-statistics.test.mjs"
+      ],
+      "goal": "Pure helper for matching baseline/candidate trials by exact workload ID; compute median and absolute delta only from finite comparable successful samples; return explicit insufficient evidence for mismatched, missing or failed pairs; do not rank or promote. Tests for zero, duplicate, malformed and unequal coverage.",
+      "verify_cmd": "node --test studio/tests/performance-statistics.test.mjs",
+      "performance_operations": [
+        "verify.command",
+        "retrieval.query"
+      ],
+      "dependencies": [],
+      "status": "HOLD",
+      "assigned_to": "local_builder",
+      "attempts": 0,
+      "max_attempts": 2,
+      "dispatch_authorized": false,
+      "constraints": [
+        "Work only in integration checkout on feat/integration-pr5-staging; read AGENTS.md and llms.txt.",
+        "No dispatch, model load, recovery, routing change, external requests or approval changes. No commit/push by worker.",
+        "Bound context to 4K-8K, max two local attempts, deterministic verification; record actual model and timing if available."
+      ],
+      "hold_reason": "Protected host-wide IPC, trusted telemetry and shared reservation admission not verified; assignment only."
+    }
+  ]
+}

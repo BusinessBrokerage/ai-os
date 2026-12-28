@@ -9,7 +9,7 @@ import { createGithubControl } from './github-control.js';
 import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
 import { readEaaEvidence } from './eaa-evidence.js';
-import { performanceRegistry } from './performance-registry.js';
+import { performanceRegistry, performanceNavigation } from './performance-registry.js';
 import {
   getEdgeStatus,
   dispatchCloudOverflow,
@@ -1654,6 +1654,19 @@ app.get('/api/engineering-acceleration', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const evidence = readEaaEvidence(REPO_ROOT);
   res.json({ ...evidence, performance_registry: performanceRegistry(evidence) });
+});
+
+// Bounded navigation without returning full state, tickets or EAA receipts.
+app.get('/api/performance-registry', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const id = req.query.operation ?? null;
+  if (Object.keys(req.query).some(key => key !== 'operation')
+      || (id !== null && (typeof id !== 'string' || !/^[a-z][a-z0-9._]{0,63}$/.test(id)))) {
+    return res.status(400).json({ error: 'Invalid operation selector.' });
+  }
+  const summary = performanceNavigation(performanceRegistry(readEaaEvidence(REPO_ROOT)), id);
+  if (!summary) return res.status(404).json({ error: 'Unknown operation ID.' });
+  res.json(summary);
 });
 
 app.get('/api/learning', (_req, res) => {

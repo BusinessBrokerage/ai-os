@@ -1165,3 +1165,38 @@ test('performance registry has unique operation ids and does not invent missing 
   assert.equal(performanceRegistry({ profile: { status: 'HISTORICAL_LOCAL_OBSERVATION',
     wall_seconds: Number.MAX_VALUE } }).coverage.historical, 0);
 });
+
+
+test('performance registry compact navigation is bounded and exact-ID only', async () => {
+  const { app } = await import('../server.js');
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}/api/performance-registry`;
+    const response = await fetch(base);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const raw = await response.text();
+    assert.ok(Buffer.byteLength(raw) <= 2048);
+    const summary = JSON.parse(raw);
+    assert.equal(Object.values(summary.domains).flat().length, 40);
+    assert.equal(summary.dispatch_authorized, false);
+    assert.equal(summary.release_evidence, false);
+    assert.ok(!('operations' in summary));
+    const detail = await fetch(`${base}?operation=model.ttft`);
+    const row = await detail.json();
+    assert.equal(row.operation.id, 'model.ttft');
+    assert.equal(row.operation.observation, null);
+    assert.equal(row.dispatch_authorized, false);
+    for (const [query, status] of [['?operation=not.registered', 404],
+      ['?operation=../AGENTS.md', 400], ['?operation=model.ttft&operation=host.ram', 400],
+      ['?file=AGENTS.md', 400]]) {
+      const invalid = await fetch(base + query);
+      assert.equal(invalid.status, status);
+      await invalid.text();
+    }
+    const post = await fetch(base, { method: 'POST' });
+    assert.equal(post.status, 501);
+    await post.text();
+  } finally { server.close(); }
+});

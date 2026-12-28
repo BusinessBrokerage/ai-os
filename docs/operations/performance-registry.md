@@ -177,3 +177,22 @@ References for the contract: [W3C Trace Context](https://www.w3.org/TR/trace-con
 [Python monotonic performance counter](https://docs.python.org/3/library/time.html#time.perf_counter_ns),
 [SQLite WAL](https://sqlite.org/wal.html). No compatibility certification or
 measured speed gain is claimed from adopting these design references.
+
+
+### Agent discovery and staged local assignments
+
+`GET /api/performance-registry` (canonical Studio) and MCP
+`studio_performance()` provide compact operation IDs grouped by domain and
+coverage. Use `studio_performance("model.ttft")` for one exact record; invalid
+selectors fail closed. No full-state retrieval, arbitrary file paths, or
+fallback to legacy APIs. Historical evidence remains explicitly unverified.
+
+The local-builder assignment manifest `tasks/pir-local-assignments.json`
+contains three atomic, independently verifiable tasks, PIR-02A, PIR-05A and
+PIR-06A. It is intentionally **not** an executable queue: each assignment is
+HOLD, with zero attempts and no actual model identity or usage yet. The
+preferred local model is Qwen3.5-4B MTP, not a claim that it ran. Rebase the
+scoped task context to the current revision, verify admission, and schedule
+one worker at a time only after the existing resource and approval policies
+permit real dispatch. Adopt candidate changes only after deterministic tests
+and independent review. The supervisor integrates the pure helpers separately.

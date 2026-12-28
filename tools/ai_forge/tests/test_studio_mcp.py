@@ -74,6 +74,17 @@ class _MockStudioHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if self.path == "/api/performance-registry":
+            self._send_json(200, {"schema_version": 1, "mode": "READ_ONLY_SHADOW",
+                "dispatch_authorized": False, "release_evidence": False,
+                "coverage": {"registered": 1}, "domains": {"model": ["model.ttft"]},
+                "historical_ids": [], "secret_token": "never-return"})
+            return
+        if self.path.startswith("/api/performance-registry?operation="):
+            self._send_json(200, {"schema_version": 1, "mode": "READ_ONLY_SHADOW",
+                "dispatch_authorized": False, "release_evidence": False,
+                "operation": {"id": "model.ttft", "observation": None}})
+            return
         if self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "http://127.0.0.1:1/nope")
@@ -155,6 +166,20 @@ class StudioMcpTests(unittest.TestCase):
         git_info = studio_mcp._studio_git(self.base_url)
         self.assertEqual(git_info["branch"], "feat/unify-ai-os-v3")
         self.assertNotIn("secret_token", git_info)
+
+    def test_compact_performance_navigation(self) -> None:
+        overview = studio_mcp._studio_performance(base_url=self.base_url)
+        self.assertEqual(overview["domains"], {"model": ["model.ttft"]})
+        self.assertNotIn("secret_token", overview)
+        self.assertFalse(overview["dispatch_authorized"])
+        row = studio_mcp._studio_performance("model.ttft", self.base_url)
+        self.assertIsNone(row["operation"]["observation"])
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            studio_mcp._studio_performance("host.ram", self.base_url)
+        with self.assertRaisesRegex(ValueError, "invalid operation"):
+            studio_mcp._studio_performance("../AGENTS.md", self.base_url)
+        with self.assertRaisesRegex(ValueError, "exceeded size limit"):
+            studio_mcp.get_json(self.base_url + "/api/performance-registry", max_bytes=8)
 
     def test_redirect_and_oversize_fail_closed(self) -> None:
         with self.assertRaises(HTTPError):

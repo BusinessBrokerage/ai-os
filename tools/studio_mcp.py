@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 import json
 import os
+import re
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -27,6 +28,7 @@ DEFAULT_STUDIO_PORT = 3000
 ALLOWED_STUDIO_PORTS = frozenset({3000, 8795})
 ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 MAX_RESPONSE_BYTES = 4_000_000
+MAX_NAVIGATION_BYTES = 2048
 GITHUB = "https://api.github.com/repos/BusinessBrokerage/ai-os"
 _ALLOWED_STATUSES = frozenset({"open", "all", "pending", "passed", "failed", "escalated"})
 
@@ -132,14 +134,14 @@ def _is_allowed_url(url: str) -> bool:
     return url == GITHUB or url.startswith(GITHUB + "/")
 
 
-def get_json(url: str):
+def get_json(url: str, *, max_bytes: int = MAX_RESPONSE_BYTES):
     """Fetch bounded JSON strictly from loopback Studio or the fixed GitHub repo."""
     if not _is_allowed_url(url):
         raise ValueError(f"disallowed URL target: {url!r}")
     req = Request(url, headers={"Accept": "application/json", "User-Agent": "AI-OS-Studio-MCP"})
     with _opener.open(req, timeout=12) as res:
-        data = res.read(MAX_RESPONSE_BYTES + 1)
-        if len(data) > MAX_RESPONSE_BYTES:
+        data = res.read(max_bytes + 1)
+        if len(data) > max_bytes:
             raise ValueError("response exceeded size limit")
         return json.loads(data)
 
@@ -182,6 +184,39 @@ def _studio_git(base_url: str | None = None) -> dict:
     data = get_json(target + "/api/git/status")
     allowed_keys = ("branch", "dirty", "ahead", "behind", "head", "last_commit")
     return {k: data.get(k) for k in allowed_keys if k in data}
+
+
+def _studio_performance(operation_id: str = "", base_url: str | None = None) -> dict:
+    """Fetch one compact projection; never fall back to full project state."""
+    if operation_id and not re.fullmatch(r"[a-z][a-z0-9._]{0,63}", operation_id):
+        raise ValueError("invalid operation ID")
+    target = STUDIO if base_url is None else base_url
+    endpoint = target + "/api/performance-registry"
+    if operation_id:
+        endpoint += "?operation=" + operation_id
+    data = get_json(endpoint, max_bytes=MAX_NAVIGATION_BYTES)
+    if (not isinstance(data, dict) or data.get("schema_version") != 1
+            or data.get("mode") != "READ_ONLY_SHADOW"
+            or data.get("dispatch_authorized") is not False
+            or data.get("release_evidence") is not False):
+        raise ValueError("invalid performance navigation response")
+    fields = ("schema_version", "mode", "dispatch_authorized", "release_evidence")
+    if operation_id:
+        operation = data.get("operation")
+        if not isinstance(operation, dict) or operation.get("id") != operation_id:
+            raise ValueError("operation ID mismatch")
+        fields += ("operation",)
+    else:
+        if not isinstance(data.get("coverage"), dict) or not isinstance(data.get("domains"), dict):
+            raise ValueError("missing performance coverage")
+        fields += ("coverage", "domains", "historical_ids", "detail_tool", "contract")
+    return {key: data[key] for key in fields if key in data}
+
+
+@server.tool(annotations=read_only)
+def studio_performance(operation_id: str = "") -> dict:
+    """Discover performance operation IDs; request exactly one ID for evidence. Read-only, no dispatch."""
+    return _studio_performance(operation_id)
 
 
 @server.tool(annotations=read_only)

@@ -78,3 +78,20 @@ export function performanceRegistry(eaa) {
     coverage: { registered: operations.length, historical: observations.size,
       live: 0, unmeasured: operations.length - observations.size }, operations };
 }
+
+// Compact agent-facing projection: one overview, then exact-ID lookup.
+export function performanceNavigation(registry, operationId = null) {
+  const base = { schema_version: 1, mode: 'READ_ONLY_SHADOW',
+    dispatch_authorized: false, release_evidence: false };
+  if (operationId !== null) {
+    const operation = registry.operations.find(o => o.id === operationId);
+    return operation ? { ...base, operation } : null;
+  }
+  const domains = {};
+  for (const operation of registry.operations) {
+    (domains[operation.domain] ??= []).push(operation.id);
+  }
+  return { ...base, coverage: registry.coverage, domains,
+    historical_ids: registry.operations.filter(o => o.observation !== null).map(o => o.id),
+    detail_tool: 'studio_performance', contract: 'docs/operations/performance-registry.md' };
+}
