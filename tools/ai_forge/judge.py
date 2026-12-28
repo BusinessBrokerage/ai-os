@@ -16,6 +16,24 @@ import pathlib
 import time
 from typing import Any
 
+from .backends import state_dir
+
+FORBIDDEN_APPROVERS = frozenset({"auto", "bot", "model", "assistant", "judge", "ai", "agent", "llm"})
+
+
+def _validate_human_approver(approved_by: str, actor: str = "") -> str:
+    if not isinstance(approved_by, str):
+        raise TypeError("approved_by must be a string")
+    cleaned = approved_by.strip()
+    lowered = cleaned.lower()
+    if not cleaned:
+        raise ValueError("Explicit human approver is required to reset JudgeExpert strikes")
+    if lowered in FORBIDDEN_APPROVERS or lowered.endswith(("[bot]", "-bot", "_bot")):
+        raise ValueError(f"Non-human approver rejected: {cleaned!r}")
+    if actor and lowered == actor.strip().lower():
+        raise ValueError(f"Self-approval rejected: actor and approver match ({cleaned!r})")
+    return cleaned
+
 
 class JudgeExpert:
     """Judge Expert: final approval gate for mutating intents."""
@@ -28,18 +46,21 @@ class JudgeExpert:
 
     def __init__(self, repo_root: pathlib.Path) -> None:
         self.repo_root = repo_root.resolve()
-        self.state_dir = self.repo_root / "tools" / "ai_forge" / "state"
+        self.state_dir = state_dir().resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.strike_file = self.state_dir / "judge_strikes.json"
 
     def _load_strikes(self) -> dict[str, Any]:
         """Load strike counts per ticket/intent."""
         if not self.strike_file.exists():
-            return {"strikes": {}, "locked_until": 0}
+            return {"strikes": {}, "locked": False, "locked_until": 0}
         try:
-            return json.loads(self.strike_file.read_text(encoding="utf-8"))
+            data = json.loads(self.strike_file.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
-            return {"strikes": {}, "locked_until": 0}
+            return {"strikes": {}, "locked": False, "locked_until": 0}
+        if not isinstance(data, dict):
+            return {"strikes": {}, "locked": False, "locked_until": 0}
+        return data
 
     def _save_strikes(self, data: dict[str, Any]) -> None:
         """Atomically write strike data."""
@@ -48,21 +69,25 @@ class JudgeExpert:
         tmp.replace(self.strike_file)
 
     def is_locked(self) -> bool:
-        """Check if the judge is currently in 3-strike lock."""
+        """Check if the judge is currently in permanent 3-strike lock."""
         data = self._load_strikes()
-        locked_until = float(data.get("locked_until", 0))
+        if data.get("locked") is True:
+            return True
+        locked_until = float(data.get("locked_until", 0) or 0)
         return locked_until > time.time()
 
     def record_strike(self, ticket_id: str) -> dict[str, Any]:
-        """Record a failed strike for a ticket. Returns lock status."""
+        """Record a failed strike for a ticket. Locks permanently at 3 strikes until human reset."""
         data = self._load_strikes()
         strikes = data.get("strikes", {})
         current = int(strikes.get(ticket_id, 0)) + 1
         strikes[ticket_id] = current
+        data["strikes"] = strikes
 
-        locked = False
+        locked = bool(data.get("locked", False))
         if current >= self.THREE_STRIKE_LIMIT:
-            data["locked_until"] = time.time() + 86400  # 24-hour lock
+            data["locked"] = True
+            data["locked_until"] = 0
             locked = True
 
         self._save_strikes(data)
@@ -70,19 +95,30 @@ class JudgeExpert:
             "ticket_id": ticket_id,
             "strikes": current,
             "locked": locked,
-            "lock_until": data["locked_until"] if locked else None,
+            "lock_until": None,
         }
 
-    def reset_strikes(self, ticket_id: str | None = None) -> dict[str, Any]:
-        """Reset strikes (human reset only). Requires Tier 3 human review."""
+    def reset_strikes(
+        self,
+        ticket_id: str | None = None,
+        *,
+        approved_by: str = "",
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """Reset strikes (independent human approval required)."""
+        approver = _validate_human_approver(approved_by, actor=actor)
         data = self._load_strikes()
         if ticket_id:
             strikes = data.get("strikes", {})
             strikes.pop(ticket_id, None)
             data["strikes"] = strikes
+        else:
+            data["strikes"] = {}
+        data["locked"] = False
         data["locked_until"] = 0
+        data["last_reset_by"] = approver
         self._save_strikes(data)
-        return {"ok": True, "reset_for": ticket_id or "all"}
+        return {"ok": True, "reset_for": ticket_id or "all", "approved_by": approver}
 
     def evaluate_intent(
         self,
@@ -185,8 +221,14 @@ def cli_judge(args: Any) -> int:
         return 1 if result.get("locked") else 0
 
     if args.judge_cmd == "reset":
-        ticket_id = getattr(args, "ticket_id", None)
-        result = judge.reset_strikes(ticket_id)
+        ticket_id = getattr(args, "ticket_id", None) or None
+        approved_by = getattr(args, "approved_by", "")
+        actor = getattr(args, "actor", "")
+        try:
+            result = judge.reset_strikes(ticket_id, approved_by=approved_by, actor=actor)
+        except (TypeError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2), file=sys.stderr)
+            return 1
         print(json.dumps(result, indent=2))
         return 0
 
@@ -203,3 +245,5 @@ def add_judge_subcommand(sub: Any) -> None:
     p_judge.add_argument("--taint-mask", type=int, default=0, help="Taint mask (0 = clean)")
     p_judge.add_argument("--mutating", action="store_true", help="Intent is mutating")
     p_judge.add_argument("--human-approved", action="store_true", help="Human has approved")
+    p_judge.add_argument("--approved-by", default="", help="Independent human approver for reset")
+    p_judge.add_argument("--actor", default="", help="Requesting actor login (blocked from self-approval)")

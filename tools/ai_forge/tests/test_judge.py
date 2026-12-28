@@ -10,11 +10,10 @@ Pure stdlib unittest. Verifies:
 
 from __future__ import annotations
 
-import json
+import os
 import pathlib
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -33,7 +32,7 @@ class TestJudgeExpertInit(unittest.TestCase):
             judge.state_dir.mkdir(parents=True, exist_ok=True)
             judge.strike_file = judge.state_dir / "judge_strikes.json"
             data = judge._load_strikes()
-            self.assertEqual(data, {"strikes": {}, "locked_until": 0})
+            self.assertEqual(data, {"strikes": {}, "locked": False, "locked_until": 0})
 
     def test_strike_limit_is_three(self):
         with tempfile.TemporaryDirectory() as td:
@@ -47,8 +46,10 @@ class TestJudgeExpertInit(unittest.TestCase):
 
 class TestJudgeEvaluateIntent(unittest.TestCase):
     def setUp(self):
-        self.td = tempfile.mkdtemp()
-        self.repo_root = pathlib.Path(self.td)
+        self.td = self.enterContext(tempfile.TemporaryDirectory())
+        self.repo_root = pathlib.Path(self.td) / "repo"
+        self.repo_root.mkdir()
+        self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(pathlib.Path(self.td) / "state")}))
         self.judge = JudgeExpert(self.repo_root)
 
     def test_safe_non_mutating_intent_auto_approve(self):
@@ -106,8 +107,10 @@ class TestJudgeEvaluateIntent(unittest.TestCase):
 
 class TestJudgeStrikeLock(unittest.TestCase):
     def setUp(self):
-        self.td = tempfile.mkdtemp()
-        self.repo_root = pathlib.Path(self.td)
+        self.td = self.enterContext(tempfile.TemporaryDirectory())
+        self.repo_root = pathlib.Path(self.td) / "repo"
+        self.repo_root.mkdir()
+        self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(pathlib.Path(self.td) / "state")}))
         self.judge = JudgeExpert(self.repo_root)
 
     def test_not_locked_initially(self):
@@ -136,11 +139,11 @@ class TestJudgeStrikeLock(unittest.TestCase):
         self.assertIn("3-strike lock", result["reason"])
 
     def test_human_reset_clears_lock(self):
-        # Trigger lock then reset
-        for i in range(3):
+        # Trigger lock then reset with explicit independent human approver
+        for _ in range(3):
             self.judge.record_strike("L-012")
         self.assertTrue(self.judge.is_locked())
-        result = self.judge.reset_strikes("L-012")
+        result = self.judge.reset_strikes("L-012", approved_by="alice", actor="bob")
         self.assertTrue(result["ok"])
         self.assertFalse(self.judge.is_locked())
 
@@ -153,16 +156,12 @@ class TestJudgeStrikeLock(unittest.TestCase):
 
 class TestJudgeCLIArgs(unittest.TestCase):
     def test_cli_judge_status(self):
-        from ai_forge.judge import cli_judge
-
-        class Args:
-            judge_cmd = "status"
-
-        with tempfile.TemporaryDirectory() as td:
-            # We can't easily patch __file__, so test the JudgeExpert directly
+        with tempfile.TemporaryDirectory() as td, patch.dict(
+            os.environ, {"AIOS_STATE_DIR": str(pathlib.Path(td) / "state")}
+        ):
             judge = JudgeExpert(pathlib.Path(td))
             data = judge._load_strikes()
-            self.assertEqual(data, {"strikes": {}, "locked_until": 0})
+            self.assertEqual(data, {"strikes": {}, "locked": False, "locked_until": 0})
 
 
 if __name__ == "__main__":

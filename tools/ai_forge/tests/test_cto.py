@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -20,18 +21,36 @@ from tools.ai_forge.cto import CTO, CheckpointManager, CTOError
 
 
 class TestCTO(unittest.TestCase):
+    _seed_tmp: tempfile.TemporaryDirectory[str]
+    _seed_repo: pathlib.Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._seed_tmp = tempfile.TemporaryDirectory()
+        cls._seed_repo = pathlib.Path(cls._seed_tmp.name) / "seed"
+        cls._seed_repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=cls._seed_repo, check=True, capture_output=True)
+        (cls._seed_repo / "AGENTS.md").write_text("Project rules\n", encoding="utf-8")
+        (cls._seed_repo / "llms.txt").write_text("Project invariants\n", encoding="utf-8")
+        (cls._seed_repo / "tracked.txt").write_text("original\n", encoding="utf-8")
+        subprocess.run(["git", "add", "AGENTS.md", "llms.txt", "tracked.txt"], cwd=cls._seed_repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=CTO Test", "-c", "user.email=cto@example.invalid", "commit", "-qm", "initial"],
+            cwd=cls._seed_repo,
+            check=True,
+            capture_output=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._seed_tmp.cleanup()
+
     def setUp(self) -> None:
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = pathlib.Path(self.tmp) / "repo"
-        self.root.mkdir()
+        shutil.copytree(self._seed_repo, self.root)
         self.state = pathlib.Path(self.tmp) / "state"
         self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(self.state)}))
-        self.git("init", "-q")
-        (self.root / "AGENTS.md").write_text("Project rules\n", encoding="utf-8")
-        (self.root / "llms.txt").write_text("Project invariants\n", encoding="utf-8")
-        (self.root / "tracked.txt").write_text("original\n", encoding="utf-8")
-        self.git("add", "AGENTS.md", "llms.txt", "tracked.txt")
-        self.git("-c", "user.name=CTO Test", "-c", "user.email=cto@example.invalid", "commit", "-qm", "initial")
         self.cto = CTO(self.root)
         self.manager = CheckpointManager(self.cto)
 
@@ -499,6 +518,40 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(ci_text.count("if: always()"), 2)
         self.assertIn("target: verify", ci_text)
         self.assertIn("target: os-final", ci_text)
+
+    def test_judge_expert_permanent_three_strike_lock_and_human_reset(self) -> None:
+        from tools.ai_forge.judge import JudgeExpert
+
+        judge = JudgeExpert(self.root)
+        self.assertEqual(judge.state_dir, self.state.resolve())
+        self.assertFalse(judge.is_locked())
+
+        tainted = judge.evaluate_intent("T-1", "WriteFile", taint_mask=1, is_mutating=True)
+        self.assertEqual(tainted["decision"], JudgeExpert.REQUIRE_HUMAN_APPROVAL)
+
+        judge.record_strike("T-1")
+        judge.record_strike("T-1")
+        self.assertFalse(judge.is_locked())
+        third = judge.record_strike("T-1")
+        self.assertTrue(third["locked"])
+        self.assertIsNone(third["lock_until"])
+        self.assertTrue(judge.is_locked())
+
+        # Permanent latch must remain locked regardless of clock advance.
+        with patch("tools.ai_forge.judge.time.time", return_value=9_999_999_999.0):
+            self.assertTrue(judge.is_locked())
+            blocked = judge.evaluate_intent("T-2", "ReadFile", taint_mask=0, is_mutating=False)
+            self.assertEqual(blocked["decision"], "Denied")
+
+        for bad_approver, actor in (("", "bob"), ("auto", "bob"), ("bot", "bob"), ("ai-bot", "bob"), ("alice", "alice")):
+            with self.assertRaises(ValueError, msg=(bad_approver, actor)):
+                judge.reset_strikes(approved_by=bad_approver, actor=actor)
+        self.assertTrue(judge.is_locked())
+
+        reset = judge.reset_strikes(approved_by="alice", actor="bob")
+        self.assertTrue(reset["ok"])
+        self.assertEqual(reset["approved_by"], "alice")
+        self.assertFalse(judge.is_locked())
 
 
 if __name__ == "__main__":
