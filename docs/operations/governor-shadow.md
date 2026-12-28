@@ -17,6 +17,17 @@ fields; unknown active jobs, stale readings and unknown display topology yield
 The SQLite database path is explicitly selected by the caller. It stores
 outcomes and predictions, but is not a host-wide reservation store. Inputs
 are not authenticated and the API is intended only for local evaluation.
+
+`governor_reservations.py` is a separate **fixture-only** transaction candidate.
+An immediate SQLite transaction samples after taking the write lock and counts
+all outstanding reservations conservatively, including memory already visible
+in the sample. It has no timeout or PID-based reclamation; committed entries
+survive process restart until explicitly released in the fixture. A missing
+database is not recreated by the open path. It returns
+`authorizes_dispatch: false` even after a simulated reservation.
+There is no authenticated broker, protected host-wide database path, trusted
+sensor binding, client integration, or safe real-world reconciliation yet.
+Never use this candidate to authorize real workloads or release real leases.
 On Windows, a read-only pilot collects physical RAM and commit with
 `GetPerformanceInfo` and GPU usage through the existing NVIDIA sampler:
 
@@ -35,8 +46,8 @@ complete host-wide job inventory are not yet established, so this pilot
 intentionally returns `HOLD` even if individual budgets appear sufficient.
 It does not issue inference calls or modify processes.
 
-PSI, process/job attribution, protected host IPC, shared atomic reservations,
-reconciliation, resource attribution, recovery approvals and client
+PSI, process/job attribution, protected host IPC, authoritative host-wide reservations,
+real crash reconciliation, resource attribution, recovery approvals and client
 integration remain unimplemented. Forge and Studio continue to have separate
 resource accounting. Do not rely on the legacy GPU lock as host-wide
 serialization across worktrees; its stale-file removal still has races.
