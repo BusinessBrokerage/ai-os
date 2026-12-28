@@ -778,6 +778,27 @@ def _execute_live_sample(
     return sample_router(port, preset, pid)
 
 
+def _manifest_target_vram_mb(manifest: dict[str, Any]) -> int | None:
+    """Extract configured target VRAM (MB) from manifest hardware_target without hardcoding."""
+    target = manifest.get("hardware_target")
+    if not isinstance(target, dict):
+        return None
+    for key in ("total_vram_mb", "vram_mb"):
+        val = target.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    gpu_desc = target.get("gpu")
+    if isinstance(gpu_desc, str):
+        import re
+
+        match = re.search(r"([\d,]+)\s*MB\b", gpu_desc, flags=re.IGNORECASE)
+        if match:
+            parsed = int(match.group(1).replace(",", ""))
+            if parsed > 0:
+                return parsed
+    return None
+
+
 def _run_single_live_scenario(
     scenario: dict[str, Any],
     manifest: dict[str, Any],
@@ -797,7 +818,17 @@ def _run_single_live_scenario(
         empty_prov = _missing_vram_provenance(scenario, external_monitor)
         return _failed_live_gate(scenario, manifest, host_ram_mb, external_monitor, empty_prov, err), None
 
-    effective_vram = total_vram_mb if total_vram_mb is not None else 6144
+    if total_vram_mb is not None:
+        effective_vram = total_vram_mb
+    else:
+        manifest_vram = _manifest_target_vram_mb(manifest)
+        if hw_error is not None or manifest_vram is None:
+            err = hw_error or MeasurementError(
+                "Missing measured total_vram_mb and manifest hardware_target VRAM"
+            )
+            empty_prov = _missing_vram_provenance(scenario, external_monitor)
+            return _failed_live_gate(scenario, manifest, host_ram_mb, external_monitor, empty_prov, err), None
+        effective_vram = manifest_vram
     prepared = _prepare_live_scenario(
         models_dir, scenario, host_ram_mb, external_monitor, effective_vram
     )

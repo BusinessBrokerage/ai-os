@@ -86,20 +86,298 @@ where
     F: FnMut() -> Result<(), String>,
 {
     let pending = dir.join("hw_probe.pending");
+    let inflight = dir.join("hw_probe.inflight");
     let mut passes = 0;
     loop {
         if passes >= max_passes {
             return Err(format!("hardware probe exceeded {max_passes} coalesced passes"));
         }
+        // Persist recoverable inflight marker BEFORE removing pending so a crash
+        // or failed restoration never loses the refresh event.
+        write_atomic(dir, "hw_probe.inflight", "inflight\n")?;
         remove_file_if_present(&pending)?;
         passes += 1;
         if let Err(err) = probe_fn() {
-            let _ = write_atomic(dir, "hw_probe.pending", "pending\n");
-            return Err(err);
+            let restore_res = write_atomic(dir, "hw_probe.pending", "pending\n");
+            return match restore_res {
+                Ok(()) => Err(err),
+                Err(restore_err) => Err(format!(
+                    "{err}; failed to restore hw_probe.pending (inflight marker retained): {restore_err}"
+                )),
+            };
         }
         if !pending.exists() {
+            remove_file_if_present(&inflight)?;
             return Ok(passes);
         }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn run_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read as _;
+    use std::process::{Command, Output, Stdio};
+    use std::time::Instant;
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{program} spawn failed: {e}"))?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::default();
+        if let Some(ref mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::default();
+        if let Some(ref mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Detach reader threads on timeout so a grandchild inheriting stdout/stderr
+                    // cannot stall mandatory safety shutdowns.
+                    drop(out_thread);
+                    drop(err_thread);
+                    return Err(format!(
+                        "{program} timed out after {} ms",
+                        timeout.as_millis()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(format!("{program} wait failed: {e}"));
+            }
+        }
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_terminal_inactive_state(state: &str) -> bool {
+    matches!(state, "inactive" | "failed")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_running_state(state: &str) -> bool {
+    matches!(state, "active" | "activating" | "reloading")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_transitional_state(state: &str) -> bool {
+    matches!(state, "activating" | "reloading" | "deactivating")
+}
+
+#[cfg(any(target_os = "linux", test))]
+struct RouterReconcileLock(std::path::PathBuf);
+
+#[cfg(any(target_os = "linux", test))]
+const ROUTER_LOCK_STALE_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(any(target_os = "linux", test))]
+impl RouterReconcileLock {
+    fn acquire(dir: &std::path::Path, timeout: std::time::Duration) -> Result<Self, String> {
+        let lock_path = dir.join("router_reconcile.lock");
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Ok(Self(lock_path)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = fs::metadata(&lock_path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().is_ok_and(|age| age > ROUTER_LOCK_STALE_AGE) {
+                                let _ = fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!(
+                            "timed out acquiring {}",
+                            lock_path.display()
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "failed to acquire {}: {err}",
+                        lock_path.display()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Drop for RouterReconcileLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn reconcile_stop_with<S, W>(
+    dir: &std::path::Path,
+    unit: &str,
+    policy_marker: &str,
+    applied_path: &std::path::Path,
+    state: &str,
+    mut stop_fn: S,
+    mut wait_inactive_fn: W,
+) -> Result<(), String>
+where
+    S: FnMut(&str) -> Result<(), String>,
+    W: FnMut(&str) -> Result<String, String>,
+{
+    let mut errors: Vec<String> = Vec::default();
+    // Always attempt policy marker persistence, mandatory stop, and fingerprint
+    // removal independently so one failure cannot skip a required safety stop.
+    if let Err(err) = sync_router_enabled_marker(dir, policy_marker, true) {
+        errors.push(err);
+    }
+    if !is_terminal_inactive_state(state) {
+        if let Err(err) = stop_fn(unit) {
+            errors.push(err);
+        }
+        if let Err(err) = wait_inactive_fn(unit) {
+            errors.push(err);
+        }
+    }
+    if let Err(err) = remove_file_if_present(applied_path) {
+        errors.push(err);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn reconcile_start_with<A, W>(
+    dir: &std::path::Path,
+    unit: &str,
+    policy_marker: &str,
+    applied_file: &str,
+    preset_content: &str,
+    mut action_fn: A,
+    mut wait_state_fn: W,
+) -> Result<(), String>
+where
+    A: FnMut(&str, &str) -> Result<(), String>,
+    W: FnMut(&str, fn(&str) -> bool) -> Result<String, String>,
+{
+    let _lock = RouterReconcileLock::acquire(dir, std::time::Duration::from_millis(500))?;
+    let gaming_marker = dir.join("gaming_yield.active");
+    if gaming_marker.exists() {
+        return Ok(());
+    }
+    action_fn("start", unit)?;
+    let post_state = wait_state_fn(unit, |s| !is_transitional_state(s))?;
+    // Recheck gaming eligibility after activation; compensate with a verified stop if racing.
+    if gaming_marker.exists() {
+        if is_running_state(&post_state) {
+            let mut errors: Vec<String> = Vec::default();
+            if let Err(err) = action_fn("stop", unit) {
+                errors.push(err);
+            }
+            if let Err(err) = wait_state_fn(unit, is_terminal_inactive_state) {
+                errors.push(err);
+            }
+            return if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            };
+        }
+        return Ok(());
+    }
+    if post_state != "active" {
+        return Err(format!(
+            "{unit} entered unexpected post-start state: {post_state}"
+        ));
+    }
+    sync_router_enabled_marker(dir, policy_marker, false)?;
+    write_atomic(dir, applied_file, preset_content)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn reconcile_restart_with<A, W>(
+    dir: &std::path::Path,
+    unit: &str,
+    applied_file: &str,
+    preset_content: &str,
+    mut action_fn: A,
+    mut wait_state_fn: W,
+) -> Result<(), String>
+where
+    A: FnMut(&str, &str) -> Result<(), String>,
+    W: FnMut(&str, fn(&str) -> bool) -> Result<String, String>,
+{
+    let _lock = RouterReconcileLock::acquire(dir, std::time::Duration::from_millis(500))?;
+    let gaming_marker = dir.join("gaming_yield.active");
+    if gaming_marker.exists() {
+        return Ok(());
+    }
+    // try-restart is a no-op if an intervening gaming/operator stop occurred.
+    action_fn("try-restart", unit)?;
+    let post_state = wait_state_fn(unit, |s| !is_transitional_state(s))?;
+    if gaming_marker.exists() && is_running_state(&post_state) {
+        let mut errors: Vec<String> = Vec::default();
+        if let Err(err) = action_fn("stop", unit) {
+            errors.push(err);
+        }
+        if let Err(err) = wait_state_fn(unit, is_terminal_inactive_state) {
+            errors.push(err);
+        }
+        return if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        };
+    }
+    match post_state.as_str() {
+        "active" => write_atomic(dir, applied_file, preset_content),
+        "inactive" => Ok(()),
+        other => Err(format!(
+            "{unit} entered unexpected post-restart state: {other}"
+        )),
     }
 }
 
@@ -323,21 +601,13 @@ fn run_single_probe(
 }
 
 #[cfg(target_os = "linux")]
-fn is_terminal_inactive_state(state: &str) -> bool {
-    matches!(state, "inactive" | "failed")
-}
-
-#[cfg(target_os = "linux")]
-fn is_running_state(state: &str) -> bool {
-    matches!(state, "active" | "activating" | "reloading")
-}
-
-#[cfg(target_os = "linux")]
 fn query_unit_active_state(unit: &str) -> Result<String, String> {
-    let output = std::process::Command::new("systemctl")
-        .args(["show", "-p", "ActiveState", "--value", unit])
-        .output()
-        .map_err(|e| format!("systemctl show ActiveState {unit} failed: {e}"))?;
+    let output = run_command_with_timeout(
+        "systemctl",
+        &["show", "-p", "ActiveState", "--value", unit],
+        std::time::Duration::from_secs(2),
+    )
+    .map_err(|e| format!("systemctl show ActiveState {unit} failed: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "systemctl show ActiveState {unit} exited with {}",
@@ -352,10 +622,7 @@ fn query_unit_active_state(unit: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_unit_state<F>(unit: &str, predicate: F) -> Result<String, String>
-where
-    F: Fn(&str) -> bool,
-{
+fn wait_for_unit_state(unit: &str, predicate: fn(&str) -> bool) -> Result<String, String> {
     let mut last = String::default();
     for _ in 0..20 {
         last = query_unit_active_state(unit)?;
@@ -369,12 +636,14 @@ where
 
 #[cfg(target_os = "linux")]
 fn run_systemctl_action(action: &str, unit: &str) -> Result<(), String> {
-    let status = std::process::Command::new("systemctl")
-        .args([action, unit])
-        .status()
-        .map_err(|e| format!("systemctl {action} {unit} failed: {e}"))?;
-    if !status.success() {
-        return Err(format!("systemctl {action} {unit} exited with {status}"));
+    let output = run_command_with_timeout(
+        "systemctl",
+        &[action, unit],
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| format!("systemctl {action} {unit} failed: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("systemctl {action} {unit} exited with {}", output.status));
     }
     Ok(())
 }
@@ -387,13 +656,15 @@ fn reconcile_stop_unit(
     applied_path: &std::path::Path,
     state: &str,
 ) -> Result<(), String> {
-    // Always persist policy ownership even if the unit starts inactive (e.g. battery boot).
-    sync_router_enabled_marker(dir, policy_marker, true)?;
-    if !is_terminal_inactive_state(state) {
-        run_systemctl_action("stop", unit)?;
-        let _ = wait_for_unit_state(unit, is_terminal_inactive_state)?;
-    }
-    remove_file_if_present(applied_path)
+    reconcile_stop_with(
+        dir,
+        unit,
+        policy_marker,
+        applied_path,
+        state,
+        |u| run_systemctl_action("stop", u),
+        |u| wait_for_unit_state(u, is_terminal_inactive_state),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -404,13 +675,15 @@ fn reconcile_start_unit(
     applied_file: &str,
     preset_content: &str,
 ) -> Result<(), String> {
-    if dir.join("gaming_yield.active").exists() {
-        return Ok(());
-    }
-    run_systemctl_action("start", unit)?;
-    let _ = wait_for_unit_state(unit, |s| s == "active")?;
-    sync_router_enabled_marker(dir, policy_marker, false)?;
-    write_atomic(dir, applied_file, preset_content)
+    reconcile_start_with(
+        dir,
+        unit,
+        policy_marker,
+        applied_file,
+        preset_content,
+        run_systemctl_action,
+        wait_for_unit_state,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -420,16 +693,14 @@ fn reconcile_restart_unit(
     applied_file: &str,
     preset_content: &str,
 ) -> Result<(), String> {
-    if dir.join("gaming_yield.active").exists() {
-        return Ok(());
-    }
-    // try-restart is a no-op if an intervening gaming/operator stop occurred.
-    run_systemctl_action("try-restart", unit)?;
-    let post_state = query_unit_active_state(unit)?;
-    if post_state == "active" {
-        write_atomic(dir, applied_file, preset_content)?;
-    }
-    Ok(())
+    reconcile_restart_with(
+        dir,
+        unit,
+        applied_file,
+        preset_content,
+        run_systemctl_action,
+        wait_for_unit_state,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -472,13 +743,16 @@ fn trigger_refresh(dir: &std::path::Path) -> Result<(), String> {
     write_atomic(dir, "hw_probe.pending", "pending\n")?;
     #[cfg(target_os = "linux")]
     {
-        let status = std::process::Command::new("systemctl")
-            .args(["start", "--no-block", "ai-hw-probe-refresh.service"])
-            .status()
-            .map_err(|err| format!("unable to invoke systemctl for refresh unit: {err}"))?;
-        if !status.success() {
+        let output = run_command_with_timeout(
+            "systemctl",
+            &["start", "--no-block", "ai-hw-probe-refresh.service"],
+            std::time::Duration::from_secs(3),
+        )
+        .map_err(|err| format!("unable to invoke systemctl for refresh unit: {err}"))?;
+        if !output.status.success() {
             return Err(format!(
-                "systemctl start ai-hw-probe-refresh.service exited with {status} (pending marker retained)"
+                "systemctl start ai-hw-probe-refresh.service exited with {} (pending marker retained)",
+                output.status
             ));
         }
     }
@@ -1014,6 +1288,215 @@ GPU 00000000:01:00.0
         let recovered = run_coalesced_passes(&dir, 4, || Ok(())).expect("recovery pass");
         assert_eq!(recovered, 1);
         assert!(!dir.join("hw_probe.pending").exists());
+        assert!(!dir.join("hw_probe.inflight").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coalesced_probe_retains_inflight_and_reports_restore_error() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-restore-err-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        write_atomic(&dir, "hw_probe.pending", "pending\n").expect("write pending");
+        let err = run_coalesced_passes(&dir, 4, || {
+            // Create a directory where hw_probe.pending goes so restoration fails.
+            fs::create_dir_all(dir.join("hw_probe.pending")).expect("block pending restore");
+            Err("probe boom".to_string())
+        })
+        .expect_err("must report aggregated restore error");
+        assert!(err.contains("probe boom"), "{err}");
+        assert!(err.contains("failed to restore hw_probe.pending"), "{err}");
+        assert!(dir.join("hw_probe.inflight").exists(), "inflight marker must remain on restore failure");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_command_with_timeout_kills_hanging_child() {
+        let started = std::time::Instant::now();
+        #[cfg(windows)]
+        let res = run_command_with_timeout(
+            "ping",
+            &["-n", "10", "127.0.0.1"],
+            std::time::Duration::from_millis(150),
+        );
+        #[cfg(not(windows))]
+        let res = run_command_with_timeout(
+            "sleep",
+            &["10"],
+            std::time::Duration::from_millis(150),
+        );
+        let err = res.expect_err("hanging child must time out");
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn reconcile_stop_attempts_mandatory_stop_even_if_marker_fails() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-stop-fail-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        // Block policy marker write with a directory.
+        fs::create_dir_all(dir.join("gpu_router.policy_stopped")).expect("block marker");
+        let applied = dir.join("gpu_preset.applied");
+        fs::write(&applied, "old").expect("write applied");
+        let mut stopped = false;
+        let mut waited = false;
+        let err = reconcile_stop_with(
+            &dir,
+            "ai-gpu-router.service",
+            "gpu_router.policy_stopped",
+            &applied,
+            "active",
+            |_| {
+                stopped = true;
+                Ok(())
+            },
+            |_| {
+                waited = true;
+                Ok("inactive".to_string())
+            },
+        )
+        .expect_err("marker failure must still be reported");
+        assert!(stopped, "mandatory stop must run despite marker write failure");
+        assert!(waited, "terminal state wait must run despite marker write failure");
+        assert!(!applied.exists(), "stale applied fingerprint must be cleared");
+        assert!(err.contains("gpu_router.policy_stopped"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_start_compensates_when_gaming_activates_mid_start() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-start-race-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        write_atomic(&dir, "gpu_router.policy_stopped", "enabled\n").expect("policy marker");
+        let mut actions: Vec<String> = Vec::default();
+        reconcile_start_with(
+            &dir,
+            "ai-gpu-router.service",
+            "gpu_router.policy_stopped",
+            "gpu_preset.applied",
+            "[preset]\n",
+            |action, _| {
+                actions.push(action.to_string());
+                if action == "start" {
+                    // Simulate gaming activating during start.
+                    write_atomic(&dir, "gaming_yield.active", "1\n").expect("gaming marker");
+                }
+                Ok(())
+            },
+            |_, pred| {
+                if pred("active") {
+                    Ok("active".to_string())
+                } else {
+                    Ok("inactive".to_string())
+                }
+            },
+        )
+        .expect("compensation succeeds");
+        assert_eq!(actions, vec!["start", "stop"]);
+        assert!(dir.join("gpu_router.policy_stopped").exists());
+        assert!(!dir.join("gpu_preset.applied").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_restart_compensates_on_gaming_and_rejects_failed_or_unexpected_states() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-restart-states-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Active commits applied fingerprint.
+        reconcile_restart_with(
+            &dir,
+            "ai-gpu-router.service",
+            "gpu_preset.applied",
+            "v2",
+            |_, _| Ok(()),
+            |_, _| Ok("active".to_string()),
+        )
+        .expect("active restart");
+        assert_eq!(fs::read_to_string(dir.join("gpu_preset.applied")).unwrap(), "v2");
+
+        // Inactive is accepted as intentional no-op without rewriting applied fingerprint.
+        reconcile_restart_with(
+            &dir,
+            "ai-gpu-router.service",
+            "gpu_preset.applied",
+            "v3",
+            |_, _| Ok(()),
+            |_, _| Ok("inactive".to_string()),
+        )
+        .expect("inactive no-op");
+        assert_eq!(fs::read_to_string(dir.join("gpu_preset.applied")).unwrap(), "v2");
+
+        // Failed and unexpected post-states must return errors.
+        for bad_state in ["failed", "unknown"] {
+            let err = reconcile_restart_with(
+                &dir,
+                "ai-gpu-router.service",
+                "gpu_preset.applied",
+                "v4",
+                |_, _| Ok(()),
+                |_, pred| {
+                    let candidate = if bad_state == "failed" { "failed" } else { "unknown" };
+                    assert!(pred(candidate));
+                    Ok(candidate.to_string())
+                },
+            )
+            .expect_err("failed/unexpected state must error");
+            assert!(err.contains(bad_state), "{err}");
+        }
+
+        // Mid-restart gaming transition compensates with stop when post_state is active.
+        let mut actions: Vec<String> = Vec::default();
+        reconcile_restart_with(
+            &dir,
+            "ai-gpu-router.service",
+            "gpu_preset.applied",
+            "v5",
+            |action, _| {
+                actions.push(action.to_string());
+                if action == "try-restart" {
+                    write_atomic(&dir, "gaming_yield.active", "1\n").expect("gaming marker");
+                }
+                Ok(())
+            },
+            |_, pred| {
+                if pred("active") {
+                    Ok("active".to_string())
+                } else {
+                    Ok("inactive".to_string())
+                }
+            },
+        )
+        .expect("gaming compensation succeeds");
+        assert_eq!(actions, vec!["try-restart", "stop"]);
+        assert_eq!(fs::read_to_string(dir.join("gpu_preset.applied")).unwrap(), "v2");
         let _ = fs::remove_dir_all(&dir);
     }
 

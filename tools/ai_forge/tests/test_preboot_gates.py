@@ -165,14 +165,21 @@ class PrebootGateTests(unittest.TestCase):
         self.assertIn("scripts/verify_production_approval.py", ci)
         self.assertIn("group: promote-stable", ci)
         self.assertIn("Prior :stable digest", ci)
+        self.assertIn("Promotion Recovery Record", ci)
+        self.assertIn("cannot inspect prior", ci)
         self.assertIn("--prefer-index=false", ci)
         self.assertIn('--certificate-identity "$cert_identity"', ci)
         self.assertNotIn("type=gha,mode=max", ci)
         # Verify production approval parser against positive and negative GitHub API fixtures.
         from scripts.verify_production_approval import (
+            PRODUCTION_ENVIRONMENT,
             _github_api_get,
             verify_approval_records,
         )
+
+        self.assertEqual(PRODUCTION_ENVIRONMENT, "production")
+        verifier_src = (ROOT / "scripts/verify_production_approval.py").read_text(encoding="utf-8")
+        self.assertNotIn("APPROVAL_ENVIRONMENT", verifier_src)
 
         with self.assertRaises(SystemExit):
             _github_api_get("https://evil.example/x", "tok")
@@ -196,25 +203,52 @@ class PrebootGateTests(unittest.TestCase):
             }
         ]
         self.assertEqual(verify_approval_records(env_ok, approvals_ok, "bob"), ["alice"])
-        # Wrong env id, singular environment, self-review, bot approver, missing prevent_self_review must fail closed.
+        # Wrong env id, singular environment, self-review, bot approver, missing prevent_self_review,
+        # contradictory approved+rejected history, malformed login, and bool/float env ID must fail closed.
         bad_cases = [
             (env_ok, [{"environments": [{"id": 99, "name": "production"}], "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
             (env_ok, [{"environment": {"id": 42, "name": "production"}, "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
             (env_ok, approvals_ok, "alice"),
             (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "alice-bot", "type": "Bot"}}], "bob"),
             (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "auto", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": 123, "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "bad login!", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": " alice ", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "alice-", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "a--b", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42.0, "name": "production"}], "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": True, "name": "production"}], "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, approvals_ok + [{"environments": [{"id": 42, "name": "production"}], "state": "rejected", "user": {"login": "carol", "type": "User"}}], "bob"),
             ({**env_ok, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False, "reviewers": [{"login": "alice"}]}]}, approvals_ok, "bob"),
             (env_ok, [], "bob"),
         ]
         for env_fixture, app_fixture, actor in bad_cases:
             with self.assertRaises(ValueError):
                 verify_approval_records(env_fixture, app_fixture, actor)
+        # Prior run attempt must be rejected when expected_run_attempt is supplied.
+        with self.assertRaises(ValueError):
+            verify_approval_records(
+                env_ok,
+                [{**approvals_ok[0], "run_attempt": 1}],
+                "bob",
+                expected_run_attempt=2,
+            )
+        self.assertEqual(
+            verify_approval_records(
+                env_ok,
+                [{**approvals_ok[0], "run_attempt": 2}],
+                "bob",
+                expected_run_attempt=2,
+            ),
+            ["alice"],
+        )
         gpu_svc = (ROOT / "os/systemd/ai-gpu-router.service").read_text(encoding="utf-8")
         self.assertIn("ExecCondition=/usr/bin/test -f /run/ai-os/gpu_router.enabled", gpu_svc)
         cpu_svc = (ROOT / "os/systemd/ai-cpu-router.service").read_text(encoding="utf-8")
         self.assertIn("ExecCondition=/usr/bin/test -f /run/ai-os/cpu_router.enabled", cpu_svc)
         path_unit = (ROOT / "os/systemd/ai-hw-probe-refresh.path").read_text(encoding="utf-8")
         self.assertIn("PathExists=/run/ai-os/hw_probe.pending", path_unit)
+        self.assertIn("PathExists=/run/ai-os/hw_probe.inflight", path_unit)
         first_boot = (ROOT / "os/scripts/ai-os-first-boot.sh").read_text(encoding="utf-8")
         self.assertNotIn('> "$RUN_DIR/gpu_router.enabled"', first_boot)
         self.assertNotIn('> "$RUN_DIR/cpu_router.enabled"', first_boot)

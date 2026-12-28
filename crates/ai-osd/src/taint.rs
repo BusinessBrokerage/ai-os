@@ -21,24 +21,66 @@ pub const RUNTIME_TAINT_FILE: &str = "taint.state";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerContext {
     pub peer_key: u64,
+    pub peer_uid: Option<u32>,
+    pub peer_pid: Option<i32>,
+    pub cgroup_path: Option<String>,
+    pub human_operator: Option<String>,
     pub untrusted_origin: bool,
 }
 
 impl CallerContext {
     /// Builds caller context from a kernel-verified `PeerIdentity`.
+    /// Socket peers are not treated as human operators until verified out-of-band.
     pub fn from_peer(identity: &PeerIdentity) -> Self {
         Self {
             peer_key: identity.cgroup_id,
+            peer_uid: Some(identity.creds.uid),
+            peer_pid: Some(identity.creds.pid),
+            cgroup_path: identity.cgroup_path.clone(),
+            human_operator: None,
             untrusted_origin: identity.untrusted_cgroup,
         }
     }
 
-    /// Context for local `--serve-stdio` invocations.
+    /// Context for local `--serve-stdio` invocations (non-human by default).
     pub fn local_stdio() -> Self {
         Self {
             peer_key: 0,
+            peer_uid: None,
+            peer_pid: None,
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: false,
         }
+    }
+
+    /// Context for a peer with a verified human operator identity (bound to UID/PID).
+    #[cfg(test)]
+    pub fn authenticated_human(peer_key: u64, uid: u32, pid: i32, operator: &str) -> Self {
+        Self {
+            peer_key,
+            peer_uid: Some(uid),
+            peer_pid: Some(pid),
+            cgroup_path: None,
+            human_operator: Some(operator.to_string()),
+            untrusted_origin: false,
+        }
+    }
+
+    /// Returns `true` when the caller originated from an untrusted or autonomous AI cgroup.
+    pub fn is_autonomous_cgroup(&self) -> bool {
+        if self.untrusted_origin {
+            return true;
+        }
+        let Some(path) = self.cgroup_path.as_deref() else {
+            return false;
+        };
+        let lower = path.to_ascii_lowercase();
+        lower.contains("ai-core.slice")
+            || lower.contains("ai-worker")
+            || lower.contains("ephemeral-worker")
+            || lower.contains("ai-gpu-router")
+            || lower.contains("ai-cpu-router")
     }
 }
 
@@ -275,6 +317,10 @@ mod tests {
         let state = ServerTaintState::default();
         let caller = CallerContext {
             peer_key: 77,
+            peer_uid: None,
+            peer_pid: None,
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: false,
         };
 
@@ -300,6 +346,10 @@ mod tests {
         // Untrusted worker origin forces TAINT_EXTERNAL.
         let worker = CallerContext {
             peer_key: 88,
+            peer_uid: None,
+            peer_pid: None,
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: true,
         };
         let worker_eff =
@@ -309,6 +359,10 @@ mod tests {
         // Shared blackboard untrusted channel raises taint across callers.
         let clean = CallerContext {
             peer_key: 99,
+            peer_uid: None,
+            peer_pid: None,
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: false,
         };
         state.record_untrusted_observation("ocr".to_string(), "external".to_string());

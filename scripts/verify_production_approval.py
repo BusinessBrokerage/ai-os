@@ -6,10 +6,17 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import sys
 from typing import Any
 
+PRODUCTION_ENVIRONMENT = "production"
 FORBIDDEN_APPROVERS = frozenset({"auto", "bot", "model", "assistant", "judge", "ai", "agent", "llm"})
+GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+
+
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _validate_environment_protection(env_info: dict[str, Any], env_name: str) -> int:
@@ -20,7 +27,7 @@ def _validate_environment_protection(env_info: dict[str, Any], env_name: str) ->
         raise ValueError(f"Expected environment name {env_name!r}, got {env_info.get('name')!r}")
 
     env_id = env_info.get("id")
-    if not isinstance(env_id, int) or isinstance(env_id, bool) or env_id <= 0:
+    if not _is_positive_int(env_id):
         raise ValueError(f"Environment {env_name!r} lacks a valid positive integer id: {env_id!r}")
 
     rules = env_info.get("protection_rules")
@@ -47,7 +54,10 @@ def _entry_matches_environment(entry: dict[str, Any], env_id: int, env_name: str
     if not isinstance(envs, list):
         return False
     return any(
-        isinstance(e, dict) and e.get("id") == env_id and e.get("name") == env_name
+        isinstance(e, dict)
+        and _is_positive_int(e.get("id"))
+        and e.get("id") == env_id
+        and e.get("name") == env_name
         for e in envs
     )
 
@@ -59,28 +69,49 @@ def _extract_valid_approver(entry: dict[str, Any], actor_norm: str) -> str | Non
     user = entry.get("user")
     if not isinstance(user, dict) or user.get("type") != "User":
         return None
-    login = str(user.get("login") or "").strip()
-    if not login or login.lower() in FORBIDDEN_APPROVERS or login.lower() == actor_norm:
+    raw_login = user.get("login")
+    if not isinstance(raw_login, str):
         return None
-    return login
+    if (
+        not raw_login
+        or not GITHUB_LOGIN_RE.fullmatch(raw_login)
+        or raw_login.lower() in FORBIDDEN_APPROVERS
+        or raw_login.lower() == actor_norm
+    ):
+        return None
+    return raw_login
 
 
 def verify_approval_records(
     env_info: dict[str, Any],
     approvals: list[dict[str, Any]],
     actor: str,
-    env_name: str = "production",
+    env_name: str = PRODUCTION_ENVIRONMENT,
+    expected_run_attempt: int | None = None,
 ) -> list[str]:
     """Validate required_reviewers protection and >=1 independent human approval."""
     env_id = _validate_environment_protection(env_info, env_name)
     if not isinstance(approvals, list):
         raise TypeError("Approvals response must be a JSON list")
+    if expected_run_attempt is not None and not _is_positive_int(expected_run_attempt):
+        raise ValueError(f"Invalid expected_run_attempt: {expected_run_attempt!r}")
 
     actor_norm = actor.strip().lower()
     valid_approvers: list[str] = []
     for entry in approvals:
         if not isinstance(entry, dict) or not _entry_matches_environment(entry, env_id, env_name):
             continue
+        if expected_run_attempt is not None:
+            attempt = entry.get("run_attempt")
+            if attempt is not None and (not _is_positive_int(attempt) or attempt != expected_run_attempt):
+                raise ValueError(
+                    f"Approval record run_attempt {attempt!r} does not match current attempt {expected_run_attempt}"
+                )
+        state = entry.get("state")
+        if state != "approved":
+            raise ValueError(
+                f"Contradictory or non-approved decision {state!r} for protected environment {env_name!r}"
+            )
         approver = _extract_valid_approver(entry, actor_norm)
         if approver is not None:
             valid_approvers.append(approver)
@@ -124,12 +155,26 @@ def main() -> int:
     run_id = os.environ["GITHUB_RUN_ID"]
     actor = os.environ["GITHUB_ACTOR"]
     token = os.environ["GH_TOKEN"]
-    env_name = os.environ.get("APPROVAL_ENVIRONMENT", "production")
+    raw_attempt = os.environ.get("GITHUB_RUN_ATTEMPT")
+    expected_attempt: int | None = None
+    if raw_attempt is not None:
+        if not raw_attempt.isdigit() or int(raw_attempt) <= 0:
+            print(f"FAIL: invalid GITHUB_RUN_ATTEMPT: {raw_attempt!r}", file=sys.stderr)
+            return 1
+        expected_attempt = int(raw_attempt)
+    # Never allow ambient env overrides to redirect the production release gate.
+    env_name = PRODUCTION_ENVIRONMENT
 
     env_info = _github_api_get(f"/repos/{repo}/environments/{env_name}", token)
     approvals = _github_api_get(f"/repos/{repo}/actions/runs/{run_id}/approvals", token)
     try:
-        approvers = verify_approval_records(env_info, approvals, actor, env_name=env_name)
+        approvers = verify_approval_records(
+            env_info,
+            approvals,
+            actor,
+            env_name=env_name,
+            expected_run_attempt=expected_attempt,
+        )
     except (TypeError, ValueError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

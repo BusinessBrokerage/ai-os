@@ -18,6 +18,7 @@ test -r /usr/libexec/ai-os/gaming_yield.py
 [[ $(< /proc/1/comm) != systemd ]]
 
 echo "=== Live AF_UNIX daemon and Python SDK ==="
+mkdir -p /tmp/probe-fixture
 /usr/bin/ai-osd --serve --socket /tmp/ai-osd.sock --runtime-dir /tmp/probe-fixture &
 AIOSD_PID=$!
 trap 'kill "$AIOSD_PID" 2>/dev/null || true' EXIT

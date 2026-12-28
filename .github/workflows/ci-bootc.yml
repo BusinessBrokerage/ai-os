@@ -280,6 +280,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
           GITHUB_ACTOR: ${{ github.actor }}
         run: python3 scripts/verify_production_approval.py
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -318,18 +319,42 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             --certificate-identity "$cert_identity" \
             "${IMAGE_NAME}@${rel_resolved}" >/dev/null
-          prior_stable="$(docker buildx imagetools inspect "${IMAGE_NAME}:stable" --format '{{.Manifest.Digest}}' 2>/dev/null || echo none)"
+          prior_err_file="$(mktemp)"
+          trap 'rm -f "$prior_err_file"' EXIT
+          if prior_stable="$(docker buildx imagetools inspect "${IMAGE_NAME}:stable" --format '{{.Manifest.Digest}}' 2>"$prior_err_file")"; then
+            if [[ -z "$prior_stable" ]]; then
+              echo "FAIL: indeterminate empty digest for existing ${IMAGE_NAME}:stable" >&2
+              exit 1
+            fi
+          else
+            prior_err="$(cat "$prior_err_file")"
+            if [[ "$prior_err" =~ (not\ found|manifest\ unknown|MANIFEST_UNKNOWN|404) ]]; then
+              prior_stable="none"
+            else
+              echo "FAIL: cannot inspect prior ${IMAGE_NAME}:stable before mutation: ${prior_err}" >&2
+              exit 1
+            fi
+          fi
           echo "Prior :stable digest (for authorized recovery): ${prior_stable}"
+          {
+            echo "### Promotion Recovery Record"
+            echo "- Release tag: \`${RELEASE_TAG}\`"
+            echo "- Target digest: \`${IMAGE_DIGEST}\`"
+            echo "- Prior :stable digest: \`${prior_stable}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
           # Publish :stable last and verify its digest and signature.
           docker buildx imagetools create --prefer-index=false \
             -t "${IMAGE_NAME}:stable" \
             "$pinned"
           stable_resolved="$(docker buildx imagetools inspect "${IMAGE_NAME}:stable" --format '{{.Manifest.Digest}}')"
           if [[ "$stable_resolved" != "$IMAGE_DIGEST" ]]; then
-            echo "FAIL: promoted tag ${IMAGE_NAME}:stable resolved to ${stable_resolved}, expected ${IMAGE_DIGEST} (prior=${prior_stable})" >&2
+            echo "FAIL: promoted tag ${IMAGE_NAME}:stable resolved to ${stable_resolved}, expected ${IMAGE_DIGEST} (prior=${prior_stable}; recovery requires named human approval)" >&2
             exit 1
           fi
-          cosign verify \
+          if ! cosign verify \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             --certificate-identity "$cert_identity" \
-            "${IMAGE_NAME}@${stable_resolved}" >/dev/null
+            "${IMAGE_NAME}@${stable_resolved}" >/dev/null; then
+            echo "FAIL: cosign verification failed after promoting ${IMAGE_NAME}:stable (prior=${prior_stable}; recovery requires named human approval)" >&2
+            exit 1
+          fi
