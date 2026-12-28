@@ -1,0 +1,80 @@
+// Performance registry v1: a fixed catalog and historical receipt projection.
+// This module does not collect, persist, dispatch, or authorize anything.
+const catalog = [
+  ['ui.startup', 'ui', 'ms', 'browser navigation and first usable render'],
+  ['ui.render', 'ui', 'ms', 'browser panel rendering'],
+  ['ui.interaction', 'ui', 'ms', 'user action to visible response'],
+  ['api.request', 'api', 'ms', 'Studio HTTP request duration by route template'],
+  ['api.state', 'api', 'ms', 'state snapshot assembly'],
+  ['task.queue', 'task', 'ms', 'eligible task waiting before execution'],
+  ['task.plan', 'task', 'ms', 'policy and planning'],
+  ['task.route', 'task', 'ms', 'route selection and health checks'],
+  ['task.end_to_end', 'task', 'ms', 'intake to verified outcome'],
+  ['retrieval.index', 'knowledge', 'ms', 'index build and update'],
+  ['retrieval.query', 'knowledge', 'ms', 'retrieval query by method'],
+  ['retrieval.exact_batch', 'knowledge', 'ms', 'pinned six-task retrieval microbenchmark'],
+  ['retrieval.context', 'knowledge', 'ms', 'context construction and token budget'],
+  ['cache.lookup', 'knowledge', 'ms', 'cache lookup and validation'],
+  ['model.load', 'model', 'ms', 'model load or swap'],
+  ['model.queue', 'model', 'ms', 'model request wait'],
+  ['model.ttft', 'model', 'ms', 'request to first generated token'],
+  ['model.generation', 'model', 'ms', 'generation duration'],
+  ['model.throughput', 'model', 'tokens/s', 'generation tokens per second'],
+  ['model.tokens', 'model', 'tokens', 'input, output and cached token accounting'],
+  ['model.cost', 'model', 'currency', 'actual billed cost with currency and price provenance'],
+  ['agent.execution', 'agent', 'ms', 'actual agent request or tool execution'],
+  ['agent.handoff', 'agent', 'ms', 'context handoff and review coordination'],
+  ['agent.rework', 'agent', 'ms', 'failed attempts and retries'],
+  ['verify.command', 'verification', 'ms', 'isolated deterministic verification'],
+  ['verify.forge_suite', 'verification', 'ms', 'whole Forge unit-test suite'],
+  ['verify.compile', 'verification', 'ms', 'compile and lint stages'],
+  ['verify.sandbox', 'verification', 'ms', 'sandbox startup and teardown'],
+  ['build.queue', 'build', 'ms', 'CI queue time'],
+  ['build.stage', 'build', 'ms', 'build and test stage duration'],
+  ['build.artifact', 'build', 'ms', 'artifact creation and transfer'],
+  ['build.cache', 'build', 'ms', 'build cache restore and save'],
+  ['host.ram', 'host', 'MiB', 'physical RAM and peak over measured window'],
+  ['host.vram', 'host', 'MiB', 'GPU memory and peak over measured window'],
+  ['host.cpu', 'host', 'percent', 'CPU utilization over measured window'],
+  ['host.gpu', 'host', 'percent', 'GPU utilization over measured window'],
+  ['host.io', 'host', 'bytes/s', 'disk throughput over measured window'],
+  ['host.pressure', 'host', 'ms', 'resource contention and wait'],
+  ['human.active', 'human', 'ms', 'explicit active effort, not surveillance'],
+  ['human.wait', 'human', 'ms', 'approval and dependency wait'],
+];
+
+// Only already-validated EAA projections may populate historical fields. The
+// source is local and unverified, not a current measurement or trusted trace.
+const finiteMs = seconds => Number.isFinite(seconds * 1000) && seconds > 0;
+
+export function performanceRegistry(eaa) {
+  const observations = new Map();
+  const r = eaa?.retrieval;
+  if (r?.status === 'HISTORICAL_LOCAL_OBSERVATION'
+      && finiteMs(r.median_uncached_s) && finiteMs(r.median_cached_s)) {
+    observations.set('retrieval.exact_batch', {
+      revision: r.revision, samples: r.paired_trials, statistic: 'paired_trial_medians',
+      baseline: r.median_uncached_s * 1000, observed: r.median_cached_s * 1000,
+      workload_count: r.cases, source: 'eaa08-retrieval-paired-ee12981.json',
+    });
+  }
+  const p = eaa?.profile;
+  if (p?.status === 'HISTORICAL_LOCAL_OBSERVATION' && finiteMs(p.wall_seconds)) {
+    observations.set('verify.forge_suite', {
+      revision: p.revision, samples: 1, statistic: 'single_suite_wall_time',
+      baseline: null, observed: p.wall_seconds * 1000,
+      workload_count: p.tests_run, skipped: p.skipped, source: 'eaa03-profile-3b0c371.json',
+    });
+  }
+  const operations = catalog.map(([id, domain, unit, scope]) => {
+    const observation = observations.get(id);
+    return { id, domain, unit, scope,
+      status: observation ? 'HISTORICAL_LOCAL_OBSERVATION' : 'UNMEASURED',
+      observation: observation ? { ...observation, p95: null, current_frequency: null,
+        host_profile: null, trace_id: null, trust: 'LOCAL_RECEIPT_UNVERIFIED' } : null };
+  });
+  return { schema_version: 1, mode: 'READ_ONLY_SHADOW', live_instrumentation: false,
+    dispatch_authorized: false, release_evidence: false, optimization_rank: null,
+    coverage: { registered: operations.length, historical: observations.size,
+      live: 0, unmeasured: operations.length - observations.size }, operations };
+}

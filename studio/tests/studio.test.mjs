@@ -1119,8 +1119,49 @@ test('Studio EAA endpoint is read only and cannot authorize dispatch', async () 
     assert.equal(body.trust, 'LOCAL_RECEIPT_UNVERIFIED');
     assert.equal(body.dispatch_authorized, false);
     assert.equal(body.routing, 'HOLD');
+    assert.equal(body.performance_registry.mode, 'READ_ONLY_SHADOW');
+    assert.equal(body.performance_registry.dispatch_authorized, false);
+    assert.equal(body.performance_registry.coverage.live, 0);
     const post = await fetch(`${base}/api/engineering-acceleration`, { method: 'POST' });
     assert.equal(post.status, 501); // Existing unsupported-API fallback.
     await post.text();
   } finally { server.close(); }
+});
+
+
+test('performance registry has unique operation ids and does not invent missing timings', async () => {
+  const { performanceRegistry } = await import('../performance-registry.js');
+  const empty = performanceRegistry({});
+  assert.equal(empty.coverage.registered, 40);
+  assert.equal(new Set(empty.operations.map(o => o.id)).size, 40);
+  assert.deepEqual(empty.coverage, { registered: 40, historical: 0, live: 0, unmeasured: 40 });
+  assert.ok(empty.operations.every(o => o.status === 'UNMEASURED' && o.observation === null));
+  assert.equal(empty.optimization_rank, null);
+  const historical = performanceRegistry({
+    retrieval: { status: 'HISTORICAL_LOCAL_OBSERVATION', revision: 'a'.repeat(40),
+      paired_trials: 5, cases: 6, median_uncached_s: 2, median_cached_s: 1 },
+    profile: { status: 'HISTORICAL_LOCAL_OBSERVATION', revision: 'b'.repeat(40),
+      wall_seconds: 30, tests_run: 285, skipped: 5 },
+  });
+  assert.deepEqual(historical.coverage, { registered: 40, historical: 2, live: 0, unmeasured: 38 });
+  const retrieval = historical.operations.find(o => o.id === 'retrieval.exact_batch').observation;
+  assert.equal(retrieval.baseline, 2000);
+  assert.equal(retrieval.observed, 1000);
+  assert.equal(retrieval.samples, 5);
+  assert.equal(retrieval.workload_count, 6);
+  assert.equal(retrieval.p95, null);
+  assert.equal(retrieval.current_frequency, null);
+  assert.equal(retrieval.trace_id, null);
+  assert.equal(retrieval.trust, 'LOCAL_RECEIPT_UNVERIFIED');
+  const profile = historical.operations.find(o => o.id === 'verify.forge_suite').observation;
+  assert.equal(profile.samples, 1);
+  assert.equal(profile.observed, 30000);
+  assert.equal(profile.baseline, null);
+  assert.equal(profile.skipped, 5);
+  assert.equal(historical.operations.find(o => o.id === 'model.ttft').observation, null);
+  assert.equal(historical.release_evidence, false);
+  assert.equal(historical.dispatch_authorized, false);
+  assert.equal(historical.live_instrumentation, false);
+  assert.equal(performanceRegistry({ profile: { status: 'HISTORICAL_LOCAL_OBSERVATION',
+    wall_seconds: Number.MAX_VALUE } }).coverage.historical, 0);
 });

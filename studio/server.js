@@ -9,6 +9,7 @@ import { createGithubControl } from './github-control.js';
 import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
 import { readEaaEvidence } from './eaa-evidence.js';
+import { performanceRegistry } from './performance-registry.js';
 import {
   getEdgeStatus,
   dispatchCloudOverflow,
@@ -1651,7 +1652,8 @@ app.get('/api/state', (_req, res) => {
 
 app.get('/api/engineering-acceleration', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json(readEaaEvidence(REPO_ROOT));
+  const evidence = readEaaEvidence(REPO_ROOT);
+  res.json({ ...evidence, performance_registry: performanceRegistry(evidence) });
 });
 
 app.get('/api/learning', (_req, res) => {
