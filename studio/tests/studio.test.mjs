@@ -438,6 +438,10 @@ test('Studio Self-Check runs 9 live checks including dual-use VRAM invariant and
     assert.ok(result.checks.some((c) => c.id === 'models_manifest' && c.status !== 'fail'));
     assert.ok(result.checks.some((c) => c.id === 'receipts' && c.status === 'pass'));
     assert.ok(result.checks.some((c) => c.id === 'boundary' && c.status === 'pass'));
+    const knowledge = result.checks.find((c) => c.id === 'knowledge');
+    assert.equal(knowledge.status, 'warn');
+    assert.match(knowledge.detail, /4 pack\(s\) declared/);
+    assert.match(knowledge.detail, /index not verified/i);
   } finally {
     try {
       fs.unlinkSync(tmpFile);

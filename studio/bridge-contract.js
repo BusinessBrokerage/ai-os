@@ -1099,14 +1099,14 @@ function modelManifestCheck(rootDir) {
 }
 
 function knowledgeIndexCheck(rootDir) {
-  // 7. Knowledge pack index (BOM-safe)
+  // The manifest is catalog metadata, not proof of pack ingestion or retrieval.
   const packsData = readJsonSafeLocal(path.join(rootDir, 'knowledge', 'packs.manifest.json'));
-  const packCount = Array.isArray(packsData?.packs) ? packsData.packs.length : Array.isArray(packsData) ? packsData.length : 0;
+  const packs = Array.isArray(packsData?.packs) ? packsData.packs : Array.isArray(packsData) ? packsData : null;
   return {
     id: 'knowledge',
-    name: 'Knowledge Index (BOM-Safe)',
-    status: packsData ? 'pass' : 'warn',
-    detail: packsData ? `Readable · ${packCount} pack(s) indexed` : 'knowledge/packs.manifest.json unreadable',
+    name: 'Knowledge Catalog (Advisory)',
+    status: 'warn',
+    detail: packs ? `${packs.length} pack(s) declared; index not verified` : 'Knowledge pack manifest unavailable or invalid; index not verified',
   };
 }
 
