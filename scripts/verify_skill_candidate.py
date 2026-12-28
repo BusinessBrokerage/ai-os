@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -21,6 +25,24 @@ SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_SCAN_BYTES = 2 * 1024 * 1024
 SKIP_SCAN_SUFFIXES = frozenset({".sig", ".pem"})
+EXECUTABLE_OR_IMPORTABLE_SUFFIXES = frozenset(
+    {
+        ".py",
+        ".sh",
+        ".bash",
+        ".ps1",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".ts",
+        ".exe",
+        ".bat",
+        ".cmd",
+        ".so",
+        ".dll",
+        ".dylib",
+    }
+)
 REQUIRED_CARD_SECTIONS = ("description", "owner", "license", "requirements")
 REGISTRY_ENTRY_KEYS = frozenset(
     {
@@ -180,6 +202,85 @@ def verify_oms_signature(
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
         raise ValueError(f"OMS signature verification rejected {skill_dir.name}: {detail}")
+    verify_no_unsigned_executables(skill_dir, sig_path)
+
+
+def _normalize_bundle_path(raw_name: str) -> str | None:
+    candidate = raw_name.strip().replace("\\", "/")
+    while candidate.startswith("./"):
+        candidate = candidate[2:]
+    if not candidate or candidate.startswith("/"):
+        return None
+    parts = [part for part in candidate.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _collect_named_paths(items: Any) -> set[str]:
+    if not isinstance(items, list):
+        return set()
+    names: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("name")
+        if not isinstance(raw, str):
+            continue
+        normalized = _normalize_bundle_path(raw)
+        if normalized is not None:
+            names.add(normalized)
+    return names
+
+
+def _extract_oms_signed_paths(sig_path: Path) -> set[str]:
+    """Extract normalized signed relative paths from a JSON Sigstore/DSSE OMS bundle."""
+    try:
+        bundle = json.loads(sig_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return set()
+    if not isinstance(bundle, dict):
+        return set()
+    envelope = bundle.get("dsseEnvelope")
+    if not isinstance(envelope, dict):
+        return set()
+    payload_b64 = envelope.get("payload")
+    if not isinstance(payload_b64, str):
+        return set()
+    try:
+        statement = json.loads(base64.b64decode(payload_b64).decode("utf-8"))
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError):
+        return set()
+    if not isinstance(statement, dict):
+        return set()
+    signed = _collect_named_paths(statement.get("subject"))
+    predicate = statement.get("predicate")
+    if isinstance(predicate, dict):
+        signed.update(_collect_named_paths(predicate.get("resources")))
+    return signed
+
+
+def _is_executable_or_importable(file_path: Path) -> bool:
+    if file_path.suffix.lower() in EXECUTABLE_OR_IMPORTABLE_SUFFIXES:
+        return True
+    if os.name == "nt":
+        return False
+    return bool(file_path.stat().st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+
+
+def verify_no_unsigned_executables(skill_dir: Path, sig_path: Path) -> None:
+    """Reject executable or importable files omitted from the OMS signed bundle."""
+    signed_paths = _extract_oms_signed_paths(sig_path)
+    unsigned = [
+        rel_posix
+        for rel_posix, file_path in _iter_safe_skill_files(skill_dir)
+        if _is_executable_or_importable(file_path) and rel_posix not in signed_paths
+    ]
+    if unsigned:
+        raise ValueError(
+            f"Unsigned executable or importable file(s) rejected for {skill_dir.name}: "
+            f"{', '.join(unsigned)}"
+        )
 
 
 def validate_human_approver(approved_by: str, actor: str = "") -> str:
