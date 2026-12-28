@@ -46,6 +46,7 @@ tools/ai_forge/state/
 *.log
 
 # Product B, documentation and non-OS workspace directories
+cloud/
 docs/
 studio/
 tools/

@@ -8,6 +8,12 @@ import { createGithubControl } from './github-control.js';
 import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
 import {
+  getEdgeConfig,
+  dispatchCloudOverflow,
+  emitPosthogTelemetry,
+} from './cloud-edge.js';
+import { createStudioRagAdapter } from './rag-lancedb.js';
+import {
   createBridgeEngine,
   routeTicketTier,
   buildEscalationPack,
@@ -2357,6 +2363,43 @@ app.get('/api/cto/brief', async (req, res) => {
   const result = await runCtoJson(['brief', objective, '--cache']);
   if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
   return res.json(result.data);
+});
+
+const studioRag = createStudioRagAdapter({
+  dataDir: process.env.AIOS_LANCEDB_DIR || path.join(ROOT, '.data', 'rag'),
+});
+
+app.get('/api/edge/status', (_req, res) => {
+  res.json(getEdgeConfig(process.env));
+});
+
+app.post('/api/edge/overflow', async (req, res) => {
+  const body = readJsonObject(req);
+  const result = await dispatchCloudOverflow(body, { env: process.env });
+  if (!result.ok) {
+    return res.status(result.status || 403).json({ ok: false, error: result.error || 'overflow_failed' });
+  }
+  return res.status(result.status || 200).json({ ok: true, data: result.data });
+});
+
+app.post('/api/edge/telemetry', async (req, res) => {
+  const body = readJsonObject(req);
+  const result = await emitPosthogTelemetry(body.event, body.properties, { env: process.env });
+  if (!result.ok) {
+    return res.status(result.sent === false ? 403 : 502).json(result);
+  }
+  return res.json(result);
+});
+
+app.get('/api/rag/status', async (_req, res) => {
+  res.json(await studioRag.status());
+});
+
+app.post('/api/rag/query', async (req, res) => {
+  const body = readJsonObject(req);
+  const q = readTrimmedStr(body, 'query', '', 240);
+  if (!q) return res.status(400).json({ ok: false, error: 'query is required' });
+  return res.json(await studioRag.query(q, { limit: body.limit }));
 });
 
 // Fallback 501 for any unmigrated /api/* route (Express 5 compatible)

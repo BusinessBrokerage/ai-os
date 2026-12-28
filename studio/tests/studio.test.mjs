@@ -690,3 +690,145 @@ test('Read-only Studio CTO endpoints expose bootstrap, metrics, and cached brief
   }
 });
 
+test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostHog, LanceDB fallback, and bootc exclusions', async () => {
+  const os = await import('node:os');
+  const {
+    getEdgeConfig,
+    sanitizeTelemetryPayload,
+    dispatchCloudOverflow,
+    emitPosthogTelemetry,
+  } = await import('../cloud-edge.js');
+  const { createStudioRagAdapter } = await import('../rag-lancedb.js');
+
+  // 1. Default OFF: zero outbound fetch calls.
+  let fetchCount = 0;
+  const mockFetch = async () => {
+    fetchCount += 1;
+    return { ok: true, status: 200, async text() { return '{"ok":true}'; } };
+  };
+  const defaultCfg = getEdgeConfig({});
+  assert.equal(defaultCfg.overflow_opt_in, false);
+  assert.equal(defaultCfg.telemetry_opt_in, false);
+  assert.equal((await dispatchCloudOverflow({ messages: [{ role: 'user', content: 'hi' }] }, { env: {}, fetchImpl: mockFetch })).error, 'overflow_disabled');
+  assert.equal((await emitPosthogTelemetry('oom_event', { oom_event: true }, { env: { AIOS_POSTHOG_KEY: 'phc_1' }, fetchImpl: mockFetch })).reason, 'telemetry_disabled');
+  assert.equal(fetchCount, 0);
+
+  // 2. Opted in, but airgap or TAINT_SECRET_READ blocks BEFORE fetch.
+  const optedInEnv = {
+    AIOS_CLOUD_OVERFLOW_OPT_IN: '1',
+    AIOS_TELEMETRY_OPT_IN: '1',
+    AIOS_OVERFLOW_URL: 'https://edge.example/v1/overflow/chat/completions',
+    AIOS_POSTHOG_KEY: 'phc_1',
+  };
+  assert.equal((await dispatchCloudOverflow({ messages: [{ role: 'user', content: 'hi' }] }, { env: { ...optedInEnv, AIOS_AIRGAP_ACTIVE: '1' }, fetchImpl: mockFetch })).error, 'airgap_blocked');
+  assert.equal((await dispatchCloudOverflow({ taint_mask: 2, messages: [{ role: 'user', content: 'hi' }] }, { env: optedInEnv, fetchImpl: mockFetch })).error, 'taint_secret_read_blocked');
+  assert.equal((await emitPosthogTelemetry('oom_event', { oom_event: true }, { env: { ...optedInEnv, AIOS_AIRGAP_ACTIVE: '1' }, fetchImpl: mockFetch })).reason, 'airgap_blocked');
+  assert.equal(fetchCount, 0);
+
+  // 3. Telemetry scrubber strips prompts, paths, emails, secrets, and unknown fields.
+  const scrubbed = sanitizeTelemetryPayload('vram_sample', {
+    oom_event: true,
+    vram_yield_ms: 185,
+    prompt_tokens: 40,
+    completion_tokens: 10,
+    prompt: 'SECRET_PROMPT',
+    response: 'SECRET_COMPLETION',
+    error_code: 'C:\\Users\\alice\\secret.txt',
+    model: 'sk-1234567890abcdef',
+    provider: 'alice@example.com',
+    feature_flag: 'hud-v3',
+  });
+  assert.deepEqual(scrubbed.properties, {
+    oom_event: true,
+    vram_yield_ms: 185,
+    prompt_tokens: 40,
+    completion_tokens: 10,
+    feature_flag: 'hud-v3',
+  });
+
+  // 4. Optional LanceDB RAG adapter: fallback JSONL preserves provenance and uses 0 MB GPU VRAM.
+  const tmpRag = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-os-rag-'));
+  try {
+    const ragFallback = createStudioRagAdapter({
+      dataDir: tmpRag,
+      lancedbLoader: async () => { throw new Error('not installed'); },
+    });
+    await ragFallback.upsertDocuments([
+      {
+        id: 'd1',
+        pack: 'pack-core',
+        source: 'docs/ROADMAP.md',
+        line: 12,
+        trust: 'VERIFIED_LOCAL',
+        verdict: 'accepted',
+        text: 'RTX 3060 external monitor VRAM cap is 4800 MB',
+      },
+    ]);
+    const st = await ragFallback.status();
+    assert.equal(st.backend, 'jsonl_fallback');
+    assert.equal(st.gpu_vram_mb, 0);
+    assert.equal(st.document_count, 1);
+    const hit = await ragFallback.query('VRAM 4800', { limit: 3 });
+    assert.equal(hit.results.length, 1);
+    assert.equal(hit.results[0].pack, 'pack-core');
+    assert.equal(hit.results[0].source, 'docs/ROADMAP.md');
+    assert.equal(hit.results[0].line, 12);
+    assert.equal(hit.results[0].trust, 'VERIFIED_LOCAL');
+    assert.equal(hit.results[0].verdict, 'accepted');
+
+    // Mock @lancedb/lancedb loader path.
+    const rows = [];
+    const ragLance = createStudioRagAdapter({
+      dataDir: path.join(tmpRag, 'lance'),
+      lancedbLoader: async () => ({
+        async connect() {
+          return {
+            async tableNames() { return rows.length ? ['aios_knowledge'] : []; },
+            async createTable(_name, docs) { rows.push(...docs); },
+            async openTable() {
+              return {
+                async countRows() { return rows.length; },
+                async add(docs) { rows.push(...docs); },
+                query() { return { limit() { return { async toArray() { return rows; } }; } }; },
+              };
+            },
+          };
+        },
+      }),
+    });
+    await ragLance.upsertDocuments([{ id: 'l1', text: 'LanceDB local RAG test', pack: 'p1', source: 's1', line: 1, trust: 'TAINTED_EXTERNAL', verdict: 'review' }]);
+    const lanceRes = await ragLance.query('LanceDB', { limit: 2 });
+    assert.equal(lanceRes.backend, 'lancedb');
+    assert.equal(lanceRes.gpu_vram_mb, 0);
+    assert.equal(lanceRes.results[0].id, 'l1');
+  } finally {
+    fs.rmSync(tmpRag, { recursive: true, force: true });
+  }
+
+  // 5. .dockerignore and .containerignore both exclude cloud/.
+  for (const ig of ['.dockerignore', '.containerignore']) {
+    const content = fs.readFileSync(path.join(ROOT, ig), 'utf8');
+    assert.match(content, /^cloud\/$/mu, `${ig} must exclude cloud/`);
+  }
+
+  // 6. Live Studio /api/edge/status + default-OFF /api/edge/overflow (403).
+  const { app } = await import('../server.js');
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const edgeStatus = await (await fetch(`${base}/api/edge/status`)).json();
+    assert.equal(edgeStatus.overflow_opt_in, false);
+    assert.equal(edgeStatus.telemetry_opt_in, false);
+    const overflowResp = await fetch(`${base}/api/edge/overflow`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'test' }] }),
+    });
+    assert.equal(overflowResp.status, 403);
+    assert.equal((await overflowResp.json()).error, 'overflow_disabled');
+  } finally {
+    server.close();
+  }
+});
+

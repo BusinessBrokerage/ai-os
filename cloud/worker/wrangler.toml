@@ -1,0 +1,11 @@
+name = "aios-edge-control-plane"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+
+[vars]
+DEFAULT_OVERFLOW_PROVIDER = "groq"
+POSTHOG_HOST = "https://us.i.posthog.com"
+
+[[r2_buckets]]
+binding = "MANIFEST_BUCKET"
+bucket_name = "aios-manifests"
