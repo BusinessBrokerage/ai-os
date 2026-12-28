@@ -390,6 +390,13 @@ class TestCTO(unittest.TestCase):
         reserved = {1234, 3000, 8080, 8081, 12349}
         for name, service in cfg["services"].items():
             self.assertNotIn(service["port"], reserved, f"{name} collides with reserved port")
+        ctl_raw = (repo_root / "workstation" / "ai-os-workstation-ctl.sh").read_bytes()
+        self.assertNotIn(b"\r", ctl_raw, "CR found in workstation/ai-os-workstation-ctl.sh")
+        ctl_text = ctl_raw.decode("utf-8")
+        self.assertIn("DOCLING_PORT=5001", ctl_text)
+        self.assertIn("REPORTS_PORT=5002", ctl_text)
+        self.assertNotIn("REPORTS_PORT=3000", ctl_text)
+        self.assertEqual(cfg["services"]["aios-reports"]["port"], 5002)
         agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("2 local attempts", agents_text)
         self.assertNotIn("2 retries", agents_text)

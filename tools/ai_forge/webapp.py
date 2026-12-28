@@ -1234,7 +1234,7 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
             "dry_run": True,
             "report": {
                 "aios_docling": {"port": 5001, "status": "not_configured", "cpu_pinned": True},
-                "aios_reports": {"port": 3000, "status": "not_configured", "reports_dir": "/var/lib/ai-os/reports"},
+                "aios_reports": {"port": 5002, "status": "not_configured", "reports_dir": "/var/lib/ai-os/reports"},
             },
         }
 
@@ -1275,7 +1275,7 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
             "dry_run": True,
             "report": {
                 "aios_docling": {"port": 5001, "status": "error", "cpu_pinned": True},
-                "aios_reports": {"port": 3000, "status": "error", "reports_dir": "/var/lib/ai-os/reports"},
+                "aios_reports": {"port": 5002, "status": "error", "reports_dir": "/var/lib/ai-os/reports"},
             },
         }
 
