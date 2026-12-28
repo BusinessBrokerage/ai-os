@@ -1,11 +1,22 @@
 name = "aios-edge-control-plane"
-main = "src/index.mjs"
+main = "src/worker.mjs"
 compatibility_date = "2026-12-01"
 
+# Overflow is default OFF. Set CONSENT_HMAC_SECRET, provider keys, and optional
+# POSTHOG_API_KEY with `wrangler secret put`; never commit secrets.
 [vars]
+OVERFLOW_ENABLED = "0"
 DEFAULT_OVERFLOW_PROVIDER = "groq"
 POSTHOG_HOST = "https://us.i.posthog.com"
 
 [[r2_buckets]]
 binding = "MANIFEST_BUCKET"
 bucket_name = "aios-manifests"
+
+[[durable_objects.bindings]]
+name = "CONSENT_REPLAY"
+class_name = "ConsentReplayDO"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["ConsentReplayDO"]
