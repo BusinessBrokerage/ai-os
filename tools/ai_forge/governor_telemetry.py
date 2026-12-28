@@ -15,6 +15,91 @@ _JOB_NAMES = frozenset({"opencode", "cline", "cargo", "rustc", "qemu-system-x86"
                         "python", "python3", "node"})
 
 
+class _Luid(ctypes.Structure):
+    _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_int32)]
+
+
+class _DisplaySource(ctypes.Structure):
+    _fields_ = [("adapter", _Luid), ("id", ctypes.c_uint32),
+                ("mode_index", ctypes.c_uint32), ("status", ctypes.c_uint32)]
+
+
+class _DisplayTarget(ctypes.Structure):
+    _fields_ = [("adapter", _Luid), ("id", ctypes.c_uint32),
+                ("mode_index", ctypes.c_uint32), ("technology", ctypes.c_uint32),
+                ("rotation", ctypes.c_uint32), ("scaling", ctypes.c_uint32),
+                ("refresh_numerator", ctypes.c_uint32), ("refresh_denominator", ctypes.c_uint32),
+                ("scanline", ctypes.c_uint32), ("available", ctypes.c_int32),
+                ("status", ctypes.c_uint32)]
+
+
+class _DisplayPath(ctypes.Structure):
+    _fields_ = [("source", _DisplaySource), ("target", _DisplayTarget), ("flags", ctypes.c_uint32)]
+
+
+class _DisplayMode(ctypes.Structure):
+    # The largest union member is DISPLAYCONFIG_VIDEO_SIGNAL_INFO: 48 bytes.
+    _fields_ = [("kind", ctypes.c_uint32), ("id", ctypes.c_uint32),
+                ("adapter", _Luid), ("mode_union", ctypes.c_uint64 * 6)]
+
+
+def _windows_active_paths():
+    """Query active paths including HMDs. Empty/error results are unavailable."""
+    if os.name != "nt":
+        return None
+    try:
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        size = user.GetDisplayConfigBufferSizes
+        size.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        size.restype = ctypes.c_int32
+        query = user.QueryDisplayConfig
+        query.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                          ctypes.POINTER(_DisplayPath), ctypes.POINTER(ctypes.c_uint32),
+                          ctypes.POINTER(_DisplayMode), ctypes.c_void_p]
+        query.restype = ctypes.c_int32
+        flags = 0x2 | 0x20  # active paths, including head-mounted displays
+        for _ in range(2):
+            path_count, mode_count = ctypes.c_uint32(), ctypes.c_uint32()
+            if size(flags, ctypes.byref(path_count), ctypes.byref(mode_count)) != 0:
+                return None
+            if not 0 < path_count.value <= 64 or not 0 < mode_count.value <= 256:
+                return None
+            paths = (_DisplayPath * path_count.value)()
+            modes = (_DisplayMode * mode_count.value)()
+            capacity = path_count.value
+            rc = query(flags, ctypes.byref(path_count), paths,
+                       ctypes.byref(mode_count), modes, None)
+            if rc == 122:  # ERROR_INSUFFICIENT_BUFFER: topology changed
+                continue
+            if rc != 0 or not 0 < path_count.value <= capacity:
+                return None
+            return tuple(sorted((p.target.adapter.low, p.target.adapter.high, p.target.id,
+                                 p.target.technology, p.target.available, p.flags, p.target.status)
+                                for p in paths[:path_count.value]))
+        return None
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def windows_display() -> str | None:
+    """Only assert an external display; active paths cannot prove none is connected."""
+    first = _windows_active_paths()
+    if not first or _windows_active_paths() != first:
+        return None
+    internal = {6, 11, 13, 0x80000000}
+    external = {0, 1, 2, 3, 4, 5, 8, 9, 10, 12, 14, 15, 16, 18}
+    saw_external = False
+    for _low, _high, _id, tech, available, flags, status in first:
+        if available != 1 or not flags & 1 or tech not in internal | external:
+            return None
+        if status & 0x1c:  # Forced availability is not a trusted connection observation.
+            return None
+        saw_external |= tech in external or bool(status & 0x20)
+    # Windows active-only paths omit connected-but-disabled targets; do not infer
+    # "internal" or the higher cap from absence of external active paths.
+    return "external" if saw_external else None
+
+
 def linux_display(drm: Path = Path("/sys/class/drm")) -> str | None:
     """Conservative scan; any connected external connector uses the lower cap.
 

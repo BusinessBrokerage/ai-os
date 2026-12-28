@@ -66,6 +66,7 @@ class GovernorTests(unittest.TestCase):
         with patch("tools.ai_forge.governor.windows_memory", return_value=(10000, 3000, 4000)), \
              patch("tools.ai_forge.governor.linux_memory", return_value=(10000, 3000, 4000)), \
              patch("tools.ai_forge.governor_telemetry.linux_display", return_value=None), \
+             patch("tools.ai_forge.governor_telemetry.windows_display", return_value=None), \
              patch("tools.ai_forge.bench_telemetry.WindowsResourceMonitor.sample_gpu", return_value=(4000, 0)):
             sample = live_snapshot()
         self.assertEqual((sample.ram_used_mib, sample.vram_used_mib), (10000, 4000))
@@ -78,6 +79,7 @@ class GovernorTests(unittest.TestCase):
              patch("tools.ai_forge.governor.windows_memory", return_value=(10000, 3000, 4000)), \
              patch("tools.ai_forge.governor.linux_memory", return_value=(10000, 3000, 4000)), \
              patch("tools.ai_forge.governor_telemetry.linux_display", return_value="internal"), \
+             patch("tools.ai_forge.governor_telemetry.windows_display", return_value="internal"), \
              patch("tools.ai_forge.bench_telemetry.WindowsResourceMonitor.sample_gpu", return_value=(4000, 0)):
             sample = live_snapshot()
         self.assertEqual(sample.display, "internal")

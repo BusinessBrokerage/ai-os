@@ -70,8 +70,14 @@ the stricter external cap, even if it is attached to an integrated GPU. Missing
 NVIDIA connectors, unknown connector types or statuses, read failures, or
 changed scans return unknown. This is a conservative advisory snapshot, not
 atomic hotplug protection; it has only been fixture-tested. Windows display
-topology remains unknown. Neither process enumeration nor display probing
-authorizes dispatch.
+probing reads active Windows display paths twice, including HMD paths, and
+classifies known external active outputs conservatively as external regardless
+of adapter. Unknown, unavailable, forced, or changing paths return unknown.
+Active paths cannot prove a connected-but-disabled output is absent, so an
+internal-only active snapshot also remains unknown rather than choosing the
+higher cap. A read-only live Windows probe has been exercised; hotplug and
+disabled-output behavior still require independent real-device testing.
+Neither process enumeration nor display probing authorizes dispatch.
 
 The estimates are caller-supplied incremental MiB, not measured guarantees.
 Results are saved to `governor-shadow.sqlite3` under `AIOS_STATE_DIR`, or the

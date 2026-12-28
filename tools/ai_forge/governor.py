@@ -70,13 +70,14 @@ def linux_memory() -> tuple[float | None, float | None, float | None]:
 def live_snapshot() -> "Snapshot":
     """Collect available measurements; topology and job authority remain unknown."""
     from .bench_telemetry import WindowsResourceMonitor
-    from .governor_telemetry import linux_display
+    from .governor_telemetry import linux_display, windows_display
 
     started = time.time()
     used, available, commit = (windows_memory() if os.name == "nt" else
                                linux_memory() if sys.platform.startswith("linux") else (None, None, None))
     vram, _util = WindowsResourceMonitor().sample_gpu()
-    display = linux_display() if sys.platform.startswith("linux") else None
+    display = (windows_display() if os.name == "nt" else
+               linux_display() if sys.platform.startswith("linux") else None)
     return Snapshot(started, used, available, commit, vram, display, False)
 
 

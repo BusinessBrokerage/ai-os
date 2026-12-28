@@ -5,7 +5,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from tools.ai_forge.governor_telemetry import linux_display, linux_processes, windows_processes
+from tools.ai_forge.governor_telemetry import (
+    _DisplayMode, _DisplayPath, _windows_active_paths, linux_display, linux_processes,
+    windows_display, windows_processes,
+)
 
 
 class ObservationTests(unittest.TestCase):
@@ -56,6 +59,63 @@ class ObservationTests(unittest.TestCase):
             return next(states) if path.name == "status" else original(path, *args, **kwargs)
         with patch.object(Path, "read_text", changing):
             self.assertIsNone(linux_display(self.root))
+
+    def test_windows_display_external_only_and_ambiguity_fails_closed(self):
+        embedded = (1, 0, 1, 11, 1, 1, 1)
+        hdmi = (2, 0, 2, 5, 1, 1, 1)
+        hmd = (3, 0, 3, 11, 1, 1, 0x21)
+        for paths, expected in (((embedded,), None), ((embedded, hdmi), "external"),
+                                ((hmd,), "external"), ((), None),
+                                (((1, 0, 1, 17, 1, 1, 1),), None),
+                                (((1, 0, 1, 5, 0, 1, 1),), None),
+                                (((1, 0, 1, 5, 1, 0, 1),), None),
+                                (((1, 0, 1, 5, 1, 1, 5),), None)):
+            with self.subTest(paths=paths), patch("tools.ai_forge.governor_telemetry._windows_active_paths", return_value=paths):
+                self.assertEqual(windows_display(), expected)
+        with patch("tools.ai_forge.governor_telemetry._windows_active_paths", side_effect=[(embedded,), (hdmi,)]):
+            self.assertIsNone(windows_display())
+        with patch("tools.ai_forge.governor_telemetry._windows_active_paths", return_value=None):
+            self.assertIsNone(windows_display())
+
+    def test_windows_display_struct_sizes(self):
+        self.assertEqual(ctypes.sizeof(_DisplayPath), 72)
+        self.assertEqual(ctypes.sizeof(_DisplayMode), 64)
+
+    def test_windows_display_buffer_race_retry_and_failure(self):
+        user = MagicMock()
+        def sizes(_flags, paths, modes):
+            ctypes.cast(paths, ctypes.POINTER(ctypes.c_uint32))[0] = 1
+            ctypes.cast(modes, ctypes.POINTER(ctypes.c_uint32))[0] = 1
+            return 0
+        attempts = []
+        def query(_flags, _count, paths, _mcount, _modes, _topology):
+            attempts.append(1)
+            if len(attempts) == 1:
+                return 122
+            paths[0].target.technology = 5
+            paths[0].target.available = 1
+            paths[0].flags = 1
+            return 0
+        user.GetDisplayConfigBufferSizes.side_effect = sizes
+        user.QueryDisplayConfig.side_effect = query
+        with patch("tools.ai_forge.governor_telemetry.os.name", "nt"), \
+             patch("tools.ai_forge.governor_telemetry.ctypes.WinDLL", return_value=user, create=True):
+            result = _windows_active_paths()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(result[0][3:6], (5, 1, 1))
+        user.GetDisplayConfigBufferSizes.side_effect = None
+        user.GetDisplayConfigBufferSizes.return_value = 5
+        with patch("tools.ai_forge.governor_telemetry.os.name", "nt"), \
+             patch("tools.ai_forge.governor_telemetry.ctypes.WinDLL", return_value=user, create=True):
+            self.assertIsNone(_windows_active_paths())
+
+    @unittest.skipUnless(os.name == "nt", "Windows display APIs required")
+    def test_real_windows_display_is_bounded_and_advisory(self):
+        paths = _windows_active_paths()
+        if paths is not None:
+            self.assertGreater(len(paths), 0)
+            self.assertLessEqual(len(paths), 64)
+        self.assertIn(windows_display(), ("external", None))
 
     def test_process_observations_do_not_claim_job_completeness(self):
         for pid, name in ((12, "cargo"), (20, "private-app"), (45, "python3")):
