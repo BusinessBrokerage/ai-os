@@ -5,7 +5,9 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from tools.ai_forge.governor import Snapshot
 from tools.ai_forge.governor_reservations import ShadowReservations
@@ -104,6 +106,28 @@ class ShadowReservationTests(unittest.TestCase):
         child = subprocess.run([sys.executable, "-B", "-c", code, str(self.path)], check=False)
         self.assertEqual(child.returncode, 23)
         self.assertEqual(self.reserve("after", ram_mib=1500)["decision"], "SHADOW_RESERVED")
+
+    def test_persistence_failure_preserves_existing_reservation(self):
+        first = self.reserve("prior", ram_mib=1500)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TRIGGER simulated_disk_failure BEFORE INSERT ON reservations
+                       BEGIN SELECT RAISE(ABORT, 'simulated persistence failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.reserve("failed", ram_mib=1)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            rows = db.execute("SELECT job_id FROM reservations").fetchall()
+            self.assertEqual(rows, [("prior",)])
+            db.execute("DROP TRIGGER simulated_disk_failure")
+        self.assertEqual(self.reserve("later", ram_mib=1500)["decision"], "HOLD")
+        self.assertTrue(self.store.release_fixture(first["token"]))
+
+    def test_connection_closes_if_initial_pragma_fails(self):
+        connection = Mock()
+        connection.execute.side_effect = sqlite3.DatabaseError("simulated failure")
+        with patch("tools.ai_forge.governor_reservations.sqlite3.connect", return_value=connection):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.store._connect()
+        connection.close.assert_called_once()
 
 
 if __name__ == "__main__":

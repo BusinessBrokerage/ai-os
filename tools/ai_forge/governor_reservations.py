@@ -42,11 +42,14 @@ class ShadowReservations:
     def _connect(self):
         db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10,
                              isolation_level=None)
-        db.execute("PRAGMA synchronous=FULL")
-        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise sqlite3.DatabaseError("unknown or uninitialized reservation store")
+            return db
+        except BaseException:
             db.close()
-            raise sqlite3.DatabaseError("unknown or uninitialized reservation store")
-        return db
+            raise
 
     def try_reserve(self, *, job_id: str, ram_mib: float, vram_mib: float,
                     gpu: bool, sample: Callable[[], Snapshot]) -> dict:

@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from contextlib import ExitStack, closing
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -60,6 +62,54 @@ class BrokerTests(unittest.TestCase):
                 ShadowBroker.open(socket_path=self.sock, database_path=missing)
         self.assertFalse(missing.exists())
         self.assertFalse(self.sock.exists())
+
+    def test_bad_store_fails_before_socket_creation(self):
+        broken = self.root / "broken.sqlite"
+        broken.write_bytes(b"not a sqlite database")
+        wrong_version = self.root / "wrong.sqlite"
+        with closing(sqlite3.connect(wrong_version)) as db:
+            db.execute("PRAGMA user_version=9")
+        for path in (broken, wrong_version):
+            with self.subTest(path=path.name), ExitStack() as stack:
+                stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+                stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+                stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+                stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+                stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+                create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
+                with self.assertRaises(sqlite3.DatabaseError):
+                    ShadowBroker.open(socket_path=self.sock, database_path=path)
+                create_socket.assert_not_called()
+        self.assertEqual(broken.read_bytes(), b"not a sqlite database")
+
+    def test_insecure_state_rejected_before_socket_creation(self):
+        with ExitStack() as stack:
+            stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database",
+                                      side_effect=PermissionError("untrusted state")))
+            create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
+            with self.assertRaises(PermissionError):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            create_socket.assert_not_called()
+
+    def test_socket_permission_failure_closes_listener(self):
+        listener = Mock()
+        with ExitStack() as stack:
+            stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+            stack.enter_context(patch.object(socket, "AF_UNIX", 1, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket", return_value=listener))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.chmod", side_effect=OSError("denied")))
+            with self.assertRaises(OSError):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+        listener.close.assert_called_once()
+        listener.listen.assert_not_called()
 
     def test_listener_shadow_ipc_and_restart_fails_closed(self):
         snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
