@@ -1,4 +1,4 @@
-"""Unwired Linux peer-authenticated shadow IPC handler; never dispatches work."""
+"""Linux peer-authenticated shadow IPC handler; never dispatches work."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ import sys
 from typing import Callable
 
 from .governor import Snapshot
-from .governor_reservations import ShadowReservations
+from .governor_managed import ShadowManagedStore
 
 MAX_FRAME = 4096
 
@@ -37,7 +37,7 @@ def _object_no_duplicates(pairs):
 
 
 def handle_shadow_connection(conn: socket.socket, *, allowed_uids: frozenset[int],
-                             store: ShadowReservations, sample: Callable[[], Snapshot]) -> None:
+                             store: ShadowManagedStore, sample: Callable[[], Snapshot]) -> None:
     """Handle one bounded request after peer auth; intended for fixture wiring only.
 
     The peer cannot supply telemetry or release a reservation. The caller must
@@ -65,8 +65,8 @@ def handle_shadow_connection(conn: socket.socket, *, allowed_uids: frozenset[int
             return
         # UID is kernel-derived; PID is intentionally not an ownership proof.
         job_id = f"{uid}:{request['job_id']}"
-        result = store.try_reserve(job_id=job_id, ram_mib=request["ram_mib"],
-                                   vram_mib=request["vram_mib"], gpu=request["gpu"], sample=sample)
+        result = store.begin_fixture(job_id=job_id, ram_mib=request["ram_mib"],
+                                     vram_mib=request["vram_mib"], gpu=request["gpu"], sample=sample)
         conn.sendall(json.dumps(result, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
     except (OSError, ValueError, UnicodeError, TypeError, sqlite3.Error):
         return

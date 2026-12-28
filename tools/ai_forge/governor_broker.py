@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .governor import live_snapshot
 from .governor_ipc import handle_shadow_connection
-from .governor_reservations import ShadowReservations
+from .governor_managed import ShadowManagedStore
 
 
 def _validate_metadata(info: os.stat_result, *, directory: bool, private: bool) -> None:
@@ -54,7 +54,7 @@ def _validate_database(path: Path) -> None:
 class ShadowBroker:
     """Root-only pre-provisioned Linux listener, not installed or production-ready."""
 
-    def __init__(self, listener: socket.socket, store: ShadowReservations):
+    def __init__(self, listener: socket.socket, store: ShadowManagedStore):
         self.listener = listener
         self.store = store
 
@@ -69,12 +69,16 @@ class ShadowBroker:
             raise ValueError("absolute paths required")
         _validate_directory(socket_path.parent)
         _validate_database(database_path)
-        store = ShadowReservations(database_path)
+        store = ShadowManagedStore(database_path)
         # Fail before listening if the existing database is damaged or incompatible.
         with closing(store._connect()) as db:
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise RuntimeError("reservation database integrity failure")
-            db.execute("SELECT token,job_id,ram_mib,vram_mib,gpu,created FROM reservations LIMIT 1").fetchall()
+            if db.execute("PRAGMA foreign_key_check").fetchall():
+                raise RuntimeError("managed-job database relationship failure")
+            db.execute("SELECT token,job_id,state,ram_mib,vram_mib,gpu FROM managed_jobs LIMIT 1").fetchall()
+        # A previous interrupted launch stays reserved; never infer completion.
+        store.reconcile_fixture()
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             # Never unlink a pre-existing endpoint, including stale sockets.

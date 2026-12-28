@@ -5,19 +5,22 @@ import tempfile
 import threading
 import time
 import unittest
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tools.ai_forge.governor import Snapshot
 from tools.ai_forge.governor_ipc import _peer_credentials, handle_shadow_connection
-from tools.ai_forge.governor_reservations import ShadowReservations
+from tools.ai_forge.governor_managed import ShadowManagedStore
 
 
 class ShadowIpcTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.store = ShadowReservations.create_fixture(Path(self.tmp.name) / "ipc.sqlite")
+        self.store = ShadowManagedStore.create_fixture(Path(self.tmp.name) / "ipc.sqlite")
         self.sample = Mock(side_effect=lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True))
 
     def exchange(self, raw, *, uid=1000):
@@ -58,6 +61,9 @@ class ShadowIpcTests(unittest.TestCase):
         self.assertEqual(result["decision"], "SHADOW_RESERVED")
         self.assertFalse(result["authorizes_dispatch"])
         self.sample.assert_called_once()
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT job_id,state,ram_mib FROM managed_jobs").fetchall(),
+                             [("1000:ticket", "PENDING", 100)])
         self.assertEqual(json.loads(self.exchange(json.dumps(request).encode() + b"\n"))["decision"], "HOLD")
 
     def test_client_telemetry_release_and_ambiguous_frames_rejected(self):
@@ -69,6 +75,47 @@ class ShadowIpcTests(unittest.TestCase):
                     base + b'}\n{}\n'):
             self.assertEqual(self.exchange(raw), b"")
         self.sample.assert_not_called()
+
+    def test_incomplete_server_jobs_fail_closed(self):
+        self.sample.side_effect = None
+        self.sample.return_value = Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", False)
+        request = dict(method="shadow_reserve", job_id="ticket", ram_mib=100, vram_mib=0, gpu=False)
+        result = json.loads(self.exchange(json.dumps(request).encode() + b"\n"))
+        self.assertEqual(result["decision"], "HOLD")
+        self.assertFalse(result["authorizes_dispatch"])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM managed_jobs").fetchone()[0], 0)
+
+    def test_six_concurrent_shadow_ipc_clients_share_one_budget(self):
+        gate = threading.Barrier(6)
+        def client(index):
+            user, server = socket.socketpair()
+            def serve():
+                with server:
+                    handle_shadow_connection(server, allowed_uids=frozenset({1000}),
+                                             store=self.store, sample=self.sample)
+            worker = threading.Thread(target=serve)
+            worker.start()
+            with user:
+                user.settimeout(10)
+                gate.wait(timeout=5)
+                payload = dict(method="shadow_reserve", job_id=f"job-{index}",
+                               ram_mib=1500, vram_mib=0, gpu=False)
+                user.sendall(json.dumps(payload).encode() + b"\n")
+                result = json.loads(user.recv(4096))
+            worker.join(10)
+            if worker.is_alive():
+                raise TimeoutError("shadow IPC worker did not finish")
+            return result
+        with patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 1000, 1000)):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(client, range(6)))
+        self.assertEqual(sum(r["decision"] == "SHADOW_RESERVED" for r in results), 1)
+        self.assertTrue(all(not r["authorizes_dispatch"] for r in results))
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT state,ram_mib FROM managed_jobs").fetchall(),
+                             [("PENDING", 1500)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 1)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(socket, "SO_PEERCRED"), "Linux SO_PEERCRED required")
     def test_real_linux_peer_credentials(self):

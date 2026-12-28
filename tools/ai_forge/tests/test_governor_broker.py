@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 from tools.ai_forge.governor import Snapshot
 from tools.ai_forge.governor_broker import ShadowBroker, _validate_metadata
-from tools.ai_forge.governor_reservations import ShadowReservations
+from tools.ai_forge.governor_managed import ShadowManagedStore
 
 
 def _info(mode, uid=0, links=1):
@@ -28,7 +28,7 @@ class BrokerTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.db = self.root / "broker.sqlite"
-        self.store = ShadowReservations.create_fixture(self.db)
+        self.store = ShadowManagedStore.create_fixture(self.db)
         self.sock = self.root / "broker.sock"
 
     def test_metadata_rejects_untrusted_paths(self):
@@ -95,6 +95,34 @@ class BrokerTests(unittest.TestCase):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
             create_socket.assert_not_called()
 
+    def test_reconciliation_failure_prevents_socket_creation(self):
+        with ExitStack() as stack:
+            stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.ShadowManagedStore.reconcile_fixture",
+                                      side_effect=sqlite3.DatabaseError("reconciliation failed")))
+            create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
+            with self.assertRaises(sqlite3.DatabaseError):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            create_socket.assert_not_called()
+
+    def test_orphan_event_prevents_socket_creation(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES('missing','PENDING','fixture',0)")
+        with ExitStack() as stack:
+            stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
+            with self.assertRaisesRegex(RuntimeError, "relationship failure"):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            create_socket.assert_not_called()
+
     def test_socket_permission_failure_closes_listener(self):
         listener = Mock()
         with ExitStack() as stack:
@@ -113,7 +141,7 @@ class BrokerTests(unittest.TestCase):
 
     def test_listener_shadow_ipc_and_restart_fails_closed(self):
         snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
-        prior = self.store.try_reserve(job_id="prior", ram_mib=1500, vram_mib=0, gpu=False, sample=snap)
+        prior = self.store.begin_fixture(job_id="prior", ram_mib=1500, vram_mib=0, gpu=False, sample=snap)
         self.assertEqual(prior["decision"], "SHADOW_RESERVED")
         client, server = socket.socketpair()
         listener, stale_listener, restart_listener = Mock(), Mock(), Mock()
@@ -148,8 +176,11 @@ class BrokerTests(unittest.TestCase):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
             restarted = ShadowBroker.open(socket_path=self.sock, database_path=self.db)
             restarted.close()
-            self.assertEqual(self.store.try_reserve(job_id="after", ram_mib=1500, vram_mib=0,
+            self.assertEqual(self.store.begin_fixture(job_id="after", ram_mib=1500, vram_mib=0,
                                                     gpu=False, sample=snap)["decision"], "HOLD")
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute("SELECT state,ram_mib FROM managed_jobs WHERE job_id='prior'").fetchone(),
+                                 ("UNCERTAIN", 1500))
 
     @unittest.skipUnless(sys.platform.startswith("linux") and getattr(os, "geteuid", lambda: -1)() == 0,
                          "requires isolated root Linux test environment")
@@ -158,10 +189,10 @@ class BrokerTests(unittest.TestCase):
             directory = Path(root)
             os.chmod(directory, 0o700)
             database, endpoint = directory / "state.sqlite", directory / "broker.sock"
-            store = ShadowReservations.create_fixture(database)
+            store = ShadowManagedStore.create_fixture(database)
             os.chmod(database, 0o600)
             snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
-            store.try_reserve(job_id="prior", ram_mib=1500, vram_mib=0, gpu=False, sample=snap)
+            store.begin_fixture(job_id="prior", ram_mib=1500, vram_mib=0, gpu=False, sample=snap)
             broker = ShadowBroker.open(socket_path=endpoint, database_path=database)
             worker = threading.Thread(target=broker.serve_once)
             worker.start()
@@ -182,7 +213,7 @@ class BrokerTests(unittest.TestCase):
             endpoint.unlink()
             restarted = ShadowBroker.open(socket_path=endpoint, database_path=database)
             restarted.close()
-            self.assertEqual(store.try_reserve(job_id="later", ram_mib=1500, vram_mib=0,
+            self.assertEqual(store.begin_fixture(job_id="later", ram_mib=1500, vram_mib=0,
                                                gpu=False, sample=snap)["decision"], "HOLD")
 
 

@@ -42,9 +42,12 @@ One SQLite row contains both the job state and its reservation, and its
 creation and initial event commit under one immediate transaction. All states,
 including `UNCERTAIN`, retain their budgets; no completion or release API is
 provided. Competing-client and crash fixtures exercise rollback and durable
-commit. It is not wired into the staged listener, the standalone journal, the
-old reservation store, or any real client. Its caller-supplied telemetry is
-not authenticated. The old stores are not migrated or consolidated.
+commit. The staged shadow listener uses this store and reconciles prior jobs
+before accepting connections. It is not wired into the standalone journal,
+the old reservation store, or any real client. Test callers can supply
+telemetry; the listener always uses its server-owned sampler, which currently
+holds because job completeness is unknown. The old stores are not migrated
+or consolidated.
 
 Linux identity uses PID, kernel boot UUID and `/proc/<pid>/stat` start ticks;
 the Linux implementation has fixture coverage only. Windows uses a process
@@ -61,10 +64,11 @@ requests, duplicate JSON fields and oversized frames. The sampling callback is
 server-supplied. Its Windows tests use mocked credentials; the real Linux
 `SO_PEERCRED` test is skipped on Windows and requires Linux verification.
 `governor_broker.py` stages a root-only Linux listener with private root-owned
-directory and existing-database checks, SQLite integrity check, mode-0600
-socket, server-owned telemetry and no automatic stale socket removal. It is
-not installed, started, or wired to a client. Its sampler reports unknown
-topology and job inventory, so reservations hold. The listener tests on Windows
+directory and existing-database checks, SQLite integrity and relationship
+checks, startup reconciliation, mode-0600 socket, server-owned telemetry
+and no automatic stale socket removal. It is not installed, started, or wired
+to a client. Its sampler reports unknown job inventory, so reservations hold.
+The listener tests on Windows
 mock filesystem security and socket creation; the real Linux root fixture has
 not run. Its security properties and restart behavior require independent Linux
 review and testing. It is not a host-wide authority or a production broker.
