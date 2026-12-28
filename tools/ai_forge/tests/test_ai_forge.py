@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from ai_forge.backends import (  # noqa: E402
+from ai_forge.backends import (
     DryRunBackend,
     LocalGatewayBackend,
     WorkerResult,
@@ -22,16 +22,16 @@ from ai_forge.backends import (  # noqa: E402
     is_gpu_lease_active,
     probe_gateway_pair,
 )
-from ai_forge.engine import ForgeEngine  # noqa: E402
-from ai_forge.ledger import Ledger  # noqa: E402
-from ai_forge.policy import (  # noqa: E402
+from ai_forge.engine import ForgeEngine
+from ai_forge.ledger import Ledger
+from ai_forge.policy import (
     ESCALATION_MAX_CHARS,
     recommend_route_for_ticket,
     validate_endpoint,
     validate_ticket_for_local,
 )
-from ai_forge.queue import TaskTicket  # noqa: E402
-from ai_forge.webapp import create_server  # noqa: E402
+from ai_forge.queue import TaskTicket
+from ai_forge.webapp import create_server
 
 _TEST_STATE_DIR: tempfile.TemporaryDirectory | None = None
 _OLD_STATE_DIR: str | None = None
@@ -46,7 +46,7 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    global _TEST_STATE_DIR, _OLD_STATE_DIR
+    global _TEST_STATE_DIR
     if _OLD_STATE_DIR is None:
         os.environ.pop("AIOS_STATE_DIR", None)
     else:
@@ -294,10 +294,10 @@ class TestAiForge(unittest.TestCase):
     def test_gateway_health_and_http_409_error_decoding(self) -> None:
         def make_server(health_ok: bool, models_ok: bool):
             class Handler(BaseHTTPRequestHandler):
-                def log_message(self, *args):  # noqa: A002
+                def log_message(self, *args):
                     pass
 
-                def do_GET(self):  # noqa: N802
+                def do_GET(self):
                     if self.path == "/health" and health_ok:
                         body = json.dumps({"service": "GameDevAI", "version": 3}).encode()
                         self.send_response(200)
@@ -316,7 +316,7 @@ class TestAiForge(unittest.TestCase):
                         return
                     self.send_error(404)
 
-                def do_POST(self):  # noqa: N802
+                def do_POST(self):
                     n = int(self.headers.get("Content-Length", 0))
                     self.rfile.read(n)
                     body = json.dumps(
@@ -859,10 +859,10 @@ class TestAiForge(unittest.TestCase):
 
         def make_mock(tag: str, hold_gpu: bool = False):
             class MockLLM(BaseHTTPRequestHandler):
-                def log_message(self, *args):  # noqa: A002
+                def log_message(self, *args):
                     pass
 
-                def do_GET(self):  # noqa: N802
+                def do_GET(self):
                     if self.path == "/health":
                         body = json.dumps({"status": "ok", "tag": tag}).encode("utf-8")
                         self.send_response(200)
@@ -873,7 +873,7 @@ class TestAiForge(unittest.TestCase):
                         return
                     self.send_error(404)
 
-                def do_POST(self):  # noqa: N802
+                def do_POST(self):
                     n = int(self.headers.get("Content-Length", 0))
                     self.rfile.read(n)
                     if hold_gpu:
@@ -1131,6 +1131,7 @@ class TestAiForge(unittest.TestCase):
     def test_sprint_pr_supervision_and_math_formulas(self) -> None:
         import math
         import urllib.request
+
         from ai_forge.ledger import compute_efficiency_metrics, compute_ucb1_score
 
         expected_ucb = 0.8 + 0.6 * math.sqrt(math.log(10.0 + 1.0) / (2.0 + 1.0))
@@ -1381,20 +1382,30 @@ class TestAiForge(unittest.TestCase):
         self.assertTrue(exfil["ok"])
         self.assertEqual(exfil["result"]["decision"], "DENY_SECRET_EXFILTRATION")
 
-        yld = mod.AiosClient.call_stdio(bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3)
-        # Honest yield: on dev hosts without /usr/bin/ai-os-gaming-yield, yielded must be False.
-        # On Linux CI where the script is installed, it must verify 0 MB VRAM and return ok=True.
-        result = yld["result"]
-        self.assertIn("yielded", result)
-        self.assertIn("elapsed_ms", result)
-        self.assertIn("ai_vram_mb", result)
-        if pathlib.Path("/usr/bin/ai-os-gaming-yield").exists():
-            self.assertTrue(yld["ok"], f"yield should succeed when script exists: {yld}")
-            self.assertTrue(result["yielded"], f"yielded must be true: {yld}")
-            self.assertEqual(result["ai_vram_mb"], 0)
-        else:
-            self.assertFalse(yld["ok"], f"yield should fail honestly when script missing: {yld}")
-            self.assertFalse(result["yielded"])
+        with tempfile.TemporaryDirectory() as rt_dir:
+            yld = mod.AiosClient.call_stdio(
+                bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3, runtime_dir=rt_dir
+            )
+            # Honest yield: on dev hosts without /usr/bin/ai-os-gaming-yield, yielded must be False.
+            # On Linux CI where the script is installed, it must verify 0 MB VRAM and return ok=True.
+            result = yld["result"]
+            self.assertIn("yielded", result)
+            self.assertIn("elapsed_ms", result)
+            self.assertIn("ai_vram_mb", result)
+            if pathlib.Path("/usr/bin/ai-os-gaming-yield").exists():
+                self.assertTrue(yld["ok"], f"yield should succeed when script exists: {yld}")
+                self.assertTrue(result["yielded"], f"yielded must be true: {yld}")
+                self.assertEqual(result["ai_vram_mb"], 0)
+            else:
+                self.assertFalse(yld["ok"], f"yield should fail honestly when script missing: {yld}")
+                self.assertFalse(result["yielded"])
+
+            missing_rt = pathlib.Path(rt_dir) / "does-not-exist"
+            missing_yld = mod.AiosClient.call_stdio(
+                bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3, runtime_dir=missing_rt
+            )
+            self.assertFalse(missing_yld["ok"], f"missing runtime_dir must fail closed: {missing_yld}")
+            self.assertEqual(missing_yld["result"].get("error"), "breaker_persistence_failed")
 
         plan = mod.AiosClient.call_stdio(
             bin_path,
@@ -1598,10 +1609,10 @@ class TestAiForge(unittest.TestCase):
         reject = {"enabled": True}
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(n).decode("utf-8"))
                 captured.append(payload)
@@ -1794,10 +1805,10 @@ class TestAiForge(unittest.TestCase):
         health_hits = {"n": 0}
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 health_hits["n"] += 1
                 body = b'{"status":"ok"}'
                 self.send_response(200)
@@ -1806,7 +1817,7 @@ class TestAiForge(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body)
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(n).decode("utf-8"))
                 captured.append(payload)
@@ -1946,7 +1957,10 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL\n")
 
     def test_retry_budget_stops_expensive_oracle_sweep_and_caps_output(self) -> None:
-        from ai_forge.engine import max_output_tokens_for_target, validate_output_content
+        from ai_forge.engine import (
+            max_output_tokens_for_target,
+            validate_output_content,
+        )
 
         self.assertEqual(max_output_tokens_for_target("", False), 2048)
         self.assertEqual(max_output_tokens_for_target("x" * 400, True), 512)
@@ -2211,10 +2225,10 @@ class TestAiForge(unittest.TestCase):
         from ai_forge.backends import gateway_benchmark, gateway_log_path
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 if self.path in ("/health", "/v1/models"):
                     body = b'{"ok":true}'
                     self.send_response(200)
@@ -2225,7 +2239,7 @@ class TestAiForge(unittest.TestCase):
                     return
                 self.send_error(404)
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 self.rfile.read(n)
                 body = json.dumps(
@@ -2431,10 +2445,10 @@ class TestAiForge(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             status = 200
 
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 self.rfile.read(n)
                 calls.append(self.path)
@@ -2514,8 +2528,8 @@ class TestAiForge(unittest.TestCase):
         from unittest import mock
 
         from ai_forge.cli import main as cli_main
-        from ai_forge.escalation import _dedup_lines, build_escalation_pack
         from ai_forge.engine import SupervisionEngine
+        from ai_forge.escalation import _dedup_lines, build_escalation_pack
 
         self.assertEqual(_dedup_lines([]), [])
         self.assertEqual(_dedup_lines(["a", "a", "a", "b", "a"]), ["a  [x3]", "b", "a"])

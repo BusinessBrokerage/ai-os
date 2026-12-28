@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-import bench_matrix  # noqa: E402
+import bench_matrix
 
 
 class TestBenchMatrix(unittest.TestCase):
@@ -401,6 +401,58 @@ class TestBootcAndContainerfile(unittest.TestCase):
                 "a" * 64,
                 "b" * 64,
             )
+
+    def test_live_scenario_dispatch_validates_measured_and_manifest_vram(self) -> None:
+        from unittest.mock import patch
+
+        manifest = json.loads(
+            (pathlib.Path(__file__).resolve().parent / "models.manifest.json").read_text(encoding="utf-8")
+        )
+        deep = next(s for s in manifest["scenarios"] if s["id"] == "scenario-2-deep-architect")
+        daily = next(s for s in manifest["scenarios"] if s["id"] == "scenario-1-daily-flow")
+
+        # External variant with missing or malformed hardware data fails before prepare/sample.
+        for hw_err in (None, bench_matrix.MeasurementError("bad hardware.json")):
+            with patch.object(bench_matrix, "_prepare_live_scenario") as prep, \
+                 patch.object(bench_matrix, "_execute_live_sample") as samp:
+                gate, meas = bench_matrix._run_single_live_scenario(
+                    deep, manifest, pathlib.Path("/models"), 16384, True, "systemctl", None, hw_err
+                )
+                self.assertIsNone(meas)
+                self.assertIsNotNone(gate)
+                assert gate is not None
+                self.assertEqual(gate.status, "ERROR")
+                prep.assert_not_called()
+                samp.assert_not_called()
+
+        # Non-6144 manifest target VRAM is preserved (no hardcoded 6144 fallback).
+        manifest_12g = {
+            **manifest,
+            "hardware_target": {
+                **manifest["hardware_target"],
+                "gpu": "NVIDIA RTX 4080 (12,288 MB GDDR6X)",
+            },
+        }
+        with patch.object(bench_matrix, "_prepare_live_scenario", return_value=None) as prep:
+            bench_matrix._run_single_live_scenario(
+                daily, manifest_12g, pathlib.Path("/models"), 16384, False, "systemctl", None, None
+            )
+            prep.assert_called_once_with(pathlib.Path("/models"), daily, 16384, False, 12288)
+
+        # Missing both measured VRAM and manifest target VRAM fails closed before prepare.
+        manifest_no_vram = {
+            **manifest,
+            "hardware_target": {"ram_mb": 16384, "vram_cap_internal_mb": 5300, "vram_cap_external_mb": 4800, "ram_ceiling_mb": 13500},
+        }
+        with patch.object(bench_matrix, "_prepare_live_scenario") as prep:
+            gate, meas = bench_matrix._run_single_live_scenario(
+                daily, manifest_no_vram, pathlib.Path("/models"), 16384, False, "systemctl", None, None
+            )
+            self.assertIsNone(meas)
+            self.assertIsNotNone(gate)
+            assert gate is not None
+            self.assertEqual(gate.status, "ERROR")
+            prep.assert_not_called()
 
 
 if __name__ == "__main__":

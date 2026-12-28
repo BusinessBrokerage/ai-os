@@ -3,8 +3,10 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard};
+#[cfg(any(unix, test))]
+use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -15,7 +17,7 @@ const MAX_HUD_WATCH_CONNECTIONS: usize = 4;
 const UNIX_CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 const UNIX_FRAME_DEADLINE: Duration = Duration::from_secs(10);
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 const UNIX_POLL_SLICE: Duration = Duration::from_millis(50);
 #[cfg(unix)]
 const UNIX_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -23,6 +25,8 @@ const UNIX_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RPC_FRAME_BYTES: usize = 2 * 1024 * 1024;
 
 const CIRCUIT_BREAKER_STATE_FILE: &str = "circuit_breaker.state";
+const CIRCUIT_BREAKER_RESET_AUTH_FILE: &str = "circuit_breaker.reset_auth";
+const MIN_RESET_TOKEN_LEN: usize = 16;
 static BREAKER_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn load_persisted_gate(runtime_dir: &str) -> IntentGate {
@@ -42,22 +46,172 @@ fn load_persisted_gate(runtime_dir: &str) -> IntentGate {
     }
 }
 
-fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) {
+fn ensure_breaker_state_dir(runtime_dir: &str) -> Result<(), String> {
     let dir = Path::new(runtime_dir);
     if !dir.is_dir() {
-        return;
+        return Err(format!(
+            "circuit breaker runtime dir missing or not a directory: {runtime_dir}"
+        ));
+    }
+    let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".circuit_breaker_probe.{}.{seq}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|err| format!("circuit breaker runtime dir not writable: {err}"))?;
+    let write_res = file.write_all(b"");
+    drop(file);
+    let _ = fs::remove_file(&probe);
+    write_res.map_err(|err| format!("circuit breaker probe write failed: {err}"))
+}
+
+fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) -> Result<(), String> {
+    let dir = Path::new(runtime_dir);
+    if !dir.is_dir() {
+        return Err(format!(
+            "circuit breaker runtime dir missing or not a directory: {runtime_dir}"
+        ));
     }
     let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = dir.join(format!(".circuit_breaker.{}.{seq}.tmp", std::process::id()));
     let target = dir.join(CIRCUIT_BREAKER_STATE_FILE);
     let payload = format!("failures={}\n", gate.consecutive_failures());
-    if fs::write(&tmp_path, payload).is_ok() {
-        if fs::rename(&tmp_path, &target).is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-    } else {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|err| format!("failed to create temp breaker state: {err}"))?;
+    let write_and_sync = file
+        .write_all(payload.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_and_sync {
         let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write/sync breaker state: {err}"));
     }
+    if let Err(err) = fs::rename(&tmp_path, &target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to rename breaker state: {err}"));
+    }
+    Ok(())
+}
+
+fn persist_or_fail_closed(
+    method: RpcMethod,
+    runtime_dir: &str,
+    gate_guard: &mut IntentGate,
+) -> Option<String> {
+    if persist_gate_state(runtime_dir, gate_guard).is_ok() {
+        return None;
+    }
+    while !gate_guard.is_locked() {
+        gate_guard.record_failure();
+    }
+    Some(format_response_json(
+        method,
+        false,
+        "{\"error\":\"breaker_persistence_failed\"}",
+    ))
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+struct ResetAuthRecord {
+    uid: u32,
+    operator: String,
+    token: String,
+}
+
+fn parse_reset_auth_record(raw: &str) -> Result<ResetAuthRecord, &'static str> {
+    let mut uid: Option<u32> = None;
+    let mut operator: Option<String> = None;
+    let mut token: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            return Err("human_reset_denied");
+        };
+        let key = key.trim();
+        let val = value.trim();
+        match key {
+            "uid" if uid.is_none() => uid = val.parse::<u32>().ok(),
+            "operator" if operator.is_none() => operator = Some(val.to_string()),
+            "token" if token.is_none() => token = Some(val.to_string()),
+            _ => return Err("human_reset_denied"),
+        }
+    }
+    let uid = uid.ok_or("human_reset_denied")?;
+    let operator = operator.ok_or("human_reset_denied")?;
+    let token = token.ok_or("human_reset_denied")?;
+    if !is_valid_human_approver(&operator) || token.len() < MIN_RESET_TOKEN_LEN {
+        return Err("human_reset_denied");
+    }
+    Ok(ResetAuthRecord {
+        uid,
+        operator,
+        token,
+    })
+}
+
+fn verify_reset_auth(
+    runtime_dir: &str,
+    caller: &CallerContext,
+    supplied_approver: Option<&str>,
+    supplied_token: &str,
+) -> Result<(String, std::path::PathBuf), &'static str> {
+    let peer_uid = caller.peer_uid.ok_or("human_reset_denied")?;
+    if caller.is_autonomous_cgroup() || supplied_token.len() < MIN_RESET_TOKEN_LEN {
+        return Err("human_reset_denied");
+    }
+    let auth_path = Path::new(runtime_dir).join(CIRCUIT_BREAKER_RESET_AUTH_FILE);
+    let meta = fs::symlink_metadata(&auth_path).map_err(|_| "human_reset_denied")?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("human_reset_denied");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err("human_reset_denied");
+        }
+        let owner_uid = meta.uid();
+        if owner_uid != 0 && owner_uid != peer_auth::current_euid() {
+            return Err("human_reset_denied");
+        }
+    }
+    let raw = fs::read_to_string(&auth_path).map_err(|_| "human_reset_denied")?;
+    let record = parse_reset_auth_record(&raw)?;
+    if record.uid != peer_uid {
+        return Err("human_reset_denied");
+    }
+    if let Some(verified_op) = caller.human_operator.as_deref() {
+        if verified_op != record.operator {
+            return Err("human_reset_denied");
+        }
+    }
+    if let Some(raw_supplied) = supplied_approver {
+        let trimmed = raw_supplied.trim();
+        if !trimmed.is_empty() && trimmed != record.operator {
+            return Err("human_reset_denied");
+        }
+    }
+    if !constant_time_eq(record.token.as_bytes(), supplied_token.as_bytes()) {
+        return Err("human_reset_denied");
+    }
+    Ok((record.operator, auth_path))
 }
 
 fn is_valid_human_approver(raw: &str) -> bool {
@@ -1276,10 +1430,21 @@ fn handle_upgrade_bootc(
             &format!("{{\"error\":\"{code}\"}}"),
         );
     }
+    if ensure_breaker_state_dir(runtime_dir).is_err() {
+        return format_response_json(
+            RpcMethod::UpgradeBootc,
+            false,
+            "{\"error\":\"breaker_persistence_failed\"}",
+        );
+    }
     match run_fixed_argv("bootc", &["upgrade"]) {
         Ok(output) => {
             gate_guard.record_success();
-            persist_gate_state(runtime_dir, &gate_guard);
+            if let Some(err_resp) =
+                persist_or_fail_closed(RpcMethod::UpgradeBootc, runtime_dir, &mut gate_guard)
+            {
+                return err_resp;
+            }
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&output)
@@ -1288,7 +1453,11 @@ fn handle_upgrade_bootc(
         }
         Err(err) => {
             gate_guard.record_failure();
-            persist_gate_state(runtime_dir, &gate_guard);
+            if let Some(err_resp) =
+                persist_or_fail_closed(RpcMethod::UpgradeBootc, runtime_dir, &mut gate_guard)
+            {
+                return err_resp;
+            }
             let payload = format!(
                 "{{\"action\":\"upgrade\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&err)
@@ -1378,10 +1547,21 @@ fn handle_control_service(
             );
         }
     };
+    if ensure_breaker_state_dir(runtime_dir).is_err() {
+        return format_response_json(
+            RpcMethod::ControlService,
+            false,
+            "{\"error\":\"breaker_persistence_failed\"}",
+        );
+    }
     match run_fixed_argv("systemctl", &["--no-pager", systemctl_verb, &unit]) {
         Ok(output) => {
             gate_guard.record_success();
-            persist_gate_state(runtime_dir, &gate_guard);
+            if let Some(err_resp) =
+                persist_or_fail_closed(RpcMethod::ControlService, runtime_dir, &mut gate_guard)
+            {
+                return err_resp;
+            }
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":true,\"output\":\"{}\"}}",
                 json_escape(&unit),
@@ -1392,7 +1572,11 @@ fn handle_control_service(
         }
         Err(err) => {
             gate_guard.record_failure();
-            persist_gate_state(runtime_dir, &gate_guard);
+            if let Some(err_resp) =
+                persist_or_fail_closed(RpcMethod::ControlService, runtime_dir, &mut gate_guard)
+            {
+                return err_resp;
+            }
             let payload = format!(
                 "{{\"unit\":\"{}\",\"action\":\"{}\",\"ok\":false,\"error\":\"{}\"}}",
                 json_escape(&unit),
@@ -1541,6 +1725,17 @@ fn handle_scoped_write_file(
     caller: &CallerContext,
     runtime_dir: &str,
 ) -> String {
+    handle_scoped_write_file_inner(trimmed, gate, taint_state, caller, runtime_dir, || {})
+}
+
+fn handle_scoped_write_file_inner(
+    trimmed: &str,
+    gate: &Mutex<IntentGate>,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+    before_lock: impl FnOnce(),
+) -> String {
     let path = extract_json_str(trimmed, "path").unwrap_or_default();
     let content = extract_json_str(trimmed, "content").unwrap_or_default();
     // Path must be inside scoped jail first (file paths contain '/' which
@@ -1555,6 +1750,7 @@ fn handle_scoped_write_file(
         verb: IntentVerb::WriteScopedFile,
         target: "scoped-write".to_string(),
     };
+    before_lock();
     let mut gate_guard = lock_gate(gate);
     // Recompute authoritative taint at execution admission while holding the gate lock.
     let effective = taint_state.resolve_effective_taint(
@@ -1572,23 +1768,42 @@ fn handle_scoped_write_file(
             &format!("{{\"error\":\"{code}\"}}"),
         );
     }
+    if ensure_breaker_state_dir(runtime_dir).is_err() {
+        return format_response_json(
+            RpcMethod::ScopedWriteFile,
+            false,
+            "{\"error\":\"breaker_persistence_failed\"}",
+        );
+    }
 
     let canonical = match resolve_scoped_write_path(&path) {
         Ok(target) => target,
         Err(err) => {
             gate_guard.record_failure();
-            persist_gate_state(runtime_dir, &gate_guard);
+            if let Some(err_resp) =
+                persist_or_fail_closed(RpcMethod::ScopedWriteFile, runtime_dir, &mut gate_guard)
+            {
+                return err_resp;
+            }
             return scoped_path_error(&path, &err);
         }
     };
     let target = canonical.to_string_lossy();
     if let Err(err) = std::fs::write(&canonical, &content) {
         gate_guard.record_failure();
-        persist_gate_state(runtime_dir, &gate_guard);
+        if let Some(err_resp) =
+            persist_or_fail_closed(RpcMethod::ScopedWriteFile, runtime_dir, &mut gate_guard)
+        {
+            return err_resp;
+        }
         return scoped_path_error(&target, &err.to_string());
     }
     gate_guard.record_success();
-    persist_gate_state(runtime_dir, &gate_guard);
+    if let Some(err_resp) =
+        persist_or_fail_closed(RpcMethod::ScopedWriteFile, runtime_dir, &mut gate_guard)
+    {
+        return err_resp;
+    }
     let payload = format!(
         "{{\"path\":\"{}\",\"ok\":true,\"bytes_written\":{}}}",
         json_escape(&target),
@@ -1604,8 +1819,32 @@ fn handle_yield_vram(
     caller: &CallerContext,
     runtime_dir: &str,
 ) -> String {
+    handle_yield_vram_with_runner(
+        trimmed,
+        gate,
+        taint_state,
+        caller,
+        runtime_dir,
+        || {},
+        run_vram_yield,
+    )
+}
+
+fn handle_yield_vram_with_runner<F>(
+    trimmed: &str,
+    gate: &Mutex<IntentGate>,
+    taint_state: &ServerTaintState,
+    caller: &CallerContext,
+    runtime_dir: &str,
+    before_lock: impl FnOnce(),
+    yield_runner: F,
+) -> String
+where
+    F: FnOnce(&Path) -> (bool, u32),
+{
     // Start yield deadline BEFORE gate admission so queueing wait counts against the 300 ms cap.
     let yield_started = Instant::now();
+    before_lock();
     let mut gate_guard = lock_gate(gate);
     let effective = taint_state.resolve_effective_taint(
         caller,
@@ -1628,7 +1867,14 @@ fn handle_yield_vram(
             &format!("{{\"error\":\"{code}\"}}"),
         );
     }
-    let (verified, hook_ms) = run_vram_yield(Path::new("/usr/bin/ai-os-gaming-yield"));
+    if ensure_breaker_state_dir(runtime_dir).is_err() {
+        return format_response_json(
+            RpcMethod::YieldVramForGame,
+            false,
+            "{\"error\":\"breaker_persistence_failed\"}",
+        );
+    }
+    let (verified, hook_ms) = yield_runner(Path::new("/usr/bin/ai-os-gaming-yield"));
     let total_ms = u32::try_from(yield_started.elapsed().as_millis())
         .unwrap_or(u32::MAX)
         .max(hook_ms);
@@ -1638,7 +1884,11 @@ fn handle_yield_vram(
     } else {
         gate_guard.record_failure();
     }
-    persist_gate_state(runtime_dir, &gate_guard);
+    if let Some(err_resp) =
+        persist_or_fail_closed(RpcMethod::YieldVramForGame, runtime_dir, &mut gate_guard)
+    {
+        return err_resp;
+    }
     let payload = yield_payload(verified, total_ms);
     format_response_json(RpcMethod::YieldVramForGame, ok, &payload)
 }
@@ -1650,7 +1900,8 @@ fn handle_reset_circuit_breaker(
     caller: &CallerContext,
     runtime_dir: &str,
 ) -> String {
-    let approver = extract_json_str(trimmed, "approver").unwrap_or_default();
+    let supplied_approver = extract_json_str(trimmed, "approver");
+    let reset_token = extract_json_str(trimmed, "reset_token").unwrap_or_default();
     let confirm = extract_json_bool(trimmed, "confirm").unwrap_or(false);
     let mut gate_guard = lock_gate(gate);
     let effective = taint_state.resolve_effective_taint(
@@ -1659,23 +1910,56 @@ fn handle_reset_circuit_breaker(
         extract_json_bool(trimmed, "tainted"),
         extract_json_bool(trimmed, "secret_read"),
     );
-    if caller.untrusted_origin
-        || effective.tainted
-        || effective.secret_read
-        || !confirm
-        || !is_valid_human_approver(&approver)
-    {
+    if caller.untrusted_origin || effective.tainted || effective.secret_read || !confirm {
         return format_response_json(
             RpcMethod::ResetCircuitBreaker,
             false,
             "{\"error\":\"human_reset_denied\"}",
         );
     }
+    let (verified_approver, auth_path) = match verify_reset_auth(
+        runtime_dir,
+        caller,
+        supplied_approver.as_deref(),
+        &reset_token,
+    ) {
+        Ok(res) => res,
+        Err(code) => {
+            return format_response_json(
+                RpcMethod::ResetCircuitBreaker,
+                false,
+                &format!("{{\"error\":\"{code}\"}}"),
+            );
+        }
+    };
+    if ensure_breaker_state_dir(runtime_dir).is_err() {
+        return format_response_json(
+            RpcMethod::ResetCircuitBreaker,
+            false,
+            "{\"error\":\"breaker_persistence_failed\"}",
+        );
+    }
+    // Fail-closed single-use consumption BEFORE persisting unlocked state.
+    if fs::remove_file(&auth_path).is_err() {
+        return format_response_json(
+            RpcMethod::ResetCircuitBreaker,
+            false,
+            "{\"error\":\"reset_auth_consume_failed\"}",
+        );
+    }
+    let mut next_gate = gate_guard.clone();
+    next_gate.reset_lock();
+    if persist_gate_state(runtime_dir, &next_gate).is_err() {
+        return format_response_json(
+            RpcMethod::ResetCircuitBreaker,
+            false,
+            "{\"error\":\"breaker_persistence_failed\"}",
+        );
+    }
     gate_guard.reset_lock();
-    persist_gate_state(runtime_dir, &gate_guard);
     let payload = format!(
         "{{\"reset\":true,\"approver\":\"{}\"}}",
-        json_escape(approver.trim())
+        json_escape(&verified_approver)
     );
     format_response_json(RpcMethod::ResetCircuitBreaker, true, &payload)
 }
@@ -1888,64 +2172,148 @@ fn handle_hud_watch(
     }
 }
 
-#[cfg(unix)]
-fn read_bounded_unix_frame(
-    stream: &mut UnixStream,
-    leftover: &mut Vec<u8>,
-    max_bytes: usize,
-    idle_timeout: Duration,
-    frame_deadline: Duration,
-    shutdown: Option<&AtomicBool>,
-) -> Option<String> {
-    use std::io::{ErrorKind, Read};
+#[cfg(any(unix, test))]
+struct UnixFrameReader {
+    buf: Vec<u8>,
+    scan_pos: usize,
+    frame_started: Option<Instant>,
+    #[cfg(test)]
+    bytes_scanned: usize,
+}
 
-    let idle_started = Instant::now();
-    let mut frame_started: Option<Instant> = if leftover.is_empty() {
-        None
-    } else {
-        Some(Instant::now())
-    };
-    let mut chunk = [0u8; 4096];
+#[cfg(any(unix, test))]
+impl UnixFrameReader {
+    fn new() -> Self {
+        Self {
+            buf: Vec::default(),
+            scan_pos: 0,
+            frame_started: None,
+            #[cfg(test)]
+            bytes_scanned: 0,
+        }
+    }
 
-    loop {
-        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+    fn take_complete_frame(
+        &mut self,
+        max_bytes: usize,
+        frame_deadline: Duration,
+        now: Instant,
+    ) -> Result<Option<String>, ()> {
+        let slice = &self.buf[self.scan_pos..];
+        #[cfg(test)]
+        {
+            self.bytes_scanned = self.bytes_scanned.saturating_add(slice.len());
+        }
+        let Some(rel_pos) = slice.iter().position(|b| *b == b'\n') else {
+            self.scan_pos = self.buf.len();
+            if self.buf.len() >= max_bytes {
+                return Err(());
+            }
+            return Ok(None);
+        };
+        let pos = self.scan_pos + rel_pos;
+        // Delimiter counts within the frame size limit (total frame bytes = pos + 1).
+        if pos + 1 > max_bytes {
+            return Err(());
+        }
+        if let Some(started) = self.frame_started {
+            if now.saturating_duration_since(started) >= frame_deadline {
+                return Err(());
+            }
+        }
+        let raw: Vec<u8> = self.buf.drain(..=pos).collect();
+        self.scan_pos = 0;
+        // Keep the original arrival timestamp for coalesced bytes belonging to the next frame.
+        if self.buf.is_empty() {
+            self.frame_started = None;
+        }
+        String::from_utf8(raw).map(Some).map_err(|_| ())
+    }
+
+    fn append_chunk(&mut self, data: &[u8], max_bytes: usize, now: Instant) -> Result<(), ()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if self.frame_started.is_none() {
+            self.frame_started = Some(now);
+        }
+        // Locate the first delimiter before checking max_bytes so coalesced trailing
+        // bytes from a subsequent request never reject a valid frame.
+        if let Some(rel_pos) = data.iter().position(|b| *b == b'\n') {
+            if self.buf.len().saturating_add(rel_pos).saturating_add(1) > max_bytes {
+                return Err(());
+            }
+            self.buf.extend_from_slice(data);
+            return Ok(());
+        }
+        // Without a delimiter in this chunk, frame 1 will need at least one more byte for '\n'.
+        if self.buf.len().saturating_add(data.len()) >= max_bytes {
+            return Err(());
+        }
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn next_read_timeout(
+        &self,
+        idle_started: Instant,
+        idle_timeout: Duration,
+        frame_deadline: Duration,
+        now: Instant,
+    ) -> Option<Duration> {
+        let remaining = match self.frame_started {
+            Some(started) => frame_deadline.checked_sub(now.saturating_duration_since(started))?,
+            None => idle_timeout.checked_sub(now.saturating_duration_since(idle_started))?,
+        };
+        if remaining.is_zero() {
             return None;
         }
-        if let Some(pos) = leftover.iter().position(|b| *b == b'\n') {
-            if pos > max_bytes {
+        Some(UNIX_POLL_SLICE.min(remaining))
+    }
+
+    fn read_frame<R: std::io::Read>(
+        &mut self,
+        reader: &mut R,
+        max_bytes: usize,
+        idle_timeout: Duration,
+        frame_deadline: Duration,
+        shutdown: Option<&AtomicBool>,
+        mut set_timeout: impl FnMut(Duration) -> std::io::Result<()>,
+    ) -> Option<String> {
+        use std::io::ErrorKind;
+
+        let idle_started = Instant::now();
+        let mut chunk = [0u8; 4096];
+
+        loop {
+            if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return None;
             }
-            let raw: Vec<u8> = leftover.drain(..=pos).collect();
-            return String::from_utf8(raw).ok();
-        }
-        if leftover.len() > max_bytes {
-            return None;
-        }
-        if let Some(started) = frame_started {
-            if started.elapsed() >= frame_deadline {
+            let now = Instant::now();
+            match self.take_complete_frame(max_bytes, frame_deadline, now) {
+                Ok(Some(frame)) => return Some(frame),
+                Ok(None) => {}
+                Err(()) => return None,
+            }
+            let slice_timeout =
+                self.next_read_timeout(idle_started, idle_timeout, frame_deadline, now)?;
+            if set_timeout(slice_timeout).is_err() {
                 return None;
             }
-        } else if idle_started.elapsed() >= idle_timeout {
-            return None;
-        }
-
-        match stream.read(&mut chunk) {
-            Ok(0) => return None,
-            Ok(n) => {
-                if frame_started.is_none() {
-                    frame_started = Some(Instant::now());
+            match reader.read(&mut chunk) {
+                Ok(0) => return None,
+                Ok(n) => {
+                    if self.append_chunk(&chunk[..n], max_bytes, Instant::now()).is_err() {
+                        return None;
+                    }
                 }
-                if leftover.len().saturating_add(n) > max_bytes {
-                    return None;
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    continue;
                 }
-                leftover.extend_from_slice(&chunk[..n]);
+                Err(_) => return None,
             }
-            Err(err)
-                if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-            {
-                continue;
-            }
-            Err(_) => return None,
         }
     }
 }
@@ -1986,14 +2354,18 @@ fn handle_unix_connection(
         Ok(w) => w,
         Err(_) => return,
     };
-    let mut leftover: Vec<u8> = Vec::default();
-    while let Some(line) = read_bounded_unix_frame(
+    let timeout_stream = match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let mut frame_reader = UnixFrameReader::new();
+    while let Some(line) = frame_reader.read_frame(
         &mut stream,
-        &mut leftover,
         MAX_RPC_FRAME_BYTES,
         UNIX_CLIENT_IDLE_TIMEOUT,
         UNIX_FRAME_DEADLINE,
         shutdown,
+        |timeout| timeout_stream.set_read_timeout(Some(timeout)),
     ) {
         if line.trim().is_empty() {
             continue;
@@ -2033,6 +2405,18 @@ fn serve_unix_until(
     policy: &PeerPolicy,
     shutdown: Option<&Arc<AtomicBool>>,
 ) -> std::io::Result<()> {
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    serve_unix_until_with_counter(socket_path, runtime_dir, policy, shutdown, active_conns)
+}
+
+#[cfg(unix)]
+fn serve_unix_until_with_counter(
+    socket_path: &str,
+    runtime_dir: &str,
+    policy: &PeerPolicy,
+    shutdown: Option<&Arc<AtomicBool>>,
+    active_conns: Arc<AtomicUsize>,
+) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
@@ -2057,7 +2441,6 @@ fn serve_unix_until(
     let taint_state = Arc::new(ServerTaintState::default());
     let shared_policy = Arc::new(policy.clone());
     let shared_runtime: Arc<str> = Arc::from(runtime_dir);
-    let active_conns = Arc::new(AtomicUsize::new(0));
     let hud_watch_conns = Arc::new(AtomicUsize::new(0));
     let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::default();
 
@@ -2242,6 +2625,32 @@ mod tests {
         json[start..start + end].parse::<u64>().ok()
     }
 
+    fn test_runtime_dir(label: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-osd-test-{label}-{}-{nonce:x}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create test runtime dir");
+        dir
+    }
+
+    fn write_reset_auth(dir: &Path, uid: u32, operator: &str, token: &str) -> std::path::PathBuf {
+        let path = dir.join(CIRCUIT_BREAKER_RESET_AUTH_FILE);
+        std::fs::write(&path, format!("uid={uid}\noperator={operator}\ntoken={token}\n"))
+            .expect("write reset auth");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod reset auth");
+        }
+        path
+    }
+
     #[test]
     fn scoped_write_errors_escape_path_and_detail_in_one_frame() {
         let response = scoped_path_error("tmp/\"bad\"", "line one\nline two");
@@ -2340,13 +2749,15 @@ mod tests {
 
     #[test]
     fn rpc_yield_vram_and_unknown_method() {
+        let dir = test_runtime_dir("yield-rpc");
+        let dir_str = dir.to_string_lossy();
         let gate = IntentGate::default();
         let yld = handle_rpc_line(
             "{\"method\":\"org.aios.Engine.YieldVramForGame\",\"priority\":3,\"params\":{}}",
             &gate,
-            DEFAULT_RUNTIME_DIR,
+            &dir_str,
         );
-        assert!(yld.contains("\"yielded\":false"));
+        assert!(yld.contains("\"yielded\":false"), "{yld}");
         assert!(yld.contains("\"elapsed_ms\":"));
         assert!(yld.contains("\"ai_vram_mb\":"));
         // On a dev machine without the yield script, yielded must be false (honest failure).
@@ -2354,14 +2765,15 @@ mod tests {
         let tainted = handle_rpc_line(
             "{\"method\":\"org.aios.Engine.YieldVramForGame\",\"priority\":3,\"params\":{\"tainted\":true}}",
             &gate,
-            DEFAULT_RUNTIME_DIR,
+            &dir_str,
         );
         assert!(tainted.contains("\"ok\":false"));
         assert!(tainted.contains("\"error\":\"require_human_approval\""));
 
-        let unk = handle_rpc_line("{\"method\":\"org.aios.Engine.Nope\"}", &gate, DEFAULT_RUNTIME_DIR);
+        let unk = handle_rpc_line("{\"method\":\"org.aios.Engine.Nope\"}", &gate, &dir_str);
         assert!(unk.contains("\"ok\":false"));
         assert!(unk.contains("unknown_method"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2572,11 +2984,13 @@ mod tests {
         let base = root.display().to_string();
         let target = format!("{base}/notes.txt");
 
+        let rt_dir = test_runtime_dir("scoped-rt");
+        let rt_str = rt_dir.to_string_lossy();
         let write_req = format!(
             "{{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{{\"path\":\"{}\",\"content\":\"hello\\nworld\"}}}}",
             json_escape(&target)
         );
-        let write_resp = handle_rpc_line(&write_req, &gate, DEFAULT_RUNTIME_DIR);
+        let write_resp = handle_rpc_line(&write_req, &gate, &rt_str);
         assert!(write_resp.contains("\"ok\":true"), "{write_resp}");
         assert!(write_resp.contains("\"bytes_written\":11"));
 
@@ -2584,7 +2998,7 @@ mod tests {
             "{{\"method\":\"org.aios.Engine.ScopedReadFile\",\"priority\":2,\"params\":{{\"path\":\"{}\"}}}}",
             json_escape(&target)
         );
-        let read_resp = handle_rpc_line(&read_req, &gate, DEFAULT_RUNTIME_DIR);
+        let read_resp = handle_rpc_line(&read_req, &gate, &rt_str);
         assert!(read_resp.contains("\"ok\":true"), "{read_resp}");
         assert!(read_resp.contains("hello\\nworld"));
 
@@ -2596,7 +3010,7 @@ mod tests {
             "{{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{{\"path\":\"{}\",\"content\":\"no\"}}}}",
             json_escape(&escape_target)
         );
-        let escape_resp = handle_rpc_line(&escape_req, &gate, DEFAULT_RUNTIME_DIR);
+        let escape_resp = handle_rpc_line(&escape_req, &gate, &rt_str);
         assert!(escape_resp.contains("\"ok\":false"), "{escape_resp}");
         assert!(!std::path::Path::new("/etc/aios-should-not-exist").exists());
 
@@ -2607,10 +3021,11 @@ mod tests {
             "{{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{{\"path\":\"{}\",\"content\":\"no\"}}}}",
             json_escape(&dangling)
         );
-        let dangling_resp = handle_rpc_line(&dangling_req, &gate, DEFAULT_RUNTIME_DIR);
+        let dangling_resp = handle_rpc_line(&dangling_req, &gate, &rt_str);
         assert!(dangling_resp.contains("\"ok\":false"), "{dangling_resp}");
 
         let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&rt_dir);
     }
 
     #[test]
@@ -2678,6 +3093,10 @@ mod tests {
         let clean_state = ServerTaintState::default();
         let clean_caller = CallerContext {
             peer_key: 55,
+            peer_uid: None,
+            peer_pid: None,
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: false,
         };
 
@@ -2761,6 +3180,10 @@ mod tests {
         let _ = std::fs::remove_file(&taint_file);
         let worker_caller = CallerContext {
             peer_key: 66,
+            peer_uid: None,
+            peer_pid: None,
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: true,
         };
         let worker_write = handle_rpc_line_with_context(
@@ -2784,6 +3207,10 @@ mod tests {
         let taint_state = ServerTaintState::default();
         let caller = CallerContext {
             peer_key: 4242,
+            peer_uid: None,
+            peer_pid: None,
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: false,
         };
         let read = handle_rpc_line_with_context(
@@ -2826,24 +3253,61 @@ mod tests {
 
     #[test]
     fn circuit_breaker_locks_after_three_failed_executions() {
+        let dir = test_runtime_dir("breaker-lock");
+        let dir_str = dir.to_string_lossy();
         let gate = Mutex::new(IntentGate::default());
         let taint = ServerTaintState::default();
         let caller = CallerContext::local_stdio();
         let req = "{\"method\":\"org.aios.Engine.ControlService\",\"priority\":2,\"params\":{\"verb\":\"status\",\"unit\":\"aios-nonexistent-unit.service\"}}";
         for _ in 0..3 {
-            let resp = handle_rpc_line_with_context(req, &gate, &taint, &caller, DEFAULT_RUNTIME_DIR);
+            let resp = handle_rpc_line_with_context(req, &gate, &taint, &caller, &dir_str);
             assert!(resp.contains("\"ok\":false"), "{resp}");
         }
-        let locked = handle_rpc_line_with_context(req, &gate, &taint, &caller, DEFAULT_RUNTIME_DIR);
+        let locked = handle_rpc_line_with_context(req, &gate, &taint, &caller, &dir_str);
         assert!(locked.contains("\"error\":\"circuit_breaker_locked\""), "{locked}");
         let eval = handle_rpc_line_with_context(
             "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"query_status\",\"target\":\"ai-osd.service\"}}",
             &gate,
             &taint,
             &caller,
-            DEFAULT_RUNTIME_DIR,
+            &dir_str,
         );
         assert!(eval.contains("DENY_CIRCUIT_BREAKER_LOCKED"), "{eval}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn breaker_persistence_fails_closed_on_missing_dir_and_rename_failure() {
+        let missing = std::env::temp_dir().join(format!(
+            "ai-osd-missing-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let missing_str = missing.to_string_lossy();
+        let gate = Mutex::new(IntentGate::default());
+        let taint = ServerTaintState::default();
+        let caller = CallerContext::local_stdio();
+        let req = "{\"method\":\"org.aios.Engine.ControlService\",\"priority\":2,\"params\":{\"verb\":\"status\",\"unit\":\"aios-nonexistent-unit.service\"}}";
+        let resp = handle_rpc_line_with_context(req, &gate, &taint, &caller, &missing_str);
+        assert!(resp.contains("\"error\":\"breaker_persistence_failed\""), "{resp}");
+        assert!(persist_gate_state(&missing_str, &IntentGate::with_strikes(3, 3)).is_err());
+
+        // Rename failure: create a directory at circuit_breaker.state so rename fails.
+        let dir = test_runtime_dir("breaker-rename-fail");
+        let dir_str = dir.to_string_lossy();
+        std::fs::create_dir_all(dir.join(CIRCUIT_BREAKER_STATE_FILE))
+            .expect("create blocking dir");
+        assert!(persist_gate_state(&dir_str, &IntentGate::with_strikes(3, 3)).is_err());
+        let mut locked_gate = IntentGate::default();
+        let err_resp =
+            persist_or_fail_closed(RpcMethod::ControlService, &dir_str, &mut locked_gate)
+                .expect("must fail closed");
+        assert!(err_resp.contains("\"error\":\"breaker_persistence_failed\""), "{err_resp}");
+        assert!(locked_gate.is_locked(), "gate must lock when persistence fails");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2912,52 +3376,134 @@ mod tests {
         // Lockout must survive daemon restart.
         let restarted_gate = Mutex::new(load_persisted_gate(&dir_str));
         assert!(lock_gate(&restarted_gate).is_locked(), "lockout must persist across restart");
-        let caller = CallerContext::local_stdio();
+        let stdio_caller = CallerContext::local_stdio();
+        let human_caller = CallerContext::authenticated_human(11, 1000, 4242, "alice");
+        let wrong_uid_caller = CallerContext::authenticated_human(12, 1001, 4243, "alice");
         let worker_caller = CallerContext {
             peer_key: 77,
+            peer_uid: Some(1000),
+            peer_pid: Some(4244),
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: true,
         };
+        let autonomous_peer = CallerContext::from_peer(&peer_auth::PeerIdentity {
+            creds: peer_auth::PeerCredentials {
+                pid: 4245,
+                uid: 1000,
+                gid: 1000,
+            },
+            cgroup_id: 78,
+            cgroup_path: Some("/ai-core.slice/ai-agent.service".to_string()),
+            untrusted_cgroup: false,
+        });
+        let human_peer = CallerContext::from_peer(&peer_auth::PeerIdentity {
+            creds: peer_auth::PeerCredentials {
+                pid: 4246,
+                uid: 1000,
+                gid: 1000,
+            },
+            cgroup_id: 79,
+            cgroup_path: Some("/user.slice/user-1000.slice/session-1.scope".to_string()),
+            untrusted_cgroup: false,
+        });
         let denied_eval = handle_rpc_line_with_context(
             "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"query_status\",\"target\":\"ai-osd.service\"}}",
             &restarted_gate,
             &taint,
-            &caller,
+            &stdio_caller,
             &dir_str,
         );
         assert!(denied_eval.contains("DENY_CIRCUIT_BREAKER_LOCKED"), "{denied_eval}");
 
-        // Autonomous, untrusted, or unconfirmed resets must be rejected.
+        // Out-of-band human reset token bound to UID 1000 and operator "alice".
+        let token = "tok_9f8e7d6c5b4a3210";
+        let auth_path = write_reset_auth(&dir, 1000, "alice", token);
+
+        // Autonomous, local_stdio, untrusted, identity-mismatch, wrong-UID, bad-token, or unconfirmed resets must fail.
         for (ctx, payload) in [
-            (&worker_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"confirm\":true}}"),
-            (&caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"auto\",\"confirm\":true}}"),
-            (&caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"model\",\"confirm\":true}}"),
-            (&caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"confirm\":false}}"),
+            (&stdio_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&worker_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&autonomous_peer, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&wrong_uid_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&human_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"mallory\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&human_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"wrong_token_00000\",\"confirm\":true}}"),
+            (&human_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"auto\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&human_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":false}}"),
         ] {
             let resp = handle_rpc_line_with_context(payload, &restarted_gate, &taint, ctx, &dir_str);
             assert!(resp.contains("\"error\":\"human_reset_denied\""), "{resp}");
             assert!(lock_gate(&restarted_gate).is_locked());
+            assert!(auth_path.exists(), "denied reset must not consume auth token");
         }
+
+        // Tainted or secret-read callers must also be denied.
+        let tainted_state = ServerTaintState::default();
+        tainted_state.record_sensitive_access(&human_caller);
+        let secret_denied = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}",
+            &restarted_gate,
+            &tainted_state,
+            &human_caller,
+            &dir_str,
+        );
+        assert!(secret_denied.contains("\"error\":\"human_reset_denied\""), "{secret_denied}");
+        assert!(lock_gate(&restarted_gate).is_locked());
 
         // Corrupted breaker state file fails closed locked.
         std::fs::write(dir.join(CIRCUIT_BREAKER_STATE_FILE), "corrupt\n").expect("corrupt state");
         assert!(load_persisted_gate(&dir_str).is_locked());
 
-        // Authenticated human reset unlocks and persists clean state across restart.
+        // Authenticated human session peer derives approver from out-of-band auth, persists, and consumes token.
         let reset_ok = handle_rpc_line_with_context(
-            "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"confirm\":true}}",
+            "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}",
             &restarted_gate,
             &taint,
-            &caller,
+            &human_peer,
             &dir_str,
         );
         assert!(reset_ok.contains("\"reset\":true"), "{reset_ok}");
+        assert!(reset_ok.contains("\"approver\":\"alice\""), "{reset_ok}");
+        assert!(!auth_path.exists(), "single-use reset token must be consumed");
+
+        // Persistence failure during reset must keep gate locked and report breaker_persistence_failed.
+        let fail_dir = test_runtime_dir("reset-persist-fail");
+        let fail_dir_str = fail_dir.to_string_lossy();
+        std::fs::create_dir_all(fail_dir.join(CIRCUIT_BREAKER_STATE_FILE))
+            .expect("create blocking state dir");
+        write_reset_auth(&fail_dir, 1000, "alice", "tok_persist_fail_000");
+        let fail_gate = Mutex::new(IntentGate::with_strikes(3, 3));
+        let persist_fail = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_persist_fail_000\",\"confirm\":true}}",
+            &fail_gate,
+            &taint,
+            &human_peer,
+            &fail_dir_str,
+        );
+        assert!(
+            persist_fail.contains("\"error\":\"breaker_persistence_failed\""),
+            "{persist_fail}"
+        );
+        assert!(lock_gate(&fail_gate).is_locked());
+        let _ = std::fs::remove_dir_all(&fail_dir);
+
+        // Replaying consumed token must fail.
+        let replay = handle_rpc_line_with_context(
+            "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}",
+            &restarted_gate,
+            &taint,
+            &human_caller,
+            &dir_str,
+        );
+        assert!(replay.contains("\"error\":\"human_reset_denied\""), "{replay}");
+
         let reloaded = Mutex::new(load_persisted_gate(&dir_str));
         assert!(!lock_gate(&reloaded).is_locked());
         let after_reset = handle_rpc_line_with_context(
             "{\"method\":\"org.aios.Engine.EvaluateIntent\",\"priority\":2,\"params\":{\"verb\":\"query_status\",\"target\":\"ai-osd.service\"}}",
             &reloaded,
             &taint,
-            &caller,
+            &stdio_caller,
             &dir_str,
         );
         assert!(after_reset.contains("ALLOW_EXECUTE"), "{after_reset}");
@@ -2966,54 +3512,216 @@ mod tests {
 
     #[test]
     fn concurrent_taint_transition_blocks_queued_mutating_request() {
+        let dir = test_runtime_dir("taint-transition");
+        let dir_str = dir.to_string_lossy().into_owned();
         let gate = Arc::new(Mutex::new(IntentGate::default()));
         let taint = Arc::new(ServerTaintState::default());
         let caller = CallerContext {
             peer_key: 42,
+            peer_uid: Some(1000),
+            peer_pid: Some(100),
+            cgroup_path: None,
+            human_operator: None,
             untrusted_origin: false,
         };
+        let entered = Arc::new(std::sync::Barrier::new(2));
         let guard = lock_gate(&gate);
         let g2 = Arc::clone(&gate);
         let t2 = Arc::clone(&taint);
         let c2 = caller.clone();
+        let b2 = Arc::clone(&entered);
+        let rd2 = dir_str.clone();
         let queued = std::thread::spawn(move || {
-            handle_rpc_line_with_context(
+            handle_scoped_write_file_inner(
                 "{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{\"path\":\"/var/lib/ai-os/queued.txt\",\"content\":\"x\",\"tainted\":false,\"secret_read\":false}}",
                 &g2,
                 &t2,
                 &c2,
-                DEFAULT_RUNTIME_DIR,
+                &rd2,
+                || {
+                    b2.wait();
+                },
             )
         });
-        std::thread::sleep(Duration::from_millis(50));
+        entered.wait();
         taint.record_sensitive_access(&caller);
         drop(guard);
         let resp = queued.join().expect("join queued write");
         assert!(resp.contains("\"error\":\"require_human_approval\""), "{resp}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn yield_queue_delay_past_300ms_fails_and_records_breaker_failure() {
+        let dir = test_runtime_dir("yield-queue");
+        let dir_str = dir.to_string_lossy().into_owned();
         let gate = Arc::new(Mutex::new(IntentGate::default()));
         let taint = Arc::new(ServerTaintState::default());
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let runner_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let guard = lock_gate(&gate);
         let g2 = Arc::clone(&gate);
         let t2 = Arc::clone(&taint);
+        let b2 = Arc::clone(&entered);
+        let rc2 = Arc::clone(&runner_calls);
+        let rd2 = dir_str.clone();
         let queued = std::thread::spawn(move || {
             let caller = CallerContext::local_stdio();
-            handle_rpc_line_with_context(
+            handle_yield_vram_with_runner(
                 "{\"method\":\"org.aios.Engine.YieldVramForGame\",\"priority\":3,\"params\":{}}",
                 &g2,
                 &t2,
                 &caller,
-                DEFAULT_RUNTIME_DIR,
+                &rd2,
+                || {
+                    b2.wait();
+                },
+                |_script| {
+                    rc2.fetch_add(1, Ordering::SeqCst);
+                    (true, 5)
+                },
             )
         });
-        std::thread::sleep(Duration::from_millis(350));
+        entered.wait();
+        std::thread::sleep(Duration::from_millis(320));
         drop(guard);
         let resp = queued.join().expect("join queued yield");
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 1, "injected runner must execute once");
         assert!(resp.contains("\"ok\":false"), "{resp}");
-        assert!(lock_gate(&gate).consecutive_failures() >= 1);
+        assert!(resp.contains("\"ai_vram_mb\":0"), "runner reported verified yield: {resp}");
+        assert_eq!(lock_gate(&gate).consecutive_failures(), 1);
+        assert_eq!(load_persisted_gate(&dir_str).consecutive_failures(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unix_frame_reader_bounds_coalesced_deadline_and_scans_linearly() {
+        let now = Instant::now();
+        // Exact limit succeeds (len including '\n' == max_bytes).
+        let mut r = UnixFrameReader::new();
+        r.append_chunk(b"abcd\n", 5, now).expect("exact limit");
+        assert_eq!(
+            r.take_complete_frame(5, Duration::from_secs(10), now).unwrap().as_deref(),
+            Some("abcd\n")
+        );
+
+        // Limit + 1 fails.
+        let mut r = UnixFrameReader::new();
+        assert!(r.append_chunk(b"abcde\n", 5, now).is_err());
+
+        // Coalesced valid frame followed immediately by next request must preserve frame 2.
+        let mut r = UnixFrameReader::new();
+        r.append_chunk(b"abcd\nxy", 5, now).expect("coalesced valid + next");
+        let first_started = r.frame_started.expect("frame 1 arrival");
+        assert_eq!(
+            r.take_complete_frame(5, Duration::from_secs(10), now).unwrap().as_deref(),
+            Some("abcd\n")
+        );
+        // Arrival timestamp of pipelined bytes must be preserved.
+        assert_eq!(r.frame_started, Some(first_started));
+        assert_eq!(r.buf, b"xy");
+
+        // Completed frame past deadline must be rejected even if '\n' is present.
+        let mut r = UnixFrameReader::new();
+        r.append_chunk(b"ok\n", 16, now).expect("append");
+        assert!(r.take_complete_frame(16, Duration::from_millis(50), now + Duration::from_millis(50)).is_err());
+
+        // Fragmented near-limit frame scans each byte once (linear, not quadratic).
+        let mut r = UnixFrameReader::new();
+        let frag_count = 64usize;
+        for _ in 0..frag_count {
+            r.append_chunk(&[b'a'; 16], 2048, now).expect("fragment");
+            assert_eq!(r.take_complete_frame(2048, Duration::from_secs(10), now).unwrap(), None);
+            // Repeated timeout checks must not rescan buffered bytes.
+            assert_eq!(r.take_complete_frame(2048, Duration::from_secs(10), now).unwrap(), None);
+        }
+        r.append_chunk(b"\n", 2048, now).expect("terminator");
+        let completed = r.take_complete_frame(2048, Duration::from_secs(10), now).unwrap().unwrap();
+        assert_eq!(completed.len(), frag_count * 16 + 1);
+        assert_eq!(r.bytes_scanned, completed.len());
+
+        // Exercise read_frame and bounded timeout slicing directly across two coalesced frames.
+        let mut r = UnixFrameReader::new();
+        let mut cursor = std::io::Cursor::new(b"first\nsecond\n".to_vec());
+        let mut seen_timeouts: Vec<Duration> = Vec::default();
+        let f1 = r
+            .read_frame(
+                &mut cursor,
+                64,
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+                None,
+                |t| {
+                    seen_timeouts.push(t);
+                    Ok(())
+                },
+            )
+            .expect("first coalesced frame");
+        let f2 = r
+            .read_frame(
+                &mut cursor,
+                64,
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+                None,
+                |t| {
+                    seen_timeouts.push(t);
+                    Ok(())
+                },
+            )
+            .expect("second coalesced frame");
+        assert_eq!(f1, "first\n");
+        assert_eq!(f2, "second\n");
+        assert!(!seen_timeouts.is_empty());
+        assert!(seen_timeouts.iter().all(|t| *t <= UNIX_POLL_SLICE));
+
+        // Deterministic deadline-boundary test: partial byte starts the frame clock,
+        // then mock reader sleeps past frame_deadline before completing "late\n".
+        struct DelayedLineReader {
+            delay: Duration,
+            step: u8,
+        }
+        impl std::io::Read for DelayedLineReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.step {
+                    0 => {
+                        self.step = 1;
+                        let data = b"la";
+                        buf[..data.len()].copy_from_slice(data);
+                        Ok(data.len())
+                    }
+                    1 => {
+                        self.step = 2;
+                        std::thread::sleep(self.delay);
+                        let data = b"te\n";
+                        buf[..data.len()].copy_from_slice(data);
+                        Ok(data.len())
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let mut r = UnixFrameReader::new();
+        let deadline = Duration::from_millis(40);
+        let mut delayed = DelayedLineReader {
+            delay: Duration::from_millis(60),
+            step: 0,
+        };
+        let mut cap_timeouts: Vec<Duration> = Vec::default();
+        let timed_out = r.read_frame(
+            &mut delayed,
+            64,
+            Duration::from_secs(1),
+            deadline,
+            None,
+            |t| {
+                cap_timeouts.push(t);
+                Ok(())
+            },
+        );
+        assert!(timed_out.is_none(), "completed frame arriving after deadline must be rejected");
+        assert!(cap_timeouts.len() >= 2);
+        assert!(cap_timeouts[1] <= deadline, "second read timeout must be capped to remaining frame deadline: {:?}", cap_timeouts);
     }
 
     #[cfg(all(unix, target_os = "linux"))]
@@ -3207,10 +3915,18 @@ mod tests {
         let euid = peer_auth::current_euid();
         let shutdown = Arc::new(AtomicBool::new(false));
         let sd_server = Arc::clone(&shutdown);
+        let active_conns = Arc::new(AtomicUsize::new(0));
+        let ac_server = Arc::clone(&active_conns);
         let server_handle = std::thread::spawn(move || {
             let policy = PeerPolicy::for_daemon(euid, &[]);
-            serve_unix_until(&sock_server, DEFAULT_RUNTIME_DIR, &policy, Some(&sd_server))
-                .expect("serve unix until shutdown");
+            serve_unix_until_with_counter(
+                &sock_server,
+                DEFAULT_RUNTIME_DIR,
+                &policy,
+                Some(&sd_server),
+                ac_server,
+            )
+            .expect("serve unix until shutdown");
         });
 
         let mut held: Vec<UnixStream> = Vec::default();
@@ -3226,7 +3942,11 @@ mod tests {
             let client = connected.unwrap_or_else(|| panic!("connect slot {idx}"));
             held.push(client);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while active_conns.load(Ordering::Acquire) < MAX_UNIX_CONNECTIONS {
+            assert!(Instant::now() < wait_deadline, "slots did not saturate in time");
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         // 17th connection must receive transport-level server_busy and EOF.
         let busy_client = UnixStream::connect(&sock_path).expect("connect busy client");
@@ -3241,9 +3961,13 @@ mod tests {
         let mut eof = String::default();
         assert_eq!(reader.read_line(&mut eof).expect("expect EOF"), 0);
 
-        // Dropping one idle slot must allow the next client to succeed.
+        // Dropping one idle slot must allow the next client to succeed once observed released.
         drop(held.pop());
-        std::thread::sleep(Duration::from_millis(100));
+        let release_deadline = Instant::now() + Duration::from_secs(2);
+        while active_conns.load(Ordering::Acquire) >= MAX_UNIX_CONNECTIONS {
+            assert!(Instant::now() < release_deadline, "released slot was not observed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let mut recovered = UnixStream::connect(&sock_path).expect("connect recovered");
         recovered
             .set_read_timeout(Some(Duration::from_secs(2)))

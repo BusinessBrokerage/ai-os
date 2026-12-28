@@ -1,10 +1,9 @@
 import importlib.util
 import json
 import os
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("gaming_yield", ROOT / "os/scripts/gaming_yield.py")
@@ -22,8 +21,8 @@ class GamingYield(unittest.TestCase):
         self.assertEqual(set(unit["Install"]), {"wantedby"})
 
     def test_preboot_yield_fixture(self):
-        import sys
         import subprocess
+        import sys
         smoke = (ROOT / "scripts/smoke-linux.sh").read_text(encoding="utf-8")
         fixture = smoke.split("=== Installed yield helper:", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         self.assertIn("/usr/libexec/ai-os/gaming_yield.py", fixture)
@@ -49,6 +48,7 @@ class GamingYield(unittest.TestCase):
 
     def test_stop_and_recheck(self):
         with patch.object(gaming, "unload") as unload, patch.object(gaming, "clear") as clear, \
+                patch.object(gaming, "_query_router_main_pid", return_value=("active", 101)), \
                 patch.object(gaming.subprocess, "call", return_value=0) as service:
             clear.side_effect = [False, True, False, False]
             self.assertEqual(gaming.main("start"), 0)
@@ -57,6 +57,20 @@ class GamingYield(unittest.TestCase):
             unload.side_effect = TimeoutError()
             service.return_value = 1
             self.assertEqual(gaming.main("start"), 1)
+
+    def test_gaming_yield_marker_lifecycle(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as rt_dir, \
+                patch.object(gaming, "unload"), \
+                patch.object(gaming, "clear", return_value=True), \
+                patch.object(gaming, "_query_router_main_pid", return_value=("active", 101)), \
+                patch.object(gaming.subprocess, "call", return_value=0):
+            marker = Path(rt_dir) / "gaming_yield.active"
+            self.assertEqual(gaming.main("start", runtime_dir=rt_dir), 0)
+            self.assertTrue(marker.exists())
+            self.assertEqual(gaming.main("end", runtime_dir=rt_dir), 0)
+            self.assertFalse(marker.exists())
 
     def test_memory_evidence(self):
         with patch.object(gaming.subprocess, "check_output") as smi:
@@ -68,6 +82,19 @@ class GamingYield(unittest.TestCase):
             smi.side_effect = ["101\n", "101, /usr/bin/llama-server, 211\n", ""]
             self.assertTrue(gaming.clear())
             smi.side_effect = lambda cmd, **_: "101\n" if "MainPID" in cmd else "101, [N/A], 211\n"
+            self.assertFalse(gaming.clear())
+            # Failed MainPID lookup combined with unavailable process name must fail closed.
+            def fail_pid_unknown_name(cmd, **_):
+                if "MainPID" in cmd:
+                    raise OSError("systemctl unavailable")
+                return "101, [N/A], 211\n"
+            smi.side_effect = fail_pid_unknown_name
+            self.assertFalse(gaming.clear())
+            # Known router PID preserved across stop verification must still fail closed on [N/A].
+            smi.side_effect = lambda cmd, **_: "0\n" if "MainPID" in cmd else "101, [N/A], 211\n"
+            self.assertFalse(gaming.clear(known_router_pid=101))
+            # Malformed PID field must fail closed.
+            smi.side_effect = lambda cmd, **_: "0\n" if "MainPID" in cmd else "badpid, /usr/bin/game, 211\n"
             self.assertFalse(gaming.clear())
             smi.side_effect = FileNotFoundError()
             self.assertFalse(gaming.clear())
@@ -82,8 +109,8 @@ class GamingYield(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "requires POSIX bash")
     def test_accelerator_arguments_reach_qemu(self):
         import shutil
-        import tempfile
         import subprocess
+        import tempfile
         bash = shutil.which("bash")
         if not bash:
             self.skipTest("requires Linux bash")

@@ -118,12 +118,31 @@ def make_exe(path, body):
         fh.write(body)
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-def run_prod_case(name, handler_cls, expect_rc, expect_stop_args, expect_post=None, max_elapsed=None, initial_rows=None, cleared_rows=None, stop_rc=0):
-    state = {"posts": [], "release": threading.Event()}
+def run_prod_case(
+    name,
+    handler_cls,
+    expect_rc,
+    expect_stop_args,
+    expect_post=None,
+    max_elapsed=None,
+    initial_rows=None,
+    cleared_rows=None,
+    stop_rc=0,
+    mainpid_rc=0,
+    expect_deadline_window=None,
+):
+    state = {"posts": [], "release": threading.Event(), "get_entered_at": None}
     stop_log = os.path.join(fixtures, f"{name}.stop")
-    if os.path.exists(stop_log):
-        os.unlink(stop_log)
+    stop_ts_log = os.path.join(fixtures, f"{name}.stop_ts")
+    for p in (stop_log, stop_ts_log):
+        if os.path.exists(p):
+            os.unlink(p)
     vram_flag = os.path.join(fixtures, f"{name}.cleared")
+    case_rt_dir = os.path.join(fixtures, f"{name}-rt")
+    os.makedirs(case_rt_dir, exist_ok=True)
+    gaming_marker = os.path.join(case_rt_dir, "gaming_yield.active")
+    if os.path.exists(gaming_marker):
+        os.unlink(gaming_marker)
     if os.path.exists(vram_flag):
         os.unlink(vram_flag)
 
@@ -147,11 +166,15 @@ fi
         sc_path,
         f"""#!/usr/bin/env bash
 if [[ "$*" == "show -p MainPID --value ai-gpu-router.service" ]]; then
+    if [[ {mainpid_rc} -ne 0 ]]; then
+        exit {mainpid_rc}
+    fi
     echo 101
     exit 0
 fi
 if [[ "$*" == "stop ai-gpu-router.service" ]]; then
     echo "$*" >> "{stop_log}"
+    "{sys.executable}" -c 'import time; print(f"{{time.time():.6f}}")' >> "{stop_ts_log}"
     if [[ {stop_rc} -eq 0 ]]; then
         touch "{vram_flag}"
     fi
@@ -172,13 +195,27 @@ exit 2
     thread.start()
     t0 = time.monotonic()
     try:
-        rc = gaming_yield.main("unload", host="127.0.0.1", port=port, nvidia_smi=smi_path, systemctl=sc_path)
+        rc = gaming_yield.main(
+            "unload",
+            host="127.0.0.1",
+            port=port,
+            nvidia_smi=smi_path,
+            systemctl=sc_path,
+            runtime_dir=case_rt_dir,
+        )
         elapsed = time.monotonic() - t0
         assert rc == expect_rc, f"{name}: rc={rc}, expected={expect_rc}"
+        assert os.path.exists(gaming_marker), f"{name}: gaming_yield.active marker not created"
         if max_elapsed is not None:
             assert elapsed <= max_elapsed, f"{name}: elapsed={elapsed:.3f}s > {max_elapsed}s"
         logged = open(stop_log, encoding="utf-8").read().splitlines() if os.path.exists(stop_log) else []
         assert logged == expect_stop_args, f"{name}: stop_args={logged}, expected={expect_stop_args}"
+        if expect_deadline_window is not None:
+            assert state["get_entered_at"] is not None, f"{name}: stalled GET handler was never entered"
+            stop_ts = float(open(stop_ts_log, encoding="utf-8").read().splitlines()[0])
+            wait_s = stop_ts - state["get_entered_at"]
+            lo, hi = expect_deadline_window
+            assert lo <= wait_s <= hi, f"{name}: unload deadline wait={wait_s:.3f}s outside [{lo}, {hi}]s"
         if expect_post is not None:
             assert state["posts"] == expect_post, f"{name}: posts={state['posts']}, expected={expect_post}"
         print(f"PASS: {name}")
@@ -218,7 +255,8 @@ class StalledHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        # Hold connection open without ever returning an HTTP error; only the 500 ms deadline may abort it.
+        # Record entry and hold open without returning an HTTP error; only the 500 ms deadline may abort it.
+        self.ctx["get_entered_at"] = time.time()
         self.ctx["release"].wait(3.0)
 
 run_prod_case(
@@ -234,6 +272,7 @@ run_prod_case(
     0,
     ["stop ai-gpu-router.service"],
     max_elapsed=1.2,
+    expect_deadline_window=(0.40, 0.90),
 )
 run_prod_case(
     "prod-mainpid-unknown-name",
@@ -243,6 +282,16 @@ run_prod_case(
     initial_rows="101, [N/A], 1024\\n",
     cleared_rows="101, [N/A], 1024\\n",
     stop_rc=0,
+)
+run_prod_case(
+    "prod-failed-mainpid-unknown-name",
+    StalledHandler,
+    1,
+    ["stop ai-gpu-router.service"],
+    initial_rows="101, [N/A], 1024\\n",
+    cleared_rows="101, [N/A], 1024\\n",
+    stop_rc=0,
+    mainpid_rc=1,
 )
 run_prod_case(
     "prod-stop-failure",
