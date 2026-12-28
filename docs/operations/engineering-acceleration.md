@@ -130,3 +130,34 @@ The panel explicitly labels the source revision (and dirty worktree for the
 R4 snapshot) even when it differs from current HEAD. Missing or malformed
 receipts display unavailable; live routing and dispatch remain HOLD regardless
 of any receipt content.
+
+### Sprint 4: synthetic FIM verification (no model execution)
+
+The small CPU autocomplete experiment uses `scripts/eaa_fim.py`, separate
+from R4 historical replay and the production manifest. Its 20 synthetic
+Python fixtures have at least four independent typed input/output vectors
+each, including boundary values. The designated CPU FIM candidate remains
+staged and unloaded; future Rust/JavaScript/shell cases require separately
+verified isolation. This first set is intentionally limited to integer and
+Boolean expressions inserted between a fixed prefix and suffix.
+
+```powershell
+python -B -m scripts.eaa_fim
+python -B -m unittest scripts.test_eaa_fim -v
+```
+
+The first command exports only prompts and their hashes; expected expressions
+and vectors are not in the prompt. Scoring accepts a single externally
+captured expression on stdin with `--score F01`. It uses a bounded,
+allowlisted AST interpreter, never eval, exec, subprocess, a shell, or
+generated imports. It distinguishes exact reference match from typed vector
+success, rejects unsupported code even in inactive branches, and does not
+write a file or call a model. A fixture passing is not full semantic,
+security, sandbox, model performance, or historical R4 evidence. The
+reference tests exercise the evaluator, not inference. Do not send the
+verifier or corpus answers into model context.
+
+The candidate must still be admitted by a trusted shared reservation and
+fresh telemetry before any actual inference; the proposed 20-case two-trial
+comparison is not yet a run. Keep one GPU model, existing RAM/VRAM ceilings,
+endpoint policy, no automatic promotion, and the release HOLD.
