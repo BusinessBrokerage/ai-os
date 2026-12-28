@@ -31,6 +31,7 @@ HARD_INVARIANTS:
 
 KEY_PATHS:
 - docs/ROADMAP.md
+- docs/operations/performance-registry.md (measurement adoption and compact agent navigation; use CTO brief with PIR)
 - docs/adr/001-kernel-and-os-base.md
 - docs/adr/002-hardware-and-model-matrix.md
 - docs/adr/003-taint-security-and-sandbox.md

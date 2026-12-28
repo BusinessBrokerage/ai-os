@@ -249,6 +249,20 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(onboarding["error_ledger_matches"][0]["citation"], "docs/ERROR_LEDGER.md:3")
         self.assertEqual(len(onboarding["invariant_matches"]), 1)
 
+    def test_performance_brief_routes_to_scoped_registry_without_authority(self) -> None:
+        doc = self.root / "docs" / "operations" / "performance-registry.md"
+        doc.parent.mkdir(parents=True)
+        doc.write_text("# PIR\n", encoding="utf-8")
+        code, briefing = self.run_cli("brief", "PIR latency instrumentation")
+        self.assertEqual(code, 0)
+        self.assertEqual(briefing["enforcement"], "ADVISORY_ONLY")
+        self.assertEqual(briefing["project"]["ci_status"], "UNKNOWN")
+        onboarding = briefing["onboarding"]
+        self.assertIn("performance_registry", onboarding["matched_topics"])
+        self.assertIn("docs/operations/performance-registry.md", onboarding["relevant_files"])
+        self.assertIn("studio/performance-registry.js", onboarding["missing_expected_files"])
+        self.assertTrue(any("Never infer authorization" in item for item in onboarding["domain_guardrails"]))
+
     def test_bootstrap_reports_sibling_worktrees_read_only_without_breaking_staleness(self) -> None:
         sibling = pathlib.Path(self.tmp) / "sibling-wt"
         self.git("worktree", "add", str(sibling), "-b", "sibling-branch")

@@ -73,6 +73,87 @@ RAM 13,500 MiB; VRAM 5,300 internal / 4,800 external, unknown conservative.
 One resident GPU model. No application closure, unload, automatic recovery,
 new model inference or deployment is introduced by this registry.
 
+## Architecture adoption: measure work, not the agent
+
+Every meaningful engineering task should carry a task ID, attempt ID, exact
+input revision and a trace ID as instrumentation becomes available. Register
+new measurable operations before adding instrumentation; reuse existing IDs
+when semantics match. An operation is only live after its actual call path
+has a tested measurement hook. Until then retain coverage gaps explicitly.
+Include failed, blocked, cancelled and abandoned attempts, and distinguish
+unknown from zero. Do not double-count a task, a child tool call, and a CI
+receipt as three completed tasks. For manual and third-party work use a
+source-linked handoff receipt, not invented timings or private session scraping.
+
+The measurement hook belongs at the existing boundary, not in agent prompts:
+Studio HTTP/request and UI render; Forge planning, routing, execution and
+verification; existing gateway/agent metadata; local CI/build stages; and
+Governor samples. Propagate trace/attempt identity when one component calls
+another. Each producer records stable operation IDs and structured outcomes;
+only the canonical ledger writer persists normalized samples. Existing stores
+remain owners of operational state and raw evidence. The registry indexes
+or references these stores; it does not duplicate their content.
+
+The architecture consumes the same record through three separate paths:
+
+- **Navigation:** compact read-only operation and capability discovery;
+  precise evidence and relevant file/symbol links on request.
+- **Planning:** advisory aggregates for comparable verified workload classes;
+  missing, stale or mismatched evidence cannot recommend a faster route.
+- **Kaizen:** measured bottlenecks create proposed tasks with baseline, target,
+  scope, verifier and paired-trial acceptance criteria. The next measurement
+  records whether the change actually improved speed, quality or cost.
+  No recommendation is an approval, reservation, dispatch or automatic fix.
+
+### Low-friction agent experience (progressive disclosure)
+
+Use the existing `cto brief` and `cto resume` as the offline entry point. The
+PIR-specific brief returns only relevant anchors, guardrails and a targeted
+check. `tools/studio_mcp.py` is the established read-only agent interface;
+future compact discovery and detail calls should extend it, not start another
+agent server. The human-facing Studio and agent API consume the same
+projections. Prefer one bounded snapshot (project/ref, active task, blockers,
+coverage, most relevant evidence IDs, next action) over multiple polls or a
+full UI/whole-repo scan. Return machine-readable typed objects, stable IDs,
+pagination and explicit unavailable/truncated fields. First page is summary
+only; retrieve details only by exact operation/task/artifact IDs. No raw
+receipt body or unrestricted path parameter. Cache by revision, policy hash
+and source freshness; invalidate when inputs change. Separate read-only
+navigation from all mutating actions. Existing policy and taint gates remain
+non-negotiable.
+
+Proposed fast-path targets, **not measured claims**: summary response <=2 KiB
+UTF-8; scoped evidence pack <=1,500 estimated tokens; one overview call per
+handoff; no inference calls to retrieve a deterministic record. Record response
+bytes, estimated/actual context tokens separately, lookup latency, source age,
+cache hit/miss and extra tool calls. For small local models, use exact pinned
+file/symbol retrieval and deterministic filtering before opening a full file.
+Tool errors return a minimal reason and next permitted action, not whole logs.
+
+### Instrumentation overhead and completion criteria
+
+Start with opt-in shadow instrumentation. Aim for <=1% median wall overhead
+on matched representative operations; report absolute overhead too, since
+percentages on sub-millisecond functions are unstable. Measure p95 with
+adequate samples, CPU/memory, queue drops and persistence latency; compare
+instrumentation off/on with identical workload and outputs. No extra service,
+GPU model, per-token SQLite writes or network exporter. Use a bounded queue,
+batch writes, fixed cardinality, capped samples and acknowledged loss counts.
+A full or unavailable buffer must never block ordinary work indefinitely;
+mark coverage incomplete and never turn incomplete evidence into a PASS.
+Always record whole task/attempt outcomes once available; sample high-volume
+child spans only with explicit sampling policy and denominator. Critical
+security/approval/audit evidence stays in its own unsampled existing store.
+
+For each new feature or optimization, its local review/checkpoint must state:
+operation IDs affected, measured evidence references (or explicit gap),
+verification result, before/after comparison when claimed, and next missing
+measurement. A feature may be developed while instrumentation is incomplete;
+it may not be described as measured/optimized without a valid receipt.
+This adoption contract is advisory documentation until hooks and storage
+are implemented and verified. Do not use any metrics to relax hardware caps,
+security gates or release HOLD.
+
 ## Atomic next steps
 
 1. PIR-01 (this patch): catalog, existing-receipt projection, coverage display,
@@ -87,6 +168,9 @@ new model inference or deployment is introduced by this registry.
    distinguish observed/synthetic/reported, missing and stale data.
 6. PIR-06: paired benchmarks, coverage/quality/latency dashboard, and a
    reviewed Kaizen backlog; only rank measured avoidable time.
+7. PIR-07: compact MCP/CLI agent discovery, bounded scoped evidence and
+   revision-keyed caching; measure bytes, tokens, latency and query count.
+   Start the read-only discovery slice alongside PIR-02, before routing advice.
 
 References for the contract: [W3C Trace Context](https://www.w3.org/TR/trace-context/),
 [OpenTelemetry traces](https://opentelemetry.io/docs/concepts/signals/traces/),

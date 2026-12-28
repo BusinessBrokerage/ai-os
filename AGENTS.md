@@ -8,6 +8,7 @@ This repository is engineered to be built with **maximum local execution and min
 - **Read invariants & known bugs:** `llms.txt` and `docs/ERROR_LEDGER.md` (before editing any core/OS/workflow/Studio file).
 - **Builders:** run `python tools/ai-forge.py cto brief "<your task>"` and `python tools/ai-forge.py cto resume` (`cto history` lists retained local checkpoints; `ci_status` and `approval_status` stay `UNKNOWN` until verified separately).
 - **Reviewers:** run `python tools/ai-forge.py cto review-pack --base <ref> --head HEAD` to get a deterministic, line-verified, token-counted diff pack instead of reading whole files.
+- **Performance evidence:** for each scoped change record relevant PIR operation IDs, evidence or explicit measurement gaps, and verification outcome. See `docs/operations/performance-registry.md`; unmeasured work is not a measured improvement, and metrics never authorize dispatch or promotion.
 
 ---
 

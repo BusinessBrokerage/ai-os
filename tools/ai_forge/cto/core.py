@@ -91,6 +91,17 @@ TASK_ROUTING_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str
         ("npm --prefix studio run check",),
     ),
     (
+        "performance_registry",
+        ("pir", "performance", "latency", "instrumentation", "trace", "kaizen"),
+        (
+            "docs/operations/performance-registry.md",
+            "studio/performance-registry.js",
+            "tools/studio_mcp.py",
+        ),
+        ("Use existing evidence and stable operation IDs; distinguish historical, live and unmeasured data. Never infer authorization from a metric.",),
+        ('node --test --test-name-pattern="EAA|performance registry" studio/tests/studio.test.mjs',),
+    ),
+    (
         "virtual_cto_and_forge",
         ("cto", "checkpoint", "handover", "resume", "forge", "history", "brief"),
         (
