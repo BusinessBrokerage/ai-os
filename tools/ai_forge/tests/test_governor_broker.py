@@ -1,0 +1,140 @@
+import json
+import os
+import socket
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from tools.ai_forge.governor import Snapshot
+from tools.ai_forge.governor_broker import ShadowBroker, _validate_metadata
+from tools.ai_forge.governor_reservations import ShadowReservations
+
+
+def _info(mode, uid=0, links=1):
+    return SimpleNamespace(st_mode=mode, st_uid=uid, st_nlink=links)
+
+
+class BrokerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.db = self.root / "broker.sqlite"
+        self.store = ShadowReservations.create_fixture(self.db)
+        self.sock = self.root / "broker.sock"
+
+    def test_metadata_rejects_untrusted_paths(self):
+        _validate_metadata(_info(stat.S_IFDIR | 0o700), directory=True, private=True)
+        _validate_metadata(_info(stat.S_IFREG | 0o600), directory=False, private=True)
+        for info, directory, private in (
+            (_info(stat.S_IFLNK | 0o700), True, True),
+            (_info(stat.S_IFDIR | 0o777), True, True),
+            (_info(stat.S_IFDIR | 0o775), True, False),
+            (_info(stat.S_IFREG | 0o644), False, True),
+            (_info(stat.S_IFREG | 0o600, uid=1000), False, True),
+            (_info(stat.S_IFREG | 0o600, links=2), False, True),
+        ):
+            with self.assertRaises(PermissionError):
+                _validate_metadata(info, directory=directory, private=private)
+
+    def test_unsupported_platform_fails_before_access(self):
+        with patch("tools.ai_forge.governor_broker.sys.platform", "win32"), \
+             patch("tools.ai_forge.governor_broker._validate_database") as validate:
+            with self.assertRaises(RuntimeError):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            validate.assert_not_called()
+
+    def test_missing_database_does_not_bind_or_recreate(self):
+        missing = self.root / "missing.sqlite"
+        with patch("tools.ai_forge.governor_broker.sys.platform", "linux"), \
+             patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True), \
+             patch.object(socket, "SO_PEERCRED", 17, create=True), \
+             patch("tools.ai_forge.governor_broker._validate_directory"):
+            with self.assertRaises(FileNotFoundError):
+                ShadowBroker.open(socket_path=self.sock, database_path=missing)
+        self.assertFalse(missing.exists())
+        self.assertFalse(self.sock.exists())
+
+    def test_listener_shadow_ipc_and_restart_fails_closed(self):
+        snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+        prior = self.store.try_reserve(job_id="prior", ram_mib=1500, vram_mib=0, gpu=False, sample=snap)
+        self.assertEqual(prior["decision"], "SHADOW_RESERVED")
+        client, server = socket.socketpair()
+        listener, stale_listener, restart_listener = Mock(), Mock(), Mock()
+        listener.accept.return_value = (server, None)
+        stale_listener.bind.side_effect = OSError("address in use")
+        # Windows fixture only: path/credential checks are individually tested;
+        # patching them is not Linux security evidence.
+        with patch("tools.ai_forge.governor_broker.sys.platform", "linux"), \
+             patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True), \
+             patch.object(socket, "SO_PEERCRED", 17, create=True), \
+             patch.object(socket, "AF_UNIX", 1, create=True), \
+             patch("tools.ai_forge.governor_broker.socket.socket", side_effect=[listener, stale_listener, restart_listener]), \
+             patch("tools.ai_forge.governor_broker.os.chmod"), \
+             patch("tools.ai_forge.governor_broker._validate_directory"), \
+             patch("tools.ai_forge.governor_broker._validate_database"), \
+             patch("tools.ai_forge.governor_broker.live_snapshot", side_effect=snap), \
+             patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 0, 0)):
+            broker = ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            thread = threading.Thread(target=broker.serve_once)
+            thread.start()
+            with client:
+                client.settimeout(3)
+                request = dict(method="shadow_reserve", job_id="new", ram_mib=1500, vram_mib=0, gpu=False)
+                client.sendall(json.dumps(request).encode() + b"\n")
+                result = json.loads(client.recv(4096))
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result["decision"], "HOLD")
+            self.assertFalse(result["authorizes_dispatch"])
+            broker.close()
+            with self.assertRaises(OSError):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            restarted = ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            restarted.close()
+            self.assertEqual(self.store.try_reserve(job_id="after", ram_mib=1500, vram_mib=0,
+                                                    gpu=False, sample=snap)["decision"], "HOLD")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and getattr(os, "geteuid", lambda: -1)() == 0,
+                         "requires isolated root Linux test environment")
+    def test_linux_real_socket_peer_and_restart(self):
+        with tempfile.TemporaryDirectory(dir="/root") as root:
+            directory = Path(root)
+            os.chmod(directory, 0o700)
+            database, endpoint = directory / "state.sqlite", directory / "broker.sock"
+            store = ShadowReservations.create_fixture(database)
+            os.chmod(database, 0o600)
+            snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+            store.try_reserve(job_id="prior", ram_mib=1500, vram_mib=0, gpu=False, sample=snap)
+            broker = ShadowBroker.open(socket_path=endpoint, database_path=database)
+            worker = threading.Thread(target=broker.serve_once)
+            worker.start()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(3)
+                client.connect(str(endpoint))
+                request = dict(method="shadow_reserve", job_id="ticket", ram_mib=1500, vram_mib=0, gpu=False)
+                client.sendall(json.dumps(request).encode() + b"\n")
+                result = json.loads(client.recv(4096))
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(result["decision"], "HOLD")
+            self.assertFalse(result["authorizes_dispatch"])
+            self.assertEqual(stat.S_IMODE(endpoint.lstat().st_mode), 0o600)
+            broker.close()
+            with self.assertRaises(OSError):
+                ShadowBroker.open(socket_path=endpoint, database_path=database)
+            endpoint.unlink()
+            restarted = ShadowBroker.open(socket_path=endpoint, database_path=database)
+            restarted.close()
+            self.assertEqual(store.try_reserve(job_id="later", ram_mib=1500, vram_mib=0,
+                                               gpu=False, sample=snap)["decision"], "HOLD")
+
+
+if __name__ == "__main__":
+    unittest.main()

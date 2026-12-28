@@ -29,14 +29,22 @@ There is no authenticated broker, protected host-wide database path, trusted
 sensor binding, client integration, or safe real-world reconciliation yet.
 Never use this candidate to authorize real workloads or release real leases.
 
-`governor_ipc.py` adds an **unwired handler candidate**, not a listening
-service. On Linux it obtains `SO_PEERCRED` before reading requests and checks
+`governor_ipc.py` adds a shadow handler. On Linux it obtains
+`SO_PEERCRED` before reading requests and checks
 an explicit UID allowlist. It rejects client-provided telemetry, release
 requests, duplicate JSON fields and oversized frames. The sampling callback is
 server-supplied. Its Windows tests use mocked credentials; the real Linux
 `SO_PEERCRED` test is skipped on Windows and requires Linux verification.
-There is no protected socket creation, persistent-store ownership validation,
-authenticated release, daemon integration, or Windows named-pipe equivalent.
+`governor_broker.py` stages a root-only Linux listener with private root-owned
+directory and existing-database checks, SQLite integrity check, mode-0600
+socket, server-owned telemetry and no automatic stale socket removal. It is
+not installed, started, or wired to a client. Its sampler reports unknown
+topology and job inventory, so reservations hold. The listener tests on Windows
+mock filesystem security and socket creation; the real Linux root fixture has
+not run. Its security properties and restart behavior require independent Linux
+review and testing. It is not a host-wide authority or a production broker.
+There is no authenticated release, daemon integration, canonical shared state
+location, or Windows named-pipe equivalent.
 UID authentication is not proof of human approval or authority to mutate.
 On Windows, a read-only pilot collects physical RAM and commit with
 `GetPerformanceInfo` and GPU usage through the existing NVIDIA sampler:
