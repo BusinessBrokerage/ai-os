@@ -298,3 +298,50 @@ serialization across worktrees; its stale-file removal still has races.
 Linux/VM enforcement and release approval remain unverified. Automated
 recovery and production activation require replay evidence and independent
 human review.
+
+
+### Expanded isolated Linux verification (8b14e38)
+
+A fresh disposable QEMU WHPX overlay booted the same signed Ubuntu Minimal
+24.04 image, verified against the signed SHA256SUMS with fingerprint
+`D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81` and base SHA256
+`998917f30f02a11770923b651ee0b8526b54096b375981b4b3d1fbf232e59b60` before
+and after. Exact source from `8b14e3896117a822e9d1b83466da2a07f57abcdc`,
+17 selected files, read-only FAT12 seed, no NIC, host mounts or GPU passthrough,
+1,024 MiB RAM, 2 vCPUs. The first launch was rejected by QEMU because the
+read-only IDE block node was unsupported; it did not boot. The second launch
+used a read-only virtio seed and reached guest shutdown normally. Offline
+network-wait timed out as expected; this is not a network or bootc test.
+
+```sh
+AIOS_GOVERNOR_LINUX_FIXTURE=1 python3 -B -m unittest -v tools.ai_forge.tests.test_governor_broker tools.ai_forge.tests.test_governor_ipc tools.ai_forge.tests.test_governor_managed tools.ai_forge.tests.test_governor_client tools.ai_forge.tests.test_governor_telemetry tools.ai_forge.tests.test_governor
+```
+
+**72 passed, 2 Windows-only skips, 74 tests total, 2.315 seconds**, no
+failures; guest exit marker and QEMU exit both zero. Linux 6.8.0-155-generic,
+Python 3.12.3. All five opt-in Linux-only peer, protected socket, competing
+broker/crash and end-to-end HOLD tests passed; the expanded run included the
+malformed/duplicate `/proc/meminfo` parser regressions. Real guest observation:
+289.52 MiB used physical RAM, 671.59 MiB available, 269.45 MiB commit headroom,
+VRAM and display unknown, active-job completeness `false`. The live client
+correctly held without mutation; no simulated or actual worker was dispatched.
+
+Host preflight 11,042.20 MiB RAM and 785 MiB VRAM; peak sampled 12,013.11 MiB
+RAM and 785 MiB VRAM. Full guest wall 194.437 seconds including offline boot
+and shutdown, not the unit-test duration. First and second run receipts are
+under `tools/ai_forge/state/governor-linux-fixture/current-8b14e38/` and
+`current-8b14e38-v2/`. Archive SHA256
+`1824c1c283a15593e4885c9b5ad10c61001aee805021ddd020bb463f71436d4b`,
+serial SHA256 `6a2d66dffbb4ae8df2f08876ff80b426c86fd377b745e10d8eb14b1ad0c517ac`.
+The successful run uses the first attempt's immutable seed; retained receipt
+lists exact command and host observations.
+
+This expands observed local Linux fixtures only; it is not independent
+security review, installed Windows protected IPC, authoritative client
+inventory, production resource reservations, Bazzite validation, or boot
+rollback evidence. Local assignments PIR-02A/PIR-05A/PIR-06A remain HOLD,
+with zero model calls. The next missing hardware-side admission proof is a
+protected Windows broker/client fixture with kernel-authenticated peer
+identity and restart behavior; then authoritative inventory and atomic
+ownership/reservation reconciliation must be tested before real dispatch.
+Release remains HOLD, readiness 38/100 and approval AWAITING_HUMAN.
