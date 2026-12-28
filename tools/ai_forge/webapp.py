@@ -2222,8 +2222,43 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(n).decode("utf-8"))
 
+    def _discard_rejected_body(self) -> None:
+        """Drain only a small, well-framed denied POST; never parse or dispatch it.
+
+        Closing a socket with unread request bytes can reset the 403 response
+        on Windows. The byte limit and overall deadline also bound slow clients.
+        Malformed, oversized or incomplete bodies still deny and close.
+        """
+        self.close_connection = True
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1:
+            return
+        if not re.fullmatch(r"[0-9]{1,6}", lengths[0]):
+            return
+        remaining = int(lengths[0])
+        if not 0 < remaining <= 200_000:
+            return
+        deadline = time.monotonic() + 0.25
+        old_timeout = self.connection.gettimeout()
+        try:
+            while remaining:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(min(remaining, 8192))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass  # Still deny; never attempt JSON decoding or dispatch.
+        finally:
+            self.connection.settimeout(old_timeout)
+
     def _guard_origin(self) -> bool:
         if not _origin_allowed(self.headers.get("Origin")):
+            if self.command == "POST":
+                self._discard_rejected_body()
             self._send_json(403, {"ok": False, "error": "cross-origin request blocked"})
             return False
         return True

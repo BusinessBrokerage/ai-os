@@ -250,8 +250,6 @@ class ForgeEngine:
         self.escalations_dir = escalations_dir or (
             self.repo_root / "tools" / "ai_forge" / "escalations"
         )
-        # Prompt cache: ticket_id -> (base_parts, current_content_hash)
-        self._prompt_cache: dict[str, tuple[list[str], str]] = {}
 
     def _resolve_safe_path(self, rel_path: str) -> pathlib.Path:
         norm = normalize_rel_path(rel_path)
@@ -261,38 +259,30 @@ class ForgeEngine:
         return full
 
     def build_prompt(self, ticket: TaskTicket, previous_error: str = "") -> str:
-        # Cache static parts per ticket (everything except previous_error)
-        cache_entry = self._prompt_cache.get(ticket.id)
-        if cache_entry:
-            base_parts, content_hash = cache_entry
-        else:
-            llms_path = self.repo_root / "llms.txt"
-            llms_snippet = ""
-            if llms_path.exists():
-                llms_snippet = "\n".join(llms_path.read_text(encoding="utf-8").splitlines()[:22])
+        # Re-read source, task and policy: ticket identity alone is not a cache key.
+        llms_path = self.repo_root / "llms.txt"
+        llms_snippet = ""
+        if llms_path.exists():
+            llms_snippet = "\n".join(llms_path.read_text(encoding="utf-8").splitlines()[:22])
 
-            primary_rel = ticket.target_files[0]
-            primary_path = self._resolve_safe_path(primary_rel)
-            current_content = (
-                primary_path.read_text(encoding="utf-8") if primary_path.exists() else ""
-            )
+        primary_rel = ticket.target_files[0]
+        primary_path = self._resolve_safe_path(primary_rel)
+        current_content = (
+            primary_path.read_text(encoding="utf-8") if primary_path.exists() else ""
+        )
 
-            constraints = "\n".join(f"- {c}" for c in ticket.constraints) or "- Keep minimal and idiomatic."
-            base_parts = [
-                f"TASK: {ticket.id} — {ticket.title}",
-                f"TARGET_FILE: {primary_rel}",
-                f"GOAL: {ticket.goal}",
-                f"CONSTRAINTS:\n{constraints}",
-                f"VERIFY_CMD: {ticket.verify_cmd}",
-            ]
-            if llms_snippet:
-                base_parts.append(f"INVARIANTS:\n{llms_snippet}")
-            if current_content:
-                base_parts.append(f"CURRENT_FILE:\n```\n{current_content}\n```")
-
-            # Hash of current file content to detect changes that invalidate cache
-            content_hash = str(hash(current_content))
-            self._prompt_cache[ticket.id] = (base_parts, content_hash)
+        constraints = "\n".join(f"- {c}" for c in ticket.constraints) or "- Keep minimal and idiomatic."
+        base_parts = [
+            f"TASK: {ticket.id} — {ticket.title}",
+            f"TARGET_FILE: {primary_rel}",
+            f"GOAL: {ticket.goal}",
+            f"CONSTRAINTS:\n{constraints}",
+            f"VERIFY_CMD: {ticket.verify_cmd}",
+        ]
+        if llms_snippet:
+            base_parts.append(f"INVARIANTS:\n{llms_snippet}")
+        if current_content:
+            base_parts.append(f"CURRENT_FILE:\n```\n{current_content}\n```")
 
         compact_error = _compact_previous_error(previous_error)
         parts = list(base_parts)

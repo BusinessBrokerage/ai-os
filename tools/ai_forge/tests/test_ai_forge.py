@@ -100,6 +100,62 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(request(first, "GET", "/api/ticket-stats", 200)["pending"], 1)
         self.assertEqual(request(second, "GET", "/api/ticket-stats", 200)["total"], 0)
 
+    def test_rejected_post_returns_403_without_parsing_body(self) -> None:
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = self.enterContext(create_server(root, port=0))
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with patch("ai_forge.webapp._StudioHandler._read_json", side_effect=AssertionError("rejected body parsed")):
+            for _ in range(24):
+                conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                try:
+                    conn.request("POST", "/api/sprint/create", body="{" + "x" * 32768,
+                                 headers={"Origin": "https://example.com"})
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 403)
+                    self.assertFalse(json.loads(response.read())["ok"])
+                finally:
+                    conn.close()
+            # A client that never sends its declared body still gets denied promptly.
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            try:
+                conn.putrequest("POST", "/api/sprint/create")
+                conn.putheader("Origin", "https://example.com")
+                conn.putheader("Content-Length", "100")
+                conn.endheaders()
+                response = conn.getresponse()
+                self.assertEqual(response.status, 403)
+                self.assertFalse(json.loads(response.read())["ok"])
+            finally:
+                conn.close()
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+        try:
+            conn.request("GET", "/api/ticket-stats")
+            self.assertEqual(json.loads(conn.getresponse().read())["total"], 0)
+        finally:
+            conn.close()
+
+    def test_prompt_uses_current_source_ticket_and_policy_on_each_call(self) -> None:
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = root / "example.py"
+        target.write_text("value = 1\n", encoding="utf-8")
+        (root / "llms.txt").write_text("policy alpha\n", encoding="utf-8")
+        engine = ForgeEngine(root)
+        ticket = TaskTicket("P-1", "Original title", "tier2_builder", ["example.py"],
+                            "Original goal", ["original constraint"], "original verify")
+        original = engine.build_prompt(ticket)
+        self.assertIn("value = 1", original)
+        target.write_text("value = 2\n", encoding="utf-8")
+        (root / "llms.txt").write_text("policy beta\n", encoding="utf-8")
+        ticket.goal = "Revised goal"
+        ticket.constraints = ["revised constraint"]
+        ticket.verify_cmd = "revised verify"
+        updated = engine.build_prompt(ticket)
+        for required in ("value = 2", "policy beta", "Revised goal", "revised constraint", "revised verify"):
+            self.assertIn(required, updated)
+        for stale in ("value = 1", "policy alpha", "Original goal", "original constraint", "original verify"):
+            self.assertNotIn(stale, updated)
+
     def test_gateway_cache_is_per_listener(self) -> None:
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         first = self.enterContext(create_server(root, port=0, endpoint="http://127.0.0.1:12349"))
