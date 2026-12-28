@@ -106,6 +106,10 @@ def main(argv: list[str] | None = None) -> int:
         from .governor import cli_main
 
         return cli_main(command_args[1:])
+    if command_args and command_args[0] == "governor-preview":
+        from .governor_client import cli_main
+
+        return cli_main(command_args[1:])
     parser = argparse.ArgumentParser(
         prog="ai-forge",
         description="Local-first AI task & build orchestration engine for AI-OS",

@@ -43,8 +43,8 @@ creation and initial event commit under one immediate transaction. All states,
 including `UNCERTAIN`, retain their budgets; no completion or release API is
 provided. Competing-client and crash fixtures exercise rollback and durable
 commit. The staged shadow listener uses this store and reconciles prior jobs
-before accepting connections. It is not wired into the standalone journal,
-the old reservation store, or any real client. Test callers can supply
+before accepting connections. It is not wired into the standalone journal
+or the old reservation store. Test callers can supply
 telemetry; the listener always uses its server-owned sampler, which currently
 holds because job completeness is unknown. The old stores are not migrated
 or consolidated.
@@ -67,7 +67,7 @@ server-supplied. Its Windows tests use mocked credentials; the real Linux
 directory and existing-database checks, SQLite integrity and relationship
 checks, startup reconciliation, mode-0600 socket, server-owned telemetry
 and no automatic stale socket removal. It is not installed, started, or wired
-to a client. Its sampler reports unknown job inventory, so reservations hold.
+for automatic execution. Its sampler reports unknown job inventory, so reservations hold.
 The listener tests on Windows
 mock filesystem security and socket creation; the real Linux root fixture has
 not run. Its security properties and restart behavior require independent Linux
@@ -75,6 +75,23 @@ review and testing. It is not a host-wide authority or a production broker.
 There is no authenticated release, daemon integration, canonical shared state
 location, or Windows named-pipe equivalent.
 UID authentication is not proof of human approval or authority to mutate.
+
+An explicit opt-in read-only client is available for the staged Linux listener:
+
+```sh
+python tools/ai-forge.py governor-preview --opt-in --ram-mib 512 --vram-mib 0
+```
+
+Without `--opt-in` it opens no socket. It uses only the fixed
+`/run/ai-os/governor-shadow/broker.sock` path, requires a root-owned private
+endpoint and a root kernel peer, and fails closed on errors or invalid replies.
+It sends only the resource estimate and does not create, bind, or release a job
+or reservation. The broker reads its store in SQLite read-only mode for this
+request. `WOULD_FIT` is a non-binding, immediately stale advisory observation,
+not an authorization or reservation. The listener remains uninstalled, Linux
+identity/permissions are not yet verified, and Windows has no named-pipe client;
+the command returns `HOLD` on this Windows host even with opt-in.
+
 On Windows, a read-only pilot collects physical RAM and commit with
 `GetPerformanceInfo` and GPU usage through the existing NVIDIA sampler:
 

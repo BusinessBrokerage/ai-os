@@ -63,6 +63,40 @@ class ShadowManagedStore:
             db.close()
             raise
 
+    def preview_fixture(self, *, ram_mib: float, vram_mib: float, gpu: bool,
+                        sample: Callable[[], Snapshot]) -> dict:
+        """Read-only advisory snapshot; no reservation or dispatch permission."""
+        if (not _number(ram_mib) or not _number(vram_mib) or type(gpu) is not bool
+                or (not gpu and vram_mib != 0) or ram_mib > RAM_CAP_MIB or vram_mib > 5300):
+            raise ValueError("invalid resource requirements")
+        ram, vram = math.ceil(ram_mib), math.ceil(vram_mib)
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True,
+                                     timeout=1, isolation_level=None)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if (db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID
+                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                raise sqlite3.DatabaseError("unknown managed-job store")
+            old_ram, old_vram, old_gpu = db.execute(
+                "SELECT COALESCE(SUM(ram_mib),0),COALESCE(SUM(vram_mib),0),COALESCE(SUM(gpu),0) FROM managed_jobs"
+            ).fetchone()
+            snap = sample()
+            now = time.time()
+            values = (snap.captured_at, snap.ram_used_mib, snap.ram_available_mib,
+                      snap.commit_headroom_mib, snap.vram_used_mib)
+            reason = ""
+            if (any(not _number(x) for x in values) or not 0 <= now - snap.captured_at <= 5
+                    or snap.display not in VRAM_CAPS_MIB or snap.active_jobs_known is not True):
+                reason = "telemetry unavailable or stale"
+            elif (snap.ram_used_mib + old_ram + ram > RAM_CAP_MIB
+                  or old_ram + ram > snap.ram_available_mib
+                  or old_ram + ram > snap.commit_headroom_mib
+                  or snap.vram_used_mib + old_vram + vram > VRAM_CAPS_MIB[snap.display]
+                  or (gpu and old_gpu)):
+                reason = "insufficient budget or GPU slot"
+            return {"mode": "shadow_preview", "decision": "HOLD" if reason else "WOULD_FIT",
+                    "reason": reason, "authorizes_dispatch": False, "releases_resources": False}
+
     def begin_fixture(self, *, job_id: str, ram_mib: float, vram_mib: float,
                       gpu: bool, sample: Callable[[], Snapshot]) -> dict:
         if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200:

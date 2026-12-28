@@ -1,4 +1,5 @@
 import json
+import hashlib
 import socket
 import sys
 import tempfile
@@ -85,6 +86,28 @@ class ShadowIpcTests(unittest.TestCase):
         self.assertFalse(result["authorizes_dispatch"])
         with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM managed_jobs").fetchone()[0], 0)
+
+    def test_shadow_preview_never_changes_store(self):
+        request = dict(method="shadow_preview", ram_mib=100, vram_mib=0, gpu=False)
+        before = hashlib.sha256(self.store.path.read_bytes()).hexdigest()
+        result = json.loads(self.exchange(json.dumps(request).encode() + b"\n"))
+        self.assertEqual(result["decision"], "WOULD_FIT")
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertFalse(result["releases_resources"])
+        self.assertEqual(hashlib.sha256(self.store.path.read_bytes()).hexdigest(), before)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM managed_jobs").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+    def test_shadow_preview_incomplete_telemetry_holds_without_write(self):
+        self.sample.side_effect = None
+        self.sample.return_value = Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", False)
+        request = dict(method="shadow_preview", ram_mib=100, vram_mib=0, gpu=False)
+        before = hashlib.sha256(self.store.path.read_bytes()).hexdigest()
+        result = json.loads(self.exchange(json.dumps(request).encode() + b"\n"))
+        self.assertEqual(result["decision"], "HOLD")
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(hashlib.sha256(self.store.path.read_bytes()).hexdigest(), before)
 
     def test_six_concurrent_shadow_ipc_clients_share_one_budget(self):
         gate = threading.Barrier(6)

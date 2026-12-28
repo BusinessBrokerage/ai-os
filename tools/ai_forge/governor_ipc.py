@@ -59,14 +59,20 @@ def handle_shadow_connection(conn: socket.socket, *, allowed_uids: frozenset[int
         if not frame.endswith(b"\n") or frame.count(b"\n") != 1:
             return
         request = json.loads(frame[:-1].decode("utf-8"), object_pairs_hook=_object_no_duplicates)
-        if not isinstance(request, dict) or set(request) != {"method", "job_id", "ram_mib", "vram_mib", "gpu"}:
+        if not isinstance(request, dict):
             return
-        if request["method"] != "shadow_reserve" or not isinstance(request["job_id"], str):
+        if request.get("method") == "shadow_preview" and set(request) == {"method", "ram_mib", "vram_mib", "gpu"}:
+            result = store.preview_fixture(ram_mib=request["ram_mib"], vram_mib=request["vram_mib"],
+                                           gpu=request["gpu"], sample=sample)
+        elif (request.get("method") == "shadow_reserve"
+              and set(request) == {"method", "job_id", "ram_mib", "vram_mib", "gpu"}
+              and isinstance(request["job_id"], str)):
+            # UID is kernel-derived; PID is intentionally not an ownership proof.
+            job_id = f"{uid}:{request['job_id']}"
+            result = store.begin_fixture(job_id=job_id, ram_mib=request["ram_mib"],
+                                         vram_mib=request["vram_mib"], gpu=request["gpu"], sample=sample)
+        else:
             return
-        # UID is kernel-derived; PID is intentionally not an ownership proof.
-        job_id = f"{uid}:{request['job_id']}"
-        result = store.begin_fixture(job_id=job_id, ram_mib=request["ram_mib"],
-                                     vram_mib=request["vram_mib"], gpu=request["gpu"], sample=sample)
         conn.sendall(json.dumps(result, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
     except (OSError, ValueError, UnicodeError, TypeError, sqlite3.Error):
         return
