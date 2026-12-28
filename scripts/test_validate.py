@@ -96,6 +96,22 @@ class ContainerfileChecks(unittest.TestCase):
                     self.assertIn(reason, result.stderr)
                     self.assertEqual(fixture.read_bytes(), data)
 
+    def test_text_byte_policy_rejects_bom_and_cr_and_repo_is_clean(self):
+        fixture = self.root / "fixture.json"
+        fixture.write_bytes(b"\xef\xbb\xbf{}\n")
+        cr_fixture = self.root / "cr.py"
+        cr_fixture.write_bytes(b"print(1)\r\n")
+        clean_fixture = self.root / "clean.rs"
+        clean_fixture.write_bytes(b"fn main() {}\n")
+        offenders = validate.text_policy_offenders(
+            ["fixture.json", "cr.py", "clean.rs", "missing.json"], self.root
+        )
+        self.assertEqual(
+            offenders,
+            ["fixture.json: UTF-8 BOM", "cr.py: CR/CRLF"],
+        )
+        self.assertGreater(validate.check_byte_policy(), 100)
+
     def test_fast_plan_selects_affected_scope_and_falls_back_on_core_files(self):
         cto_plan = validate._select_fast_plan(["tools/ai_forge/cto/core.py"])
         self.assertFalse(cto_plan["full_fallback"])

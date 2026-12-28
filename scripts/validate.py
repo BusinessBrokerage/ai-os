@@ -144,6 +144,44 @@ def lint(tool: str, *args: str) -> None:
         print(f"[SKIP] {tool} unavailable")
 
 
+_TEXT_POLICY_EXTENSIONS = frozenset({
+    "c", "conf", "css", "h", "html", "js", "json", "jsonl", "md", "mjs", "nft",
+    "ps1", "py", "qml", "rs", "rules", "service", "sh", "slice", "timer", "toml",
+    "yaml", "yml",
+})
+
+
+def text_policy_offenders(paths: list[str], root: Path) -> list[str]:
+    """Return files with UTF-8 BOM or CR bytes; JSON/Python remain UTF-8 without BOM."""
+    offenders: list[str] = []
+    for rel in paths:
+        path = root / rel
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if data.startswith(b"\xef\xbb\xbf"):
+            offenders.append(f"{rel}: UTF-8 BOM")
+        if b"\r" in data:
+            offenders.append(f"{rel}: CR/CRLF")
+    return offenders
+
+
+def check_byte_policy() -> int:
+    listed = subprocess.check_output([executable("git"), "ls-files", "-z"], cwd=ROOT)
+    paths = [
+        os.fsdecode(raw)
+        for raw in listed.split(b"\0")
+        if raw and (
+            os.fsdecode(raw).startswith(".githooks/")
+            or os.fsdecode(raw).rsplit(".", 1)[-1] in _TEXT_POLICY_EXTENSIONS
+        )
+    ]
+    offenders = text_policy_offenders(paths, ROOT)
+    if offenders:
+        raise ValueError("text byte policy violation: " + "; ".join(offenders))
+    return len(paths)
+
+
 def preflight(path: Path) -> None:
     check_containerfile(path)
     entries = subprocess.check_output([executable("git"), "ls-files", "-z", "--eol"], cwd=ROOT)
@@ -151,6 +189,8 @@ def preflight(path: Path) -> None:
         flags, _, name = entry.partition(b"\t")
         if any(flag in flags.split() for flag in (b"i/crlf", b"i/mixed", b"w/crlf", b"w/mixed")):
             raise ValueError(f"{os.fsdecode(name)}: CRLF or mixed line endings in Git index or checkout")
+    checked = check_byte_policy()
+    print(f"Checked byte policy (no BOM/CR) for {checked} text files.")
 
     bash = find_bash()
     scripts = sorted(
