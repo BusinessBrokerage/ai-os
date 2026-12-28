@@ -5,6 +5,7 @@ import json
 import socket
 import stat
 import sys
+import time
 from pathlib import Path
 
 from .governor import RAM_CAP_MIB, _number
@@ -12,6 +13,7 @@ from .governor_broker import _validate_directory
 from .governor_ipc import MAX_FRAME, _object_no_duplicates, _peer_credentials
 
 SOCKET_PATH = Path("/run/ai-os/governor-shadow/broker.sock")
+PREVIEW_DEADLINE_S = 1.0
 
 
 def _hold(reason: str) -> dict:
@@ -37,17 +39,28 @@ def preview(*, enabled: bool, ram_mib: float, vram_mib: float, gpu: bool) -> dic
         return _hold("authenticated Linux IPC unavailable")
     try:
         _validate_endpoint(SOCKET_PATH)
+        deadline = time.monotonic() + PREVIEW_DEADLINE_S
+
+        def remaining() -> float:
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise TimeoutError("shadow preview deadline exceeded")
+            return budget
+
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(1.0)
+            conn.settimeout(remaining())
             conn.connect(str(SOCKET_PATH))
             _pid, uid, _gid = _peer_credentials(conn)
             if uid != 0:
                 return _hold("broker peer not trusted")
             request = {"method": "shadow_preview", "ram_mib": ram_mib, "vram_mib": vram_mib, "gpu": gpu}
+            conn.settimeout(remaining())
             conn.sendall(json.dumps(request, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n")
             frame = bytearray()
             while b"\n" not in frame:
+                conn.settimeout(remaining())
                 data = conn.recv(min(1024, MAX_FRAME + 1 - len(frame)))
+                remaining()
                 if not data:
                     return _hold("broker response unavailable")
                 frame.extend(data)
@@ -66,8 +79,9 @@ def preview(*, enabled: bool, ram_mib: float, vram_mib: float, gpu: bool) -> dic
                     or reply["authorizes_dispatch"] is not False
                     or reply["releases_resources"] is not False):
                 return _hold("broker response invalid")
+            remaining()
             return reply
-    except (OSError, ValueError, UnicodeError, TypeError):
+    except (OSError, ValueError, UnicodeError, TypeError, RecursionError, OverflowError):
         return _hold("broker unavailable or untrusted")
 
 

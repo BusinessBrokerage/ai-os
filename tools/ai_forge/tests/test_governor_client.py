@@ -1,6 +1,7 @@
 import json
 import hashlib
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -35,7 +36,10 @@ class ShadowClientTests(unittest.TestCase):
     def run_reply(self, raw, *, uid=0):
         conn = MagicMock()
         conn.__enter__.return_value = conn
-        conn.recv.return_value = raw
+        if isinstance(raw, list):
+            conn.recv.side_effect = raw
+        else:
+            conn.recv.return_value = raw
         with ExitStack() as stack:
             stack.enter_context(patch("tools.ai_forge.governor_client.sys.platform", "linux"))
             stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
@@ -53,6 +57,46 @@ class ShadowClientTests(unittest.TestCase):
         self.assertEqual(result, reply)
         request = json.loads(conn.sendall.call_args.args[0])
         self.assertEqual(request, dict(method="shadow_preview", ram_mib=100, vram_mib=0, gpu=False))
+
+    def test_fragmented_response_within_deadline_is_advisory(self):
+        reply = dict(mode="shadow_preview", decision="WOULD_FIT", reason="",
+                     authorizes_dispatch=False, releases_resources=False)
+        raw = json.dumps(reply).encode() + b"\n"
+        with patch("time.monotonic", side_effect=[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]):
+            result, conn = self.run_reply([raw[:20], raw[20:]])
+        self.assertEqual(result, reply)
+        self.assertEqual(conn.recv.call_count, 2)
+        timeouts = [call.args[0] for call in conn.settimeout.call_args_list]
+        self.assertEqual(len(timeouts), 4)
+        self.assertTrue(all(a > b > 0 for a, b in zip(timeouts, timeouts[1:])))
+
+    def test_fragmented_response_cannot_extend_deadline(self):
+        reply = dict(mode="shadow_preview", decision="WOULD_FIT", reason="",
+                     authorizes_dispatch=False, releases_resources=False)
+        raw = json.dumps(reply).encode() + b"\n"
+        with patch("time.monotonic",
+                   side_effect=[0.0, 0.1, 0.2, 0.4, 0.8, 1.1]):
+            result, conn = self.run_reply([raw[:20], raw[20:]])
+        self.assertEqual(result["decision"], "HOLD")
+        self.assertEqual(conn.recv.call_count, 1)
+
+    def test_late_complete_response_fails_closed(self):
+        raw = b'{"mode":"shadow_preview","decision":"WOULD_FIT","reason":"","authorizes_dispatch":false,"releases_resources":false}\n'
+        with patch("time.monotonic",
+                   side_effect=[0.0, 0.1, 0.2, 0.3, 1.1]):
+            result, _conn = self.run_reply(raw)
+        self.assertEqual(result["decision"], "HOLD")
+
+    def test_deeply_nested_json_fails_closed(self):
+        raw = b'{"reason":' + b"[" * 1800 + b"0" + b"]" * 1800 + b"}\n"
+        original_limit = sys.getrecursionlimit()
+        try:
+            sys.setrecursionlimit(1000)
+            result, _conn = self.run_reply(raw)
+        finally:
+            sys.setrecursionlimit(original_limit)
+        self.assertEqual(result["decision"], "HOLD")
+        self.assertFalse(result["authorizes_dispatch"])
 
     def test_untrusted_peer_never_receives_request(self):
         result, conn = self.run_reply(b"", uid=1000)

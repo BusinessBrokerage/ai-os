@@ -175,6 +175,9 @@ python tools/ai-forge.py governor-preview --opt-in --ram-mib 512 --vram-mib 0
 Without `--opt-in` it opens no socket. It uses only the fixed
 `/run/ai-os/governor-shadow/broker.sock` path, requires a root-owned private
 endpoint and a root kernel peer, and fails closed on errors or invalid replies.
+A one-second monotonic total deadline bounds connect, send and response reads;
+fragmented or late replies cannot renew it. Deeply nested malformed JSON and
+numeric overflow return advisory HOLD rather than escaping the preview.
 It sends only the resource estimate and does not create, bind, or release a job
 or reservation. The broker reads its store in SQLite read-only mode for this
 request. `WOULD_FIT` is a non-binding, immediately stale advisory observation,
