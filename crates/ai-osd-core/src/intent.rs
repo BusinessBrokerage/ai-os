@@ -141,10 +141,46 @@ impl IntentDecision {
     }
 }
 
+/// Authoritative daemon-owned security state below the canonical state root.
+/// Generic scoped file RPCs must never read or mutate this subtree.
+pub const PROTECTED_STATE_ROOT: &str = "/var/lib/ai-os/security";
+
+/// Lexically normalizes separators and `.` segments without resolving `..`.
+fn normalize_path_lexically(path: &str) -> String {
+    let replaced = path.replace('\\', "/");
+    let absolute = replaced.starts_with('/');
+    let mut normalized = String::with_capacity(replaced.len());
+    for segment in replaced.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if absolute || !normalized.is_empty() {
+            normalized.push('/');
+        }
+        normalized.push_str(segment);
+    }
+    if absolute && normalized.is_empty() {
+        normalized.push('/');
+    }
+    normalized
+}
+
+/// Returns true if the path is the protected security-state root or a descendant.
+pub fn is_protected_state_path(path: &str) -> bool {
+    let normalized = normalize_path_lexically(path);
+    normalized == PROTECTED_STATE_ROOT
+        || normalized
+            .strip_prefix(PROTECTED_STATE_ROOT)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Returns true if a path targets sensitive credential material or uses `..` traversal.
 pub fn is_sensitive_path(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_lowercase();
     if lower.contains("..") {
+        return true;
+    }
+    if is_protected_state_path(path) {
         return true;
     }
     const PATTERNS: &[&str] = &[
@@ -251,6 +287,9 @@ pub fn is_scoped_path(path: &str) -> bool {
         || normalized
             .strip_prefix(CANONICAL_HOME_ROOT)
             .is_some_and(|rest| rest.starts_with('/'));
+    if is_protected_state_path(&normalized) {
+        return false;
+    }
     let in_state = normalized == CANONICAL_STATE_ROOT
         || normalized
             .strip_prefix(CANONICAL_STATE_ROOT)
@@ -662,6 +701,33 @@ mod tests {
     }
 
     #[test]
+    fn protected_security_state_root_is_sensitive() {
+        assert!(is_protected_state_path(
+            "/var/lib/ai-os/security/circuit_breaker.state"
+        ));
+        assert!(is_protected_state_path("/var/lib/ai-os/security"));
+        assert!(is_sensitive_path(
+            "/var/lib/ai-os/security/circuit_breaker.reset_auth"
+        ));
+        for bypass in [
+            "/var/lib/ai-os//security/circuit_breaker.state",
+            "/var/lib/ai-os/./security/circuit_breaker.state",
+        ] {
+            assert!(is_protected_state_path(bypass), "expected protected: {bypass}");
+            assert!(is_sensitive_path(bypass), "expected sensitive: {bypass}");
+            assert!(!is_scoped_path(bypass), "expected rejected: {bypass}");
+        }
+        assert!(is_sensitive_path(
+            "/var/lib/ai-os/security-other/../security/circuit_breaker.state"
+        ));
+        assert!(!is_scoped_path(
+            "/var/lib/ai-os/security-other/../security/circuit_breaker.state"
+        ));
+        assert!(!is_protected_state_path("/var/lib/ai-os/security-other/x"));
+        assert!(!is_protected_state_path("/var/lib/ai-os/memory/x"));
+    }
+
+    #[test]
     fn scoped_path_enforces_canonical_state_root_and_rejects_escapes() {
         for allowed in [
             "/var/home",
@@ -683,6 +749,10 @@ mod tests {
             "/var/home-other/file",
             "/opt/ai-os/bin/ai-osd",
             "/var/lib/ai-os/../etc/shadow",
+            "/var/lib/ai-os/security",
+            "/var/lib/ai-os/security/circuit_breaker.state",
+            "/var/lib/ai-os//security/circuit_breaker.state",
+            "/var/lib/ai-os/./security/circuit_breaker.state",
             "/var/lib/ai-os/bad\npath",
             "/var/lib/ai-os/bad\0path",
             "relative/path",

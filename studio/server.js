@@ -11,6 +11,7 @@ import {
   getEdgeConfig,
   dispatchCloudOverflow,
   emitPosthogTelemetry,
+  discoverExternal,
 } from './cloud-edge.js';
 import { createStudioRagAdapter } from './rag-lancedb.js';
 import {
@@ -1908,7 +1909,7 @@ app.post('/api/research/scan', (req, res) => {
   radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false };
   for (const l of layers) {
     if (!l.upstream_repo) continue;
-    radarState.set(l.id, { layer_id: l.id, status: 'UP_TO_DATE', latest_ref: l.ref });
+    radarState.set(l.id, { layer_id: l.id, status: 'UNVERIFIED', latest_ref: l.ref, verified: false });
   }
   res.json({ ok: true, scanned: radarState.size, meta: radarMeta });
 });
@@ -1919,7 +1920,7 @@ app.post('/api/research/smart-refresh', (req, res) => {
   radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false };
   for (const l of layers) {
     if (!l.upstream_repo) continue;
-    radarState.set(l.id, { layer_id: l.id, status: 'UP_TO_DATE', latest_ref: l.ref });
+    radarState.set(l.id, { layer_id: l.id, status: 'UNVERIFIED', latest_ref: l.ref, verified: false });
   }
   res.json({ ok: true, scanned: radarState.size, distilled: [] });
 });
@@ -1934,49 +1935,13 @@ app.post('/api/discover', async (req, res) => {
   if (!query) return res.json({ ok: true, items: [] });
 
   try {
-    if (source === 'crates') {
-      const resp = await fetch(`https://crates.io/api/v1/crates?q=${encodeURIComponent(query)}&per_page=5`, {
-        headers: { Accept: 'application/json', 'User-Agent': 'AI-OS-Studio/2.4' },
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!resp.ok) throw new Error(`Crates.io HTTP ${resp.status}`);
-      const data = await resp.json();
-      const items = (data.crates || []).map((item) => ({
-        id: String(item.name || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 40),
-        name: item.name,
-        repo_url: safeHttpUrl(item.repository || ''),
-        description: item.description || '',
-        stars: Number(item.downloads || 0),
-        language: 'Rust',
-        default_branch: 'main',
-        risk_level: /cache_ext|gpu_ext/i.test(`${item.name} ${item.description}`) ? 'lab_warning' : 'production',
-        source: 'crates',
-      }));
-      return res.json({ ok: true, items });
+    const result = await discoverExternal(query, source);
+    if (!result.ok) {
+      return res.status(result.status || 403).json({ ok: false, error: result.error, items: [] });
     }
-    const resp = await fetch(
-      `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&order=desc&per_page=6`,
-      {
-        headers: { Accept: 'application/json', 'User-Agent': 'AI-OS-Studio/2.4' },
-        signal: AbortSignal.timeout(6000),
-      }
-    );
-    if (!resp.ok) throw new Error(`GitHub HTTP ${resp.status}`);
-    const data = await resp.json();
-    const items = (data.items || []).map((item) => ({
-      id: String(item.full_name || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 40),
-      name: item.full_name,
-      repo_url: safeHttpUrl(item.clone_url || item.html_url || ''),
-      description: item.description || '',
-      stars: Number(item.stargazers_count || 0),
-      language: item.language || 'unknown',
-      default_branch: item.default_branch || 'main',
-      risk_level: /cache_ext|gpu_ext/i.test(`${item.full_name} ${item.description}`) ? 'lab_warning' : 'production',
-      source: 'github',
-    }));
-    return res.json({ ok: true, items });
+    return res.json({ ok: true, items: result.items });
   } catch (err) {
-    return res.json({ ok: false, error: `Discovery failed: ${err.message || err}` });
+    return res.json({ ok: false, error: `Discovery failed: ${err.message || err}`, items: [] });
   }
 });
 

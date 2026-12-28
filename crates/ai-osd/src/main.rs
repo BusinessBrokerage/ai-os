@@ -26,6 +26,7 @@ const MAX_RPC_FRAME_BYTES: usize = 2 * 1024 * 1024;
 
 const CIRCUIT_BREAKER_STATE_FILE: &str = "circuit_breaker.state";
 const CIRCUIT_BREAKER_INFLIGHT_FILE: &str = "circuit_breaker.inflight";
+const CIRCUIT_BREAKER_MARKER_FILE: &str = "circuit_breaker.initialized";
 const CIRCUIT_BREAKER_RESET_AUTH_FILE: &str = "circuit_breaker.reset_auth";
 const MIN_RESET_TOKEN_LEN: usize = 16;
 const MAX_RESET_AUTH_TTL_S: u64 = 600;
@@ -41,16 +42,57 @@ fn sync_parent_dir(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         let handle = fs::File::open(dir)
-            .map_err(|err| format!("failed to open runtime dir for sync: {err}"))?;
-        if let Err(err) = handle.sync_all() {
-            if err.kind() != std::io::ErrorKind::InvalidInput {
-                return Err(format!("failed to sync runtime dir: {err}"));
-            }
-        }
+            .map_err(|err| format!("failed to open state dir for sync: {err}"))?;
+        handle
+            .sync_all()
+            .map_err(|err| format!("failed to sync state dir: {err}"))?;
     }
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+/// Creates a new private file, applying owner-only permissions on Unix before any write.
+fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn ensure_breaker_initialized_marker(dir: &Path) -> Result<(), String> {
+    let marker = dir.join(CIRCUIT_BREAKER_MARKER_FILE);
+    match create_private_file(&marker) {
+        Ok(mut file) => {
+            let res = file
+                .write_all(b"initialized=1\n")
+                .and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(err) = res {
+                return Err(format!("failed to write/sync breaker marker: {err}"));
+            }
+            sync_parent_dir(dir)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(format!("failed to create breaker marker: {err}")),
+    }
+}
+
+/// Returns the durable breaker state directory.
+///
+/// The production runtime directory (`/run/ai-os`) is volatile across OS boots,
+/// so circuit-breaker authority is stored under the persistent state root unless
+/// an explicit non-default directory is supplied (development and test fixtures).
+fn breaker_state_dir(runtime_dir: &str) -> &str {
+    if runtime_dir == DEFAULT_RUNTIME_DIR {
+        DEFAULT_STATE_DIR
+    } else {
+        runtime_dir
+    }
 }
 
 fn parse_breaker_state(raw: &str) -> Option<(u32, Option<String>)> {
@@ -79,7 +121,8 @@ fn parse_breaker_state(raw: &str) -> Option<(u32, Option<String>)> {
 }
 
 fn read_current_lockout_nonce(runtime_dir: &str) -> Option<String> {
-    let state_path = Path::new(runtime_dir).join(CIRCUIT_BREAKER_STATE_FILE);
+    let state_dir = breaker_state_dir(runtime_dir);
+    let state_path = Path::new(state_dir).join(CIRCUIT_BREAKER_STATE_FILE);
     if let Ok(raw) = fs::read_to_string(&state_path) {
         if let Some((failures, Some(nonce))) = parse_breaker_state(&raw) {
             if failures >= 3 {
@@ -87,25 +130,22 @@ fn read_current_lockout_nonce(runtime_dir: &str) -> Option<String> {
             }
         }
     }
-    if Path::new(runtime_dir).join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists() {
+    if Path::new(state_dir).join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists() {
         return Some("inflight".to_string());
     }
     None
 }
 
 fn write_inflight_record(runtime_dir: &str) -> Result<(), String> {
-    let dir = Path::new(runtime_dir);
+    let state_dir = breaker_state_dir(runtime_dir);
+    let dir = Path::new(state_dir);
     if !dir.is_dir() {
         return Err(format!(
-            "circuit breaker runtime dir missing or not a directory: {runtime_dir}"
+            "circuit breaker state dir missing or not a directory: {state_dir}"
         ));
     }
     let inflight = dir.join(CIRCUIT_BREAKER_INFLIGHT_FILE);
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&inflight)
-    {
+    match create_private_file(&inflight) {
         Ok(mut file) => {
             let payload = format!("inflight={}\n", unix_now_secs());
             let res = file
@@ -117,13 +157,21 @@ fn write_inflight_record(runtime_dir: &str) -> Result<(), String> {
             }
             sync_parent_dir(dir)
         }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = fs::symlink_metadata(&inflight)
+                .map_err(|e| format!("failed to inspect inflight breaker WAL: {e}"))?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("inflight breaker WAL is not a regular file".to_string());
+            }
+            Ok(())
+        }
         Err(err) => Err(format!("failed to create inflight breaker WAL: {err}")),
     }
 }
 
 fn clear_inflight_record(runtime_dir: &str) -> Result<(), String> {
-    let dir = Path::new(runtime_dir);
+    let state_dir = breaker_state_dir(runtime_dir);
+    let dir = Path::new(state_dir);
     let inflight = dir.join(CIRCUIT_BREAKER_INFLIGHT_FILE);
     match fs::remove_file(&inflight) {
         Ok(()) => sync_parent_dir(dir),
@@ -133,15 +181,26 @@ fn clear_inflight_record(runtime_dir: &str) -> Result<(), String> {
 }
 
 fn load_persisted_gate(runtime_dir: &str) -> IntentGate {
+    let state_dir = breaker_state_dir(runtime_dir);
     // An existing in-flight WAL means a prior operation crashed or failed to persist
     // its final strike count; fail closed locked across restart.
-    if Path::new(runtime_dir).join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists() {
+    if Path::new(state_dir).join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists() {
         return IntentGate::with_strikes(3, 3);
     }
-    let path = Path::new(runtime_dir).join(CIRCUIT_BREAKER_STATE_FILE);
+    let path = Path::new(state_dir).join(CIRCUIT_BREAKER_STATE_FILE);
     let raw = match fs::read_to_string(&path) {
         Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return IntentGate::default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // A provisioned state directory that lost its state file must not silently
+            // unlock. Only a never-initialized directory starts with a fresh gate.
+            if Path::new(state_dir)
+                .join(CIRCUIT_BREAKER_MARKER_FILE)
+                .exists()
+            {
+                return IntentGate::with_strikes(3, 3);
+            }
+            return IntentGate::default();
+        }
         Err(_) => return IntentGate::with_strikes(3, 3),
     };
     match parse_breaker_state(&raw) {
@@ -151,19 +210,34 @@ fn load_persisted_gate(runtime_dir: &str) -> IntentGate {
 }
 
 fn ensure_breaker_state_dir(runtime_dir: &str) -> Result<(), String> {
-    let dir = Path::new(runtime_dir);
+    let state_dir = breaker_state_dir(runtime_dir);
+    let dir = Path::new(state_dir);
     if !dir.is_dir() {
         return Err(format!(
-            "circuit breaker runtime dir missing or not a directory: {runtime_dir}"
+            "circuit breaker state dir missing or not a directory: {state_dir}"
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = fs::metadata(dir)
+            .map_err(|err| format!("circuit breaker state dir metadata failed: {err}"))?;
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(format!(
+                "circuit breaker state dir permissions must be 0700: {state_dir}"
+            ));
+        }
+        let owner_uid = meta.uid();
+        if owner_uid != 0 && owner_uid != peer_auth::current_euid() {
+            return Err(format!(
+                "circuit breaker state dir owner is untrusted: {state_dir}"
+            ));
+        }
     }
     let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let probe = dir.join(format!(".circuit_breaker_probe.{}.{seq}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-        .map_err(|err| format!("circuit breaker runtime dir not writable: {err}"))?;
+    let mut file = create_private_file(&probe)
+        .map_err(|err| format!("circuit breaker state dir not writable: {err}"))?;
     let write_res = file.write_all(b"");
     drop(file);
     let _ = fs::remove_file(&probe);
@@ -171,10 +245,11 @@ fn ensure_breaker_state_dir(runtime_dir: &str) -> Result<(), String> {
 }
 
 fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) -> Result<(), String> {
-    let dir = Path::new(runtime_dir);
+    let state_dir = breaker_state_dir(runtime_dir);
+    let dir = Path::new(state_dir);
     if !dir.is_dir() {
         return Err(format!(
-            "circuit breaker runtime dir missing or not a directory: {runtime_dir}"
+            "circuit breaker state dir missing or not a directory: {state_dir}"
         ));
     }
     let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -195,10 +270,7 @@ fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) -> Result<(), String
     } else {
         format!("failures={}\n", gate.consecutive_failures())
     };
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
+    let mut file = create_private_file(&tmp_path)
         .map_err(|err| format!("failed to create temp breaker state: {err}"))?;
     let write_and_sync = file
         .write_all(payload.as_bytes())
@@ -212,7 +284,8 @@ fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) -> Result<(), String
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("failed to rename breaker state: {err}"));
     }
-    sync_parent_dir(dir)
+    sync_parent_dir(dir)?;
+    ensure_breaker_initialized_marker(dir)
 }
 
 fn persist_or_fail_closed(
@@ -320,7 +393,8 @@ fn verify_and_claim_reset_auth(
     if !caller.has_verified_human_session_cgroup() || supplied_token.len() < MIN_RESET_TOKEN_LEN {
         return Err("human_reset_denied");
     }
-    let dir = Path::new(runtime_dir);
+    let state_dir = breaker_state_dir(runtime_dir);
+    let dir = Path::new(state_dir);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -690,6 +764,8 @@ fn json_escape(raw: &str) -> String {
 
 /// Default runtime directory where `ai-hw-probe` emits `hardware.json`.
 const DEFAULT_RUNTIME_DIR: &str = "/run/ai-os";
+/// Durable circuit-breaker authority directory (persists across OS reboot).
+const DEFAULT_STATE_DIR: &str = "/var/lib/ai-os/security";
 /// Hardware profile file emitted by `ai-hw-probe`.
 const HARDWARE_JSON: &str = "hardware.json";
 
@@ -2857,6 +2933,12 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).expect("create test runtime dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod test runtime dir");
+        }
         dir
     }
 
@@ -3097,6 +3179,19 @@ mod tests {
             "{\"method\":\"org.aios.Engine.ScopedReadFile\",\"priority\":2,\"params\":{\"path\":\"/var/home/../../etc/shadow\"}}", &gate, DEFAULT_RUNTIME_DIR
         );
         assert!(traversal.contains("\"ok\":false"));
+
+        // Protected breaker state and lexical-equivalent paths rejected.
+        for protected in [
+            "/var/lib/ai-os/security/circuit_breaker.state",
+            "/var/lib/ai-os//security/circuit_breaker.reset_auth",
+        ] {
+            let req = format!(
+                "{{\"method\":\"org.aios.Engine.ScopedReadFile\",\"priority\":2,\"params\":{{\"path\":\"{protected}\"}}}}"
+            );
+            let resp = handle_rpc_line(&req, &gate, DEFAULT_RUNTIME_DIR);
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            assert!(resp.contains("sensitive path blocked"), "{resp}");
+        }
     }
 
     #[test]
@@ -3113,6 +3208,19 @@ mod tests {
             "{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{\"path\":\"/etc/passwd\",\"content\":\"x\"}}", &gate, DEFAULT_RUNTIME_DIR
         );
         assert!(outside.contains("\"ok\":false"));
+
+        // Generic scoped writes cannot target the daemon-owned breaker state dir.
+        for protected in [
+            "/var/lib/ai-os/security/circuit_breaker.state",
+            "/var/lib/ai-os//security/circuit_breaker.state",
+        ] {
+            let req = format!(
+                "{{\"method\":\"org.aios.Engine.ScopedWriteFile\",\"priority\":2,\"params\":{{\"path\":\"{protected}\",\"content\":\"failures=0\"}}}}"
+            );
+            let resp = handle_rpc_line(&req, &gate, DEFAULT_RUNTIME_DIR);
+            assert!(resp.contains("\"ok\":false"), "{resp}");
+            assert!(resp.contains("\"error\":\"invalid_path\""), "{resp}");
+        }
     }
 
     #[test]
@@ -3131,6 +3239,10 @@ mod tests {
     fn is_scoped_path_allows_only_jailed_roots() {
         assert!(is_scoped_path("/var/home/user/file.txt"));
         assert!(is_scoped_path("/var/lib/ai-os/models/model.gguf"));
+        assert!(!is_scoped_path("/var/lib/ai-os/security"));
+        assert!(!is_scoped_path("/var/lib/ai-os/security/circuit_breaker.state"));
+        assert!(!is_scoped_path("/var/lib/ai-os//security/circuit_breaker.state"));
+        assert!(!is_scoped_path("/var/lib/ai-os/./security/circuit_breaker.state"));
         assert!(!is_scoped_path("/var/lib/aios/models/model.gguf"));
         assert!(!is_scoped_path("/var/lib/ai-os-other/x"));
         assert!(!is_scoped_path("/opt/ai-os/bin"));
@@ -3518,6 +3630,22 @@ mod tests {
     }
 
     #[test]
+    fn breaker_default_state_dir_is_persistent_and_state_loss_fails_closed() {
+        assert_eq!(breaker_state_dir(DEFAULT_RUNTIME_DIR), DEFAULT_STATE_DIR);
+        let dir = test_runtime_dir("breaker-marker");
+        let dir_str = dir.to_string_lossy().into_owned();
+        assert!(!load_persisted_gate(&dir_str).is_locked());
+        persist_gate_state(&dir_str, &IntentGate::with_strikes(3, 2)).expect("persist state");
+        assert!(dir.join(CIRCUIT_BREAKER_MARKER_FILE).exists());
+        std::fs::remove_file(dir.join(CIRCUIT_BREAKER_STATE_FILE)).expect("remove state file");
+        assert!(
+            load_persisted_gate(&dir_str).is_locked(),
+            "missing state in a provisioned dir must fail closed locked"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn breaker_persistence_fails_closed_on_missing_dir_and_rename_failure() {
         let missing = std::env::temp_dir().join(format!(
             "ai-osd-missing-dir-{}-{}",
@@ -3594,7 +3722,13 @@ mod tests {
             "ai-osd-breaker-{}-{nonce:x}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).expect("create breaker runtime dir");
+        std::fs::create_dir_all(&dir).expect("create breaker state dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod breaker state dir");
+        }
         let dir_str = dir.to_string_lossy().into_owned();
 
         let gate = Arc::new(Mutex::new(load_persisted_gate(&dir_str)));

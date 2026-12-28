@@ -697,6 +697,7 @@ test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostH
     sanitizeTelemetryPayload,
     dispatchCloudOverflow,
     emitPosthogTelemetry,
+    discoverExternal,
   } = await import('../cloud-edge.js');
   const { createStudioRagAdapter } = await import('../rag-lancedb.js');
 
@@ -709,9 +710,34 @@ test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostH
   const defaultCfg = getEdgeConfig({});
   assert.equal(defaultCfg.overflow_opt_in, false);
   assert.equal(defaultCfg.telemetry_opt_in, false);
+  assert.equal(defaultCfg.discovery_opt_in, false);
   assert.equal((await dispatchCloudOverflow({ messages: [{ role: 'user', content: 'hi' }] }, { env: {}, fetchImpl: mockFetch })).error, 'overflow_disabled');
   assert.equal((await emitPosthogTelemetry('oom_event', { oom_event: true }, { env: { AIOS_POSTHOG_KEY: 'phc_1' }, fetchImpl: mockFetch })).reason, 'telemetry_disabled');
+  assert.equal((await discoverExternal('ebpf', 'github', { env: {}, fetchImpl: mockFetch })).error, 'discovery_disabled');
+  assert.equal((await discoverExternal('ebpf', 'github', { env: { AIOS_AIRGAP_ACTIVE: '1', AIOS_STUDIO_DISCOVERY_OPT_IN: '1' }, fetchImpl: mockFetch })).error, 'airgap_blocked');
   assert.equal(fetchCount, 0);
+
+  // Discovery only talks to fixed allowlisted endpoints with explicit redirect rejection.
+  let seenDiscovery = null;
+  const discoveryFetch = async (url, options) => {
+    seenDiscovery = { url, options };
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { items: [{ full_name: 'owner/repo', clone_url: 'https://github.com/owner/repo', description: 'demo', stargazers_count: 5 }] };
+      },
+    };
+  };
+  const found = await discoverExternal('ebpf', 'github', {
+    env: { AIOS_STUDIO_DISCOVERY_OPT_IN: '1' },
+    fetchImpl: discoveryFetch,
+  });
+  assert.equal(found.ok, true);
+  assert.equal(found.items[0].name, 'owner/repo');
+  assert.match(seenDiscovery.url, /^https:\/\/api\.github\.com\/search\/repositories\?/);
+  assert.equal(seenDiscovery.options.redirect, 'error');
+  assert.equal((await discoverExternal('x', 'evil', { env: { AIOS_STUDIO_DISCOVERY_OPT_IN: '1' }, fetchImpl: mockFetch })).error, 'unsupported_source');
 
   // 2. Opted in, but airgap or TAINT_SECRET_READ blocks BEFORE fetch.
   const optedInEnv = {
@@ -827,6 +853,22 @@ test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostH
     });
     assert.equal(overflowResp.status, 403);
     assert.equal((await overflowResp.json()).error, 'overflow_disabled');
+    const discoverResp = await fetch(`${base}/api/discover`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'ebpf', source: 'github' }),
+    });
+    assert.equal(discoverResp.status, 403);
+    assert.equal((await discoverResp.json()).error, 'discovery_disabled');
+    const scanResp = await fetch(`${base}/api/research/scan`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ profile: 'default' }),
+    });
+    assert.equal(scanResp.status, 200);
+    const research = await (await fetch(`${base}/api/research`)).json();
+    assert.ok(Array.isArray(research.state));
+    assert.ok(research.state.every((row) => row.status === 'UNVERIFIED' && row.verified === false));
   } finally {
     server.close();
   }

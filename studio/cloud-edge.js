@@ -41,12 +41,89 @@ export function getEdgeConfig(env = process.env) {
   return {
     overflow_opt_in: String(env.AIOS_CLOUD_OVERFLOW_OPT_IN || '0') === '1',
     telemetry_opt_in: String(env.AIOS_TELEMETRY_OPT_IN || '0') === '1',
+    discovery_opt_in: String(env.AIOS_STUDIO_DISCOVERY_OPT_IN || '0') === '1',
     airgap_active: String(env.AIOS_AIRGAP_ACTIVE || '0') === '1',
     provider,
     overflow_url: String(env.AIOS_OVERFLOW_URL || '').trim(),
     posthog_host: String(env.AIOS_POSTHOG_HOST || 'https://us.i.posthog.com').replace(/\/+$/, ''),
     posthog_configured: Boolean(String(env.AIOS_POSTHOG_KEY || '').trim()),
   };
+}
+
+const DISCOVERY_ENDPOINTS = Object.freeze({
+  crates: 'https://crates.io/api/v1/crates',
+  github: 'https://api.github.com/search/repositories',
+});
+
+function safeDiscoveryUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Opt-in discovery egress boundary. Default OFF and blocked under airgap.
+ * Callers cannot supply a destination URL or bypass policy via request fields.
+ */
+export async function discoverExternal(
+  query,
+  source = 'github',
+  { env = process.env, fetchImpl = (...args) => fetch(...args) } = {},
+) {
+  const cfg = getEdgeConfig(env);
+  if (cfg.airgap_active) {
+    return { ok: false, status: 403, error: 'airgap_blocked', items: [] };
+  }
+  if (!cfg.discovery_opt_in) {
+    return { ok: false, status: 403, error: 'discovery_disabled', items: [] };
+  }
+  const q = String(query || '').trim();
+  if (!q) return { ok: true, items: [] };
+  const src = String(source || 'github');
+  if (src !== 'crates' && src !== 'github') {
+    return { ok: false, status: 400, error: 'unsupported_source', items: [] };
+  }
+  const endpoint = DISCOVERY_ENDPOINTS[src];
+  const url = src === 'crates'
+    ? `${endpoint}?q=${encodeURIComponent(q)}&per_page=5`
+    : `${endpoint}?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=6`;
+  const resp = await fetchImpl(url, {
+    headers: { Accept: 'application/json', 'User-Agent': 'AI-OS-Studio/2.4' },
+    signal: AbortSignal.timeout(6000),
+    redirect: 'error',
+  });
+  if (!resp.ok) throw new Error(`${src === 'crates' ? 'Crates.io' : 'GitHub'} HTTP ${resp.status}`);
+  const data = await resp.json();
+  const items = src === 'crates'
+    ? (data.crates || []).map((item) => ({
+        id: String(item.name || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 40),
+        name: item.name,
+        repo_url: safeDiscoveryUrl(item.repository || ''),
+        description: item.description || '',
+        stars: Number(item.downloads || 0),
+        language: 'Rust',
+        default_branch: 'main',
+        risk_level: /cache_ext|gpu_ext/i.test(`${item.name} ${item.description}`) ? 'lab_warning' : 'production',
+        source: 'crates',
+      }))
+    : (data.items || []).map((item) => ({
+        id: String(item.full_name || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 40),
+        name: item.full_name,
+        repo_url: safeDiscoveryUrl(item.clone_url || item.html_url || ''),
+        description: item.description || '',
+        stars: Number(item.stargazers_count || 0),
+        language: item.language || 'unknown',
+        default_branch: item.default_branch || 'main',
+        risk_level: /cache_ext|gpu_ext/i.test(`${item.full_name} ${item.description}`) ? 'lab_warning' : 'production',
+        source: 'github',
+      }));
+  return { ok: true, items };
 }
 
 export function sanitizeTelemetryPayload(eventName, rawProps = {}) {
@@ -106,7 +183,7 @@ export async function dispatchCloudOverflow(
     model: request.model || undefined,
     messages: request.messages,
   });
-  const resp = await fetchImpl(cfg.overflow_url, { method: 'POST', headers, body });
+  const resp = await fetchImpl(cfg.overflow_url, { method: 'POST', headers, body, redirect: 'error' });
   const text = await resp.text();
   let data = null;
   try {
@@ -148,6 +225,7 @@ export async function emitPosthogTelemetry(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    redirect: 'error',
   });
   return { ok: resp.ok, sent: resp.ok, status: resp.status, properties: scrubbed.properties };
 }
