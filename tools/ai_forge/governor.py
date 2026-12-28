@@ -70,12 +70,14 @@ def linux_memory() -> tuple[float | None, float | None, float | None]:
 def live_snapshot() -> "Snapshot":
     """Collect available measurements; topology and job authority remain unknown."""
     from .bench_telemetry import WindowsResourceMonitor
+    from .governor_telemetry import linux_display
 
     started = time.time()
     used, available, commit = (windows_memory() if os.name == "nt" else
                                linux_memory() if sys.platform.startswith("linux") else (None, None, None))
     vram, _util = WindowsResourceMonitor().sample_gpu()
-    return Snapshot(started, used, available, commit, vram, None, False)
+    display = linux_display() if sys.platform.startswith("linux") else None
+    return Snapshot(started, used, available, commit, vram, display, False)
 
 
 def _number(value: object) -> bool:
@@ -209,6 +211,7 @@ def cli_main(argv: list[str] | None = None) -> int:
     """Read-only live shadow assessment; no model, process, or service control."""
     import argparse
     from .backends import state_dir
+    from .governor_telemetry import live_processes
 
     parser = argparse.ArgumentParser(prog="ai-forge governor")
     parser.add_argument("--model", required=True)
@@ -233,7 +236,8 @@ def cli_main(argv: list[str] | None = None) -> int:
             "vram_remaining_if_external_mib": max(0, VRAM_CAPS_MIB["external"] - snapshot.vram_used_mib)
             if _number(snapshot.vram_used_mib) else None,
         }
-        print(json.dumps({"snapshot": asdict(snapshot), "observed_budgets": budgets, **result},
+        print(json.dumps({"snapshot": asdict(snapshot), "observed_budgets": budgets,
+                          "process_observations": live_processes(), **result},
                          indent=2, allow_nan=False))
     except (ValueError, sqlite3.Error, OSError) as exc:
         print(json.dumps({"mode": "shadow", "authorizes_dispatch": False,

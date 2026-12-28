@@ -57,6 +57,22 @@ On Linux, the same command reads `/proc/meminfo` and NVIDIA usage where
 available. Linux parsing is fixture-tested but not yet verified on a real
 Bazzite host.
 
+The CLI also reports a filtered, read-only process snapshot from Windows
+Toolhelp or Linux `/proc`. It does not read command lines or close processes.
+Names and PIDs are observations, not stable process identities, complete jobs,
+reservations, or evidence that a workload is idle. Scan failures return no
+results and `scan_ok: false`; `jobs_complete` is always false, including when
+the process scan succeeds.
+
+On Linux, the shadow snapshot additionally reads DRM card vendor IDs and
+connector states twice. Any recognized connected external connector selects
+the stricter external cap, even if it is attached to an integrated GPU. Missing
+NVIDIA connectors, unknown connector types or statuses, read failures, or
+changed scans return unknown. This is a conservative advisory snapshot, not
+atomic hotplug protection; it has only been fixture-tested. Windows display
+topology remains unknown. Neither process enumeration nor display probing
+authorizes dispatch.
+
 The estimates are caller-supplied incremental MiB, not measured guarantees.
 Results are saved to `governor-shadow.sqlite3` under `AIOS_STATE_DIR`, or the
 existing Forge state directory by default. Windows display topology and a

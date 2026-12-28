@@ -65,10 +65,22 @@ class GovernorTests(unittest.TestCase):
     def test_live_snapshot_never_invents_topology_or_jobs(self):
         with patch("tools.ai_forge.governor.windows_memory", return_value=(10000, 3000, 4000)), \
              patch("tools.ai_forge.governor.linux_memory", return_value=(10000, 3000, 4000)), \
+             patch("tools.ai_forge.governor_telemetry.linux_display", return_value=None), \
              patch("tools.ai_forge.bench_telemetry.WindowsResourceMonitor.sample_gpu", return_value=(4000, 0)):
             sample = live_snapshot()
         self.assertEqual((sample.ram_used_mib, sample.vram_used_mib), (10000, 4000))
         self.assertIsNone(sample.display)
+        self.assertFalse(sample.active_jobs_known)
+        self.assertEqual(self.gov.recommend(self.job, sample)["recommendation"], "HOLD")
+
+    def test_known_display_does_not_make_jobs_authoritative(self):
+        with patch("tools.ai_forge.governor.sys.platform", "linux"), \
+             patch("tools.ai_forge.governor.windows_memory", return_value=(10000, 3000, 4000)), \
+             patch("tools.ai_forge.governor.linux_memory", return_value=(10000, 3000, 4000)), \
+             patch("tools.ai_forge.governor_telemetry.linux_display", return_value="internal"), \
+             patch("tools.ai_forge.bench_telemetry.WindowsResourceMonitor.sample_gpu", return_value=(4000, 0)):
+            sample = live_snapshot()
+        self.assertEqual(sample.display, "internal")
         self.assertFalse(sample.active_jobs_known)
         self.assertEqual(self.gov.recommend(self.job, sample)["recommendation"], "HOLD")
 
