@@ -439,20 +439,24 @@ class TestBootcAndContainerfile(unittest.TestCase):
             )
             prep.assert_called_once_with(pathlib.Path("/models"), daily, 16384, False, 12288)
 
-        # Missing both measured VRAM and manifest target VRAM fails closed before prepare.
-        manifest_no_vram = {
-            **manifest,
-            "hardware_target": {"ram_mb": 16384, "vram_cap_internal_mb": 5300, "vram_cap_external_mb": 4800, "ram_ceiling_mb": 13500},
-        }
-        with patch.object(bench_matrix, "_prepare_live_scenario") as prep:
-            gate, meas = bench_matrix._run_single_live_scenario(
-                daily, manifest_no_vram, pathlib.Path("/models"), 16384, False, "systemctl", None, None
-            )
-            self.assertIsNone(meas)
-            self.assertIsNotNone(gate)
-            assert gate is not None
-            self.assertEqual(gate.status, "ERROR")
-            prep.assert_not_called()
+        # Missing both measured VRAM and manifest target VRAM, or malformed descriptors, fail closed before prepare.
+        for bad_target in (
+            {"ram_mb": 16384, "vram_cap_internal_mb": 5300, "vram_cap_external_mb": 4800, "ram_ceiling_mb": 13500},
+            {"gpu": "Bad GPU (-6,144 MB)", "ram_mb": 16384},
+            {"gpu": "Bad GPU (,,, MB)", "ram_mb": 16384},
+            {"gpu": "Bad GPU (0 MB)", "ram_mb": 16384},
+            {"total_vram_mb": -1, "ram_mb": 16384},
+        ):
+            bad_manifest = {**manifest, "hardware_target": bad_target}
+            with patch.object(bench_matrix, "_prepare_live_scenario") as prep:
+                gate, meas = bench_matrix._run_single_live_scenario(
+                    daily, bad_manifest, pathlib.Path("/models"), 16384, False, "systemctl", None, None
+                )
+                self.assertIsNone(meas)
+                self.assertIsNotNone(gate)
+                assert gate is not None
+                self.assertEqual(gate.status, "ERROR")
+                prep.assert_not_called()
 
 
 if __name__ == "__main__":

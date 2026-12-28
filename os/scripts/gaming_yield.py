@@ -6,7 +6,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 ROUTER_HOST = "127.0.0.1"
 ROUTER_PORT = 8080
@@ -14,40 +20,41 @@ RUNTIME_DIR = "/run/ai-os"
 NVIDIA_SMI_BIN = "/usr/bin/nvidia-smi"
 SYSTEMCTL_BIN = "/usr/bin/systemctl"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-ROUTER_LOCK_STALE_S = 30.0
+_FALLBACK_LOCK = threading.Lock()
 
 
 @contextlib.contextmanager
-def _router_reconcile_lock(runtime_dir, timeout_s=0.5):
+def _router_reconcile_lock(runtime_dir, timeout_s=2.0):
     if not runtime_dir or not os.path.isdir(runtime_dir):
         yield False
         return
-    lock_path = os.path.join(runtime_dir, "router_reconcile.lock")
-    deadline = time.monotonic() + timeout_s
-    fd = None
-    while fd is None:
+    if fcntl is None:
+        acquired = _FALLBACK_LOCK.acquire(timeout=timeout_s)
+        if not acquired:
+            raise TimeoutError(f"timed out acquiring fallback lock for {runtime_dir}")
         try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            try:
-                if time.time() - os.path.getmtime(lock_path) > ROUTER_LOCK_STALE_S:
-                    os.unlink(lock_path)
-                    continue
-            except OSError:
-                pass
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"timed out acquiring {lock_path}") from None
-            time.sleep(0.01)
+            yield True
+        finally:
+            _FALLBACK_LOCK.release()
+        return
+    lock_path = os.path.join(runtime_dir, "router_reconcile.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    deadline = time.monotonic() + timeout_s
     try:
-        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
-        os.close(fd)
-        fd = None
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"timed out acquiring {lock_path}") from None
+                time.sleep(0.01)
         yield True
     finally:
-        if fd is not None:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
             os.close(fd)
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(lock_path)
 
 
 def _set_gaming_marker(runtime_dir, active):
@@ -95,6 +102,45 @@ UNAVAILABLE_PROCESS_NAMES = frozenset({"", "[n/a]", "n/a", "[unknown]", "unknown
 
 def _is_unavailable_process_name(name):
     return (name or "").strip().lower() in UNAVAILABLE_PROCESS_NAMES
+
+
+def _query_router_cgroup_pids(router_pid):
+    """Best-effort enumeration of PIDs sharing router_pid's cgroup (zero extra subprocess)."""
+    pids = set()
+    if router_pid is None:
+        return pids
+    try:
+        with open(f"/proc/{router_pid}/cgroup", encoding="utf-8") as fh:
+            cg_raw = fh.read()
+    except OSError:
+        return pids
+    cg_path = None
+    for line in cg_raw.splitlines():
+        if line.startswith("0::"):
+            cg_path = line[3:].strip()
+            break
+    if not cg_path:
+        return pids
+    procs_path = os.path.join("/sys/fs/cgroup", cg_path.lstrip("/"), "cgroup.procs")
+    try:
+        with open(procs_path, encoding="utf-8") as fh:
+            for line in fh:
+                tok = line.strip()
+                if tok.isdigit() and int(tok) > 0:
+                    pids.add(int(tok))
+    except OSError:
+        return pids
+    return pids
+
+
+def _is_non_router_cgroup(pid_str):
+    """Return True only when /proc/<pid>/cgroup explicitly excludes AI router cgroups."""
+    try:
+        with open(f"/proc/{pid_str}/cgroup", encoding="utf-8") as fh:
+            content = fh.read().lower()
+    except OSError:
+        return False
+    return bool(content) and "ai-gpu-router" not in content and "ai-core.slice" not in content
 
 
 def _query_router_main_pid(systemctl):
@@ -161,6 +207,10 @@ def clear(
     else:
         pid_status, queried_pid = initial_pid_state
     router_pid = queried_pid if queried_pid is not None else known_router_pid
+    router_pids = set()
+    if router_pid is not None:
+        router_pids.add(int(router_pid))
+        router_pids |= _query_router_cgroup_pids(router_pid)
     deadline = time.monotonic() + 0.3
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -179,10 +229,18 @@ def clear(
                 name = ",".join(parts[1:-1]).strip()
                 if not pid_str.isdigit() or int(pid_str) <= 0:
                     return False
-                is_router_pid = router_pid is not None and pid_str == str(router_pid)
+                pid_int = int(pid_str)
+                is_router_pid = pid_int in router_pids
                 is_llama_bin = os.path.basename(name).lower() == "llama-server"
-                if _is_unavailable_process_name(name) and (pid_status == "unknown" or is_router_pid):
-                    return False
+                if _is_unavailable_process_name(name):
+                    if not memory.isdigit():
+                        return False
+                    if int(memory) > 0 and (
+                        pid_status == "unknown"
+                        or is_router_pid
+                        or not _is_non_router_cgroup(pid_str)
+                    ):
+                        return False
                 if not is_llama_bin and not is_router_pid:
                     continue
                 if not memory.isdigit():
@@ -212,39 +270,39 @@ def main(
         with _router_reconcile_lock(runtime_dir) as locked:
             if locked:
                 _set_gaming_marker(runtime_dir, False)
-        return subprocess.call([sc_bin, "start", "ai-gpu-router.service"])
+            return subprocess.call([sc_bin, "start", "ai-gpu-router.service"])
     if mode not in ("unload", "start"):
         return 2
     with _router_reconcile_lock(runtime_dir) as locked:
         if locked:
             _set_gaming_marker(runtime_dir, True)
-    initial_pid_status, initial_pid = _query_router_main_pid(sc_bin)
-    try:
-        if hasattr(signal, "setitimer"):
-            signal.signal(signal.SIGALRM, _deadline_expired)
-            signal.setitimer(signal.ITIMER_REAL, 0.5)
+        initial_pid_status, initial_pid = _query_router_main_pid(sc_bin)
         try:
-            unload(host=target_host, port=target_port)
-        finally:
             if hasattr(signal, "setitimer"):
-                signal.setitimer(signal.ITIMER_REAL, 0)
-    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as exc:
-        print(f"Router unload failed: {exc}", file=sys.stderr)
-    else:
-        if clear(
-            nvidia_smi=smi_bin,
-            systemctl=sc_bin,
-            known_router_pid=initial_pid,
-            initial_pid_state=(initial_pid_status, initial_pid),
-        ):
-            return 0
-    if subprocess.call([sc_bin, "stop", "ai-gpu-router.service"]):
-        print("GPU router stop failed", file=sys.stderr)
-        return 1
-    if not clear(nvidia_smi=smi_bin, systemctl=sc_bin, known_router_pid=initial_pid):
-        print("Cannot verify zero llama-server VRAM after stop", file=sys.stderr)
-        return 1
-    return 0
+                signal.signal(signal.SIGALRM, _deadline_expired)
+                signal.setitimer(signal.ITIMER_REAL, 0.5)
+            try:
+                unload(host=target_host, port=target_port)
+            finally:
+                if hasattr(signal, "setitimer"):
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as exc:
+            print(f"Router unload failed: {exc}", file=sys.stderr)
+        else:
+            if clear(
+                nvidia_smi=smi_bin,
+                systemctl=sc_bin,
+                known_router_pid=initial_pid,
+                initial_pid_state=(initial_pid_status, initial_pid),
+            ):
+                return 0
+        if subprocess.call([sc_bin, "stop", "ai-gpu-router.service"]):
+            print("GPU router stop failed", file=sys.stderr)
+            return 1
+        if not clear(nvidia_smi=smi_bin, systemctl=sc_bin, known_router_pid=initial_pid):
+            print("Cannot verify zero llama-server VRAM after stop", file=sys.stderr)
+            return 1
+        return 0
 
 
 if __name__ == "__main__":

@@ -96,6 +96,10 @@ class GamingYield(unittest.TestCase):
             # Malformed PID field must fail closed.
             smi.side_effect = lambda cmd, **_: "0\n" if "MainPID" in cmd else "badpid, /usr/bin/game, 211\n"
             self.assertFalse(gaming.clear())
+            # Known MainPID=101 plus unidentified worker PID=102 with [N/A] name must fail closed.
+            with patch.object(gaming, "_is_non_router_cgroup", return_value=False):
+                smi.side_effect = lambda cmd, **_: "101\n" if "MainPID" in cmd else "102, [N/A], 1024\n"
+                self.assertFalse(gaming.clear())
             smi.side_effect = FileNotFoundError()
             self.assertFalse(gaming.clear())
 

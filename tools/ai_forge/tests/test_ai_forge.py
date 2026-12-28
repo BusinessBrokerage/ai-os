@@ -1378,25 +1378,28 @@ class TestAiForge(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as rt_dir:
             yld = mod.AiosClient.call_stdio(
-                bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3, runtime_dir=rt_dir
+                bin_path,
+                mod.METHOD_YIELD_VRAM,
+                {},
+                priority=3,
+                runtime_dir=rt_dir,
+                no_host_yield=True,
             )
-            # Honest yield: on dev hosts without /usr/bin/ai-os-gaming-yield, yielded must be False.
-            # On Linux CI where the script is installed, it must verify 0 MB VRAM and return ok=True.
+            # Fixture-only stdio mode must never invoke /usr/bin/ai-os-gaming-yield.
             result = yld["result"]
-            self.assertIn("yielded", result)
+            self.assertFalse(yld["ok"], f"fixture-only yield must fail closed: {yld}")
+            self.assertFalse(result["yielded"])
             self.assertIn("elapsed_ms", result)
-            self.assertIn("ai_vram_mb", result)
-            if pathlib.Path("/usr/bin/ai-os-gaming-yield").exists():
-                self.assertTrue(yld["ok"], f"yield should succeed when script exists: {yld}")
-                self.assertTrue(result["yielded"], f"yielded must be true: {yld}")
-                self.assertEqual(result["ai_vram_mb"], 0)
-            else:
-                self.assertFalse(yld["ok"], f"yield should fail honestly when script missing: {yld}")
-                self.assertFalse(result["yielded"])
+            self.assertIsNone(result["ai_vram_mb"])
 
             missing_rt = pathlib.Path(rt_dir) / "does-not-exist"
             missing_yld = mod.AiosClient.call_stdio(
-                bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3, runtime_dir=missing_rt
+                bin_path,
+                mod.METHOD_YIELD_VRAM,
+                {},
+                priority=3,
+                runtime_dir=missing_rt,
+                no_host_yield=True,
             )
             self.assertFalse(missing_yld["ok"], f"missing runtime_dir must fail closed: {missing_yld}")
             self.assertEqual(missing_yld["result"].get("error"), "breaker_persistence_failed")

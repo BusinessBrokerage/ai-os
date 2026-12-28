@@ -88,13 +88,23 @@ def verify_approval_records(
     actor: str,
     env_name: str = PRODUCTION_ENVIRONMENT,
     expected_run_attempt: int | None = None,
+    run_info: dict[str, Any] | None = None,
 ) -> list[str]:
     """Validate required_reviewers protection and >=1 independent human approval."""
     env_id = _validate_environment_protection(env_info, env_name)
     if not isinstance(approvals, list):
         raise TypeError("Approvals response must be a JSON list")
-    if expected_run_attempt is not None and not _is_positive_int(expected_run_attempt):
-        raise ValueError(f"Invalid expected_run_attempt: {expected_run_attempt!r}")
+    if expected_run_attempt is not None:
+        if not _is_positive_int(expected_run_attempt):
+            raise ValueError(f"Invalid expected_run_attempt: {expected_run_attempt!r}")
+        if run_info is not None and (
+            not isinstance(run_info, dict)
+            or isinstance(run_info.get("run_attempt"), bool)
+            or run_info.get("run_attempt") != expected_run_attempt
+        ):
+            raise ValueError(
+                f"Run metadata run_attempt {run_info.get('run_attempt') if isinstance(run_info, dict) else run_info!r} does not match expected {expected_run_attempt}"
+            )
 
     actor_norm = actor.strip().lower()
     valid_approvers: list[str] = []
@@ -103,10 +113,23 @@ def verify_approval_records(
             continue
         if expected_run_attempt is not None:
             attempt = entry.get("run_attempt")
-            if attempt is not None and (not _is_positive_int(attempt) or attempt != expected_run_attempt):
-                raise ValueError(
-                    f"Approval record run_attempt {attempt!r} does not match current attempt {expected_run_attempt}"
+            if attempt is not None:
+                if not _is_positive_int(attempt) or attempt != expected_run_attempt:
+                    raise ValueError(
+                        f"Approval record run_attempt {attempt!r} does not match current attempt {expected_run_attempt}"
+                    )
+            else:
+                # Fail closed when attempt provenance is omitted unless authoritative run_info proves attempt 1.
+                run_attempt_ok = (
+                    expected_run_attempt == 1
+                    and isinstance(run_info, dict)
+                    and not isinstance(run_info.get("run_attempt"), bool)
+                    and run_info.get("run_attempt") == 1
                 )
+                if not run_attempt_ok:
+                    raise ValueError(
+                        f"Approval record lacks run_attempt provenance for attempt {expected_run_attempt}"
+                    )
         state = entry.get("state")
         if state != "approved":
             raise ValueError(
@@ -167,6 +190,7 @@ def main() -> int:
 
     env_info = _github_api_get(f"/repos/{repo}/environments/{env_name}", token)
     approvals = _github_api_get(f"/repos/{repo}/actions/runs/{run_id}/approvals", token)
+    run_info = _github_api_get(f"/repos/{repo}/actions/runs/{run_id}", token)
     try:
         approvers = verify_approval_records(
             env_info,
@@ -174,6 +198,7 @@ def main() -> int:
             actor,
             env_name=env_name,
             expected_run_attempt=expected_attempt,
+            run_info=run_info,
         )
     except (TypeError, ValueError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

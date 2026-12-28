@@ -25,23 +25,127 @@ const UNIX_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RPC_FRAME_BYTES: usize = 2 * 1024 * 1024;
 
 const CIRCUIT_BREAKER_STATE_FILE: &str = "circuit_breaker.state";
+const CIRCUIT_BREAKER_INFLIGHT_FILE: &str = "circuit_breaker.inflight";
 const CIRCUIT_BREAKER_RESET_AUTH_FILE: &str = "circuit_breaker.reset_auth";
 const MIN_RESET_TOKEN_LEN: usize = 16;
+const MAX_RESET_AUTH_TTL_S: u64 = 600;
 static BREAKER_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn sync_parent_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let handle = fs::File::open(dir)
+            .map_err(|err| format!("failed to open runtime dir for sync: {err}"))?;
+        if let Err(err) = handle.sync_all() {
+            if err.kind() != std::io::ErrorKind::InvalidInput {
+                return Err(format!("failed to sync runtime dir: {err}"));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn parse_breaker_state(raw: &str) -> Option<(u32, Option<String>)> {
+    let mut failures: Option<u32> = None;
+    let mut nonce: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(val) = trimmed.strip_prefix("failures=") {
+            if failures.is_some() {
+                return None;
+            }
+            failures = Some(val.parse::<u32>().ok()?);
+        } else {
+            let val = trimmed.strip_prefix("lockout_nonce=")?;
+            let trimmed_nonce = val.trim();
+            if trimmed_nonce.is_empty() || nonce.is_some() {
+                return None;
+            }
+            nonce = Some(trimmed_nonce.to_string());
+        }
+    }
+    failures.map(|n| (n, nonce))
+}
+
+fn read_current_lockout_nonce(runtime_dir: &str) -> Option<String> {
+    let state_path = Path::new(runtime_dir).join(CIRCUIT_BREAKER_STATE_FILE);
+    if let Ok(raw) = fs::read_to_string(&state_path) {
+        if let Some((failures, Some(nonce))) = parse_breaker_state(&raw) {
+            if failures >= 3 {
+                return Some(nonce);
+            }
+        }
+    }
+    if Path::new(runtime_dir).join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists() {
+        return Some("inflight".to_string());
+    }
+    None
+}
+
+fn write_inflight_record(runtime_dir: &str) -> Result<(), String> {
+    let dir = Path::new(runtime_dir);
+    if !dir.is_dir() {
+        return Err(format!(
+            "circuit breaker runtime dir missing or not a directory: {runtime_dir}"
+        ));
+    }
+    let inflight = dir.join(CIRCUIT_BREAKER_INFLIGHT_FILE);
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&inflight)
+    {
+        Ok(mut file) => {
+            let payload = format!("inflight={}\n", unix_now_secs());
+            let res = file
+                .write_all(payload.as_bytes())
+                .and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(err) = res {
+                return Err(format!("failed to write/sync inflight breaker WAL: {err}"));
+            }
+            sync_parent_dir(dir)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(format!("failed to create inflight breaker WAL: {err}")),
+    }
+}
+
+fn clear_inflight_record(runtime_dir: &str) -> Result<(), String> {
+    let dir = Path::new(runtime_dir);
+    let inflight = dir.join(CIRCUIT_BREAKER_INFLIGHT_FILE);
+    match fs::remove_file(&inflight) {
+        Ok(()) => sync_parent_dir(dir),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("failed to remove inflight breaker WAL: {err}")),
+    }
+}
+
 fn load_persisted_gate(runtime_dir: &str) -> IntentGate {
+    // An existing in-flight WAL means a prior operation crashed or failed to persist
+    // its final strike count; fail closed locked across restart.
+    if Path::new(runtime_dir).join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists() {
+        return IntentGate::with_strikes(3, 3);
+    }
     let path = Path::new(runtime_dir).join(CIRCUIT_BREAKER_STATE_FILE);
     let raw = match fs::read_to_string(&path) {
         Ok(content) => content,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return IntentGate::default(),
         Err(_) => return IntentGate::with_strikes(3, 3),
     };
-    match raw
-        .trim()
-        .strip_prefix("failures=")
-        .and_then(|n| n.parse::<u32>().ok())
-    {
-        Some(n) => IntentGate::with_strikes(3, n),
+    match parse_breaker_state(&raw) {
+        Some((n, _)) => IntentGate::with_strikes(3, n),
         None => IntentGate::with_strikes(3, 3),
     }
 }
@@ -76,7 +180,21 @@ fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) -> Result<(), String
     let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = dir.join(format!(".circuit_breaker.{}.{seq}.tmp", std::process::id()));
     let target = dir.join(CIRCUIT_BREAKER_STATE_FILE);
-    let payload = format!("failures={}\n", gate.consecutive_failures());
+    let payload = if gate.is_locked() {
+        let existing_nonce = fs::read_to_string(&target)
+            .ok()
+            .and_then(|raw| parse_breaker_state(&raw))
+            .and_then(|(_, nonce)| nonce);
+        let nonce = existing_nonce.unwrap_or_else(|| {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!("{}-{nanos:x}-{seq}", std::process::id())
+        });
+        format!("failures={}\nlockout_nonce={nonce}\n", gate.consecutive_failures())
+    } else {
+        format!("failures={}\n", gate.consecutive_failures())
+    };
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -94,7 +212,7 @@ fn persist_gate_state(runtime_dir: &str, gate: &IntentGate) -> Result<(), String
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("failed to rename breaker state: {err}"));
     }
-    Ok(())
+    sync_parent_dir(dir)
 }
 
 fn persist_or_fail_closed(
@@ -102,9 +220,12 @@ fn persist_or_fail_closed(
     runtime_dir: &str,
     gate_guard: &mut IntentGate,
 ) -> Option<String> {
-    if persist_gate_state(runtime_dir, gate_guard).is_ok() {
+    if persist_gate_state(runtime_dir, gate_guard).is_ok()
+        && clear_inflight_record(runtime_dir).is_ok()
+    {
         return None;
     }
+    // Leave circuit_breaker.inflight on disk so restart reloads locked.
     while !gate_guard.is_locked() {
         gate_guard.record_failure();
     }
@@ -130,12 +251,16 @@ struct ResetAuthRecord {
     uid: u32,
     operator: String,
     token: String,
+    expires_at: u64,
+    lockout_nonce: String,
 }
 
 fn parse_reset_auth_record(raw: &str) -> Result<ResetAuthRecord, &'static str> {
     let mut uid: Option<u32> = None;
     let mut operator: Option<String> = None;
     let mut token: Option<String> = None;
+    let mut expires_at: Option<u64> = None;
+    let mut lockout_nonce: Option<String> = None;
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -150,50 +275,105 @@ fn parse_reset_auth_record(raw: &str) -> Result<ResetAuthRecord, &'static str> {
             "uid" if uid.is_none() => uid = val.parse::<u32>().ok(),
             "operator" if operator.is_none() => operator = Some(val.to_string()),
             "token" if token.is_none() => token = Some(val.to_string()),
+            "expires_at" if expires_at.is_none() => expires_at = val.parse::<u64>().ok(),
+            "lockout_nonce" if lockout_nonce.is_none() => lockout_nonce = Some(val.to_string()),
             _ => return Err("human_reset_denied"),
         }
     }
     let uid = uid.ok_or("human_reset_denied")?;
     let operator = operator.ok_or("human_reset_denied")?;
     let token = token.ok_or("human_reset_denied")?;
-    if !is_valid_human_approver(&operator) || token.len() < MIN_RESET_TOKEN_LEN {
+    let expires_at = expires_at.ok_or("human_reset_denied")?;
+    let lockout_nonce = lockout_nonce.ok_or("human_reset_denied")?;
+    if !is_valid_human_approver(&operator)
+        || token.len() < MIN_RESET_TOKEN_LEN
+        || lockout_nonce.is_empty()
+    {
         return Err("human_reset_denied");
     }
     Ok(ResetAuthRecord {
         uid,
         operator,
         token,
+        expires_at,
+        lockout_nonce,
     })
 }
 
-fn verify_reset_auth(
+struct ClaimCleanup(std::path::PathBuf);
+
+impl Drop for ClaimCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn verify_and_claim_reset_auth(
     runtime_dir: &str,
     caller: &CallerContext,
     supplied_approver: Option<&str>,
     supplied_token: &str,
-) -> Result<(String, std::path::PathBuf), &'static str> {
+) -> Result<String, &'static str> {
+    use std::io::Read as _;
+
     let peer_uid = caller.peer_uid.ok_or("human_reset_denied")?;
-    if caller.is_autonomous_cgroup() || supplied_token.len() < MIN_RESET_TOKEN_LEN {
+    if !caller.has_verified_human_session_cgroup() || supplied_token.len() < MIN_RESET_TOKEN_LEN {
         return Err("human_reset_denied");
     }
-    let auth_path = Path::new(runtime_dir).join(CIRCUIT_BREAKER_RESET_AUTH_FILE);
-    let meta = fs::symlink_metadata(&auth_path).map_err(|_| "human_reset_denied")?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    let dir = Path::new(runtime_dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir_meta = fs::metadata(dir).map_err(|_| "human_reset_denied")?;
+        if !dir_meta.is_dir() || (dir_meta.permissions().mode() & 0o022) != 0 {
+            return Err("human_reset_denied");
+        }
+        let dir_uid = dir_meta.uid();
+        if dir_uid != 0 && dir_uid != peer_auth::current_euid() {
+            return Err("human_reset_denied");
+        }
+    }
+    let auth_path = dir.join(CIRCUIT_BREAKER_RESET_AUTH_FILE);
+    let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let claimed_path = dir.join(format!(
+        ".circuit_breaker.reset_claimed.{}.{seq}",
+        std::process::id()
+    ));
+    // Atomically claim the token file first so issuer rotation cannot swap between check and consume.
+    fs::rename(&auth_path, &claimed_path).map_err(|_| "human_reset_denied")?;
+    let _cleanup = ClaimCleanup(claimed_path.clone());
+
+    let lstat = fs::symlink_metadata(&claimed_path).map_err(|_| "human_reset_denied")?;
+    if lstat.file_type().is_symlink() || !lstat.is_file() {
+        return Err("human_reset_denied");
+    }
+    let mut file = fs::File::open(&claimed_path).map_err(|_| "human_reset_denied")?;
+    let fstat = file.metadata().map_err(|_| "human_reset_denied")?;
+    if !fstat.is_file() {
         return Err("human_reset_denied");
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if (meta.permissions().mode() & 0o077) != 0 {
+        if fstat.ino() != lstat.ino() || (fstat.permissions().mode() & 0o077) != 0 {
             return Err("human_reset_denied");
         }
-        let owner_uid = meta.uid();
+        let owner_uid = fstat.uid();
         if owner_uid != 0 && owner_uid != peer_auth::current_euid() {
             return Err("human_reset_denied");
         }
     }
-    let raw = fs::read_to_string(&auth_path).map_err(|_| "human_reset_denied")?;
+    let mut raw = String::default();
+    file.read_to_string(&mut raw).map_err(|_| "human_reset_denied")?;
     let record = parse_reset_auth_record(&raw)?;
+    let now = unix_now_secs();
+    if now >= record.expires_at || record.expires_at > now.saturating_add(MAX_RESET_AUTH_TTL_S) {
+        return Err("human_reset_denied");
+    }
+    let current_nonce = read_current_lockout_nonce(runtime_dir).ok_or("human_reset_denied")?;
+    if !constant_time_eq(current_nonce.as_bytes(), record.lockout_nonce.as_bytes()) {
+        return Err("human_reset_denied");
+    }
     if record.uid != peer_uid {
         return Err("human_reset_denied");
     }
@@ -211,7 +391,7 @@ fn verify_reset_auth(
     if !constant_time_eq(record.token.as_bytes(), supplied_token.as_bytes()) {
         return Err("human_reset_denied");
     }
-    Ok((record.operator, auth_path))
+    Ok(record.operator)
 }
 
 fn is_valid_human_approver(raw: &str) -> bool {
@@ -1430,7 +1610,9 @@ fn handle_upgrade_bootc(
             &format!("{{\"error\":\"{code}\"}}"),
         );
     }
-    if ensure_breaker_state_dir(runtime_dir).is_err() {
+    if ensure_breaker_state_dir(runtime_dir).is_err()
+        || write_inflight_record(runtime_dir).is_err()
+    {
         return format_response_json(
             RpcMethod::UpgradeBootc,
             false,
@@ -1547,7 +1729,9 @@ fn handle_control_service(
             );
         }
     };
-    if ensure_breaker_state_dir(runtime_dir).is_err() {
+    if ensure_breaker_state_dir(runtime_dir).is_err()
+        || write_inflight_record(runtime_dir).is_err()
+    {
         return format_response_json(
             RpcMethod::ControlService,
             false,
@@ -1768,7 +1952,9 @@ fn handle_scoped_write_file_inner(
             &format!("{{\"error\":\"{code}\"}}"),
         );
     }
-    if ensure_breaker_state_dir(runtime_dir).is_err() {
+    if ensure_breaker_state_dir(runtime_dir).is_err()
+        || write_inflight_record(runtime_dir).is_err()
+    {
         return format_response_json(
             RpcMethod::ScopedWriteFile,
             false,
@@ -1867,7 +2053,9 @@ where
             &format!("{{\"error\":\"{code}\"}}"),
         );
     }
-    if ensure_breaker_state_dir(runtime_dir).is_err() {
+    if ensure_breaker_state_dir(runtime_dir).is_err()
+        || write_inflight_record(runtime_dir).is_err()
+    {
         return format_response_json(
             RpcMethod::YieldVramForGame,
             false,
@@ -1910,14 +2098,25 @@ fn handle_reset_circuit_breaker(
         extract_json_bool(trimmed, "tainted"),
         extract_json_bool(trimmed, "secret_read"),
     );
-    if caller.untrusted_origin || effective.tainted || effective.secret_read || !confirm {
+    if !caller.has_verified_human_session_cgroup()
+        || effective.tainted
+        || effective.secret_read
+        || !confirm
+    {
         return format_response_json(
             RpcMethod::ResetCircuitBreaker,
             false,
             "{\"error\":\"human_reset_denied\"}",
         );
     }
-    let (verified_approver, auth_path) = match verify_reset_auth(
+    if ensure_breaker_state_dir(runtime_dir).is_err() {
+        return format_response_json(
+            RpcMethod::ResetCircuitBreaker,
+            false,
+            "{\"error\":\"breaker_persistence_failed\"}",
+        );
+    }
+    let verified_approver = match verify_and_claim_reset_auth(
         runtime_dir,
         caller,
         supplied_approver.as_deref(),
@@ -1932,24 +2131,11 @@ fn handle_reset_circuit_breaker(
             );
         }
     };
-    if ensure_breaker_state_dir(runtime_dir).is_err() {
-        return format_response_json(
-            RpcMethod::ResetCircuitBreaker,
-            false,
-            "{\"error\":\"breaker_persistence_failed\"}",
-        );
-    }
-    // Fail-closed single-use consumption BEFORE persisting unlocked state.
-    if fs::remove_file(&auth_path).is_err() {
-        return format_response_json(
-            RpcMethod::ResetCircuitBreaker,
-            false,
-            "{\"error\":\"reset_auth_consume_failed\"}",
-        );
-    }
     let mut next_gate = gate_guard.clone();
     next_gate.reset_lock();
-    if persist_gate_state(runtime_dir, &next_gate).is_err() {
+    if persist_gate_state(runtime_dir, &next_gate).is_err()
+        || clear_inflight_record(runtime_dir).is_err()
+    {
         return format_response_json(
             RpcMethod::ResetCircuitBreaker,
             false,
@@ -2099,7 +2285,7 @@ fn handle_system_rpc(
     }
 }
 
-fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
+fn serve_stdio(runtime_dir: &str, no_host_yield: bool) -> std::io::Result<()> {
     let gate = Mutex::new(load_persisted_gate(runtime_dir));
     let taint_state = ServerTaintState::default();
     let caller = CallerContext::local_stdio();
@@ -2107,10 +2293,26 @@ fn serve_stdio(runtime_dir: &str) -> std::io::Result<()> {
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let line = line?;
-        if line.trim().is_empty() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let resp = handle_rpc_line_with_context(&line, &gate, &taint_state, &caller, runtime_dir);
+        let resp = if no_host_yield
+            && extract_json_str(trimmed, "method").as_deref()
+                == Some(RpcMethod::YieldVramForGame.as_str())
+        {
+            handle_yield_vram_with_runner(
+                trimmed,
+                &gate,
+                &taint_state,
+                &caller,
+                runtime_dir,
+                || {},
+                |_| (false, 0),
+            )
+        } else {
+            handle_rpc_line_with_context(&line, &gate, &taint_state, &caller, runtime_dir)
+        };
         writeln!(stdout, "{resp}")?;
         stdout.flush()?;
     }
@@ -2177,6 +2379,7 @@ struct UnixFrameReader {
     buf: Vec<u8>,
     scan_pos: usize,
     frame_started: Option<Instant>,
+    last_chunk_at: Option<Instant>,
     #[cfg(test)]
     bytes_scanned: usize,
 }
@@ -2188,6 +2391,7 @@ impl UnixFrameReader {
             buf: Vec::default(),
             scan_pos: 0,
             frame_started: None,
+            last_chunk_at: None,
             #[cfg(test)]
             bytes_scanned: 0,
         }
@@ -2199,6 +2403,11 @@ impl UnixFrameReader {
         frame_deadline: Duration,
         now: Instant,
     ) -> Result<Option<String>, ()> {
+        if let Some(started) = self.frame_started {
+            if now.saturating_duration_since(started) >= frame_deadline {
+                return Err(());
+            }
+        }
         let slice = &self.buf[self.scan_pos..];
         #[cfg(test)]
         {
@@ -2223,9 +2432,12 @@ impl UnixFrameReader {
         }
         let raw: Vec<u8> = self.buf.drain(..=pos).collect();
         self.scan_pos = 0;
-        // Keep the original arrival timestamp for coalesced bytes belonging to the next frame.
+        // Start pipelined tail bytes from the arrival time of the chunk that delivered them.
         if self.buf.is_empty() {
             self.frame_started = None;
+            self.last_chunk_at = None;
+        } else {
+            self.frame_started = self.last_chunk_at.or(Some(now));
         }
         String::from_utf8(raw).map(Some).map_err(|_| ())
     }
@@ -2237,6 +2449,7 @@ impl UnixFrameReader {
         if self.frame_started.is_none() {
             self.frame_started = Some(now);
         }
+        self.last_chunk_at = Some(now);
         // Locate the first delimiter before checking max_bytes so coalesced trailing
         // bytes from a subsequent request never reject a valid frame.
         if let Some(rel_pos) = data.iter().position(|b| *b == b'\n') {
@@ -2502,15 +2715,24 @@ fn main() {
         .map(|w| w[1].as_str())
         .unwrap_or(DEFAULT_RUNTIME_DIR);
 
-    if args.iter().any(|a| a == "--serve-stdio") {
-        if let Err(err) = serve_stdio(runtime_dir) {
+    let no_host_yield = args.iter().any(|a| a == "--no-host-yield");
+    let serve_stdio_mode = args.iter().any(|a| a == "--serve-stdio");
+    let serve_unix_mode = args.iter().any(|a| a == "--serve");
+
+    if no_host_yield && (!serve_stdio_mode || serve_unix_mode) {
+        eprintln!("ai-osd: --no-host-yield is only permitted with --serve-stdio");
+        std::process::exit(2);
+    }
+
+    if serve_stdio_mode {
+        if let Err(err) = serve_stdio(runtime_dir, no_host_yield) {
             eprintln!("ai-osd stdio error: {err}");
             std::process::exit(1);
         }
         return;
     }
 
-    if args.iter().any(|a| a == "--serve") {
+    if serve_unix_mode {
         let socket_path = args
             .windows(2)
             .find(|w| w[0] == "--socket")
@@ -2639,9 +2861,28 @@ mod tests {
     }
 
     fn write_reset_auth(dir: &Path, uid: u32, operator: &str, token: &str) -> std::path::PathBuf {
+        let expires_at = unix_now_secs().saturating_add(300);
+        let nonce = read_current_lockout_nonce(&dir.to_string_lossy())
+            .unwrap_or_else(|| "test-nonce".to_string());
+        write_reset_auth_with(dir, uid, operator, token, expires_at, &nonce)
+    }
+
+    fn write_reset_auth_with(
+        dir: &Path,
+        uid: u32,
+        operator: &str,
+        token: &str,
+        expires_at: u64,
+        lockout_nonce: &str,
+    ) -> std::path::PathBuf {
         let path = dir.join(CIRCUIT_BREAKER_RESET_AUTH_FILE);
-        std::fs::write(&path, format!("uid={uid}\noperator={operator}\ntoken={token}\n"))
-            .expect("write reset auth");
+        std::fs::write(
+            &path,
+            format!(
+                "uid={uid}\noperator={operator}\ntoken={token}\nexpires_at={expires_at}\nlockout_nonce={lockout_nonce}\n"
+            ),
+        )
+        .expect("write reset auth");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3308,6 +3549,21 @@ mod tests {
         assert!(err_resp.contains("\"error\":\"breaker_persistence_failed\""), "{err_resp}");
         assert!(locked_gate.is_locked(), "gate must lock when persistence fails");
         let _ = std::fs::remove_dir_all(&dir);
+
+        // Two strikes persisted, then 3rd-strike state write fails: WAL must keep restart locked.
+        let wal_dir = test_runtime_dir("breaker-wal-restart");
+        let wal_str = wal_dir.to_string_lossy();
+        persist_gate_state(&wal_str, &IntentGate::with_strikes(3, 2)).expect("persist 2 strikes");
+        std::fs::remove_file(wal_dir.join(CIRCUIT_BREAKER_STATE_FILE)).expect("remove state file");
+        std::fs::create_dir_all(wal_dir.join(CIRCUIT_BREAKER_STATE_FILE))
+            .expect("block state rename");
+        let wal_gate = Mutex::new(IntentGate::with_strikes(3, 2));
+        let wal_resp = handle_rpc_line_with_context(req, &wal_gate, &taint, &caller, &wal_str);
+        assert!(wal_resp.contains("\"error\":\"breaker_persistence_failed\""), "{wal_resp}");
+        assert!(lock_gate(&wal_gate).is_locked());
+        assert!(wal_dir.join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists());
+        assert!(load_persisted_gate(&wal_str).is_locked(), "WAL must keep lockout across restart");
+        let _ = std::fs::remove_dir_all(&wal_dir);
     }
 
     #[test]
@@ -3416,15 +3672,25 @@ mod tests {
         );
         assert!(denied_eval.contains("DENY_CIRCUIT_BREAKER_LOCKED"), "{denied_eval}");
 
-        // Out-of-band human reset token bound to UID 1000 and operator "alice".
+        let unknown_cgroup_caller = CallerContext {
+            peer_key: 80,
+            peer_uid: Some(1000),
+            peer_pid: Some(4247),
+            cgroup_path: None,
+            human_operator: None,
+            untrusted_origin: false,
+        };
+        // Out-of-band human reset token bound to UID 1000, operator "alice", expiry, and lockout nonce.
         let token = "tok_9f8e7d6c5b4a3210";
+        let current_nonce = read_current_lockout_nonce(&dir_str).expect("locked nonce");
         let auth_path = write_reset_auth(&dir, 1000, "alice", token);
 
-        // Autonomous, local_stdio, untrusted, identity-mismatch, wrong-UID, bad-token, or unconfirmed resets must fail.
+        // Denied resets must leave the gate locked (and never unlock).
         for (ctx, payload) in [
             (&stdio_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&worker_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&autonomous_peer, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&unknown_cgroup_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&wrong_uid_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&human_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"mallory\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&human_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"wrong_token_00000\",\"confirm\":true}}"),
@@ -3434,8 +3700,30 @@ mod tests {
             let resp = handle_rpc_line_with_context(payload, &restarted_gate, &taint, ctx, &dir_str);
             assert!(resp.contains("\"error\":\"human_reset_denied\""), "{resp}");
             assert!(lock_gate(&restarted_gate).is_locked());
-            assert!(auth_path.exists(), "denied reset must not consume auth token");
+            if !auth_path.exists() {
+                write_reset_auth(&dir, 1000, "alice", token);
+            }
         }
+
+        // Expired, over-long TTL, and stale lockout_nonce tokens must be rejected.
+        let now_s = unix_now_secs();
+        for (exp, nonce) in [
+            (now_s.saturating_sub(5), current_nonce.as_str()),
+            (now_s.saturating_add(MAX_RESET_AUTH_TTL_S + 60), current_nonce.as_str()),
+            (now_s.saturating_add(300), "stale-nonce-000"),
+        ] {
+            write_reset_auth_with(&dir, 1000, "alice", token, exp, nonce);
+            let resp = handle_rpc_line_with_context(
+                "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}",
+                &restarted_gate,
+                &taint,
+                &human_peer,
+                &dir_str,
+            );
+            assert!(resp.contains("\"error\":\"human_reset_denied\""), "{resp}");
+            assert!(lock_gate(&restarted_gate).is_locked());
+        }
+        write_reset_auth(&dir, 1000, "alice", token);
 
         // Tainted or secret-read callers must also be denied.
         let tainted_state = ServerTaintState::default();
@@ -3451,8 +3739,10 @@ mod tests {
         assert!(lock_gate(&restarted_gate).is_locked());
 
         // Corrupted breaker state file fails closed locked.
+        let saved_state = std::fs::read_to_string(dir.join(CIRCUIT_BREAKER_STATE_FILE)).expect("read state");
         std::fs::write(dir.join(CIRCUIT_BREAKER_STATE_FILE), "corrupt\n").expect("corrupt state");
         assert!(load_persisted_gate(&dir_str).is_locked());
+        std::fs::write(dir.join(CIRCUIT_BREAKER_STATE_FILE), saved_state).expect("restore state");
 
         // Authenticated human session peer derives approver from out-of-band auth, persists, and consumes token.
         let reset_ok = handle_rpc_line_with_context(
@@ -3471,7 +3761,15 @@ mod tests {
         let fail_dir_str = fail_dir.to_string_lossy();
         std::fs::create_dir_all(fail_dir.join(CIRCUIT_BREAKER_STATE_FILE))
             .expect("create blocking state dir");
-        write_reset_auth(&fail_dir, 1000, "alice", "tok_persist_fail_000");
+        write_inflight_record(&fail_dir_str).expect("write inflight lock marker");
+        write_reset_auth_with(
+            &fail_dir,
+            1000,
+            "alice",
+            "tok_persist_fail_000",
+            unix_now_secs().saturating_add(300),
+            "inflight",
+        );
         let fail_gate = Mutex::new(IntentGate::with_strikes(3, 3));
         let persist_fail = handle_rpc_line_with_context(
             "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_persist_fail_000\",\"confirm\":true}}",
@@ -3485,6 +3783,7 @@ mod tests {
             "{persist_fail}"
         );
         assert!(lock_gate(&fail_gate).is_locked());
+        assert!(fail_dir.join(CIRCUIT_BREAKER_INFLIGHT_FILE).exists());
         let _ = std::fs::remove_dir_all(&fail_dir);
 
         // Replaying consumed token must fail.
@@ -3609,17 +3908,29 @@ mod tests {
         let mut r = UnixFrameReader::new();
         assert!(r.append_chunk(b"abcde\n", 5, now).is_err());
 
-        // Coalesced valid frame followed immediately by next request must preserve frame 2.
+        // Pipelined frames must get independent arrival timestamps: frame 1 starts at t0,
+        // terminating read at t0+40ms carries frame 2 partial bytes ("part2").
         let mut r = UnixFrameReader::new();
-        r.append_chunk(b"abcd\nxy", 5, now).expect("coalesced valid + next");
-        let first_started = r.frame_started.expect("frame 1 arrival");
+        let t0 = now;
+        let t_tail = t0 + Duration::from_millis(40);
+        let dl = Duration::from_millis(50);
+        r.append_chunk(b"f1", 32, t0).expect("f1 partial");
+        r.append_chunk(b"\npart2", 32, t_tail).expect("f1 end + f2 start");
         assert_eq!(
-            r.take_complete_frame(5, Duration::from_secs(10), now).unwrap().as_deref(),
-            Some("abcd\n")
+            r.take_complete_frame(32, dl, t_tail).unwrap().as_deref(),
+            Some("f1\n")
         );
-        // Arrival timestamp of pipelined bytes must be preserved.
-        assert_eq!(r.frame_started, Some(first_started));
-        assert_eq!(r.buf, b"xy");
+        assert_eq!(r.frame_started, Some(t_tail));
+        assert_eq!(r.buf, b"part2");
+        assert_eq!(
+            r.take_complete_frame(32, dl, t0 + Duration::from_millis(60)).unwrap(),
+            None,
+            "frame 2 must still be within its own 50ms deadline at t0+60ms"
+        );
+        assert!(
+            r.take_complete_frame(32, dl, t0 + Duration::from_millis(90)).is_err(),
+            "frame 2 must expire at t0+90ms (t_tail+50ms)"
+        );
 
         // Completed frame past deadline must be rejected even if '\n' is present.
         let mut r = UnixFrameReader::new();

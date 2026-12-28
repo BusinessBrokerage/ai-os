@@ -294,6 +294,15 @@ run_prod_case(
     mainpid_rc=1,
 )
 run_prod_case(
+    "prod-other-worker-unknown-name",
+    StalledHandler,
+    1,
+    ["stop ai-gpu-router.service"],
+    initial_rows="101, /usr/bin/llama-server, 0\\n102, [N/A], 1024\\n",
+    cleared_rows="102, [N/A], 1024\\n",
+    stop_rc=0,
+)
+run_prod_case(
     "prod-stop-failure",
     StalledHandler,
     1,
