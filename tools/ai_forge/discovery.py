@@ -10,6 +10,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from .egress import ContextProvider, NoRedirect, query_daemon, require_discovery_consent
+
 _LAB_TOKENS = ("cache_ext", "gpu_ext")
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 
@@ -40,15 +42,18 @@ class RepoDiscovery:
         self,
         github_api_base: str = "https://api.github.com",
         crates_api_base: str = "https://crates.io/api/v1",
+        *,
+        context_provider: ContextProvider = query_daemon,
     ) -> None:
         self.github_api_base = github_api_base.rstrip("/")
         self.crates_api_base = crates_api_base.rstrip("/")
+        self._context_provider = context_provider
 
     def _get_json(self, url: str, timeout_s: int = 8) -> dict[str, Any]:
         opener = (
-            urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
             if _is_loopback(url)
-            else urllib.request.build_opener()
+            else urllib.request.build_opener(NoRedirect())
         )
         req = urllib.request.Request(
             url,
@@ -58,8 +63,13 @@ class RepoDiscovery:
             },
             method="GET",
         )
-        with opener.open(req, timeout=timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        require_discovery_consent(self._context_provider)
+        try:
+            with opener.open(req, timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise
 
     def search_github(self, query: str, limit: int = 6, timeout_s: int = 8) -> list[dict[str, Any]]:
         clean = query.strip()

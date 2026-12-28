@@ -21,6 +21,7 @@ pub enum RpcMethod {
     HudState,
     HudWatch,
     ResetCircuitBreaker,
+    GetEgressPolicy,
 }
 
 impl RpcMethod {
@@ -41,10 +42,11 @@ impl RpcMethod {
             Self::HudState => "org.aios.Engine.HudState",
             Self::HudWatch => "org.aios.Engine.HudWatch",
             Self::ResetCircuitBreaker => "org.aios.Engine.ResetCircuitBreaker",
+            Self::GetEgressPolicy => "org.aios.Engine.GetEgressPolicy",
         }
     }
 
-    /// Parses a null-terminated RPC method string into an `RpcMethod`.
+    /// Parses the RPC method name into an `RpcMethod`.
     /// Returns `None` for unknown methods.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
@@ -53,10 +55,35 @@ impl RpcMethod {
             "org.aios.Engine.EvaluateIntent" => Some(Self::EvaluateIntent),
             "org.aios.Engine.YieldVramForGame" => Some(Self::YieldVramForGame),
             "org.aios.Engine.SelectInferencePlan" => Some(Self::SelectInferencePlan),
+            "org.aios.Engine.SystemStatus" => Some(Self::SystemStatus),
+            "org.aios.Engine.ControlService" => Some(Self::ControlService),
+            "org.aios.Engine.ListContainers" => Some(Self::ListContainers),
+            "org.aios.Engine.ScopedReadFile" => Some(Self::ScopedReadFile),
+            "org.aios.Engine.ScopedWriteFile" => Some(Self::ScopedWriteFile),
+            "org.aios.Engine.UpgradeBootc" => Some(Self::UpgradeBootc),
+            "org.aios.Engine.InspectContainer" => Some(Self::InspectContainer),
+            "org.aios.Engine.HudState" => Some(Self::HudState),
+            "org.aios.Engine.HudWatch" => Some(Self::HudWatch),
             "org.aios.Engine.ResetCircuitBreaker" => Some(Self::ResetCircuitBreaker),
+            "org.aios.Engine.GetEgressPolicy" => Some(Self::GetEgressPolicy),
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn all_rpc_methods_round_trip() {
+    use RpcMethod::*;
+    for method in [
+        GetStatus, ProbeHardware, EvaluateIntent, YieldVramForGame, SelectInferencePlan,
+        SystemStatus, ControlService, ListContainers, ScopedReadFile, ScopedWriteFile,
+        UpgradeBootc, InspectContainer, HudState, HudWatch, ResetCircuitBreaker,
+        GetEgressPolicy,
+    ] {
+        assert_eq!(RpcMethod::parse(method.as_str()), Some(method));
+    }
+    assert_eq!(RpcMethod::parse("org.aios.Engine.Unknown"), None);
 }
 
 /// Request priority levels for deterministic preemption.

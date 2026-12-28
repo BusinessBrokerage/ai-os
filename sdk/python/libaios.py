@@ -22,6 +22,7 @@ METHOD_SCOPED_READ_FILE = "org.aios.Engine.ScopedReadFile"
 METHOD_SCOPED_WRITE_FILE = "org.aios.Engine.ScopedWriteFile"
 METHOD_UPGRADE_BOOTC = "org.aios.Engine.UpgradeBootc"
 METHOD_INSPECT_CONTAINER = "org.aios.Engine.InspectContainer"
+METHOD_GET_EGRESS_POLICY = "org.aios.Engine.GetEgressPolicy"
 
 
 class AiosClient:
@@ -103,6 +104,10 @@ class AiosClient:
 
     def probe_hardware(self) -> dict[str, Any]:
         return self.call_unix(METHOD_PROBE_HARDWARE, {}, priority=2)
+
+    def get_egress_policy(self, nonce: str) -> dict[str, Any]:
+        """Read the current context using a fresh caller-generated 32-hex nonce."""
+        return self.call_unix(METHOD_GET_EGRESS_POLICY, {"nonce": nonce}, priority=2)
 
     def evaluate_intent(
         self,

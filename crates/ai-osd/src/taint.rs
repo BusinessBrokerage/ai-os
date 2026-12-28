@@ -222,6 +222,11 @@ impl ServerTaintState {
             | self.blackboard_taint_mask()
             | self.recorded_summary.load(Ordering::Acquire)
     }
+
+    /// The aggregate mask plus the caller's cgroup and origin, with one runtime read.
+    pub fn egress_taint_mask(&self, caller: &CallerContext, runtime_dir: &str) -> u8 {
+        self.server_mask(caller, runtime_dir) | self.recorded_summary.load(Ordering::Acquire)
+    }
 }
 
 fn parse_taint_token(token: &str) -> Option<u8> {

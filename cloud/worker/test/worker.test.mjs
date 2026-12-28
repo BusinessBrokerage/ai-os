@@ -423,6 +423,19 @@ test('Groq allowlist, BYOK passthrough, 429 backoff retry, and scrubbed PostHog 
     completion_tokens: 4,
     byok: true,
   });
+
+  const priorCalls = fetchCalls.length;
+  const optedOut = await worker.fetch(overflowRequest(
+    { model: 'openai/gpt-oss-120b', messages: [{ role: 'user', content: 'hello' }] },
+    {
+      'x-aios-consent': await makeToken({ jti: nextNonce(), telemetry_opt_in: true }),
+      'x-aios-telemetry-opt-in': '0',
+    },
+  ), env);
+  assert.equal(optedOut.status, 200);
+  assert.deepEqual(fetchCalls.slice(priorCalls).map(({ url }) => url), [
+    'https://api.groq.com/openai/v1/chat/completions',
+  ]);
 });
 
 test('Azure Foundry provider routing works and unsigned telemetry header is ignored', async () => {

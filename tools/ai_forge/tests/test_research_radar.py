@@ -11,6 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from ai_forge.backends import DryRunBackend  # noqa: E402
 from ai_forge.layers import LayerSpec  # noqa: E402
 from ai_forge.research_radar import ResearchRadar  # noqa: E402
+from ai_forge.tests.test_egress import discovery_context  # noqa: E402
 
 
 class TestResearchRadar(unittest.TestCase):
@@ -23,6 +24,11 @@ class TestResearchRadar(unittest.TestCase):
 
             def do_GET(self):  # noqa: N802
                 calls["count"] += 1
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/different")
+                    self.end_headers()
+                    return
                 if self.headers.get("If-None-Match") == '"etag-v1"':
                     self.send_response(304)
                     self.end_headers()
@@ -48,6 +54,7 @@ class TestResearchRadar(unittest.TestCase):
                     repo_root=root,
                     db_path=root / "state" / "research.db",
                     api_base=f"http://127.0.0.1:{port}",
+                    context_provider=discovery_context,
                 )
                 layer = LayerSpec(
                     id="demo-layer",
@@ -65,6 +72,10 @@ class TestResearchRadar(unittest.TestCase):
                 r2 = radar.scan_layers([layer])
                 self.assertEqual(r2[0]["latest_ref"], "v2.0.0")
                 self.assertFalse(radar.get_meta()["scan_due"])
+                self.assertEqual(calls["count"], 2)
+
+                self.assertEqual(radar._fetch_json(f"http://127.0.0.1:{port}/redirect"), (302, None, ""))
+                self.assertEqual(calls["count"], 3, "The redirect target must not be fetched")
 
                 dist = radar.distill_update(
                     layer,

@@ -524,6 +524,7 @@ fn try_acquire_slot(counter: &Arc<AtomicUsize>, limit: usize) -> Option<ActiveSl
 mod btrfs_snapshot;
 #[allow(dead_code)]
 mod compiler_reflex;
+mod egress;
 mod peer_auth;
 mod taint;
 mod worker;
@@ -975,6 +976,14 @@ fn truncate_error_detail(raw: &str, max_chars: usize) -> String {
 /// Fixed-argv command runner: executes `cmd` with `args` (no shell), no stdin,
 /// bounded output capture, and a hard timeout.
 fn run_fixed_argv(cmd: &str, args: &[&str]) -> Result<String, String> {
+    run_fixed_argv_with_timeout(cmd, args, COMMAND_TIMEOUT)
+}
+
+fn run_fixed_argv_with_timeout(
+    cmd: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
     use std::process::{Command, Stdio};
 
     let mut child = Command::new(cmd)
@@ -999,7 +1008,7 @@ fn run_fixed_argv(cmd: &str, args: &[&str]) -> Result<String, String> {
     std::thread::spawn(move || read_stream_capped(stdout, out_tx));
     std::thread::spawn(move || read_stream_capped(stderr, err_tx));
 
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
     let mut out_overflow = false;
@@ -1021,7 +1030,7 @@ fn run_fixed_argv(cmd: &str, args: &[&str]) -> Result<String, String> {
             let _ = child.wait();
             return Err(format!(
                 "{cmd} timed out after {:.1}s",
-                COMMAND_TIMEOUT.as_secs_f64()
+                timeout.as_secs_f64()
             ));
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -2313,6 +2322,9 @@ pub fn handle_rpc_line_with_context(
             let state = recompute_hud_state_if_changed(taint_state, runtime_dir);
             format_response_json(RpcMethod::HudState, true, &state.to_json())
         }
+        m if m == RpcMethod::GetEgressPolicy.as_str() => {
+            egress::respond(trimmed, runtime_dir, taint_state, caller)
+        }
         _ => handle_system_rpc(&method, trimmed, gate, taint_state, caller, runtime_dir),
     }
 }
@@ -3097,6 +3109,83 @@ mod tests {
         assert!(unk.contains("\"ok\":false"));
         assert!(unk.contains("unknown_method"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn egress_rpc_uses_fresh_daemon_policy_and_taint_by_default() {
+        let dir = test_runtime_dir("egress-rpc");
+        let runtime_dir = dir.to_string_lossy();
+        let gate = Mutex::new(IntentGate::default());
+        let taint = ServerTaintState::default();
+        let caller = CallerContext::authenticated_human(17, 1000, 100, "fixture");
+        let nonce = "13fcee5846ce49bfba5fd793de8a83d0";
+        let request = format!(
+            concat!(
+                r#"{{"method":"org.aios.Engine.GetEgressPolicy","priority":2,"params":"#,
+                r#"{{"nonce":"{}","airgap_active":false,"taint_mask":0,"overflow_opt_in":true}}}}"#
+            ),
+            nonce
+        );
+        let read = || handle_rpc_line_with_context(&request, &gate, &taint, &caller, &runtime_dir);
+        let closed = read();
+        for field in ["overflow", "telemetry", "discovery", "huggingface"] {
+            assert_eq!(extract_json_bool(&closed, &format!("{field}_opt_in")), Some(false));
+        }
+        assert_eq!(extract_json_bool(&closed, "airgap_active"), Some(true));
+
+        let policy_path = dir.join("egress_policy.json");
+        create_private_file(&policy_path)
+            .unwrap()
+            .write_all(
+                br#"{"version":1,"airgap_active":false,"overflow_opt_in":true,"discovery_opt_in":true}"#,
+            )
+            .unwrap();
+        let open = read();
+        assert_eq!(extract_json_bool(&open, "ok"), Some(true), "{open}");
+        assert_eq!(extract_json_bool(&open, "airgap_active"), Some(false), "{open}");
+        assert_eq!(extract_json_bool(&open, "overflow_opt_in"), Some(true));
+        assert_eq!(extract_json_bool(&open, "telemetry_opt_in"), Some(false));
+        assert_eq!(extract_json_str(&open, "nonce").as_deref(), Some(nonce));
+        assert_eq!(extract_json_u64(&open, "taint_mask"), Some(0));
+        let issued = extract_json_u64(&open, "issued_at_ms").unwrap();
+        assert!(issued > 0);
+        assert_eq!(extract_json_u64(&open, "expires_at_ms"), Some(issued + 1000));
+        assert!(extract_json_u64(&open, "seq").unwrap() > extract_json_u64(&closed, "seq").unwrap());
+
+        let unknown = CallerContext::local_stdio();
+        let denied = handle_rpc_line_with_context(&request, &gate, &taint, &unknown, &runtime_dir);
+        assert!(denied.contains("egress_caller_unknown"), "{denied}");
+        let invalid = request.replace(nonce, "not-a-challenge");
+        let denied = handle_rpc_line_with_context(&invalid, &gate, &taint, &caller, &runtime_dir);
+        assert!(denied.contains("invalid_egress_nonce"), "{denied}");
+
+        let marker = dir.join("airgap.state");
+        fs::create_dir(&marker).unwrap();
+        assert_eq!(extract_json_bool(&read(), "airgap_active"), Some(true));
+        fs::remove_dir(marker).unwrap();
+
+        taint.record_cgroup_taint(18, ai_osd_core::security::TAINT_SECRET_READ);
+        assert_eq!(extract_json_u64(&read(), "taint_mask"), Some(2));
+        let worker = CallerContext { untrusted_origin: true, ..caller.clone() };
+        let worker_frame =
+            handle_rpc_line_with_context(&request, &gate, &taint, &worker, &runtime_dir);
+        assert_eq!(extract_json_u64(&worker_frame, "taint_mask"), Some(3));
+        fs::write(dir.join("taint.state"), "malformed").unwrap();
+        assert_eq!(extract_json_u64(&read(), "taint_mask"), Some(3));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o666)).unwrap();
+            assert_eq!(extract_json_bool(&read(), "airgap_active"), Some(true));
+            fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::write(&policy_path, r#"{"version":1,"airgap_active":false,"telemetry_opt_in":1}"#)
+            .unwrap();
+        let malformed = read();
+        assert_eq!(extract_json_bool(&malformed, "airgap_active"), Some(true));
+        assert_eq!(extract_json_bool(&malformed, "telemetry_opt_in"), Some(false));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

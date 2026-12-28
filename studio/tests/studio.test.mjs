@@ -252,7 +252,7 @@ test('Bridge dynamic RPC parity: discovers live protocol.rs and synthetic 12-RPC
   assert.ok(live.rpc_count >= 5, `Expected at least 5 RPCs from protocol.rs, got ${live.rpc_count}`);
   assert.equal(live.event_count, 3, 'Expected 3 HudVarlinkEvent variants from varlink_events.rs');
   assert.equal(live.parity_status, 'matched');
-  for (const name of ['HudState', 'HudWatch']) {
+  for (const name of ['HudState', 'HudWatch', 'GetEgressPolicy']) {
     const method = live.rpc_methods.find((rpc) => rpc.name === name);
     assert.equal(method?.gate, 'read_only', `${name} must be read-only`);
   }
@@ -690,6 +690,116 @@ test('Read-only Studio CTO endpoints expose bootstrap, metrics, and cached brief
   }
 });
 
+let egressSequence = 0;
+
+function egressFrame(nonce, changes = {}) {
+  const now = Date.now();
+  return {
+    method: 'org.aios.Engine.GetEgressPolicy',
+    ok: true,
+    result: {
+      version: 1,
+      nonce,
+      seq: ++egressSequence,
+      issued_at_ms: now,
+      expires_at_ms: now + 1000,
+      airgap_active: false,
+      taint_mask: 0,
+      overflow_opt_in: true,
+      telemetry_opt_in: true,
+      discovery_opt_in: true,
+      huggingface_opt_in: true,
+      ...changes,
+    },
+  };
+}
+
+test('T4 egress: a fresh, clean daemon opt-in is required before any external fetch', async () => {
+  const { dispatchCloudOverflow, emitPosthogTelemetry, discoverExternal, fetchHuggingFaceModels } =
+    await import('../cloud-edge.js');
+  const env = {
+    AIOS_CLOUD_OVERFLOW_OPT_IN: '1',
+    AIOS_TELEMETRY_OPT_IN: '1',
+    AIOS_STUDIO_DISCOVERY_OPT_IN: '1',
+    AIOS_OVERFLOW_URL: 'https://edge.example/v1/overflow/chat/completions',
+    AIOS_POSTHOG_KEY: 'phc_test',
+  };
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return {
+      ok: true, status: 200,
+      async text() { return '{}'; },
+      async json() { return []; },
+    };
+  };
+  const hints = { airgap_active: false, taint_mask: 0, overflow_opt_in: true, telemetry_opt_in: true };
+  const request = { ...hints, messages: [{ role: 'user', content: 'hello' }] };
+  const consentToken = 'v1.fixture.signature';
+  const config = { env, fetchImpl, hints, consentToken };
+  const operations = [
+    (opts) => dispatchCloudOverflow(request, opts),
+    (opts) => emitPosthogTelemetry('vram_sample', { oom_event: true }, opts),
+    (opts) => discoverExternal('ebpf', 'github', opts),
+    (opts) => fetchHuggingFaceModels('Qwen GGUF', opts),
+  ];
+  const cases = [
+    [() => null, 'egress_policy_unavailable'],
+    [() => { throw new Error('daemon unavailable'); }, 'egress_policy_unavailable'],
+    [(nonce) => egressFrame(nonce, { issued_at_ms: Date.now() - 50, expires_at_ms: Date.now() + 50 }),
+      'egress_policy_unavailable'],
+    [(nonce) => egressFrame(nonce, { expires_at_ms: 1 }), 'egress_policy_unavailable'],
+    [(nonce) => egressFrame(nonce, { issued_at_ms: Date.now() + 100 }), 'egress_policy_unavailable'],
+    [(nonce) => egressFrame(nonce, { taint_mask: '0' }), 'egress_policy_unavailable'],
+    [(nonce) => egressFrame(nonce, { taint_mask: 2 }), 'taint_secret_read_blocked'],
+    [(nonce) => egressFrame(nonce, { taint_mask: 1 }), 'tainted_context_blocked'],
+    [(nonce) => egressFrame(nonce, { airgap_active: true }), 'airgap_blocked'],
+  ];
+  for (const [contextProvider, error] of cases) {
+    for (const operation of operations) {
+      const result = await operation({ ...config, contextProvider });
+      assert.equal(result.ok, false);
+      assert.equal(result.error ?? result.reason, error);
+    }
+    assert.equal(calls.length, 0, error);
+  }
+
+  const refused = await dispatchCloudOverflow(request, {
+    ...config, contextProvider: (nonce) => egressFrame(nonce, { overflow_opt_in: false }),
+  });
+  assert.equal(refused.error, 'overflow_disabled');
+  const missingConsent = await dispatchCloudOverflow(request, {
+    ...config, contextProvider: egressFrame, consentToken: undefined,
+  });
+  assert.equal(missingConsent.error, 'consent_required');
+  assert.equal(calls.length, 0);
+
+  let captured;
+  const first = await discoverExternal('ebpf', 'github', {
+    ...config, contextProvider: (nonce) => { captured = egressFrame(nonce); return captured; },
+  });
+  assert.equal(first.ok, true);
+  for (const operation of operations) {
+    const result = await operation({ ...config, contextProvider: () => captured });
+    assert.equal(result.error ?? result.reason, 'egress_policy_unavailable', 'still-fresh replay');
+  }
+  assert.equal(calls.length, 1, 'replayed response must not open another socket');
+
+  for (const operation of operations) {
+    assert.equal((await operation({ ...config, contextProvider: egressFrame })).ok, true);
+  }
+  assert.deepEqual(calls.map(({ url }) => new URL(url).hostname), [
+    'api.github.com', 'edge.example', 'us.i.posthog.com', 'api.github.com', 'huggingface.co',
+  ]);
+  assert.ok(calls.every(({ options }) => options.redirect === 'error'));
+  assert.equal(calls[1].options.headers['X-AIOS-Consent'], consentToken);
+  assert.equal(calls[1].options.headers['X-AIOS-Telemetry-Opt-In'], '1');
+  await dispatchCloudOverflow(request, {
+    ...config, contextProvider: (nonce) => egressFrame(nonce, { telemetry_opt_in: false }),
+  });
+  assert.equal(calls.at(-1).options.headers['X-AIOS-Telemetry-Opt-In'], '0');
+});
+
 test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostHog, LanceDB fallback, and bootc exclusions', async () => {
   const os = await import('node:os');
   const {
@@ -732,6 +842,7 @@ test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostH
   const found = await discoverExternal('ebpf', 'github', {
     env: { AIOS_STUDIO_DISCOVERY_OPT_IN: '1' },
     fetchImpl: discoveryFetch,
+    contextProvider: egressFrame,
   });
   assert.equal(found.ok, true);
   assert.equal(found.items[0].name, 'owner/repo');
@@ -860,6 +971,12 @@ test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostH
     });
     assert.equal(discoverResp.status, 403);
     assert.equal((await discoverResp.json()).error, 'discovery_disabled');
+    const searchResp = await fetch(`${base}/api/models/search-online`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'Qwen GGUF', huggingface_opt_in: true, airgap_active: false, taint_mask: 0 }),
+    });
+    assert.equal(searchResp.status, 403);
     const scanResp = await fetch(`${base}/api/research/scan`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

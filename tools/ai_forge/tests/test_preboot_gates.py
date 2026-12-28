@@ -161,6 +161,8 @@ class PrebootGateTests(unittest.TestCase):
         self.assertIn("After=ai-core.slice", airgap_svc)
         self.assertIn("ai-cpu-router.service", airgap_svc)
         self.assertIn("ai-gpu-router.service", airgap_svc)
+        self.assertIn("RuntimeDirectory=ai-os/airgap.state", airgap_svc)
+        self.assertIn("RuntimeDirectoryPreserve=yes", airgap_svc)
         hw_svc = (ROOT / "os/systemd/ai-hw-probe.service").read_text(encoding="utf-8")
         self.assertNotIn("DefaultDependencies=no", hw_svc)
         self.assertIn("systemd-udev-settle.service", hw_svc)

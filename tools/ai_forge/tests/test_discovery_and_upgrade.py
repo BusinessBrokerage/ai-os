@@ -13,15 +13,24 @@ from ai_forge.backends import DryRunBackend  # noqa: E402
 from ai_forge.discovery import RepoDiscovery  # noqa: E402
 from ai_forge.layers import ProfileManager  # noqa: E402
 from ai_forge.self_upgrade import SelfUpgrader  # noqa: E402
+from ai_forge.tests.test_egress import discovery_context  # noqa: E402
 
 
 class TestDiscoveryAndUpgrade(unittest.TestCase):
     def test_github_and_crates_discovery_and_local_recommend(self) -> None:
+        calls = []
+
         class MockDiscovery(BaseHTTPRequestHandler):
             def log_message(self, *args):  # noqa: A002
                 pass
 
             def do_GET(self):  # noqa: N802
+                calls.append(self.path)
+                if self.path.startswith("/redirect/"):
+                    self.send_response(302)
+                    self.send_header("Location", "/crates")
+                    self.end_headers()
+                    return
                 if self.path.startswith("/search/repositories"):
                     body = json.dumps(
                         {
@@ -65,7 +74,7 @@ class TestDiscoveryAndUpgrade(unittest.TestCase):
         t.start()
         try:
             base = f"http://127.0.0.1:{srv.server_address[1]}"
-            disc = RepoDiscovery(github_api_base=base, crates_api_base=base)
+            disc = RepoDiscovery(github_api_base=base, crates_api_base=base, context_provider=discovery_context)
             gh = disc.search_github("gpu_ext")
             self.assertEqual(len(gh), 1)
             self.assertEqual(gh[0]["risk_level"], "lab_warning")
@@ -80,6 +89,11 @@ class TestDiscoveryAndUpgrade(unittest.TestCase):
             )
             self.assertTrue(rec["ok"])
             self.assertIn("landlock", rec["text"])
+
+            redirected = RepoDiscovery(crates_api_base=f"{base}/redirect", context_provider=discovery_context)
+            with self.assertRaisesRegex(RuntimeError, "302"):
+                redirected.search_crates("landlock")
+            self.assertEqual(len(calls), 3, "The redirect target must not be fetched")
         finally:
             srv.shutdown()
             srv.server_close()

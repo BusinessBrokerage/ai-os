@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .egress import ContextProvider, NoRedirect, query_daemon, require_discovery_consent
 from .layers import LayerSpec
 from .policy import TIER1_MAX_PROMPT_TOKENS
 
@@ -21,13 +22,16 @@ class ResearchRadar:
         repo_root: pathlib.Path,
         db_path: pathlib.Path | None = None,
         api_base: str = "https://api.github.com",
+        *,
+        context_provider: ContextProvider = query_daemon,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.db_path = db_path or (self.repo_root / "tools" / "ai_forge" / "state" / "research.db")
         self.api_base = api_base.rstrip("/")
         self.research_dir = self.repo_root / "docs" / "research"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._context_provider = context_provider
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         self._init_schema()
 
     def _connect(self):
@@ -107,10 +111,12 @@ class ResearchRadar:
             headers["If-None-Match"] = etag
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
+            require_discovery_consent(self._context_provider)
             with self._opener.open(req, timeout=timeout_s) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 return resp.status, data, resp.headers.get("ETag", "")
         except urllib.error.HTTPError as exc:
+            exc.close()
             if exc.code == 304:
                 return 304, None, etag
             return exc.code, None, ""

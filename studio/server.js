@@ -8,10 +8,11 @@ import { createGithubControl } from './github-control.js';
 import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
 import {
-  getEdgeConfig,
+  getEdgeStatus,
   dispatchCloudOverflow,
   emitPosthogTelemetry,
   discoverExternal,
+  fetchHuggingFaceModels,
 } from './cloud-edge.js';
 import { createStudioRagAdapter } from './rag-lancedb.js';
 import {
@@ -1459,17 +1460,11 @@ app.post('/api/models/search-online', async (req, res) => {
   const externalMonitor = Boolean(body.external_monitor ?? bridge.getVramStatus().external_monitor);
   if (!query) return res.json({ ok: true, items: [] });
   try {
-    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(query)}&filter=gguf&sort=downloads&direction=-1&limit=8`;
-    const resp = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'AI-OS-Studio/2.4' },
-      signal: AbortSignal.timeout(7000),
-    });
-    if (!resp.ok) {
-      return res.json({ ok: false, items: [], error: `Hugging Face returned HTTP ${resp.status}.` });
+    const result = await fetchHuggingFaceModels(query, { hints: body });
+    if (!result.ok) {
+      return res.status(result.status || 200).json({ ok: false, items: [], error: result.error });
     }
-    const raw = await resp.json();
-    const list = Array.isArray(raw) ? raw : [];
-    const items = list.map((m) => {
+    const items = result.models.map((m) => {
       const id = String(m?.id || m?.modelId || '').slice(0, 120);
       const fitInfo = classifyHfModelForLaptop(m, externalMonitor);
       const rawStem = String(id.split('/').pop() || 'model')
@@ -1930,12 +1925,13 @@ app.post('/api/research/distill', (_req, res) => {
 });
 
 app.post('/api/discover', async (req, res) => {
-  const query = String(req.body?.query || '').trim();
-  const source = String(req.body?.source || 'github');
+  const body = readJsonObject(req);
+  const query = String(body.query || '').trim();
+  const source = String(body.source || 'github');
   if (!query) return res.json({ ok: true, items: [] });
 
   try {
-    const result = await discoverExternal(query, source);
+    const result = await discoverExternal(query, source, { hints: body });
     if (!result.ok) {
       return res.status(result.status || 403).json({ ok: false, error: result.error, items: [] });
     }
@@ -2334,13 +2330,13 @@ const studioRag = createStudioRagAdapter({
   dataDir: process.env.AIOS_LANCEDB_DIR || path.join(ROOT, '.data', 'rag'),
 });
 
-app.get('/api/edge/status', (_req, res) => {
-  res.json(getEdgeConfig(process.env));
+app.get('/api/edge/status', async (_req, res) => {
+  res.json(await getEdgeStatus());
 });
 
 app.post('/api/edge/overflow', async (req, res) => {
   const body = readJsonObject(req);
-  const result = await dispatchCloudOverflow(body, { env: process.env });
+  const result = await dispatchCloudOverflow(body, { consentToken: req.get('x-aios-consent') });
   if (!result.ok) {
     return res.status(result.status || 403).json({ ok: false, error: result.error || 'overflow_failed' });
   }
@@ -2349,7 +2345,7 @@ app.post('/api/edge/overflow', async (req, res) => {
 
 app.post('/api/edge/telemetry', async (req, res) => {
   const body = readJsonObject(req);
-  const result = await emitPosthogTelemetry(body.event, body.properties, { env: process.env });
+  const result = await emitPosthogTelemetry(body.event, body.properties, { hints: body });
   if (!result.ok) {
     return res.status(result.sent === false ? 403 : 502).json(result);
   }

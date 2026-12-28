@@ -8,6 +8,9 @@ FailureAction=none
 
 [Service]
 Type=oneshot
+# Keep the boot's airgap assertion while the loaded nftables rules can persist.
+RuntimeDirectory=ai-os/airgap.state
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/sbin/nft -f /etc/nftables/ai-os-airgap.nft
 RemainAfterExit=yes
 

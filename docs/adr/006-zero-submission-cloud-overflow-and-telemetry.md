@@ -52,3 +52,10 @@ All unpinned challenger models live in [benchmarks/challengers.json](../../bench
 - Keeps PR #5 (`feat/unify-ai-os-v3`) completely clean and unbloatable for final audit and Real Product Test #1.
 - Consolidates 8 proposed vendors down to 6 while preserving 10x more free LLM telemetry and zero container/yield regressions.
 - Establishes clear security, privacy, and benchmark promotion gates before writing any cloud or telemetry code in Phase 2.
+
+### Local egress controls
+
+- Studio overflow, PostHog, discovery, and online model search, and Forge discovery and research polling, consult `org.aios.Engine.GetEgressPolicy` on the local daemon socket for each outbound request. Clients generate a new nonce and accept its matching response for at most one second. Missing context, taint, and airgap all block the request.
+- Consent is an explicit boolean per purpose in `/var/lib/ai-os/security/egress_policy.json`, a private regular file (mode `0600`) in the daemon's private state directory. Schema v1 accepts `version: 1`, `airgap_active`, `overflow_opt_in`, `telemetry_opt_in`, `discovery_opt_in`, and `huggingface_opt_in`. Missing flags default off; missing or invalid policy defaults to airgapped. Studio's existing environment opt-ins are additional switches.
+- `airgap_active: false` in the policy requires a known inactive airgap service and no `/run/ai-os/airgap.state` marker. The loader's marker persists until reboot because stopping the service does not remove its nftables rules.
+- Studio forwards an overflow request only with an `X-AIOS-Consent` credential. The Worker verifies its signature, scope, expiry, replay and quota. Studio can suppress Worker telemetry even when that credential permits it.

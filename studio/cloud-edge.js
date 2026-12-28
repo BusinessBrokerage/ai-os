@@ -3,11 +3,11 @@
  *
  * Security & privacy invariants:
  * - Both AIOS_CLOUD_OVERFLOW_OPT_IN and AIOS_TELEMETRY_OPT_IN default to 0 (OFF).
- * - Fail closed before ANY outbound HTTP call when airgap is active or TAINT_SECRET_READ is set.
+ * - Require fresh, clean, purpose-specific daemon consent before outbound HTTP.
  * - Telemetry strictly scrubs prompts, completions, absolute paths, emails, secrets, and unknown keys.
  */
 
-export const TAINT_SECRET_READ_BIT = 2;
+import { authorizeEgress, freshEgressContext } from './egress-policy.js';
 
 const ALLOWED_PROVIDERS = new Set(['groq', 'azure']);
 const ALLOWED_TELEMETRY_KEYS = new Set([
@@ -28,6 +28,7 @@ const SENSITIVE_VALUE_RE = /(?:\/home\/|\/root\/|\/etc\/|[A-Za-z]:\\|\\\\|\bsk-[
 function isLoopbackOrHttps(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl || ''));
+    if (parsed.username || parsed.password || parsed.hash || parsed.port === '1234') return false;
     if (parsed.protocol === 'https:') return true;
     return parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
   } catch {
@@ -47,6 +48,21 @@ export function getEdgeConfig(env = process.env) {
     overflow_url: String(env.AIOS_OVERFLOW_URL || '').trim(),
     posthog_host: String(env.AIOS_POSTHOG_HOST || 'https://us.i.posthog.com').replace(/\/+$/, ''),
     posthog_configured: Boolean(String(env.AIOS_POSTHOG_KEY || '').trim()),
+  };
+}
+
+export async function getEdgeStatus(env = process.env) {
+  const cfg = getEdgeConfig(env);
+  const context = await freshEgressContext();
+  const airgap_active = cfg.airgap_active || !context || context.airgap_active;
+  const permitted = !airgap_active && context.taint_mask === 0;
+  return {
+    ...cfg,
+    airgap_active,
+    overflow_opt_in: permitted && cfg.overflow_opt_in && context.overflow_opt_in,
+    telemetry_opt_in: permitted && cfg.telemetry_opt_in && context.telemetry_opt_in,
+    discovery_opt_in: permitted && cfg.discovery_opt_in && context.discovery_opt_in,
+    huggingface_opt_in: permitted && context.huggingface_opt_in,
   };
 }
 
@@ -74,7 +90,7 @@ function safeDiscoveryUrl(raw) {
 export async function discoverExternal(
   query,
   source = 'github',
-  { env = process.env, fetchImpl = (...args) => fetch(...args) } = {},
+  { env = process.env, fetchImpl = fetch, contextProvider, hints } = {},
 ) {
   const cfg = getEdgeConfig(env);
   if (cfg.airgap_active) {
@@ -93,6 +109,8 @@ export async function discoverExternal(
   const url = src === 'crates'
     ? `${endpoint}?q=${encodeURIComponent(q)}&per_page=5`
     : `${endpoint}?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=6`;
+  const { error } = await authorizeEgress('discovery', { contextProvider, hints });
+  if (error) return { ok: false, status: 403, error, items: [] };
   const resp = await fetchImpl(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'AI-OS-Studio/2.4' },
     signal: AbortSignal.timeout(6000),
@@ -126,6 +144,24 @@ export async function discoverExternal(
   return { ok: true, items };
 }
 
+export async function fetchHuggingFaceModels(
+  query,
+  { env = process.env, fetchImpl = fetch, contextProvider, hints } = {},
+) {
+  if (getEdgeConfig(env).airgap_active) return { ok: false, status: 403, error: 'airgap_blocked' };
+  const url = `https://huggingface.co/api/models?search=${encodeURIComponent(query)}&filter=gguf&sort=downloads&direction=-1&limit=8`;
+  const { error } = await authorizeEgress('huggingface', { contextProvider, hints });
+  if (error) return { ok: false, status: 403, error };
+  const resp = await fetchImpl(url, {
+    headers: { Accept: 'application/json', 'User-Agent': 'AI-OS-Studio/2.4' },
+    signal: AbortSignal.timeout(7000),
+    redirect: 'error',
+  });
+  if (!resp.ok) return { ok: false, error: `Hugging Face returned HTTP ${resp.status}.` };
+  const raw = await resp.json();
+  return { ok: true, models: Array.isArray(raw) ? raw : [] };
+}
+
 export function sanitizeTelemetryPayload(eventName, rawProps = {}) {
   const safeEvent = String(eventName || 'aios_event').replace(/[^a-zA-Z0-9_$-]/g, '').slice(0, 64) || 'aios_event';
   const properties = {};
@@ -147,7 +183,7 @@ export function sanitizeTelemetryPayload(eventName, rawProps = {}) {
 
 export async function dispatchCloudOverflow(
   request = {},
-  { env = process.env, fetchImpl = (...args) => fetch(...args) } = {},
+  { env = process.env, fetchImpl = fetch, contextProvider, consentToken } = {},
 ) {
   const cfg = getEdgeConfig(env);
   if (!cfg.overflow_opt_in) {
@@ -155,10 +191,6 @@ export async function dispatchCloudOverflow(
   }
   if (cfg.airgap_active || request.airgap_active === true) {
     return { ok: false, status: 403, error: 'airgap_blocked' };
-  }
-  const taintMask = Number(request.taint_mask || 0);
-  if (request.taint_secret_read === true || (Number.isInteger(taintMask) && (taintMask & TAINT_SECRET_READ_BIT) !== 0)) {
-    return { ok: false, status: 403, error: 'taint_secret_read_blocked' };
   }
   if (!cfg.overflow_url || !isLoopbackOrHttps(cfg.overflow_url)) {
     return { ok: false, status: 400, error: 'invalid_overflow_url' };
@@ -172,7 +204,6 @@ export async function dispatchCloudOverflow(
     'X-AIOS-Provider': request.provider && ALLOWED_PROVIDERS.has(String(request.provider).toLowerCase())
       ? String(request.provider).toLowerCase()
       : cfg.provider,
-    'X-AIOS-Telemetry-Opt-In': cfg.telemetry_opt_in ? '1' : '0',
   };
   if (request.byok_key && typeof request.byok_key === 'string' && request.byok_key.trim()) {
     headers['X-AIOS-BYOK-Key'] = request.byok_key.trim();
@@ -183,7 +214,18 @@ export async function dispatchCloudOverflow(
     model: request.model || undefined,
     messages: request.messages,
   });
-  const resp = await fetchImpl(cfg.overflow_url, { method: 'POST', headers, body, redirect: 'error' });
+  const { error, context } = await authorizeEgress('overflow', { contextProvider, hints: request });
+  if (error) return { ok: false, status: 403, error };
+  // The receiving Worker authenticates and consumes this opaque credential.
+  if (typeof consentToken !== 'string' || consentToken.length > 4096 ||
+      !/^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(consentToken)) {
+    return { ok: false, status: 401, error: 'consent_required' };
+  }
+  headers['X-AIOS-Consent'] = consentToken;
+  headers['X-AIOS-Telemetry-Opt-In'] = cfg.telemetry_opt_in && context.telemetry_opt_in ? '1' : '0';
+  const resp = await fetchImpl(cfg.overflow_url, {
+    method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(16000),
+  });
   const text = await resp.text();
   let data = null;
   try {
@@ -197,7 +239,7 @@ export async function dispatchCloudOverflow(
 export async function emitPosthogTelemetry(
   eventName,
   rawProps = {},
-  { env = process.env, fetchImpl = (...args) => fetch(...args) } = {},
+  { env = process.env, fetchImpl = fetch, contextProvider, hints } = {},
 ) {
   const cfg = getEdgeConfig(env);
   if (!cfg.telemetry_opt_in) {
@@ -221,11 +263,14 @@ export async function emitPosthogTelemetry(
     distinct_id: 'aios-studio-anon',
     properties: scrubbed.properties,
   };
+  const { error } = await authorizeEgress('telemetry', { contextProvider, hints });
+  if (error) return { ok: false, sent: false, reason: error };
   const resp = await fetchImpl(`${cfg.posthog_host}/capture/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
     redirect: 'error',
+    signal: AbortSignal.timeout(6000),
   });
   return { ok: resp.ok, sent: resp.ok, status: resp.status, properties: scrubbed.properties };
 }

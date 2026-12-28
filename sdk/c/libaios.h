@@ -22,6 +22,7 @@ extern "C" {
 #define AIOS_METHOD_SCOPED_WRITE_FILE "org.aios.Engine.ScopedWriteFile"
 #define AIOS_METHOD_UPGRADE_BOOTC    "org.aios.Engine.UpgradeBootc"
 #define AIOS_METHOD_INSPECT_CONTAINER "org.aios.Engine.InspectContainer"
+#define AIOS_METHOD_GET_EGRESS_POLICY "org.aios.Engine.GetEgressPolicy"
 
 typedef enum {
     AIOS_PRIORITY_BACKGROUND = 1,

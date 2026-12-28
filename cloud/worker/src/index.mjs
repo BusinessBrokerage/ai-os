@@ -611,7 +611,7 @@ async function handleOverflow({ request, env, fetchImpl, sleepImpl, nowImpl }) {
     await emitPosthogEvent({
       env,
       fetchImpl,
-      consent: claims,
+      consent: request.headers.get('x-aios-telemetry-opt-in') === '0' ? null : claims,
       signal: deadline.signal,
       meta: {
         provider: target.provider,
