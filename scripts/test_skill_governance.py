@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import json
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +37,21 @@ def _create_valid_skill(base: Path, slug: str = "demo-skill", *, with_sig: bool 
     if with_sig:
         (skill_dir / "skill.oms.sig").write_text("fake-oms-sig\n", encoding="utf-8")
     return skill_dir
+
+
+def _write_oms_bundle(
+    sig_path: Path,
+    *,
+    subject_names: list[str] | None = None,
+    resource_names: list[str] | None = None,
+) -> None:
+    statement: dict[str, object] = {
+        "subject": [{"name": name} for name in (subject_names or [])],
+        "predicate": {"resources": [{"name": name} for name in (resource_names or [])]},
+    }
+    payload_b64 = base64.b64encode(json.dumps(statement).encode("utf-8")).decode("ascii")
+    bundle = {"dsseEnvelope": {"payload": payload_b64}}
+    sig_path.write_text(json.dumps(bundle), encoding="utf-8")
 
 
 class SkillGovernanceTests(unittest.TestCase):
@@ -244,6 +261,73 @@ class SkillGovernanceTests(unittest.TestCase):
             bad = {**valid, **patch}
             with self.assertRaises(ValueError, msg=patch):
                 validate_registry_entry(bad)
+
+    def test_nvidia_verified_rejects_unsigned_executable_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cert = root / "nv-agent-root-cert.pem"
+            cert.write_text("CERT\n", encoding="utf-8")
+
+            def ok_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+            # Opaque non-JSON signature cannot attest executable files.
+            opaque_dir = _create_valid_skill(root, slug="opaque-exec", with_sig=True)
+            (opaque_dir / "scripts").mkdir()
+            (opaque_dir / "scripts" / "run.py").write_text("print('hi')\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "scripts/run.py"):
+                verify_skill_candidate(
+                    opaque_dir,
+                    source_origin="nvidia_verified",
+                    approved_by="alice",
+                    actor="bob",
+                    cert_chain=cert,
+                    oms_runner=ok_runner,
+                )
+
+            # Valid DSSE bundle listing only SKILL.md must still reject unsigned helper script.
+            partial_dir = _create_valid_skill(root, slug="partial-exec", with_sig=True)
+            (partial_dir / "scripts").mkdir()
+            (partial_dir / "scripts" / "unlisted.sh").write_text("echo nope\n", encoding="utf-8")
+            _write_oms_bundle(partial_dir / "skill.oms.sig", subject_names=["SKILL.md"])
+            with self.assertRaisesRegex(ValueError, "scripts/unlisted.sh"):
+                verify_skill_candidate(
+                    partial_dir,
+                    source_origin="nvidia_verified",
+                    approved_by="alice",
+                    actor="bob",
+                    cert_chain=cert,
+                    oms_runner=ok_runner,
+                )
+
+    def test_nvidia_verified_accepts_signed_executable_in_oms_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cert = root / "nv-agent-root-cert.pem"
+            cert.write_text("CERT\n", encoding="utf-8")
+
+            def ok_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+            skill_dir = _create_valid_skill(root, slug="signed-exec", with_sig=True)
+            (skill_dir / "scripts").mkdir()
+            (skill_dir / "scripts" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (skill_dir / "scripts" / "check.sh").write_text("exit 0\n", encoding="utf-8")
+            _write_oms_bundle(
+                skill_dir / "skill.oms.sig",
+                subject_names=["./scripts/helper.py"],
+                resource_names=["scripts/check.sh"],
+            )
+            entry = verify_skill_candidate(
+                skill_dir,
+                source_origin="nvidia_verified",
+                approved_by="alice",
+                actor="bob",
+                cert_chain=cert,
+                oms_runner=ok_runner,
+            )
+            self.assertTrue(entry["oms_verified"])
+            validate_registry_entry(entry)
 
 
 if __name__ == "__main__":
