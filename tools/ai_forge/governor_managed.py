@@ -21,6 +21,72 @@ def _insert_job(db: sqlite3.Connection, values: tuple) -> None:
         VALUES(?,?,'PENDING',?,?,?,?,?)""", values)
 
 
+def _validate_journal(db: sqlite3.Connection) -> None:
+    """Check semantic consistency inside the caller's existing transaction.
+
+    This detects inconsistent fixture records, not malicious deletion of a
+    complete job and its history or proof of a real workload's ownership.
+    """
+    def invalid():
+        raise sqlite3.DatabaseError("inconsistent managed-job journal")
+
+    events = {}
+    for job_id, state, reason, ts in db.execute(
+            "SELECT job_id,state,reason,ts FROM events ORDER BY id"):
+        if not isinstance(job_id, str) or not _number(ts):
+            invalid()
+        history = events.setdefault(job_id, [])
+        history.append((state, reason, ts))
+        if len(history) > 3:
+            invalid()
+
+    tokens = set()
+    total_ram = total_vram = total_gpu = 0
+    for row in db.execute("""SELECT job_id,token,state,ram_mib,vram_mib,gpu,
+                            platform,pid,epoch,birth,created,updated FROM managed_jobs"""):
+        job_id, token, state, ram, vram, gpu, platform, pid, epoch, birth, created, updated = row
+        if (not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200
+                or not isinstance(token, str) or not token or token in tokens
+                or type(ram) is not int or not 0 <= ram <= RAM_CAP_MIB
+                or type(vram) is not int or not 0 <= vram <= VRAM_CAPS_MIB["internal"]
+                or type(gpu) is not int or gpu not in (0, 1) or (not gpu and vram)
+                or not _number(created) or not _number(updated)):
+            invalid()
+        tokens.add(token)
+        total_ram += ram
+        total_vram += vram
+        total_gpu += gpu
+        if total_ram > RAM_CAP_MIB or total_vram > VRAM_CAPS_MIB["internal"] or total_gpu > 1:
+            invalid()
+
+        history = events.pop(job_id, [])
+        if (not history or history[0] != ("PENDING", "created", created)
+                or history[-1][0] != state or history[-1][2] != updated):
+            invalid()
+        transitions = [(event_state, reason) for event_state, reason, _ts in history[1:]]
+        observed = ("OBSERVED", "identity_observed")
+        unknown = ("UNCERTAIN", "identity_unknown")
+        restart = ("UNCERTAIN", "restart_or_identity_unverified")
+        if transitions not in ([], [observed], [unknown], [restart], [observed, restart]):
+            invalid()
+
+        if observed in transitions:
+            if (platform not in ("windows", "linux") or type(pid) is not int or pid <= 0
+                    or not isinstance(epoch, str) or not epoch
+                    or not isinstance(birth, str) or not birth.isascii()
+                    or not birth.isdigit() or not birth.lstrip("0")):
+                invalid()
+        elif unknown in transitions:
+            if (platform is not None or epoch is not None or birth is not None
+                    or type(pid) is not int or pid <= 0):
+                invalid()
+        elif any(value is not None for value in (platform, pid, epoch, birth)):
+            invalid()
+
+    if events:
+        invalid()
+
+
 class ShadowManagedStore:
     """One fixture DB row is both the job and its indivisible reservation."""
 
@@ -77,6 +143,7 @@ class ShadowManagedStore:
             if (db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID
                     or db.execute("PRAGMA user_version").fetchone()[0] != 1):
                 raise sqlite3.DatabaseError("unknown managed-job store")
+            _validate_journal(db)
             old_ram, old_vram, old_gpu = db.execute(
                 "SELECT COALESCE(SUM(ram_mib),0),COALESCE(SUM(vram_mib),0),COALESCE(SUM(gpu),0) FROM managed_jobs"
             ).fetchone()
@@ -109,6 +176,7 @@ class ShadowManagedStore:
         with closing(self._connect()) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
+                _validate_journal(db)
                 if db.execute("SELECT 1 FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone():
                     db.rollback()
                     return {"decision": "HOLD", "reason": "duplicate job", "authorizes_dispatch": False}
@@ -146,6 +214,7 @@ class ShadowManagedStore:
         with closing(self._connect()) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
+                _validate_journal(db)
                 if db.execute("SELECT state FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone() != ("PENDING",):
                     raise ValueError("job not pending")
                 first, second = probe(pid), probe(pid)
@@ -171,6 +240,7 @@ class ShadowManagedStore:
         with closing(self._connect()) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
+                _validate_journal(db)
                 rows = db.execute("SELECT job_id,state,platform,pid,epoch,birth FROM managed_jobs ORDER BY job_id").fetchall()
                 result = []
                 for job_id, state, platform, pid, epoch, birth in rows:

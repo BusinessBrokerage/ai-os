@@ -116,6 +116,32 @@ class BrokerTests(unittest.TestCase):
             create_socket.return_value.close.assert_called_once()
             lock.return_value.close.assert_called_once()
 
+    def test_missing_creation_event_prevents_listening_without_reconciliation(self):
+        snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+        self.store.begin_fixture(job_id="pending", ram_mib=100, vram_mib=0, gpu=False, sample=snap)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM events")
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        with ExitStack() as stack:
+            stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+            stack.enter_context(patch.object(socket, "AF_UNIX", 1, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            lock = stack.enter_context(patch("tools.ai_forge.governor_broker._acquire_database_lock"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.chmod"))
+            create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "inconsistent managed-job journal"):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            create_socket.return_value.listen.assert_not_called()
+            create_socket.return_value.close.assert_called_once()
+            lock.return_value.close.assert_called_once()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT state FROM managed_jobs").fetchall(), [("PENDING",)])
+            self.assertEqual(db.execute("SELECT * FROM events").fetchall(), [])
+
     def test_orphan_event_prevents_socket_creation(self):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES('missing','PENDING','fixture',0)")

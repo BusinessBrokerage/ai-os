@@ -130,6 +130,57 @@ os._exit(23 if result['decision']=='SHADOW_RESERVED' else 24)
         self.assertEqual(self.begin("first", ram_mib=10)["reason"], "duplicate job")
         self.assertEqual(self.begin("second", ram_mib=10, vram_mib=10, gpu=True)["decision"], "HOLD")
 
+    def test_invalid_journal_rejected_without_sampling_or_mutation(self):
+        mutations = (
+            "DELETE FROM events",
+            "UPDATE events SET state='OBSERVED'",
+            "UPDATE events SET reason='unknown'",
+            "UPDATE events SET ts=0",
+            "UPDATE managed_jobs SET ram_mib=0.5",
+            "UPDATE managed_jobs SET vram_mib=1",
+            "UPDATE managed_jobs SET pid=42",
+            "INSERT INTO events(job_id,state,reason,ts) VALUES('orphan','PENDING','created',1)",
+            "INSERT INTO events(job_id,state,reason,ts) SELECT job_id,state,reason,ts FROM events",
+        )
+        for index, mutation in enumerate(mutations):
+            with self.subTest(mutation=mutation):
+                path = self.path.parent / f"corrupt-{index}.sqlite"
+                store = ShadowManagedStore.create_fixture(path)
+                store.begin_fixture(job_id="job", ram_mib=1500, vram_mib=0, gpu=False, sample=snapshot)
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute(mutation)
+                    before = (db.execute("SELECT * FROM managed_jobs").fetchall(),
+                              db.execute("SELECT * FROM events").fetchall())
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+                def unexpected(*args):
+                    self.fail("invalid journal must not sample or probe")
+
+                operations = (
+                    lambda: store.preview_fixture(ram_mib=1, vram_mib=0, gpu=False, sample=unexpected),
+                    lambda: store.begin_fixture(job_id="new", ram_mib=1, vram_mib=0,
+                                                gpu=False, sample=unexpected),
+                    lambda: store.bind_fixture("job", 42, probe=unexpected),
+                    lambda: store.reconcile_fixture(probe=unexpected),
+                )
+                for operation in operations:
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        operation()
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(before, (db.execute("SELECT * FROM managed_jobs").fetchall(),
+                                              db.execute("SELECT * FROM events").fetchall()))
+
+    def test_valid_journal_remains_read_only_and_retains_uncertain_budget(self):
+        self.begin()
+        ident = ProcessIdentity("linux", 42, "boot", "100")
+        self.store.bind_fixture("job", 42, probe=lambda _: ident)
+        self.store.reconcile_fixture(probe=lambda _: None)
+        before = self.rows()
+        result = self.store.preview_fixture(ram_mib=1001, vram_mib=0, gpu=False, sample=snapshot)
+        self.assertEqual(result["decision"], "HOLD")
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(self.rows(), before)
+
     def test_missing_store_not_recreated(self):
         path = self.path.parent / "missing.sqlite"
         with self.assertRaises(sqlite3.OperationalError):

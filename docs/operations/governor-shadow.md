@@ -39,7 +39,16 @@ reservation database; the two stores are not transactionally integrated.
 
 `governor_managed.py` is a newer, separate **fixture-only** combined store.
 One SQLite row contains both the job state and its reservation, and its
-creation and initial event commit under one immediate transaction. All states,
+creation and initial event commit under one immediate transaction. Before any
+fixture preview, reservation, identity bind or reconciliation, the store checks
+journal semantics within that operation's transaction: integer budgets and hard
+caps, one GPU slot, creation event, permitted state/reason transitions, matching
+final state and timestamps, identity field shape and absence of orphan events.
+An inconsistent journal raises a database error before sampling, probing or
+changing rows. Startup reconciliation therefore cannot start listening on an
+inconsistent store; preview IPC fails closed. This is not tamper-proof history:
+complete deletion of a job and its events, coherent privileged rewrites and
+external workload ownership are not detected. All states,
 including `UNCERTAIN`, retain their budgets; no completion or release API is
 provided. Competing-client and crash fixtures exercise rollback and durable
 commit. The staged shadow listener uses this store and reconciles prior jobs
