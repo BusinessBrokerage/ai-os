@@ -166,6 +166,43 @@ production IPC setup, rollback, resource reclamation or independent approval.
 Dispatch remains forbidden; readiness remains 38/100, release `HOLD`, approval
 `AWAITING_HUMAN`.
 
+### Observed isolated Linux client-to-broker run (2026-12-28 UTC)
+
+The exact tested source was `760c20b24199e0c5dc0bf1f2fc485c674b7a9af6`.
+The same signed Ubuntu Minimal base image hash was verified before and after;
+a fresh disposable overlay and read-only NoCloud FAT12 seed carried only the
+nine package/modules and four test files from this commit. No NIC, GPU
+passthrough, host mount, or interactive credentials. QEMU WHPX used 1,024 MiB
+and two vCPUs. Kernel `6.8.0-155-generic`, Python `3.12.3`.
+
+```sh
+AIOS_GOVERNOR_LINUX_FIXTURE=1 python3 -B -m unittest -v tools.ai_forge.tests.test_governor_broker tools.ai_forge.tests.test_governor_ipc tools.ai_forge.tests.test_governor_managed tools.ai_forge.tests.test_governor_client
+```
+
+**51/51 passed, zero skips**, 1.929 seconds for unittest; guest marker
+`GOVERNOR_FIXTURE_EXIT=0`, QEMU exit 0. In particular
+`test_linux_real_client_and_broker_hold_without_authoritative_inventory`
+used the actual kernel credentials, endpoint metadata, broker live sampler
+and SQLite read-only access. Only the socket location was substituted with a
+private fixture path. It returned the precise telemetry-unavailable HOLD
+with no dispatch or resource-release authority and unchanged database bytes.
+The four previously observed Linux-only fixtures also passed in this run.
+
+Host preflight RAM 11,374.44 MiB and VRAM 919 MiB; peak sampled host RAM
+12,342.79 MiB and VRAM 924 MiB. No ceiling breach or host application/model
+closure occurred. Retained local artifacts:
+`tools/ai_forge/state/governor-linux-fixture/client-e2e-760c20b/`
+(`fixture-input.json`, `fixture-serial.log`, `vm-run.json`, seed and overlay).
+Guest archive SHA256
+`cc7fc5c78a00c765eff54f6ca8303991625620a8400596b949ca673360c8aa95`;
+serial log SHA256
+`7b8b950e778e3896b8784e22bf660068835aea961cd2717d282b694585e0b194`.
+
+This is observed local guest-specific evidence, not an independent review,
+production host telemetry proof, installed client, authorization, Bazzite
+boot/rollback or a release gate. Readiness remains 38/100, release HOLD,
+approval AWAITING_HUMAN.
+
 An explicit opt-in read-only client is available for the staged Linux listener:
 
 ```sh
@@ -188,7 +225,7 @@ the command returns `HOLD` on this Windows host even with opt-in.
 An opt-in isolated root Linux end-to-end fixture uses a private temporary
 socket path with actual credentials, metadata, live sampling, and broker
 SQLite reads. It requires the exact telemetry HOLD response and unchanged
-database bytes. This fixture must pass in Linux before claiming that evidence;
+database bytes. This fixture passed in the isolated Ubuntu guest described above;
 it is skipped on Windows and does not exercise production client deployment.
 
 The existing Forge `plan_ticket` method and legacy headless
