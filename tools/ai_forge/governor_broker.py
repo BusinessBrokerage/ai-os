@@ -7,6 +7,7 @@ import stat
 import sys
 from contextlib import closing
 from pathlib import Path
+from typing import BinaryIO
 
 from .governor import live_snapshot
 from .governor_ipc import handle_shadow_connection
@@ -51,12 +52,33 @@ def _validate_database(path: Path) -> None:
         _validate_metadata(info, directory=False, private=True)
 
 
+def _acquire_database_lock(path: Path) -> BinaryIO:
+    """Hold an advisory Linux inode lock distinct from SQLite's record locks."""
+    import fcntl
+
+    handle = open(path, "rb", opener=lambda name, flags: os.open(
+        name, flags | os.O_NOFOLLOW | os.O_CLOEXEC))
+    try:
+        opened = os.fstat(handle.fileno())
+        _validate_metadata(opened, directory=False, private=True)
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = path.lstat()
+        _validate_metadata(current, directory=False, private=True)
+        if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
+            raise PermissionError("database inode changed during lock acquisition")
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
 class ShadowBroker:
     """Root-only pre-provisioned Linux listener, not installed or production-ready."""
 
-    def __init__(self, listener: socket.socket, store: ShadowManagedStore):
+    def __init__(self, listener: socket.socket, store: ShadowManagedStore, database_lock: BinaryIO):
         self.listener = listener
         self.store = store
+        self._database_lock = database_lock
 
     @classmethod
     def open(cls, *, socket_path: Path, database_path: Path) -> "ShadowBroker":
@@ -69,25 +91,33 @@ class ShadowBroker:
             raise ValueError("absolute paths required")
         _validate_directory(socket_path.parent)
         _validate_database(database_path)
-        store = ShadowManagedStore(database_path)
-        # Fail before listening if the existing database is damaged or incompatible.
-        with closing(store._connect()) as db:
-            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                raise RuntimeError("reservation database integrity failure")
-            if db.execute("PRAGMA foreign_key_check").fetchall():
-                raise RuntimeError("managed-job database relationship failure")
-            db.execute("SELECT token,job_id,state,ram_mib,vram_mib,gpu FROM managed_jobs LIMIT 1").fetchall()
-        # A previous interrupted launch stays reserved; never infer completion.
-        store.reconcile_fixture()
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        database_lock = _acquire_database_lock(database_path)
+        listener = None
         try:
+            # Recheck protected state after obtaining the single-broker lock.
+            _validate_database(database_path)
+            store = ShadowManagedStore(database_path)
+            with closing(store._connect()) as db:
+                if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("reservation database integrity failure")
+                if db.execute("PRAGMA foreign_key_check").fetchall():
+                    raise RuntimeError("managed-job database relationship failure")
+                db.execute("SELECT token,job_id,state,ram_mib,vram_mib,gpu FROM managed_jobs LIMIT 1").fetchall()
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             # Never unlink a pre-existing endpoint, including stale sockets.
             listener.bind(str(socket_path))
             os.chmod(socket_path, 0o600)
+            # Only the lock holder with a successfully bound private endpoint
+            # may reconcile. No connection is accepted until this commits.
+            store.reconcile_fixture()
             listener.listen(8)
-            return cls(listener, store)
+            return cls(listener, store, database_lock)
         except BaseException:
-            listener.close()
+            try:
+                if listener is not None:
+                    listener.close()
+            finally:
+                database_lock.close()
             raise
 
     def serve_once(self) -> None:
@@ -98,4 +128,7 @@ class ShadowBroker:
 
     def close(self) -> None:
         # Deliberately retain the socket path; operators must reconcile it.
-        self.listener.close()
+        try:
+            self.listener.close()
+        finally:
+            self._database_lock.close()

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tools.ai_forge.governor import Snapshot
-from tools.ai_forge.governor_broker import ShadowBroker, _validate_metadata
+from tools.ai_forge.governor_broker import ShadowBroker, _acquire_database_lock, _validate_metadata
 from tools.ai_forge.governor_managed import ShadowManagedStore
 
 
@@ -76,10 +76,12 @@ class BrokerTests(unittest.TestCase):
                 stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
                 stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
                 stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+                lock = stack.enter_context(patch("tools.ai_forge.governor_broker._acquire_database_lock"))
                 create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
                 with self.assertRaises(sqlite3.DatabaseError):
                     ShadowBroker.open(socket_path=self.sock, database_path=path)
                 create_socket.assert_not_called()
+                lock.return_value.close.assert_called_once()
         self.assertEqual(broken.read_bytes(), b"not a sqlite database")
 
     def test_insecure_state_rejected_before_socket_creation(self):
@@ -95,19 +97,24 @@ class BrokerTests(unittest.TestCase):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
             create_socket.assert_not_called()
 
-    def test_reconciliation_failure_prevents_socket_creation(self):
+    def test_reconciliation_failure_prevents_listening_and_releases_lock(self):
         with ExitStack() as stack:
             stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
             stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
             stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
             stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
             stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            lock = stack.enter_context(patch("tools.ai_forge.governor_broker._acquire_database_lock"))
             stack.enter_context(patch("tools.ai_forge.governor_broker.ShadowManagedStore.reconcile_fixture",
                                       side_effect=sqlite3.DatabaseError("reconciliation failed")))
+            stack.enter_context(patch.object(socket, "AF_UNIX", 1, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.chmod"))
             create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
             with self.assertRaises(sqlite3.DatabaseError):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
-            create_socket.assert_not_called()
+            create_socket.return_value.listen.assert_not_called()
+            create_socket.return_value.close.assert_called_once()
+            lock.return_value.close.assert_called_once()
 
     def test_orphan_event_prevents_socket_creation(self):
         with closing(sqlite3.connect(self.db)) as db, db:
@@ -118,10 +125,12 @@ class BrokerTests(unittest.TestCase):
             stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
             stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
             stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            lock = stack.enter_context(patch("tools.ai_forge.governor_broker._acquire_database_lock"))
             create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
             with self.assertRaisesRegex(RuntimeError, "relationship failure"):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
             create_socket.assert_not_called()
+            lock.return_value.close.assert_called_once()
 
     def test_socket_permission_failure_closes_listener(self):
         listener = Mock()
@@ -132,12 +141,76 @@ class BrokerTests(unittest.TestCase):
             stack.enter_context(patch.object(socket, "AF_UNIX", 1, create=True))
             stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
             stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            lock = stack.enter_context(patch("tools.ai_forge.governor_broker._acquire_database_lock"))
             stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket", return_value=listener))
             stack.enter_context(patch("tools.ai_forge.governor_broker.os.chmod", side_effect=OSError("denied")))
             with self.assertRaises(OSError):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
         listener.close.assert_called_once()
         listener.listen.assert_not_called()
+        lock.return_value.close.assert_called_once()
+
+    def test_contended_database_lock_blocks_startup_before_store_access(self):
+        with ExitStack() as stack:
+            stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._acquire_database_lock",
+                                      side_effect=BlockingIOError("already held")))
+            connect = stack.enter_context(patch("tools.ai_forge.governor_broker.ShadowManagedStore._connect"))
+            reconcile = stack.enter_context(patch("tools.ai_forge.governor_broker.ShadowManagedStore.reconcile_fixture"))
+            create_socket = stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket"))
+            with self.assertRaises(BlockingIOError):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            connect.assert_not_called()
+            reconcile.assert_not_called()
+            create_socket.assert_not_called()
+
+    def test_lock_acquisition_errors_close_handle(self):
+        handle = Mock()
+        handle.fileno.return_value = 42
+        opened = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=0, st_nlink=1, st_dev=7, st_ino=8)
+        changed = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=0, st_nlink=1, st_dev=7, st_ino=9)
+        fcntl = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=Mock())
+        with patch.dict(sys.modules, {"fcntl": fcntl}), \
+             patch("builtins.open", return_value=handle), \
+             patch("tools.ai_forge.governor_broker.os.fstat", return_value=opened), \
+             patch("tools.ai_forge.governor_broker.Path.lstat", return_value=changed):
+            fcntl.flock.side_effect = BlockingIOError("held")
+            with self.assertRaises(BlockingIOError):
+                _acquire_database_lock(self.db)
+            handle.close.assert_called_once()
+            handle.close.reset_mock()
+            fcntl.flock.side_effect = None
+            with self.assertRaisesRegex(PermissionError, "inode changed"):
+                _acquire_database_lock(self.db)
+            handle.close.assert_called_once()
+            fcntl.flock.assert_called_with(42, 6)
+
+    def test_failed_bind_leaves_pending_job_untouched(self):
+        snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+        self.store.begin_fixture(job_id="pending", ram_mib=100, vram_mib=0, gpu=False, sample=snap)
+        listener = Mock()
+        listener.bind.side_effect = OSError("address in use")
+        with ExitStack() as stack:
+            stack.enter_context(patch("tools.ai_forge.governor_broker.sys.platform", "linux"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.os.geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(socket, "SO_PEERCRED", 17, create=True))
+            stack.enter_context(patch.object(socket, "AF_UNIX", 1, create=True))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_directory"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker._validate_database"))
+            lock = stack.enter_context(patch("tools.ai_forge.governor_broker._acquire_database_lock"))
+            stack.enter_context(patch("tools.ai_forge.governor_broker.socket.socket", return_value=listener))
+            with self.assertRaises(OSError):
+                ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+        listener.close.assert_called_once()
+        listener.listen.assert_not_called()
+        lock.return_value.close.assert_called_once()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT state FROM managed_jobs").fetchall(), [("PENDING",)])
+            self.assertEqual(db.execute("SELECT state FROM events").fetchall(), [("PENDING",)])
 
     def test_listener_shadow_ipc_and_restart_fails_closed(self):
         snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
@@ -145,6 +218,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(prior["decision"], "SHADOW_RESERVED")
         client, server = socket.socketpair()
         listener, stale_listener, restart_listener = Mock(), Mock(), Mock()
+        first_lock, stale_lock, restart_lock = Mock(), Mock(), Mock()
         listener.accept.return_value = (server, None)
         stale_listener.bind.side_effect = OSError("address in use")
         # Windows fixture only: path/credential checks are individually tested;
@@ -157,9 +231,11 @@ class BrokerTests(unittest.TestCase):
              patch("tools.ai_forge.governor_broker.os.chmod"), \
              patch("tools.ai_forge.governor_broker._validate_directory"), \
              patch("tools.ai_forge.governor_broker._validate_database"), \
+             patch("tools.ai_forge.governor_broker._acquire_database_lock", side_effect=[first_lock, stale_lock, restart_lock]), \
              patch("tools.ai_forge.governor_broker.live_snapshot", side_effect=snap) as sample, \
              patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 0, 0)):
             broker = ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            first_lock.close.assert_not_called()
             thread = threading.Thread(target=broker.serve_once)
             thread.start()
             with client:
@@ -177,10 +253,13 @@ class BrokerTests(unittest.TestCase):
             with closing(sqlite3.connect(self.db)) as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM managed_jobs").fetchone()[0], 1)
             broker.close()
+            first_lock.close.assert_called_once()
             with self.assertRaises(OSError):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
+            stale_lock.close.assert_called_once()
             restarted = ShadowBroker.open(socket_path=self.sock, database_path=self.db)
             restarted.close()
+            restart_lock.close.assert_called_once()
             self.assertEqual(self.store.begin_fixture(job_id="after", ram_mib=1500, vram_mib=0,
                                                     gpu=False, sample=snap)["decision"], "HOLD")
             with closing(sqlite3.connect(self.db)) as db:
@@ -199,6 +278,11 @@ class BrokerTests(unittest.TestCase):
             snap = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
             store.begin_fixture(job_id="prior", ram_mib=1500, vram_mib=0, gpu=False, sample=snap)
             broker = ShadowBroker.open(socket_path=endpoint, database_path=database)
+            self.addCleanup(broker.close)
+            alternate = directory / "alternate.sock"
+            with self.assertRaises(BlockingIOError):
+                ShadowBroker.open(socket_path=alternate, database_path=database)
+            self.assertFalse(alternate.exists())
             worker = threading.Thread(target=broker.serve_once)
             worker.start()
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:

@@ -72,7 +72,18 @@ reservation writes; the staged listener never enables that option.
 `governor_broker.py` stages a root-only Linux listener with private root-owned
 directory and existing-database checks, SQLite integrity and relationship
 checks, startup reconciliation, mode-0600 socket, server-owned telemetry
-and no automatic stale socket removal. It is not installed, started, or wired
+and no automatic stale socket removal. A nonblocking Linux advisory `flock`
+on the existing database inode is held by the broker until close. Competing
+brokers using the same inode cannot reconcile even with different socket paths.
+The descriptor is opened without following symlinks, with close-on-exec and
+root/private/regular-file checks; the path inode is checked after locking.
+The broker binds and restricts the endpoint before reconciling, and only starts
+listening after reconciliation succeeds. Failed bind or chmod never reconciles;
+failed startup closes its descriptors and deliberately retains any bound socket
+for operator investigation. The lock is not a host-wide authority: it does not
+exclude direct fixture writers, different database files, or privileged inode
+replacement. It is intended for a trusted local Linux filesystem only; actual
+kernel locking and crash behavior still need isolated Linux evidence. It is not installed, started, or wired
 for automatic execution. Its sampler reports unknown job inventory, so previews hold.
 The socket does not accept reservations even with complete mocked telemetry.
 The listener tests on Windows
