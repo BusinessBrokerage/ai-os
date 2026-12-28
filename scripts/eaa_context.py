@@ -27,14 +27,14 @@ TRUST = "REPO_PINNED_UNVERIFIED"
 SYMBOL_TYPES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def pinned_text(cto: CTO, revision: str, path: str) -> dict:
-    """Read only one regular Git blob at an exact commit; no working-tree fallback."""
+def _pinned_text(cto: CTO, revision: str, path: str, *, checked_commit: bool = False) -> dict:
+    """Read only one regular Git blob; no working-tree fallback."""
     if not EXACT_REVISION.fullmatch(revision):
         raise ValueError("exact commit required")
     if (not SAFE_PATH.fullmatch(path) or
             any(part in ("", ".", "..") for part in path.split("/"))):
         raise ValueError("unsafe source path")
-    if cto._git("--no-replace-objects", "cat-file", "-t", revision) != b"commit\n":
+    if not checked_commit and cto._git("--no-replace-objects", "cat-file", "-t", revision) != b"commit\n":
         raise ValueError("revision is not a commit")
     entry = cto._git("--no-replace-objects", "ls-tree", "-z", revision, "--", path)
     if entry.count(b"\0") != 1 or not entry.endswith(b"\0"):
@@ -47,11 +47,58 @@ def pinned_text(cto: CTO, revision: str, path: str) -> dict:
     if not 0 <= size <= MAX_SOURCE_BYTES:
         raise ValueError("source size exceeds offline limit")
     raw = cto._git("--no-replace-objects", "cat-file", "blob", object_id)
+    if hashlib.sha1(f"blob {size}\0".encode("ascii") + raw, usedforsecurity=False).hexdigest() != object_id:
+        raise ValueError("Git blob identity mismatch")
     if len(raw) != size or b"\r" in raw or b"\0" in raw or raw.startswith(b"\xef\xbb\xbf"):
         raise ValueError("source is not exact UTF-8 LF text")
     return {"path": path, "commit": revision, "blob": object_id,
             "sha256": hashlib.sha256(raw).hexdigest(),
             "trust": TRUST, "text": raw.decode("utf-8")}
+
+
+def pinned_text(cto: CTO, revision: str, path: str) -> dict:
+    return _pinned_text(cto, revision, path)
+
+
+class PinnedSnapshot:
+    """Bounded per-comparison cache of exact immutable Git blobs, never live state.
+
+    Each instance is bound to a single CTO and full commit. Callers create a
+    fresh instance for another revision; returned dicts cannot mutate cache.
+    """
+    MAX_FILES = 32
+    MAX_BYTES = 8 * 1024 * 1024
+
+    def __init__(self, cto: CTO, revision: str):
+        if (not EXACT_REVISION.fullmatch(revision) or
+                cto._git("--no-replace-objects", "cat-file", "-t", revision) != b"commit\n"):
+            raise ValueError("exact commit required")
+        self._cto, self._revision = cto, revision
+        self._root = cto.repo_root
+        self._cache = {}
+        self._bytes = 0
+
+    @property
+    def cto(self):
+        return self._cto
+
+    @property
+    def revision(self):
+        return self._revision
+
+    def read(self, path: str) -> dict:
+        if self.cto.repo_root != self._root:
+            raise ValueError("snapshot repository changed")
+        if path not in self._cache:
+            if len(self._cache) >= self.MAX_FILES:
+                raise ValueError("snapshot file limit exceeded")
+            value = _pinned_text(self.cto, self.revision, path, checked_commit=True)
+            size = len(value["text"].encode("utf-8"))
+            if self._bytes + size > self.MAX_BYTES:
+                raise ValueError("snapshot byte limit exceeded")
+            self._cache[path] = value
+            self._bytes += size
+        return dict(self._cache[path])
 
 
 def _resolve_symbol(body: list[ast.stmt], symbol: str) -> ast.AST:
@@ -104,7 +151,7 @@ def _encode(data: dict) -> str:
 
 def compare_capsule(cto: CTO, revision: str, ticket: TaskTicket, symbols: list[str], *,
                     context_limit: int = 8192, completion_reserve: int = 2048,
-                    harness_reserve: int = 512) -> dict:
+                    harness_reserve: int = 512, snapshot: PinnedSnapshot | None = None) -> dict:
     """Compare full-file vs exact selected-symbol representations of the same task.
 
     The caller must supply required symbol coverage; this does not infer dependencies
@@ -124,13 +171,16 @@ def compare_capsule(cto: CTO, revision: str, ticket: TaskTicket, symbols: list[s
             or completion_reserve < 1 or harness_reserve < 1
             or completion_reserve + harness_reserve >= context_limit):
         raise ValueError("invalid context and reserves")
-    source = pinned_text(cto, revision, path)
+    if snapshot is not None and (snapshot.cto is not cto or snapshot.revision != revision):
+        raise ValueError("snapshot revision or repository mismatch")
+    read = snapshot.read if snapshot is not None else lambda name: pinned_text(cto, revision, name)
+    source = read(path)
     spans = sorted(symbol_spans(source, symbols),
                    key=lambda span: (span["first_line"], span["last_line"]))
     # Reject overlapping selections instead of counting the same source twice.
     if any(left["last_line"] >= right["first_line"] for left, right in zip(spans, spans[1:])):
         raise ValueError("overlapping required symbol spans")
-    policies = [pinned_text(cto, revision, name) for name in POLICIES]
+    policies = [read(name) for name in POLICIES]
     metadata = {
         "scope": "shadow_only_not_authorization",
         "task": {key: ticket.to_dict()[key] for key in
@@ -179,11 +229,12 @@ def main(argv=None) -> int:
     parser.add_argument("--emit-capsule", action="store_true", help="Print source in local output only")
     args = parser.parse_args(argv)
     cto = CTO(ROOT)
-    queue = json.loads(pinned_text(cto, args.revision, "tasks/queue.json")["text"])
+    snapshot = PinnedSnapshot(cto, args.revision)
+    queue = json.loads(snapshot.read("tasks/queue.json")["text"])
     matches = [row for row in queue["tickets"] if row["id"] == args.ticket_id]
     if len(matches) != 1:
         parser.error("ticket missing or ambiguous at pinned revision")
-    result = compare_capsule(cto, args.revision, TaskTicket.from_dict(matches[0]), args.symbol)
+    result = compare_capsule(cto, args.revision, TaskTicket.from_dict(matches[0]), args.symbol, snapshot=snapshot)
     if not args.emit_capsule:
         result.pop("compact_capsule")
     print(json.dumps(result, indent=2, allow_nan=False))

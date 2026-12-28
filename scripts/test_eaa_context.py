@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.eaa_context import compare_capsule, pinned_text, symbol_span
+from scripts.eaa_context import PinnedSnapshot, compare_capsule, pinned_text, symbol_span
 from tools.ai_forge.cto.core import CTO
 from tools.ai_forge.queue import TaskTicket
 
@@ -52,6 +52,27 @@ class EaaContextTest(unittest.TestCase):
         self.assertEqual(result["retrieved_symbols"], ["Example.work"])
         self.assertIsNone(result["verified_success"])
         self.assertEqual(result["dependency_completeness"], "UNKNOWN")
+
+    def test_snapshot_matches_uncached_and_never_reuses_new_revision(self):
+        snapshot = PinnedSnapshot(self.cto, self.rev)
+        first = compare_capsule(self.cto, self.rev, self.ticket, ["Example.work"], snapshot=snapshot)
+        self.assertEqual(first, compare_capsule(self.cto, self.rev, self.ticket, ["Example.work"]))
+        value = snapshot.read("llms.txt")
+        value["text"] = "tampered"
+        self.assertNotEqual(snapshot.read("llms.txt")["text"], "tampered")
+        with self.assertRaises(AttributeError):
+            snapshot.revision = "HEAD"
+        snapshot.MAX_FILES = 3
+        with self.assertRaises(ValueError):
+            snapshot.read("another.py")
+        (self.root / "llms.txt").write_bytes(b"New policy.\n")
+        self.git("add", "."); self.git("commit", "-qm", "new policy")
+        new = self.git("rev-parse", "HEAD").strip()
+        with self.assertRaises(ValueError):
+            compare_capsule(self.cto, new, self.ticket, ["Example.work"], snapshot=snapshot)
+        changed = compare_capsule(self.cto, new, self.ticket, ["Example.work"], snapshot=PinnedSnapshot(self.cto, new))
+        self.assertNotEqual(first["policy_hashes"], changed["policy_hashes"])
+        self.assertEqual(first, compare_capsule(self.cto, self.rev, self.ticket, ["Example.work"], snapshot=snapshot))
 
     def test_invalid_queries_and_insufficient_budget_fail_closed(self):
         for rev, path in (("HEAD", "scripts/sample.py"), (self.rev, "../AGENTS.md"),
