@@ -16,26 +16,40 @@ from .policy import (
 class RouterExpert:
     """Router Expert: auto-classifies intent, dispatches to domain expert, selects next pending ticket."""
 
-    # Configuration Constants
-    RESIDENT_MODEL_ID = "qwen3.5-0.8b-q8_0"  # Always resident (~1GB VRAM)
-    DOMAIN_EXPERTS = [
-        {"id": "hardware_expert", "intent_keywords": ["hardware", "pci", "bios", "bootloader"]},
-        {"id": "memory_expert", "intent_keywords": ["memory", "ram", "dram", "cache"]},
-        {"id": "taint_expert", "intent_keywords": ["taint", "privilege", "security", "kernel_taint"]},
-        {"id": "hud_expert", "intent_keywords": ["hud", "overlay", "ui", "display"]},
-        {"id": "ops_expert", "intent_keywords": ["ops", "operation", "process", "daemon"]},
-        {"id": "research_expert", "intent_keywords": ["research", "paper", "analysis", "report"]},
-        {"id": "upgrade_expert", "intent_keywords": ["upgrade", "version", "kernel_update", "firmware"]},
-        {"id": "heal_expert", "intent_keywords": ["heal", "fix", "repair", "recover"]},
-    ]
+    # CPU fallback router model (never assume an always-resident GPU router model).
+    DEFAULT_CPU_FALLBACK_MODEL = "qwen3.5-0.8b-q8_0"
+    ALLOWED_LOCAL_ROUTES = frozenset({"tier0_local", "cpu_router", "gpu_gateway"})
+    INTERNAL_VRAM_CAP_MB = 5300
+    EXTERNAL_VRAM_CAP_MB = 4800
+    DOMAIN_EXPERTS: tuple[dict[str, Any], ...] = (
+        {"id": "hardware_expert", "intent_keywords": ("hardware", "pci", "bios", "bootloader")},
+        {"id": "memory_expert", "intent_keywords": ("memory", "ram", "dram", "cache")},
+        {"id": "taint_expert", "intent_keywords": ("taint", "privilege", "security", "kernel_taint")},
+        {"id": "hud_expert", "intent_keywords": ("hud", "overlay", "ui", "display")},
+        {"id": "ops_expert", "intent_keywords": ("ops", "operation", "process", "daemon")},
+        {"id": "research_expert", "intent_keywords": ("research", "paper", "analysis", "report")},
+        {"id": "upgrade_expert", "intent_keywords": ("upgrade", "version", "kernel_update", "firmware")},
+        {"id": "heal_expert", "intent_keywords": ("heal", "fix", "repair", "recover")},
+    )
 
     def __init__(self, repo_root: pathlib.Path) -> None:
         self.repo_root = repo_root.resolve()
         self.engine = ForgeEngine(repo_root)
-        
-        # State management for residency and swapping
-        self.resident_model_id = self.RESIDENT_MODEL_ID
-        self.expert_cache: dict[str, Any] = {}  # Cache for loaded experts to avoid re-leasing
+        self.expert_cache: dict[str, Any] = {}
+
+    @classmethod
+    def _resolve_vram_cap_mb(
+        cls,
+        vram_cap_mb: int | None = None,
+        external_monitor: bool = False,
+    ) -> int:
+        if vram_cap_mb is None:
+            return cls.EXTERNAL_VRAM_CAP_MB if external_monitor else cls.INTERNAL_VRAM_CAP_MB
+        if not isinstance(vram_cap_mb, int) or isinstance(vram_cap_mb, bool):
+            raise TypeError("vram_cap_mb must be a positive integer")
+        if vram_cap_mb <= 0:
+            raise ValueError(f"vram_cap_mb must be positive, got {vram_cap_mb}")
+        return vram_cap_mb
 
     def classify_intent(self, ticket_data: dict[str, Any]) -> str:
         """Auto-classify intent based on keywords in the ticket content."""
@@ -51,55 +65,40 @@ class RouterExpert:
         # Default fallback if no specific intent matched
         return "ops_expert" 
 
-    def route_ticket(self, ticket_id: str) -> dict[str, Any]:
-        """Route a single ticket to its optimal model/backend."""
+    def route_ticket(
+        self,
+        ticket_id: str,
+        *,
+        vram_cap_mb: int | None = None,
+        external_monitor: bool = False,
+    ) -> dict[str, Any]:
+        """Route a single ticket to its optimal model/backend using display-aware caps."""
         ticket = self.engine.queue.get(ticket_id)
+        effective_cap_mb = self._resolve_vram_cap_mb(
+            vram_cap_mb=vram_cap_mb,
+            external_monitor=external_monitor,
+        )
 
-        # Score complexity and classify task type
+        # Score complexity and classify intent deterministically (0 GPU VRAM).
         complexity, est_tokens = score_task_complexity(ticket.to_dict())
-        
-        # Auto-classify intent (Router Expert feature)
         classified_intent = self.classify_intent(ticket.to_dict())
-
-        # Get gateway health
-        from .backends import probe_gateway_pair
-
         pair = _get_gateway_pair()
 
-        # Determine if we need to swap in a domain expert
-        
-        # Check if the classified intent requires an expert that isn't resident
-        # For this implementation, we assume the resident Qwen3.5 handles routing logic 
-        # and delegates heavy lifting or specific hardware tasks via the selected expert if needed.
-        # However, per constraints: "Domain experts loaded on demand via GPU lease + model swap."
-        
-        # If a specific domain expert is identified and it's not the resident model, we would load it here.
-        # For simplicity in this constrained environment where Qwen3.5-0.8B is the primary router/resident:
-        # We use the resident model for classification and routing decisions.
-        # If a specific heavy domain task was identified (e.g., complex hardware repair), 
-        # we could swap, but given the 1GB constraint and single GPU rule, 
-        # we prioritize the resident model's capability or fall back to CPU if VRAM is tight.
-
-        # Get route recommendation
         rec = recommend_route_for_ticket(
             ticket.to_dict(),
             gpu_healthy=bool(pair["gpu"]["healthy"]),
             cpu_healthy=bool(pair["cpu"]["healthy"]),
             route_stats=self.engine.ledger.learning_summary().get("route_stats"),
-            vram_cap_mb=5300,  # RTX 3060 Laptop internal VRAM cap
+            vram_cap_mb=effective_cap_mb,
         )
 
-        # Update ticket with routing metadata
         ticket.complexity = rec.get("complexity", "")
         ticket.task_type = rec.get("task_type", "")
         ticket.model_preference = rec.get("model_id", "")
         ticket.vram_req_mb = rec.get("vram_mb", 0)
         ticket.estimated_tokens = rec.get("estimated_tokens", 0)
         ticket.route_hint = rec.get("route", "")
-        
-        # Store the classified intent for audit/logging
         ticket.classified_intent = classified_intent
-
         self.engine.queue.update(ticket)
 
         task_type = rec.get("task_type", "")
@@ -110,9 +109,10 @@ class RouterExpert:
             "complexity": complexity,
             "task_type": task_type,
             "route": rec["route"],
-            "model_id": rec.get("model_id", self.RESIDENT_MODEL_ID),
+            "model_id": rec.get("model_id", self.DEFAULT_CPU_FALLBACK_MODEL),
             "endpoint": rec.get("endpoint", ""),
             "vram_mb": rec.get("vram_mb", 0),
+            "vram_cap_mb": effective_cap_mb,
             "estimated_tokens": est_tokens,
             "reason": rec.get("reason", ""),
             "confidence": rec.get("confidence", 0.0),
@@ -139,9 +139,28 @@ class RouterExpert:
 
         return results
 
-    def execute_routed_ticket(self, ticket_id: str, apply_changes: bool = True) -> dict[str, Any]:
-        """Route and execute a single ticket."""
-        route_info = self.route_ticket(ticket_id)
+    def execute_routed_ticket(
+        self,
+        ticket_id: str,
+        apply_changes: bool = True,
+        *,
+        vram_cap_mb: int | None = None,
+        external_monitor: bool = False,
+    ) -> dict[str, Any]:
+        """Route and execute a single ticket, failing closed on unrecognized routes."""
+        route_info = self.route_ticket(
+            ticket_id,
+            vram_cap_mb=vram_cap_mb,
+            external_monitor=external_monitor,
+        )
+        route = route_info.get("route", "")
+        if route not in self.ALLOWED_LOCAL_ROUTES:
+            return {
+                "ticket_id": ticket_id,
+                "status": "route_rejected",
+                "route": route,
+                "reason": f"Unrecognized or non-local route: {route!r}",
+            }
 
         if not route_info.get("available", True):
             print(f"[ROUTER] Ticket {ticket_id} not available: {route_info.get('reason', 'unknown')}")

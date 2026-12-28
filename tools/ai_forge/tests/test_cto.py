@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -306,6 +307,92 @@ class TestCTO(unittest.TestCase):
             text = raw.decode("utf-8")
             self.assertIn("llms.txt", text, f"{stub} must point to llms.txt")
             self.assertIn("cto brief", text, f"{stub} must point to cto brief")
+
+    def test_router_uses_display_aware_vram_cap_and_no_gpu_residency(self) -> None:
+        from tools.ai_forge.router import RouterExpert
+
+        self.assertFalse(hasattr(RouterExpert, "RESIDENT_MODEL_ID"))
+        self.assertEqual(RouterExpert._resolve_vram_cap_mb(None, external_monitor=False), 5300)
+        self.assertEqual(RouterExpert._resolve_vram_cap_mb(None, external_monitor=True), 4800)
+        with self.assertRaises(ValueError):
+            RouterExpert._resolve_vram_cap_mb(0)
+        with self.assertRaises(TypeError):
+            RouterExpert._resolve_vram_cap_mb(True)  # type: ignore[arg-type]
+
+        router = RouterExpert(self.root)
+        fake_rec = {
+            "route": "unknown_cloud_route",
+            "model_id": "none",
+            "endpoint": "",
+            "vram_mb": 0,
+            "available": True,
+        }
+        with patch.object(router, "route_ticket", return_value=fake_rec):
+            rejected = router.execute_routed_ticket("T-999")
+        self.assertEqual(rejected["status"], "route_rejected")
+
+    def test_batch_optimized_rejects_unknown_routes_and_overlaps_cpu_gpu(self) -> None:
+        from types import SimpleNamespace
+
+        from tools.ai_forge.engine import ForgeEngine
+
+        engine = ForgeEngine(self.root)
+        tickets = [
+            SimpleNamespace(id="T-BAD", to_dict=lambda: {"id": "T-BAD"}),
+            SimpleNamespace(id="T-CPU", to_dict=lambda: {"id": "T-CPU"}),
+            SimpleNamespace(id="T-GPU", to_dict=lambda: {"id": "T-GPU"}),
+            SimpleNamespace(id="T-STALE", to_dict=lambda: {"id": "T-STALE"}),
+        ]
+        cpu_started = threading.Event()
+        gpu_saw_cpu = {"overlap": False}
+        gpu_calls = {"T-STALE": 0}
+
+        def fake_recommend(ticket_dict: dict, **_kwargs: object) -> dict:
+            tid = ticket_dict["id"]
+            if tid == "T-BAD":
+                return {"route": "unexpected_route", "model_id": "x"}
+            if tid == "T-CPU":
+                return {"route": "cpu_router", "model_id": "cpu-m"}
+            if tid == "T-GPU":
+                return {"route": "gpu_gateway", "model_id": "gpu-m"}
+            gpu_calls["T-STALE"] += 1
+            if gpu_calls["T-STALE"] == 1:
+                return {"route": "gpu_gateway", "model_id": "gpu-m"}
+            return {"route": "cpu_router", "model_id": "cpu-m"}
+
+        def fake_run(tid: str, rec: dict, apply_changes: bool = True) -> dict:
+            _ = apply_changes
+            if tid == "T-CPU":
+                cpu_started.set()
+                threading.Event().wait(0.05)
+                return {"ticket_id": tid, "status": "ok", "route": rec["route"]}
+            gpu_saw_cpu["overlap"] = cpu_started.wait(timeout=1.0)
+            return {"ticket_id": tid, "status": "ok", "route": rec["route"]}
+
+        with (
+            patch.object(engine.queue, "next_local_pending", return_value=tickets),
+            patch.object(engine.queue, "update"),
+            patch("tools.ai_forge.engine.recommend_route_for_ticket", side_effect=fake_recommend),
+            patch.object(engine, "run_ticket_optimized", side_effect=fake_run),
+        ):
+            outcomes = engine.run_batch_optimized(limit=4, gpu_healthy=True, cpu_healthy=True, vram_cap_mb=4800)
+
+        by_id = {item["ticket_id"]: item for item in outcomes}
+        self.assertEqual(by_id["T-BAD"]["status"], "route_rejected")
+        self.assertEqual(by_id["T-STALE"]["status"], "route_revalidated_skip")
+        self.assertEqual(by_id["T-CPU"]["status"], "ok")
+        self.assertEqual(by_id["T-GPU"]["status"], "ok")
+        self.assertTrue(gpu_saw_cpu["overlap"])
+
+    def test_workstation_opencode_ports_do_not_collide_with_reserved_ports(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        cfg = json.loads((repo_root / "workstation" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
+        reserved = {1234, 3000, 8080, 8081, 12349}
+        for name, service in cfg["services"].items():
+            self.assertNotIn(service["port"], reserved, f"{name} collides with reserved port")
+        agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("2 local attempts", agents_text)
+        self.assertNotIn("2 retries", agents_text)
 
 
 if __name__ == "__main__":

@@ -1065,37 +1065,82 @@ class ForgeEngine:
             self.queue.update(ticket)
             route_infos[ticket.id] = rec
 
-        # Group by route for parallel execution
+        # Partition strictly by allowlisted routes; reject unknown or non-local routes.
+        allowed_routes = frozenset({"tier0_local", "cpu_router", "gpu_gateway"})
         gpu_tickets: list[TaskTicket] = []
         cpu_tickets: list[TaskTicket] = []
         tier0_tickets: list[TaskTicket] = []
+        results: list[dict[str, Any]] = []
 
         for ticket in pending:
-            route = route_infos[ticket.id]["route"]
+            route = route_infos[ticket.id].get("route", "")
             if route == "tier0_local":
                 tier0_tickets.append(ticket)
             elif route == "cpu_router":
                 cpu_tickets.append(ticket)
-            else:
+            elif route == "gpu_gateway":
                 gpu_tickets.append(ticket)
-
-        results: list[dict[str, Any]] = []
+            else:
+                results.append({
+                    "ticket_id": ticket.id,
+                    "status": "route_rejected",
+                    "reason": f"Unrecognized or non-local route: {route!r}",
+                    "route": route,
+                })
 
         # Execute tier0 audits first (deterministic, 0 AI tokens)
         for ticket in tier0_tickets:
             results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
 
-        # Execute CPU tasks concurrently (no GPU lease, can run in parallel)
+        # Overlap RAM-conservative CPU tasks (max 2 workers) with serialized GPU execution.
+        cpu_futures = []
         if cpu_tickets and cpu_healthy:
-            with ThreadPoolExecutor(max_workers=min(len(cpu_tickets), 4)) as cpu_pool:
-                cpu_futures = {
-                    cpu_pool.submit(self.run_ticket_optimized, ticket.id, route_infos[ticket.id], apply_changes=apply_changes): ticket.id
+            cpu_pool = ThreadPoolExecutor(max_workers=min(len(cpu_tickets), 2))
+            try:
+                cpu_futures = [
+                    cpu_pool.submit(
+                        self.run_ticket_optimized,
+                        ticket.id,
+                        route_infos[ticket.id],
+                        apply_changes=apply_changes,
+                    )
                     for ticket in cpu_tickets
-                }
+                ]
+                for ticket in gpu_tickets:
+                    if not gpu_healthy:
+                        results.append({
+                            "ticket_id": ticket.id,
+                            "status": "backend_offline",
+                            "reason": "GPU gateway offline",
+                            "route": "gpu_gateway",
+                        })
+                        continue
+                    fresh = recommend_route_for_ticket(
+                        ticket.to_dict(),
+                        gpu_healthy=gpu_healthy,
+                        cpu_healthy=cpu_healthy,
+                        route_stats=route_stats,
+                        vram_cap_mb=vram_cap_mb,
+                    )
+                    fresh_route = fresh.get("route", "")
+                    if fresh_route != "gpu_gateway" or fresh_route not in allowed_routes:
+                        results.append({
+                            "ticket_id": ticket.id,
+                            "status": "route_revalidated_skip",
+                            "reason": f"Route changed before GPU execution: {fresh_route!r}",
+                            "route": fresh_route,
+                        })
+                        continue
+                    results.append(
+                        self.run_ticket_optimized(ticket.id, fresh, apply_changes=apply_changes)
+                    )
                 for future in cpu_futures:
                     results.append(future.result())
-        elif cpu_tickets:
-            # CPU not healthy, mark all as offline
+            finally:
+                cpu_pool.shutdown(wait=True)
+            return results
+
+        if cpu_tickets:
             for ticket in cpu_tickets:
                 results.append({
                     "ticket_id": ticket.id,
@@ -1104,17 +1149,32 @@ class ForgeEngine:
                     "route": "cpu_router",
                 })
 
-        # Execute GPU tasks serialized (single-resident GPU lease)
         for ticket in gpu_tickets:
-            if gpu_healthy:
-                results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
-            else:
+            if not gpu_healthy:
                 results.append({
                     "ticket_id": ticket.id,
                     "status": "backend_offline",
                     "reason": "GPU gateway offline",
                     "route": "gpu_gateway",
                 })
+                continue
+            fresh = recommend_route_for_ticket(
+                ticket.to_dict(),
+                gpu_healthy=gpu_healthy,
+                cpu_healthy=cpu_healthy,
+                route_stats=route_stats,
+                vram_cap_mb=vram_cap_mb,
+            )
+            fresh_route = fresh.get("route", "")
+            if fresh_route != "gpu_gateway" or fresh_route not in allowed_routes:
+                results.append({
+                    "ticket_id": ticket.id,
+                    "status": "route_revalidated_skip",
+                    "reason": f"Route changed before GPU execution: {fresh_route!r}",
+                    "route": fresh_route,
+                })
+                continue
+            results.append(self.run_ticket_optimized(ticket.id, fresh, apply_changes=apply_changes))
 
         return results
 
