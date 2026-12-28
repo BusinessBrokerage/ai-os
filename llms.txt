@@ -38,6 +38,11 @@ KEY_PATHS:
 - docs/adr/004-v250-rc-human-approval.md
 - docs/adr/005-enterprise-os-reference-architecture.md
 - docs/adr/006-zero-submission-cloud-overflow-and-telemetry.md
+- docs/adr/007-agent-skills-standard-and-nvidia-skill-governance.md
+- os/presets/skill-manifest.schema.json
+- scripts/verify_skill_candidate.py
+- tokens/aios-dtcg.json
+- scripts/generate_ui_tokens.py
 - docs/operations/2026-12-28-virtual-cto-handover.md
 - tools/ai_forge/cto/
 - scripts/verify_production_approval.py
@@ -56,7 +61,7 @@ KEY_PATHS:
 - projects/ai-os-next/{project.json,tasks/queue.json}
 - benchmarks/test_bench_matrix.py
 - os/{Containerfile,systemd/,udev/,scripts/}
-- hud/{hyprland-ai-os.conf,README.md,MorphogenicShell.qml}
+- hud/{hyprland-ai-os.conf,README.md,MorphogenicShell.qml,IntentApprovalModal.qml,AiosTokens.qml,qmldir}
 
 LINUX_PRODUCTION_CRATES_TO_ENABLE_IN_STAGE_1_PLUS:
 - tokio (async runtime), zbus (systemd/UPower/NetworkManager D-Bus), rusqlite + sqlite-vec + FTS5 (hybrid memory), landlock (inner sandbox), aya (minimal Stage 4 BPF LSM).
