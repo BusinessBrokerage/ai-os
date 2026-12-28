@@ -29,6 +29,22 @@ There is no authenticated broker, protected host-wide database path, trusted
 sensor binding, client integration, or safe real-world reconciliation yet.
 Never use this candidate to authorize real workloads or release real leases.
 
+`governor_jobs.py` adds a separate **fixture-only** durable job journal.
+Jobs start `PENDING`, may bind to an `OBSERVED` process identity after two
+matching probes, and become permanently `UNCERTAIN` when restarted pending
+or when the identity cannot be re-established. No journal transition releases
+a reservation, verifies job completion, or permits dispatch. Reservation tokens
+in this journal are fixture strings, not authenticated links to the separate
+reservation database; the two stores are not transactionally integrated.
+
+Linux identity uses PID, kernel boot UUID and `/proc/<pid>/stat` start ticks;
+the Linux implementation has fixture coverage only. Windows uses a process
+handle, PID and creation FILETIME and checks the handle is still running.
+Windows FILETIME is not a verified boot identifier and PID/time observations
+are not proof of process ownership. The live Windows check covers only the
+current process. All observations can become stale immediately; inaccessible
+or exited processes remain uncertain, never automatically reclaimed.
+
 `governor_ipc.py` adds a shadow handler. On Linux it obtains
 `SO_PEERCRED` before reading requests and checks
 an explicit UID allowlist. It rejects client-provided telemetry, release
