@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createGithubControl } from './github-control.js';
 import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
@@ -2297,6 +2297,68 @@ app.post('/api/projects/create', (req, res) => {
   return res.json({ ok: true, project: name });
 });
 
+function runCtoJson(subArgs) {
+  const repoRoot = path.resolve(ROOT, '..');
+  const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+  const entry = path.join(repoRoot, 'tools', 'ai-forge.py');
+  return new Promise((resolve) => {
+    execFile(
+      pythonBin,
+      [entry, 'cto', ...subArgs, '--root', repoRoot],
+      { cwd: repoRoot, timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        const raw = String(stdout || '').trim();
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            return resolve({ ok: true, status: 200, data: parsed });
+          } catch {
+            // Fall through to structured error response.
+          }
+        }
+        const detail = String(stderr || err?.message || 'cto invocation failed').trim().slice(0, 240);
+        return resolve({ ok: false, status: 502, error: detail });
+      },
+    );
+  });
+}
+
+function clampCtoLimit(raw, fallback, max = 100) {
+  const num = Number.parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(num) || num < 1) return fallback;
+  return Math.min(num, max);
+}
+
+app.get('/api/cto/bootstrap', async (_req, res) => {
+  const result = await runCtoJson(['bootstrap']);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
+app.get('/api/cto/history', async (req, res) => {
+  const limit = clampCtoLimit(req.query?.limit, 20, 100);
+  const result = await runCtoJson(['history', '--limit', String(limit)]);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
+app.get('/api/cto/metrics', async (req, res) => {
+  const limit = clampCtoLimit(req.query?.limit, 50, 100);
+  const result = await runCtoJson(['metrics', '--limit', String(limit)]);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
+app.get('/api/cto/brief', async (req, res) => {
+  const objective = String(req.query?.objective ?? '').trim();
+  if (!objective || objective.length > 240) {
+    return res.status(400).json({ ok: false, error: 'Query parameter "objective" must be 1-240 characters.' });
+  }
+  const result = await runCtoJson(['brief', objective, '--cache']);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
 // Fallback 501 for any unmigrated /api/* route (Express 5 compatible)
 app.use('/api', (_req, res) => {
   res.status(501).json({ ok: false, error: 'Not yet migrated' });
@@ -2318,7 +2380,7 @@ function isMainEntry(argv1, moduleUrl = import.meta.url) {
   }
 }
 
-export { classifyFit, isMainEntry };
+export { app, classifyFit, isMainEntry };
 
 if (isMainEntry(process.argv[1], import.meta.url)) {
   const server = app.listen(PORT, HOST, () => {

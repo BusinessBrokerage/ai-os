@@ -553,6 +553,29 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(reset["approved_by"], "alice")
         self.assertFalse(judge.is_locked())
 
+    def test_evidence_index_caches_and_invalidates_on_change(self) -> None:
+        code, miss = self.run_cli("brief", "Check RTX VRAM", "--cache")
+        self.assertEqual(code, 0)
+        self.assertFalse(miss["cache_hit"])
+        self.assertEqual(miss["project"]["ci_status"], "UNKNOWN")
+        self.assertEqual(miss["project"]["approval_status"], "UNKNOWN")
+
+        code, hit = self.run_cli("brief", "Check RTX VRAM", "--cache")
+        self.assertEqual(code, 0)
+        self.assertTrue(hit["cache_hit"])
+        self.assertEqual(hit["onboarding"], miss["onboarding"])
+
+        # Dirtying a tracked file must invalidate the fingerprinted cache key.
+        (self.root / "tracked.txt").write_text("modified\n", encoding="utf-8")
+        code, after_edit = self.run_cli("brief", "Check RTX VRAM", "--cache")
+        self.assertEqual(code, 0)
+        self.assertFalse(after_edit["cache_hit"])
+
+        with self.assertRaises(TypeError):
+            self.manager.cached_brief(123)  # type: ignore[arg-type]
+        with self.assertRaises(CTOError):
+            self.manager.cached_brief("   ")
+
 
 if __name__ == "__main__":
     unittest.main()

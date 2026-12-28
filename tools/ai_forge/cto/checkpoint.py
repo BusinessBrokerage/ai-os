@@ -85,6 +85,11 @@ class CheckpointManager:
             with contextlib.closing(
                 sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=5)
             ) as conn:
+                has_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'checkpoints'"
+                ).fetchone()
+                if has_table is None:
+                    return None
                 row = conn.execute(
                     "SELECT id, payload FROM checkpoints ORDER BY id DESC LIMIT 1"
                 ).fetchone()
@@ -212,6 +217,18 @@ class CheckpointManager:
             with contextlib.closing(
                 sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=5)
             ) as conn:
+                has_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'checkpoints'"
+                ).fetchone()
+                if has_table is None:
+                    return {
+                        "status": "MISSING",
+                        "total_checkpoints": 0,
+                        "checkpoints": [],
+                        "ci_status": "UNKNOWN",
+                        "approval_status": "UNKNOWN",
+                        "scope": scope,
+                    }
                 total = int(conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0])
                 rows = conn.execute(
                     "SELECT id, payload FROM checkpoints ORDER BY id DESC LIMIT ?",
@@ -410,3 +427,105 @@ class CheckpointManager:
             "approval_status": "UNKNOWN",
             "scope": scope,
         }
+
+    def cached_brief(
+        self,
+        objective: str,
+        *,
+        show_note: bool = False,
+        state: ProjectState | None = None,
+    ) -> dict[str, Any]:
+        """Return a task briefing backed by a fingerprinted local SQLite evidence cache."""
+        if not isinstance(objective, str):
+            raise TypeError("objective must be a string")
+        cleaned = objective.strip()
+        if not cleaned:
+            raise CTOError("objective must not be empty")
+        if len(cleaned.encode("utf-8")) > MAX_TASK_BYTES:
+            raise CTOError("objective exceeds 512 bytes")
+
+        live = state or self.cto.bootstrap()
+        project = live.as_dict()
+        policy_digest = hashlib.sha256(
+            json.dumps(project["policy_hashes"], sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        objective_hash = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+        key = (
+            project["repo_root"],
+            project["branch"],
+            project["commit"],
+            project["worktree_fingerprint"],
+            policy_digest,
+            objective_hash,
+        )
+
+        cached = self._read_evidence_index(key)
+        if cached is not None:
+            cached["cache_hit"] = True
+            cached["checkpoint"] = self.verify(show_note=show_note, state=live)
+            return cached
+
+        brief = self.cto.task_briefing(cleaned, state=live)
+        self._write_evidence_index(key, brief)
+        brief["cache_hit"] = False
+        brief["checkpoint"] = self.verify(show_note=show_note, state=live)
+        return brief
+
+    def _read_evidence_index(self, key: tuple[str, ...]) -> dict[str, Any] | None:
+        if not self.db_path.exists():
+            return None
+        if self.db_path.is_symlink():
+            raise CTOError("Checkpoint database must not be a symlink")
+        try:
+            with contextlib.closing(
+                sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=5)
+            ) as conn:
+                has_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'evidence_index'"
+                ).fetchone()
+                if has_table is None:
+                    return None
+                row = conn.execute(
+                    "SELECT payload FROM evidence_index WHERE "
+                    "repo_root = ? AND branch = ? AND commit_sha = ? AND "
+                    "worktree_fingerprint = ? AND policy_digest = ? AND objective_hash = ?",
+                    key,
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise CTOError("Cannot read evidence index") from exc
+        if row is None:
+            return None
+        try:
+            data = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise CTOError("Evidence index entry is not valid JSON") from exc
+        return data if isinstance(data, dict) else None
+
+    def _write_evidence_index(self, key: tuple[str, ...], brief: dict[str, Any]) -> None:
+        self._prepare_db_file()
+        payload = json.dumps(brief, ensure_ascii=False, sort_keys=True)
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            with contextlib.closing(conn), conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS evidence_index ("
+                    "repo_root TEXT NOT NULL, "
+                    "branch TEXT NOT NULL, "
+                    "commit_sha TEXT NOT NULL, "
+                    "worktree_fingerprint TEXT NOT NULL, "
+                    "policy_digest TEXT NOT NULL, "
+                    "objective_hash TEXT NOT NULL, "
+                    "recorded_at TEXT NOT NULL, "
+                    "payload TEXT NOT NULL, "
+                    "PRIMARY KEY (repo_root, branch, commit_sha, worktree_fingerprint, policy_digest, objective_hash)"
+                    ")"
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO evidence_index "
+                    "(repo_root, branch, commit_sha, worktree_fingerprint, policy_digest, objective_hash, recorded_at, payload) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (*key, utc_now(), payload),
+                )
+        except sqlite3.Error as exc:
+            raise CTOError("Cannot write evidence index") from exc

@@ -10,6 +10,7 @@ Run from the AI-OS repository:
 ```text
 python tools/ai-forge.py cto bootstrap
 python tools/ai-forge.py cto brief "Describe the task"
+python tools/ai-forge.py cto brief "Describe the task" --cache
 python tools/ai-forge.py cto checkpoint --note-file path/to/handoff.md
 python tools/ai-forge.py cto resume --show-note
 python tools/ai-forge.py cto history --limit 20

@@ -33,6 +33,7 @@ def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentP
         command.add_argument("--root", default=str(default_root or pathlib.Path.cwd()))
         if name == "brief":
             command.add_argument("objective")
+            command.add_argument("--cache", action="store_true")
         if name == "checkpoint":
             command.add_argument("--note-file", type=pathlib.Path)
         if name == "history":
@@ -75,6 +76,8 @@ def _read_note(path: pathlib.Path | None) -> str | None:
 def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     cto = CTO(args.root)
     manager = CheckpointManager(cto)
+    if args.command == "brief" and args.cache:
+        return manager.cached_brief(args.objective, show_note=args.show_note), 0
     if args.command in ("bootstrap", "brief"):
         state = cto.bootstrap()
         result = (

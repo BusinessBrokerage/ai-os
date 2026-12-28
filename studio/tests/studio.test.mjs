@@ -657,3 +657,36 @@ test('DTCG token alignment, dark-ink rule, and reduced-motion contract', () => {
   assert.equal(stylesCss.includes('backdrop-filter: blur('), false, 'Cinematic blur must stay off by default in Studio');
 });
 
+test('Read-only Studio CTO endpoints expose bootstrap, metrics, and cached brief with validation', async () => {
+  const { app } = await import('../server.js');
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    const bootResp = await fetch(`${base}/api/cto/bootstrap`);
+    assert.equal(bootResp.status, 200);
+    const boot = await bootResp.json();
+    assert.equal(boot.ci_status, 'UNKNOWN');
+    assert.equal(boot.approval_status, 'UNKNOWN');
+    assert.ok(boot.branch && boot.commit);
+
+    const metricsResp = await fetch(`${base}/api/cto/metrics?limit=10`);
+    assert.equal(metricsResp.status, 200);
+    const metrics = await metricsResp.json();
+    assert.ok(metrics.status === 'PRESENT' || metrics.status === 'MISSING');
+    assert.equal(metrics.ci_status, 'UNKNOWN');
+
+    const badBrief = await fetch(`${base}/api/cto/brief`);
+    assert.equal(badBrief.status, 400);
+
+    const briefResp = await fetch(`${base}/api/cto/brief?objective=hardware`);
+    assert.equal(briefResp.status, 200);
+    const brief = await briefResp.json();
+    assert.equal(typeof brief.cache_hit, 'boolean');
+    assert.equal(brief.project.ci_status, 'UNKNOWN');
+  } finally {
+    server.close();
+  }
+});
+
