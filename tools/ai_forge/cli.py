@@ -97,6 +97,11 @@ def _build_backend(args: argparse.Namespace, route_override: str | None = None):
 
 def main(argv: list[str] | None = None) -> int:
     repo_root = pathlib.Path(__file__).resolve().parents[2]
+    command_args = list(sys.argv[1:] if argv is None else argv)
+    if command_args and command_args[0] == "cto":
+        from .cto.cli import main as cto_main
+
+        return cto_main(command_args[1:], default_root=repo_root)
     parser = argparse.ArgumentParser(
         prog="ai-forge",
         description="Local-first AI task & build orchestration engine for AI-OS",
@@ -221,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     p_research.add_argument("github_url", help="GitHub repository URL to research")
     p_research.add_argument("--force", action="store_true", help="Force refresh, ignore cache")
 
-    p_guide = sub.add_parser("guide", help="Run guided interactive onboarding tour")
+    sub.add_parser("guide", help="Run guided interactive onboarding tour")
 
     p_judge = sub.add_parser("judge", help="Judge Expert approval gate (Tier 3 security)")
     p_judge.add_argument("judge_cmd", choices=("status", "evaluate", "strike", "reset"))
@@ -232,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
     p_judge.add_argument("--human-approved", action="store_true", help="Human has approved")
     p_judge.add_argument("--debug", action="store_true", help="Debug: show internal strike state")
 
-    args = parser.parse_args(argv)
+    sub.add_parser("cto", help="Advisory project bootstrap and checkpoints")
+
+    args = parser.parse_args(command_args)
     engine = ForgeEngine(repo_root)
 
     if args.cmd == "list":

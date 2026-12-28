@@ -1,0 +1,182 @@
+"""Regression tests for the advisory CTO and local checkpoint store."""
+
+import contextlib
+import io
+import json
+import os
+import pathlib
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+from tools.ai_forge import cli
+from tools.ai_forge.cto import CTO, CheckpointManager, CTOError
+
+
+class TestCTO(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = pathlib.Path(self.tmp) / "repo"
+        self.root.mkdir()
+        self.state = pathlib.Path(self.tmp) / "state"
+        self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(self.state)}))
+        self.git("init", "-q")
+        (self.root / "AGENTS.md").write_text("Project rules\n", encoding="utf-8")
+        (self.root / "llms.txt").write_text("Project invariants\n", encoding="utf-8")
+        (self.root / "tracked.txt").write_text("original\n", encoding="utf-8")
+        self.git("add", "AGENTS.md", "llms.txt", "tracked.txt")
+        self.git("-c", "user.name=CTO Test", "-c", "user.email=cto@example.invalid", "commit", "-qm", "initial")
+        self.cto = CTO(self.root)
+        self.manager = CheckpointManager(self.cto)
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def run_cli(self, *args: str) -> tuple[int, dict]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = cli.main(["cto", *args, "--root", str(self.root)])
+        return code, json.loads(output.getvalue())
+
+    def test_clean_bootstrap_is_read_only_and_unknowns_are_explicit(self) -> None:
+        state = self.cto.bootstrap()
+        self.assertTrue(state.working_tree_clean)
+        self.assertEqual(state.as_dict()["ci_status"], "UNKNOWN")
+        self.assertEqual(state.as_dict()["approval_status"], "UNKNOWN")
+        self.assertFalse(self.state.exists())
+        self.assertFalse((self.root / ".cto").exists())
+        self.assertEqual(self.cto.bootstrap().worktree_fingerprint, state.worktree_fingerprint)
+
+    def test_cli_dispatch_does_not_initialize_forge_or_mutate_argv(self) -> None:
+        before = sys.argv[:]
+        with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")):
+            code, result = self.run_cli("bootstrap")
+        self.assertEqual(code, 0)
+        self.assertTrue(result["working_tree_clean"])
+        self.assertEqual(before, sys.argv)
+        self.assertFalse(self.state.exists())
+
+    def test_bootstrap_and_brief_include_checkpoint_metadata_without_private_note(self) -> None:
+        self.manager.create_from_state(note="Private agent handoff")
+        for command in (("bootstrap",), ("brief", "Review hardware")):
+            code, result = self.run_cli(*command)
+            self.assertEqual(code, 0)
+            self.assertEqual(result["checkpoint"]["status"], "CURRENT")
+            self.assertNotIn("Private agent handoff", json.dumps(result))
+
+    def test_real_forge_entrypoint_dispatches_cto(self) -> None:
+        entry = pathlib.Path(__file__).resolve().parents[2] / "ai-forge.py"
+        result = subprocess.run(
+            [sys.executable, str(entry), "cto", "bootstrap", "--root", str(self.root)],
+            cwd=self.root, capture_output=True, text=True, check=True,
+        )
+        self.assertTrue(json.loads(result.stdout)["working_tree_clean"])
+        self.assertFalse(self.state.exists())
+
+    def test_dirty_to_dirty_untracked_content_invalidates_checkpoint(self) -> None:
+        target = self.root / "untracked.txt"
+        target.write_text("first", encoding="utf-8")
+        self.assertFalse(self.cto.bootstrap().working_tree_clean)
+        self.manager.create_from_state()
+        self.assertEqual(self.manager.verify()["status"], "CURRENT")
+        target.write_text("other", encoding="utf-8")
+        report = self.manager.verify()
+        self.assertEqual(report["status"], "STALE")
+        self.assertIn("worktree_fingerprint", report["stale_fields"])
+
+    def test_staged_changes_invalidate_even_when_worktree_stays_dirty(self) -> None:
+        target = self.root / "tracked.txt"
+        target.write_text("first\n", encoding="utf-8")
+        self.git("add", "tracked.txt")
+        target.write_text("second\n", encoding="utf-8")
+        self.manager.create_from_state()
+        self.git("add", "tracked.txt")
+        target.write_text("second\nchanged\n", encoding="utf-8")
+        report = self.manager.verify()
+        self.assertEqual(report["status"], "STALE")
+        self.assertIn("worktree_fingerprint", report["stale_fields"])
+
+    def test_policy_change_invalidates_cached_evidence(self) -> None:
+        self.manager.create_from_state()
+        (self.root / "AGENTS.md").write_text("Different rules\n", encoding="utf-8")
+        report = self.manager.verify()
+        self.assertEqual(report["status"], "STALE")
+        self.assertIn("policy_hashes", report["stale_fields"])
+
+    def test_notes_are_unverified_private_by_default_and_carried_forward(self) -> None:
+        secret = "User-supplied takeover context"
+        self.manager.create_from_state(note=secret)
+        report = self.manager.verify()
+        self.assertEqual(report["handoff"]["trust"], "USER_SUPPLIED_UNVERIFIED")
+        self.assertNotIn(secret, json.dumps(self.manager.export()))
+        self.assertIn(secret, json.dumps(self.manager.export(include_note=True)))
+        (self.root / "tracked.txt").write_text("changed\n", encoding="utf-8")
+        self.manager.create_from_state()
+        report = self.manager.verify(show_note=True)
+        self.assertEqual(report["status"], "CURRENT")
+        self.assertEqual(report["handoff"]["context"], "CHANGED_SINCE_IMPORT")
+        self.assertEqual(report["handoff"]["text"], secret)
+
+    def test_checkpoint_history_survives_concurrent_writers(self) -> None:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [executor.submit(self.manager.create_from_state) for _ in range(4)]
+            ids = [future.result()["id"] for future in futures]
+        self.assertEqual(len(set(ids)), 4)
+        with contextlib.closing(sqlite3.connect(self.manager.db_path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0], 4)
+        self.assertEqual(self.manager.verify()["status"], "CURRENT")
+
+    def test_missing_and_invalid_repository_fail_closed(self) -> None:
+        code, missing = self.run_cli("resume")
+        self.assertEqual(code, 1)
+        self.assertEqual(missing["status"], "MISSING")
+        self.assertFalse(self.state.exists())
+        with self.assertRaises(CTOError):
+            CTO(pathlib.Path(self.tmp)).bootstrap()
+
+    def test_large_changed_files_are_not_silently_certified(self) -> None:
+        (self.root / "large.txt").write_bytes(b"abcdef")
+        with patch("tools.ai_forge.cto.core.MAX_CHANGED_FILE_BYTES", 5), self.assertRaises(CTOError):
+            self.manager.create_from_state()
+        self.assertFalse(self.state.exists())
+
+    def test_existing_legacy_checkpoint_is_not_overwritten_or_trusted(self) -> None:
+        legacy = self.root / ".cto" / "checkpoint.json"
+        legacy.parent.mkdir()
+        legacy.write_text('{"existing":"preserve"}', encoding="utf-8")
+        self.assertEqual(self.manager.verify()["status"], "MISSING")
+        self.manager.create_from_state(note="new explicit handoff")
+        self.assertEqual(legacy.read_text(encoding="utf-8"), '{"existing":"preserve"}')
+
+    def test_cli_export_requires_opt_in_and_refuses_overwrite(self) -> None:
+        note = pathlib.Path(self.tmp) / "note.txt"
+        note.write_text("Private note", encoding="utf-8")
+        code, _ = self.run_cli("checkpoint", "--note-file", str(note))
+        self.assertEqual(code, 0)
+        code, package = self.run_cli("export")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Private note", json.dumps(package))
+        destination = pathlib.Path(self.tmp) / "export.json"
+        code, _ = self.run_cli("export", "--out", str(destination))
+        self.assertEqual(code, 0)
+        previous = destination.read_text(encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["cto", "export", "--root", str(self.root), "--out", str(destination)])
+        self.assertEqual(code, 2)
+        self.assertEqual(destination.read_text(encoding="utf-8"), previous)
+
+    def test_corrupt_store_never_reports_current(self) -> None:
+        self.manager.create_from_state()
+        conn = sqlite3.connect(self.manager.db_path)
+        with contextlib.closing(conn), conn:
+            conn.execute("UPDATE checkpoints SET payload = ?", ("not json",))
+        with self.assertRaises(CTOError):
+            self.manager.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()

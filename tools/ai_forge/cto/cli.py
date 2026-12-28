@@ -1,0 +1,84 @@
+"""Offline Virtual CTO bootstrap and checkpoint CLI."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+from typing import Any
+
+from .checkpoint import MAX_NOTE_BYTES, CheckpointManager
+from .core import CTO, CTOError
+
+
+def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ai-forge cto", description="Advisory project checkpoints")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("bootstrap", "brief", "checkpoint", "resume", "verify", "handoff", "export"):
+        command = commands.add_parser(name)
+        command.add_argument("--root", default=str(default_root or pathlib.Path.cwd()))
+        if name == "brief":
+            command.add_argument("objective")
+        if name == "checkpoint":
+            command.add_argument("--note-file", type=pathlib.Path)
+        if name in ("bootstrap", "brief", "resume", "verify", "handoff"):
+            command.add_argument("--show-note", action="store_true")
+        if name == "export":
+            command.add_argument("--include-note", action="store_true")
+            command.add_argument("--out", type=pathlib.Path)
+    return parser
+
+
+def _read_note(path: pathlib.Path | None) -> str | None:
+    if path is None:
+        return None
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_NOTE_BYTES + 1)
+    if len(raw) > MAX_NOTE_BYTES:
+        raise CTOError("Checkpoint note exceeds 256 KiB")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CTOError("Checkpoint note must be UTF-8") from exc
+
+
+def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    cto = CTO(args.root)
+    manager = CheckpointManager(cto)
+    if args.command in ("bootstrap", "brief"):
+        state = cto.bootstrap()
+        result = (
+            state.as_dict()
+            if args.command == "bootstrap"
+            else cto.task_briefing(args.objective, state=state)
+        )
+        result["checkpoint"] = manager.verify(show_note=args.show_note, state=state)
+        return result, 0
+    if args.command == "checkpoint":
+        return manager.create_from_state(_read_note(args.note_file)), 0
+    if args.command in ("resume", "verify", "handoff"):
+        report = manager.verify(show_note=args.show_note)
+        return report, 0 if report["status"] == "CURRENT" else 1
+    package = manager.export(include_note=args.include_note)
+    if args.out:
+        with args.out.open("x", encoding="utf-8", newline="\n") as stream:
+            json.dump(package, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+        return {"exported_to": str(args.out), "warning": package["warning"]}, 0
+    return package, 0
+
+
+def main(argv: list[str] | None = None, *, default_root: pathlib.Path | None = None) -> int:
+    args = build_parser(default_root).parse_args(argv)
+    try:
+        result, code = _run(args)
+    except (CTOError, OSError, ValueError) as exc:
+        print(f"cto: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
