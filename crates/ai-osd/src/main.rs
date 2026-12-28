@@ -381,6 +381,16 @@ impl Drop for ClaimCleanup {
     }
 }
 
+fn reset_claim_path(dir: &Path, seq: u64) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    dir.join(format!(
+        ".circuit_breaker.reset_claimed.{}.{seq}.{nanos:x}",
+        std::process::id()
+    ))
+}
+
 fn verify_and_claim_reset_auth(
     runtime_dir: &str,
     caller: &CallerContext,
@@ -409,12 +419,10 @@ fn verify_and_claim_reset_auth(
     }
     let auth_path = dir.join(CIRCUIT_BREAKER_RESET_AUTH_FILE);
     let seq = BREAKER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let claimed_path = dir.join(format!(
-        ".circuit_breaker.reset_claimed.{}.{seq}",
-        std::process::id()
-    ));
+    let claimed_path = reset_claim_path(dir, seq);
     // Atomically claim the token file first so issuer rotation cannot swap between check and consume.
     fs::rename(&auth_path, &claimed_path).map_err(|_| "human_reset_denied")?;
+    sync_parent_dir(dir).map_err(|_| "human_reset_denied")?;
     let _cleanup = ClaimCleanup(claimed_path.clone());
 
     let lstat = fs::symlink_metadata(&claimed_path).map_err(|_| "human_reset_denied")?;
@@ -3797,6 +3805,91 @@ mod tests {
             }
         }
         assert!(gate.is_locked());
+    }
+
+    #[test]
+    fn reset_claim_paths_survive_pid_reuse_without_colliding() {
+        let dir = test_runtime_dir("reset-claim-path");
+        let seq = 7;
+        let legacy_pid_reuse_name = dir.join(format!(
+            ".circuit_breaker.reset_claimed.{}.{seq}",
+            std::process::id()
+        ));
+        let first = reset_claim_path(&dir, seq);
+        let second = reset_claim_path(&dir, seq);
+        assert_ne!(first, legacy_pid_reuse_name);
+        assert_ne!(first, second);
+        assert_ne!(first.file_name(), second.file_name());
+        assert!(first
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&format!(
+                ".circuit_breaker.reset_claimed.{}.{seq}.",
+                std::process::id()
+            ))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_human_reset_consumes_single_token_once() {
+        let dir = test_runtime_dir("reset-concurrent-claim");
+        let dir_str = dir.to_string_lossy().into_owned();
+        let initial_gate = IntentGate::with_strikes(3, 3);
+        persist_gate_state(&dir_str, &initial_gate).expect("persist locked gate");
+        assert!(initial_gate.is_locked());
+        let token = "tok_concurrent_reset_0001";
+        let auth_path = write_reset_auth(&dir, 1000, "alice", token);
+        let gate = Arc::new(Mutex::new(initial_gate));
+        let taint = Arc::new(ServerTaintState::default());
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let payload = "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_concurrent_reset_0001\",\"confirm\":true}}";
+        let mut handles = Vec::default();
+        for _ in 0..4 {
+            let g = Arc::clone(&gate);
+            let t = Arc::clone(&taint);
+            let b = Arc::clone(&barrier);
+            let rd = dir_str.clone();
+            handles.push(std::thread::spawn(move || {
+                let caller = CallerContext::authenticated_human(11, 1000, 4242, "alice");
+                b.wait();
+                handle_rpc_line_with_context(payload, &g, &t, &caller, &rd)
+            }));
+        }
+        let mut reset_ok = 0usize;
+        let mut denied = 0usize;
+        for handle in handles {
+            let resp = handle.join().expect("join reset worker");
+            if resp.contains("\"reset\":true") {
+                reset_ok += 1;
+            } else {
+                assert!(resp.contains("\"error\":\"human_reset_denied\""), "{resp}");
+                denied += 1;
+            }
+        }
+        assert_eq!(reset_ok, 1, "exactly one concurrent reset may consume the token");
+        assert_eq!(denied, 3);
+        assert!(!auth_path.exists(), "reset token must be consumed");
+        assert!(!lock_gate(&gate).is_locked());
+        let leftovers = std::fs::read_dir(&dir)
+            .expect("read state dir")
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".circuit_breaker.reset_claimed.")
+            })
+            .count();
+        assert_eq!(leftovers, 0, "claimed token must be deleted after use");
+        let replay = handle_rpc_line_with_context(
+            payload,
+            &gate,
+            &taint,
+            &CallerContext::authenticated_human(11, 1000, 4242, "alice"),
+            &dir_str,
+        );
+        assert!(replay.contains("\"error\":\"human_reset_denied\""), "{replay}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
