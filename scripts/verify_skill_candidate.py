@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,14 +127,19 @@ def _validate_safe_member_path(root_resolved: Path, member: Path) -> str:
 
 def _iter_safe_skill_files(skill_dir: Path) -> list[tuple[str, Path]]:
     """Return sorted (relative_posix, path) entries while rejecting escaping symlinks."""
-    if not skill_dir.is_dir():
-        raise ValueError(f"Skill candidate directory does not exist: {skill_dir}")
+    if not skill_dir.is_dir() or skill_dir.is_symlink() or getattr(skill_dir, "is_junction", lambda: False)():
+        raise ValueError(f"Skill candidate must be a real directory: {skill_dir}")
     root_resolved = skill_dir.resolve()
     entries: list[tuple[str, Path]] = []
     for member in sorted(skill_dir.rglob("*")):
+        info = member.lstat()
+        if member.is_symlink() or getattr(member, "is_junction", lambda: False)():
+            raise ValueError("Skill links are forbidden")
         rel_posix = _validate_safe_member_path(root_resolved, member)
-        if member.is_file():
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
             entries.append((rel_posix, member))
+        elif not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Skill members must be regular, single-link files or directories")
     entries.sort(key=lambda item: item[0])
     return entries
 
@@ -149,6 +155,57 @@ def compute_tree_sha256(skill_dir: Path) -> str:
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
     return digest.hexdigest()
+
+
+def verify_snapshot_digest(snapshot: Path, expected_digest: str) -> None:
+    """Revalidate a content-addressed staging artifact, not runtime attestation."""
+    if not SHA256_HEX_RE.fullmatch(expected_digest) or snapshot.name != expected_digest:
+        raise ValueError("Invalid snapshot identity")
+    if compute_tree_sha256(snapshot) != expected_digest:
+        raise ValueError("Snapshot digest mismatch")
+
+
+def stage_skill_snapshot(skill_dir: Path, store: Path, expected_digest: str) -> Path:
+    """Copy reviewed bytes into a caller-owned private staging store.
+
+    This is not a production immutable mount or authorization gate. Never execute
+    staged files; Linux fd-bound access and sandbox attestation remain required.
+    Caller must own the source and store, with other writers excluded.
+    """
+    if not SHA256_HEX_RE.fullmatch(expected_digest):
+        raise ValueError("Invalid expected digest")
+    if not store.is_dir() or store.is_symlink() or getattr(store, "is_junction", lambda: False)():
+        raise ValueError("Snapshot store must be a real directory")
+    if os.name != "nt" and (store.stat().st_uid != os.geteuid() or store.stat().st_mode & 0o077):
+        raise ValueError("Snapshot store must be private and owner controlled")
+    if store.resolve().is_relative_to(skill_dir.resolve()):
+        raise ValueError("Snapshot store cannot be inside the candidate")
+    if compute_tree_sha256(skill_dir) != expected_digest:
+        raise ValueError("Source does not match reviewed digest")
+    target = store / expected_digest
+    if target.exists() or target.is_symlink():
+        verify_snapshot_digest(target, expected_digest)
+        return target
+    with tempfile.TemporaryDirectory(prefix=".skill-stage-", dir=store) as tmp:
+        copy = Path(tmp) / expected_digest
+        copy.mkdir(mode=0o700)
+        for rel, source in _iter_safe_skill_files(skill_dir):
+            dest = copy / rel
+            dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # Copy bytes instead of retaining links or source executable bits.
+            with source.open("rb") as inp, dest.open("xb") as out:
+                shutil.copyfileobj(inp, out)
+            if os.name != "nt":
+                dest.chmod(0o400)
+        verify_snapshot_digest(copy, expected_digest)
+        if compute_tree_sha256(skill_dir) != expected_digest:
+            raise ValueError("Source changed while staging")
+        # Never replace an existing digest snapshot. No registry promotion here.
+        if target.exists() or target.is_symlink():
+            raise ValueError("Snapshot target appeared during staging")
+        copy.rename(target)
+    verify_snapshot_digest(target, expected_digest)
+    return target
 
 
 def scan_forbidden_secrets(skill_dir: Path) -> list[str]:
@@ -356,7 +413,7 @@ def verify_skill_candidate(
         raise ValueError(f"Invalid candidate directory slug: {slug!r}")
 
     # Walk safely before reading any member files to reject escaping symlinks up front.
-    _iter_safe_skill_files(skill_dir)
+    initial_digest = compute_tree_sha256(skill_dir)
     frontmatter = parse_skill_frontmatter(skill_dir / "SKILL.md")
     if frontmatter["name"] != slug:
         raise ValueError(
@@ -374,13 +431,15 @@ def verify_skill_candidate(
         oms_verified = True
 
     approver = validate_human_approver(approved_by, actor=actor)
+    if compute_tree_sha256(skill_dir) != initial_digest:
+        raise ValueError("Candidate changed during verification")
     entry: dict[str, Any] = {
         "slug": slug,
         "version": (version or frontmatter.get("version") or "0.1.0").strip(),
         "license": (license_name or frontmatter.get("license") or "UNSPECIFIED").strip(),
         "source_origin": source_origin,
         "oms_verified": oms_verified,
-        "sha256_tree": compute_tree_sha256(skill_dir),
+        "sha256_tree": initial_digest,
         "requires_network": bool(requires_network),
         "requires_human_approval": True,
         "approved_by": approver,

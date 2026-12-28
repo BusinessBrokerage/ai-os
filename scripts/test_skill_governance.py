@@ -233,6 +233,51 @@ class SkillGovernanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_skill_candidate(skill_dir, source_origin="local_custom", approved_by="alice")
 
+    def test_snapshot_rejects_changed_reviewed_digest_and_isolated_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = _create_valid_skill(root)
+            expected = compute_tree_sha256(source)
+            store = root / "snapshots"
+            store.mkdir(mode=0o700)
+            snapshot = _VERIFIER.stage_skill_snapshot(source, store, expected)
+            self.assertEqual(snapshot.name, expected)
+            self.assertEqual(compute_tree_sha256(snapshot), expected)
+            (source / "SKILL.md").write_text("changed", encoding="utf-8")
+            self.assertEqual(compute_tree_sha256(snapshot), expected)
+            with self.assertRaises(ValueError):
+                _VERIFIER.stage_skill_snapshot(source, store, expected)
+            self.assertEqual(compute_tree_sha256(snapshot), expected)
+            _VERIFIER.verify_snapshot_digest(snapshot, expected)
+
+    def test_snapshot_digest_mismatch_and_unexpected_link_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = _create_valid_skill(root)
+            store = root / "snapshots"
+            store.mkdir(mode=0o700)
+            with self.assertRaises(ValueError):
+                _VERIFIER.stage_skill_snapshot(source, store, "a" * 64)
+            self.assertEqual(list(store.iterdir()), [])
+            real = source / "notes.md"
+            real.write_text("note", encoding="utf-8")
+            import os
+            os.link(real, source / "alias.md")
+            with self.assertRaises(ValueError):
+                compute_tree_sha256(source)
+
+    def test_oms_mutation_cannot_receive_verified_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = _create_valid_skill(root, with_sig=True)
+            cert = root / "cert.pem"
+            cert.write_text("CERT", encoding="utf-8")
+            def mutating_runner(cmd, **kwargs):
+                (Path(cmd[3]) / "SKILL.md").write_text("changed", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+            with self.assertRaises(ValueError):
+                verify_skill_candidate(source, source_origin="nvidia_verified", approved_by="alice", cert_chain=cert, oms_runner=mutating_runner)
+
     def test_validate_registry_entry_negative_cases(self) -> None:
         with self.assertRaises(TypeError):
             validate_registry_entry(["not", "a", "dict"])

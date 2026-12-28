@@ -30,7 +30,7 @@ pub struct PeerAttestation {
 }
 
 impl PeerAttestation {
-    /// Validates human gesture attestation.
+    /// Checks field shape only; this does not authenticate a gesture.
     pub fn is_valid_human_gesture(&self) -> bool {
         self.peer_pid > 0 && self.peer_pid == self.trusted_hud_pid && self.input_serial > 0
     }
@@ -42,44 +42,38 @@ pub fn verify_invocation(
     caller: CallerKind,
     taint_mask: u8,
 ) -> Result<(), &'static str> {
-    if allowed == AllowedCallers::RendererOnly && caller == CallerKind::AgentLlm {
-        return Err("INVALID_FUNCTION_CALL");
+    if caller == CallerKind::RendererHumanGesture {
+        return Err("UNATTESTED_RENDERER_GESTURE");
     }
-    if allowed == AllowedCallers::AgentOnly && caller == CallerKind::RendererHumanGesture {
-        return Err("INVALID_FUNCTION_CALL");
-    }
-    if taint_mask != 0 && caller == CallerKind::AgentLlm {
+    if allowed == AllowedCallers::RendererOnly || taint_mask != 0 {
         return Err("INVALID_FUNCTION_CALL");
     }
     Ok(())
 }
 
-/// Verifies invocation permissions with attestation for human gestures.
+/// The supplied fields are only a shape check, not independently verified
+/// user activation. Production renderer dispatch stays disabled until the
+/// daemon can validate a fresh, session/request-bound human gesture.
 pub fn verify_invocation_attested(
     allowed: AllowedCallers,
     caller: CallerKind,
     taint_mask: u8,
-    attestation: Option<PeerAttestation>,
+    _attestation: Option<PeerAttestation>,
 ) -> Result<(), &'static str> {
-    if allowed == AllowedCallers::RendererOnly && caller == CallerKind::AgentLlm {
+    verify_invocation(allowed, caller, taint_mask)
+}
+
+/// Validate a remote agent function against trusted catalog policy.
+/// Activation-required functions must never run from remote agent calls.
+pub fn verify_agent_function(
+    allowed: AllowedCallers,
+    requires_user_activation: bool,
+    taint_mask: u8,
+) -> Result<(), &'static str> {
+    if requires_user_activation {
         return Err("INVALID_FUNCTION_CALL");
     }
-    if allowed == AllowedCallers::AgentOnly && caller == CallerKind::RendererHumanGesture {
-        return Err("INVALID_FUNCTION_CALL");
-    }
-    if taint_mask != 0 && caller == CallerKind::AgentLlm {
-        return Err("INVALID_FUNCTION_CALL");
-    }
-    if caller == CallerKind::RendererHumanGesture {
-        let att = match &attestation {
-            Some(a) => a,
-            None => return Err("UNATTESTED_RENDERER_GESTURE"),
-        };
-        if !att.is_valid_human_gesture() {
-            return Err("UNATTESTED_RENDERER_GESTURE");
-        }
-    }
-    Ok(())
+    verify_invocation(allowed, CallerKind::AgentLlm, taint_mask)
 }
 
 /// Decoupled A2UI surface state map supporting RFC 6901-style binding paths.
@@ -148,6 +142,38 @@ mod tests {
                 CallerKind::RendererHumanGesture,
                 3
             ),
+            Err("UNATTESTED_RENDERER_GESTURE")
+        );
+    }
+
+    #[test]
+    fn unauthenticated_renderer_enum_has_no_authority() {
+        assert_eq!(
+            verify_invocation(
+                AllowedCallers::RendererOrAgent,
+                CallerKind::RendererHumanGesture,
+                0
+            ),
+            Err("UNATTESTED_RENDERER_GESTURE")
+        );
+    }
+
+    #[test]
+    fn activation_required_agent_functions_are_denied() {
+        assert_eq!(
+            verify_agent_function(AllowedCallers::RendererOrAgent, true, 0),
+            Err("INVALID_FUNCTION_CALL")
+        );
+        assert_eq!(
+            verify_agent_function(AllowedCallers::RendererOnly, false, 0),
+            Err("INVALID_FUNCTION_CALL")
+        );
+        assert_eq!(
+            verify_agent_function(AllowedCallers::AgentOnly, false, 1),
+            Err("INVALID_FUNCTION_CALL")
+        );
+        assert_eq!(
+            verify_agent_function(AllowedCallers::AgentOnly, false, 0),
             Ok(())
         );
     }
@@ -180,7 +206,7 @@ mod tests {
         );
         assert_eq!(result, Err("UNATTESTED_RENDERER_GESTURE"));
 
-        // Test valid attestation
+        // Matching numbers still do not prove an independently verified gesture.
         let valid_att = PeerAttestation {
             peer_pid: 10,
             trusted_hud_pid: 10,
@@ -193,7 +219,7 @@ mod tests {
             0,
             Some(valid_att),
         );
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Err("UNATTESTED_RENDERER_GESTURE"));
 
         // Test None attestation with human gesture caller
         let result = verify_invocation_attested(
