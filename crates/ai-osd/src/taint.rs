@@ -67,10 +67,13 @@ impl CallerContext {
         }
     }
 
-    /// Returns `true` only when the caller has a verified, non-autonomous human-session cgroup.
-    /// Unknown/missing cgroup provenance fails closed (`false`).
+    /// Requires an independently verified human identity as well as a session cgroup.
+    /// Cgroup membership and Unix peer credentials alone do not prove a human gesture.
     pub fn has_verified_human_session_cgroup(&self) -> bool {
-        if self.untrusted_origin {
+        if self.untrusted_origin
+            || !self.human_operator.as_deref().is_some_and(crate::is_valid_human_approver)
+            || !self.peer_pid.is_some_and(|pid| pid > 0)
+        {
             return false;
         }
         let Some(uid) = self.peer_uid else {
@@ -90,10 +93,14 @@ impl CallerContext {
         {
             return false;
         }
-        if lower.contains("user.slice") && !lower.contains(&format!("user-{uid}.slice")) {
+        let prefix = format!("/user.slice/user-{uid}.slice/");
+        let Some(session) = lower.strip_prefix(&prefix) else {
             return false;
-        }
-        true
+        };
+        let Some(session_id) = session.strip_prefix("session-").and_then(|s| s.strip_suffix(".scope")) else {
+            return false;
+        };
+        !session_id.is_empty() && session_id.bytes().all(|b| b.is_ascii_alphanumeric())
     }
 }
 
@@ -282,6 +289,30 @@ pub fn read_runtime_taint_mask(runtime_dir: &str) -> u8 {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn session_cgroup_alone_never_attests_human_presence() {
+        let mut caller = CallerContext::authenticated_human(1, 1000, 42, "alice");
+        assert!(caller.has_verified_human_session_cgroup());
+        caller.human_operator = None;
+        assert!(!caller.has_verified_human_session_cgroup());
+        caller.human_operator = Some("assistant".to_string());
+        assert!(!caller.has_verified_human_session_cgroup());
+        caller.human_operator = Some("alice".to_string());
+        for path in [
+            "/arbitrary",
+            "/user.slice/user-1000.slice/user@1000.service",
+            "/user.slice/user-1000.slice/session-1.scope/ai-agent.service",
+            "/user.slice/user-1001.slice/session-1.scope",
+            "/user.slice/user-1000.slice/session-.scope",
+        ] {
+            caller.cgroup_path = Some(path.to_string());
+            assert!(!caller.has_verified_human_session_cgroup(), "{path}");
+        }
+        caller.cgroup_path = Some("/user.slice/user-1000.slice/session-1.scope".to_string());
+        caller.peer_pid = Some(0);
+        assert!(!caller.has_verified_human_session_cgroup());
+    }
 
     fn unique_temp_dir(label: &str) -> std::path::PathBuf {
         let nonce = SystemTime::now()

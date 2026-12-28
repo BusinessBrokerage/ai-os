@@ -451,10 +451,8 @@ fn verify_and_claim_reset_auth(
     if record.uid != peer_uid {
         return Err("human_reset_denied");
     }
-    if let Some(verified_op) = caller.human_operator.as_deref() {
-        if verified_op != record.operator {
-            return Err("human_reset_denied");
-        }
+    if caller.human_operator.as_deref() != Some(record.operator.as_str()) {
+        return Err("human_reset_denied");
     }
     if let Some(raw_supplied) = supplied_approver {
         let trimmed = raw_supplied.trim();
@@ -3913,6 +3911,7 @@ mod tests {
             (&stdio_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&worker_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&autonomous_peer, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
+            (&human_peer, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&unknown_cgroup_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&wrong_uid_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"alice\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
             (&human_caller, "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"approver\":\"mallory\",\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}"),
@@ -3940,7 +3939,7 @@ mod tests {
                 "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}",
                 &restarted_gate,
                 &taint,
-                &human_peer,
+                &human_caller,
                 &dir_str,
             );
             assert!(resp.contains("\"error\":\"human_reset_denied\""), "{resp}");
@@ -3967,12 +3966,12 @@ mod tests {
         assert!(load_persisted_gate(&dir_str).is_locked());
         std::fs::write(dir.join(CIRCUIT_BREAKER_STATE_FILE), saved_state).expect("restore state");
 
-        // Authenticated human session peer derives approver from out-of-band auth, persists, and consumes token.
+        // A test-only attested human identity persists the reset and consumes the token.
         let reset_ok = handle_rpc_line_with_context(
             "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_9f8e7d6c5b4a3210\",\"confirm\":true}}",
             &restarted_gate,
             &taint,
-            &human_peer,
+            &human_caller,
             &dir_str,
         );
         assert!(reset_ok.contains("\"reset\":true"), "{reset_ok}");
@@ -3998,7 +3997,7 @@ mod tests {
             "{\"method\":\"org.aios.Engine.ResetCircuitBreaker\",\"priority\":2,\"params\":{\"reset_token\":\"tok_persist_fail_000\",\"confirm\":true}}",
             &fail_gate,
             &taint,
-            &human_peer,
+            &human_caller,
             &fail_dir_str,
         );
         assert!(
