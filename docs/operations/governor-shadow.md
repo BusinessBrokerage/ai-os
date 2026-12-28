@@ -37,6 +37,15 @@ a reservation, verifies job completion, or permits dispatch. Reservation tokens
 in this journal are fixture strings, not authenticated links to the separate
 reservation database; the two stores are not transactionally integrated.
 
+`governor_managed.py` is a newer, separate **fixture-only** combined store.
+One SQLite row contains both the job state and its reservation, and its
+creation and initial event commit under one immediate transaction. All states,
+including `UNCERTAIN`, retain their budgets; no completion or release API is
+provided. Competing-client and crash fixtures exercise rollback and durable
+commit. It is not wired into the staged listener, the standalone journal, the
+old reservation store, or any real client. Its caller-supplied telemetry is
+not authenticated. The old stores are not migrated or consolidated.
+
 Linux identity uses PID, kernel boot UUID and `/proc/<pid>/stat` start ticks;
 the Linux implementation has fixture coverage only. Windows uses a process
 handle, PID and creation FILETIME and checks the handle is still running.

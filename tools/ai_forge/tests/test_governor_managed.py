@@ -1,0 +1,141 @@
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
+from pathlib import Path
+
+from tools.ai_forge.governor import Snapshot
+from tools.ai_forge.governor_jobs import ProcessIdentity
+from tools.ai_forge.governor_managed import ShadowManagedStore
+
+
+def snapshot():
+    return Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+
+
+def competing_client(path, job):
+    return ShadowManagedStore(Path(path)).begin_fixture(
+        job_id=job, ram_mib=1500, vram_mib=0, gpu=False, sample=snapshot)
+
+
+class ManagedStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "managed.sqlite"
+        self.store = ShadowManagedStore.create_fixture(self.path)
+
+    def begin(self, name="job", **kwargs):
+        values = dict(job_id=name, ram_mib=1500, vram_mib=0, gpu=False, sample=snapshot)
+        values.update(kwargs)
+        return self.store.begin_fixture(**values)
+
+    def rows(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return (db.execute("SELECT job_id,state,ram_mib,vram_mib,gpu FROM managed_jobs ORDER BY job_id").fetchall(),
+                    db.execute("SELECT job_id,state FROM events ORDER BY id").fetchall())
+
+    def test_six_clients_one_combined_reservation(self):
+        with ProcessPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(competing_client, [str(self.path)] * 6,
+                                    [f"job-{i}" for i in range(6)]))
+        accepted = [r for r in results if r["decision"] == "SHADOW_RESERVED"]
+        self.assertEqual(len(accepted), 1)
+        self.assertTrue(all(not r["authorizes_dispatch"] for r in results))
+        jobs, events = self.rows()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0][1:], ("PENDING", 1500, 0, 0))
+        self.assertEqual(events, [(jobs[0][0], "PENDING")])
+
+    def test_child_crash_before_commit_rolls_back_both(self):
+        code = """
+import os,sys,time
+from pathlib import Path
+from tools.ai_forge.governor import Snapshot
+import tools.ai_forge.governor_managed as m
+original=m._insert_job
+def crash(db, values):
+    original(db, values)
+    os._exit(23)
+m._insert_job=crash
+m.ShadowManagedStore(Path(sys.argv[1])).begin_fixture(
+    job_id='crashed',ram_mib=1500,vram_mib=0,gpu=False,
+    sample=lambda:Snapshot(time.time(),11000,3000,3000,1000,'internal',True))
+"""
+        child = subprocess.run([sys.executable, "-B", "-c", code, str(self.path)], check=False)
+        self.assertEqual(child.returncode, 23)
+        self.assertEqual(self.rows(), ([], []))
+        self.assertEqual(self.begin("after")["decision"], "SHADOW_RESERVED")
+
+    def test_child_crash_after_commit_keeps_both_and_reconciles(self):
+        code = """
+import os,sys,time
+from pathlib import Path
+from tools.ai_forge.governor import Snapshot
+from tools.ai_forge.governor_managed import ShadowManagedStore
+result=ShadowManagedStore(Path(sys.argv[1])).begin_fixture(
+    job_id='crashed',ram_mib=1500,vram_mib=0,gpu=False,
+    sample=lambda:Snapshot(time.time(),11000,3000,3000,1000,'internal',True))
+os._exit(23 if result['decision']=='SHADOW_RESERVED' else 24)
+"""
+        child = subprocess.run([sys.executable, "-B", "-c", code, str(self.path)], check=False)
+        self.assertEqual(child.returncode, 23)
+        reopened = ShadowManagedStore(self.path)
+        result = reopened.reconcile_fixture()
+        self.assertEqual(result[0]["state"], "UNCERTAIN")
+        self.assertFalse(result[0]["releases_resources"])
+        self.assertEqual(self.rows(), ([("crashed", "UNCERTAIN", 1500, 0, 0)],
+                                       [("crashed", "PENDING"), ("crashed", "UNCERTAIN")]))
+        self.assertEqual(self.begin("blocked")["decision"], "HOLD")
+
+    def test_event_write_failure_rolls_back_job_and_reservation(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TRIGGER reject_event BEFORE INSERT ON events
+                       BEGIN SELECT RAISE(ABORT, 'simulated failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.begin()
+        self.assertEqual(self.rows(), ([], []))
+
+    def test_bind_write_failure_preserves_pending_reservation(self):
+        self.begin()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TRIGGER reject_binding BEFORE INSERT ON events
+                       WHEN NEW.state='OBSERVED'
+                       BEGIN SELECT RAISE(ABORT, 'simulated failure'); END""")
+        ident = ProcessIdentity("linux", 42, "boot", "100")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.bind_fixture("job", 42, probe=lambda _: ident)
+        self.assertEqual(self.rows(), ([("job", "PENDING", 1500, 0, 0)], [("job", "PENDING")]))
+        self.assertEqual(self.begin("blocked")["decision"], "HOLD")
+
+    def test_pid_reuse_retains_same_reservation(self):
+        self.begin()
+        ident = ProcessIdentity("linux", 42, "boot", "100")
+        self.assertEqual(self.store.bind_fixture("job", 42, probe=lambda _: ident)["state"], "OBSERVED")
+        reused = ProcessIdentity("linux", 42, "boot", "101")
+        self.assertEqual(self.store.reconcile_fixture(probe=lambda _: reused)[0]["state"], "UNCERTAIN")
+        self.assertEqual(self.store.reconcile_fixture(probe=lambda _: ident)[0]["state"], "UNCERTAIN")
+        self.assertEqual(self.rows()[0], [("job", "UNCERTAIN", 1500, 0, 0)])
+        self.assertEqual(self.begin("another")["decision"], "HOLD")
+
+    def test_missing_telemetry_duplicate_and_gpu_exclusion(self):
+        bad = Snapshot(time.time(), 100, 1000, None, 100, "internal", True)
+        self.assertEqual(self.begin("missing", sample=lambda: bad)["decision"], "HOLD")
+        self.assertEqual(self.rows(), ([], []))
+        self.assertEqual(self.begin("first", ram_mib=10, vram_mib=10, gpu=True)["decision"], "SHADOW_RESERVED")
+        self.assertEqual(self.begin("first", ram_mib=10)["reason"], "duplicate job")
+        self.assertEqual(self.begin("second", ram_mib=10, vram_mib=10, gpu=True)["decision"], "HOLD")
+
+    def test_missing_store_not_recreated(self):
+        path = self.path.parent / "missing.sqlite"
+        with self.assertRaises(sqlite3.OperationalError):
+            ShadowManagedStore(path).reconcile_fixture()
+        self.assertFalse(path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
