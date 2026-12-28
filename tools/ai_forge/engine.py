@@ -1092,6 +1092,14 @@ class ForgeEngine:
         for ticket in tier0_tickets:
             results.append(self.run_ticket_optimized(ticket.id, route_infos[ticket.id], apply_changes=apply_changes))
 
+        # Group compatible GPU tickets by model_id (preserving first-seen priority order)
+        # to minimize unload/reload swaps while keeping strictly 1 resident GPU model.
+        gpu_groups: dict[str, list[TaskTicket]] = {}
+        for ticket in gpu_tickets:
+            model_key = str(route_infos[ticket.id].get("model_id") or "")
+            gpu_groups.setdefault(model_key, []).append(ticket)
+        gpu_tickets = [ticket for group in gpu_groups.values() for ticket in group]
+
         # Overlap RAM-conservative CPU tasks (max 2 workers) with serialized GPU execution.
         cpu_futures = []
         if cpu_tickets and cpu_healthy:
@@ -1131,9 +1139,10 @@ class ForgeEngine:
                             "route": fresh_route,
                         })
                         continue
-                    results.append(
-                        self.run_ticket_optimized(ticket.id, fresh, apply_changes=apply_changes)
-                    )
+                    outcome = self.run_ticket_optimized(ticket.id, fresh, apply_changes=apply_changes)
+                    if isinstance(outcome, dict) and "model_id" not in outcome:
+                        outcome["model_id"] = str(fresh.get("model_id") or "")
+                    results.append(outcome)
                 for future in cpu_futures:
                     results.append(future.result())
             finally:
@@ -1174,7 +1183,10 @@ class ForgeEngine:
                     "route": fresh_route,
                 })
                 continue
-            results.append(self.run_ticket_optimized(ticket.id, fresh, apply_changes=apply_changes))
+            outcome = self.run_ticket_optimized(ticket.id, fresh, apply_changes=apply_changes)
+            if isinstance(outcome, dict) and "model_id" not in outcome:
+                outcome["model_id"] = str(fresh.get("model_id") or "")
+            results.append(outcome)
 
         return results
 

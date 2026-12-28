@@ -576,6 +576,75 @@ class TestCTO(unittest.TestCase):
         with self.assertRaises(CTOError):
             self.manager.cached_brief("   ")
 
+    def test_host_gpu_lease_exclusion_stale_recovery_and_release_on_error(self) -> None:
+        from tools.ai_forge.backends import (
+            HostGpuLease,
+            gpu_lease_path,
+            is_gpu_lease_active,
+        )
+
+        self.assertFalse(is_gpu_lease_active())
+        with HostGpuLease(model="qwen3.5-4b", endpoint="http://127.0.0.1:12349/v1/chat/completions", ticket_id="T-1"):
+            self.assertTrue(is_gpu_lease_active())
+            lock_file = gpu_lease_path()
+            self.assertTrue(lock_file.exists())
+            meta = json.loads(lock_file.read_text(encoding="utf-8"))
+            self.assertEqual(meta["model"], "qwen3.5-4b")
+            self.assertEqual(meta["ticket_id"], "T-1")
+            with self.assertRaises(TimeoutError), HostGpuLease(model="other", timeout_s=0.08):
+                pass
+        self.assertFalse(is_gpu_lease_active())
+        self.assertFalse(gpu_lease_path().exists())
+
+        # Exception inside lease body must always release lock file and thread lock.
+        with self.assertRaises(RuntimeError), HostGpuLease(model="boom"):
+            raise RuntimeError("simulated crash")
+        self.assertFalse(is_gpu_lease_active())
+
+        # Simulate stale lease left behind by a dead PID; next lease must recover it.
+        lock_file = gpu_lease_path()
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        lock_file.write_text(
+            json.dumps({"pid": 99999999, "token": "dead", "acquired_at": 1.0, "model": "stale"}),
+            encoding="utf-8",
+        )
+        self.assertFalse(is_gpu_lease_active())
+        self.assertFalse(lock_file.exists())
+
+    def test_batch_optimized_groups_gpu_tickets_by_model_and_revalidates(self) -> None:
+        from types import SimpleNamespace
+
+        from tools.ai_forge.engine import ForgeEngine
+
+        engine = ForgeEngine(self.root)
+        tickets = [
+            SimpleNamespace(id="G-1", to_dict=lambda: {"id": "G-1"}),
+            SimpleNamespace(id="G-2", to_dict=lambda: {"id": "G-2"}),
+            SimpleNamespace(id="G-3", to_dict=lambda: {"id": "G-3"}),
+        ]
+        model_map = {"G-1": "modelA", "G-2": "modelB", "G-3": "modelA"}
+        executed_order: list[tuple[str, str]] = []
+
+        def fake_recommend(ticket_dict: dict, **_kwargs: object) -> dict:
+            tid = ticket_dict["id"]
+            return {"route": "gpu_gateway", "model_id": model_map[tid]}
+
+        def fake_run(tid: str, rec: dict, apply_changes: bool = True) -> dict:
+            _ = apply_changes
+            executed_order.append((tid, rec["model_id"]))
+            return {"ticket_id": tid, "status": "ok", "route": rec["route"]}
+
+        with (
+            patch.object(engine.queue, "next_local_pending", return_value=tickets),
+            patch.object(engine.queue, "update"),
+            patch("tools.ai_forge.engine.recommend_route_for_ticket", side_effect=fake_recommend),
+            patch.object(engine, "run_ticket_optimized", side_effect=fake_run),
+        ):
+            outcomes = engine.run_batch_optimized(limit=3, gpu_healthy=True, cpu_healthy=False, vram_cap_mb=4800)
+
+        self.assertEqual(executed_order, [("G-1", "modelA"), ("G-3", "modelA"), ("G-2", "modelB")])
+        self.assertEqual([item["model_id"] for item in outcomes], ["modelA", "modelA", "modelB"])
+
 
 if __name__ == "__main__":
     unittest.main()
