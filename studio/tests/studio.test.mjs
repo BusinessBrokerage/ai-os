@@ -1053,3 +1053,70 @@ test('P2-1 document snapshot is lossless, fresh, bounded and refuses linked file
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('EAA display is bounded, historical and never routing or release authority', async () => {
+  const { readEaaEvidence } = await import('../eaa-evidence.js');
+  const os = await import('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eaa-receipts-'));
+  const dir = path.join(tmp, 'tools', 'ai_forge', 'state');
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  const filename = 'eaa08-retrieval-paired-ee12981.json';
+  const revision = 'a'.repeat(40);
+  const data = {
+    scope: 'offline pinned retrieval only', revision, identical_outputs: true,
+    cases: ['L-1', 'L-2', 'L-3', 'L-4', 'L-5', 'L-6'],
+    verified_model_quality: null, release_evidence: false,
+    trials: [0, 1].map(i => ({ trial: i+1, order: i ? ['cached', 'uncached'] : ['uncached', 'cached'],
+      uncached: { seconds: 2, git_calls: 8 }, cached: { seconds: 1, git_calls: 3 } })),
+    median_reduction: 0.99, private: 'NOT EXPOSED'
+  };
+  try {
+    assert.equal(readEaaEvidence(tmp).retrieval.status, 'UNAVAILABLE_OR_INVALID');
+    put(filename, data);
+    put('eaa10-replay-readiness.json', { revision, scope: 'offline R4 replay readiness only',
+      source_worktree_clean: true, status: 'PLAN_ONLY', reason_code: 'FIXTURE_GRID_ONLY',
+      available_episodes: 20, eligible_episodes: 20, expected_total_runs: 120, actual_runs: 0,
+      dispatch_authorized: false });
+    let summary = readEaaEvidence(tmp);
+    assert.equal(summary.retrieval.median_reduction, 0.5); // recompute, not asserted summary
+    assert.equal(summary.retrieval.speedup, 2);
+    assert.equal(summary.replay.expected_total_runs, 120);
+    assert.equal(summary.replay.actual_runs, 0);
+    assert.equal(summary.routing, 'HOLD');
+    assert.equal(summary.dispatch_authorized, false);
+    assert.equal(summary.release_evidence, false);
+    assert.equal(summary.model_quality, null);
+    assert.ok(!JSON.stringify(summary).includes('NOT EXPOSED'));
+    put(filename, { ...data, release_evidence: true });
+    assert.equal(readEaaEvidence(tmp).retrieval.status, 'UNAVAILABLE_OR_INVALID');
+    fs.writeFileSync(path.join(dir, filename), 'x'.repeat(65537));
+    assert.equal(readEaaEvidence(tmp).retrieval.status, 'UNAVAILABLE_OR_INVALID');
+    fs.writeFileSync(path.join(dir, filename), '{broken');
+    assert.equal(readEaaEvidence(tmp).retrieval.status, 'UNAVAILABLE_OR_INVALID');
+    put('eaa10-replay-readiness.json', { revision, scope: 'offline R4 replay readiness only',
+      source_worktree_clean: true, status: 'PLAN_ONLY', reason_code: 'FIXTURE_GRID_ONLY',
+      available_episodes: 20, eligible_episodes: 20, expected_total_runs: 119,
+      actual_runs: 0, dispatch_authorized: false });
+    assert.equal(readEaaEvidence(tmp).replay.status, 'UNAVAILABLE_OR_INVALID');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('Studio EAA endpoint is read only and cannot authorize dispatch', async () => {
+  const { app } = await import('../server.js');
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const resp = await fetch(`${base}/api/engineering-acceleration?file=../../AGENTS.md`);
+    assert.equal(resp.status, 200);
+    assert.equal(resp.headers.get('cache-control'), 'no-store');
+    const body = await resp.json();
+    assert.equal(body.trust, 'LOCAL_RECEIPT_UNVERIFIED');
+    assert.equal(body.dispatch_authorized, false);
+    assert.equal(body.routing, 'HOLD');
+    const post = await fetch(`${base}/api/engineering-acceleration`, { method: 'POST' });
+    assert.equal(post.status, 501); // Existing unsupported-API fallback.
+    await post.text();
+  } finally { server.close(); }
+});

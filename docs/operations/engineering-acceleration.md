@@ -89,3 +89,44 @@ local model throughput or end-to-end engineering latency. The previous
 full Forge timing was 33.37 s with 554 subprocess launches; reducing that
 full-suite timing remains open and no existing tests have been removed.
 The context-size and live inference promotion gates remain HOLD.
+
+
+### Sprint 3: Studio evidence and R4 replay readiness
+
+The canonical Studio dashboard has a read-only `GET /api/engineering-acceleration`
+endpoint and a panel under Worker Route Health. The endpoint reads only three
+explicit, size-bounded local receipt filenames, returns numeric summaries and
+revision identifiers, and does not expose raw receipts, source or verifier
+commands. It recomputes median retrieval time and reduction from the trial
+rows; local receipt claims are unverified historical observations, never
+current CI, model-quality, authorization or release evidence. No live routing,
+ledger writes, or governor admission path are changed.
+
+Prepare the offline R4 readiness snapshot from this checkout:
+
+```powershell
+python -B -m scripts.eaa_replay_receipt
+python -B -m scripts.eaa_replay_receipt --receipt
+```
+
+The second command creates a new ignored
+`tools/ai_forge/state/eaa10-replay-readiness.json` only if it does not exist.
+Archive an older receipt before creating a new one; do not silently overwrite
+it. This uses the existing R4 read-only replay planner and the canonical
+`tools/ai_forge/state/ledger.db`; an optional manifest must be a genuine
+`tools/ai_forge/state/r4-fixtures.json` keyed by **recorded episode ID**.
+Each entry requires the original ticket ID, exact 40-character Git revision,
+target file, matching original verifier command, and source/fixture file maps
+of SHA-256 digests. Source and fixture hashes must match the pinned commit.
+Never infer historical revision from current HEAD or invent ledger rows.
+A valid 20-episode grid with two trials and three modes is **PLAN_ONLY**, not
+120 completed runs. The current checkout has no canonical ledger; the observed
+result is HOLD, eligible episode count unknown, zero planned/actual runs.
+Future benchmark execution still requires real historical provenance,
+verified isolation, actual endpoint/model readiness, and trusted resource
+admission. Synthetic test rows are not historical episodes.
+
+The panel explicitly labels the source revision (and dirty worktree for the
+R4 snapshot) even when it differs from current HEAD. Missing or malformed
+receipts display unavailable; live routing and dispatch remain HOLD regardless
+of any receipt content.

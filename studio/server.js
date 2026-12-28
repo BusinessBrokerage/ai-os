@@ -8,6 +8,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createGithubControl } from './github-control.js';
 import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
+import { readEaaEvidence } from './eaa-evidence.js';
 import {
   getEdgeStatus,
   dispatchCloudOverflow,
@@ -1646,6 +1647,11 @@ app.get('/api/state', (_req, res) => {
     models_runtime: rt,
     active_jobs: activeJobs,
   });
+});
+
+app.get('/api/engineering-acceleration', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(readEaaEvidence(REPO_ROOT));
 });
 
 app.get('/api/learning', (_req, res) => {

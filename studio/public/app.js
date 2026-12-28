@@ -1731,11 +1731,33 @@
     });
   }
 
+  async function loadEaaEvidence() {
+    const el = document.getElementById('eaa-evidence');
+    if (!el) return;
+    try {
+      const data = await api('/api/engineering-acceleration');
+      const r = data.retrieval, p = data.profile, b = data.replay;
+      const lines = ['Historical local receipts (unverified). Live routing: HOLD.'];
+      if (r?.status === 'HISTORICAL_LOCAL_OBSERVATION') {
+        lines.push(`Exact retrieval: ${r.speedup.toFixed(2)}x (${(r.median_reduction * 100).toFixed(1)}% time reduction), ${r.paired_trials} paired trials; revision ${r.revision.slice(0, 7)}.`);
+      } else lines.push('Retrieval receipt unavailable or invalid.');
+      if (p?.status === 'HISTORICAL_LOCAL_OBSERVATION') {
+        lines.push(`Forge profile: ${p.tests_run} tests, ${p.skipped} skipped, ${p.wall_seconds.toFixed(2)} s; revision ${p.revision.slice(0, 7)}.`);
+      } else lines.push('Forge profile unavailable or invalid.');
+      if (b?.status === 'HISTORICAL_LOCAL_OBSERVATION') {
+        lines.push(`R4 snapshot: ${b.planner_status}, ${b.reason_code}; ${b.eligible_episodes ?? 'unknown'}/20 eligible episodes; ${b.actual_runs} benchmark runs; revision ${b.revision.slice(0, 7)}${b.source_worktree_clean ? '' : ' (working tree modified)'}.`);
+      } else lines.push('R4 readiness receipt unavailable or invalid.');
+      lines.push('No model quality, live authorization or release evidence.');
+      el.textContent = lines.join(' ');
+    } catch { el.textContent = 'Offline evidence unavailable. Live routing: HOLD.'; }
+  }
+
   const btnRefreshLearning = document.getElementById('btn-refresh-learning');
   if (btnRefreshLearning) {
     btnRefreshLearning.addEventListener('click', async () => {
       const data = await api('/api/learning');
       renderLearningPanel(data);
+      await loadEaaEvidence();
       toast('Refreshed learning & planning metrics');
     });
   }
@@ -4161,6 +4183,7 @@
   }, 15000);
   loadProjects();
   loadDoctor();
+  loadEaaEvidence();
   loadOverview();
   loadTicketStats();
   loadVarlinkStatus();
