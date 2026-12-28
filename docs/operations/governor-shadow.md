@@ -63,11 +63,18 @@ an explicit UID allowlist. It rejects client-provided telemetry, release
 requests, duplicate JSON fields and oversized frames. The sampling callback is
 server-supplied. Its Windows tests use mocked credentials; the real Linux
 `SO_PEERCRED` test is skipped on Windows and requires Linux verification.
+The handler enforces a one-second monotonic total frame-read deadline (not a
+renewable per-read timeout), rejects malformed/overflowing JSON without
+sampling or changing the store, and defaults to preview-only. The `shadow_reserve`
+request returns `HOLD` without sampling or writing, even if a future sampler
+reports complete inventory. Only direct fixture tests explicitly opt into
+reservation writes; the staged listener never enables that option.
 `governor_broker.py` stages a root-only Linux listener with private root-owned
 directory and existing-database checks, SQLite integrity and relationship
 checks, startup reconciliation, mode-0600 socket, server-owned telemetry
 and no automatic stale socket removal. It is not installed, started, or wired
-for automatic execution. Its sampler reports unknown job inventory, so reservations hold.
+for automatic execution. Its sampler reports unknown job inventory, so previews hold.
+The socket does not accept reservations even with complete mocked telemetry.
 The listener tests on Windows
 mock filesystem security and socket creation; the real Linux root fixture has
 not run. Its security properties and restart behavior require independent Linux

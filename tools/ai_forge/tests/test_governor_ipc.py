@@ -28,7 +28,8 @@ class ShadowIpcTests(unittest.TestCase):
         client, server = socket.socketpair()
         def serve():
             with server, patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, uid, uid)):
-                handle_shadow_connection(server, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+                handle_shadow_connection(server, allowed_uids=frozenset({1000}), store=self.store,
+                                         sample=self.sample, allow_fixture_reserve=True)
         thread = threading.Thread(target=serve)
         thread.start()
         with client:
@@ -55,6 +56,46 @@ class ShadowIpcTests(unittest.TestCase):
         with patch("tools.ai_forge.governor_ipc._peer_credentials", side_effect=PermissionError()):
             handle_shadow_connection(conn, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
         conn.recv.assert_not_called()
+
+    def test_default_handler_cannot_reserve_even_with_complete_telemetry(self):
+        conn = Mock()
+        conn.recv.return_value = b'{"method":"shadow_reserve","job_id":"x","ram_mib":1,"vram_mib":0,"gpu":false}\n'
+        before = hashlib.sha256(self.store.path.read_bytes()).hexdigest()
+        with patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 1000, 1000)):
+            handle_shadow_connection(conn, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+        result = json.loads(conn.sendall.call_args.args[0])
+        self.assertEqual(result["decision"], "HOLD")
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertFalse(result["releases_resources"])
+        self.sample.assert_not_called()
+        self.assertEqual(hashlib.sha256(self.store.path.read_bytes()).hexdigest(), before)
+
+    def test_expired_frame_never_reaches_sampler(self):
+        conn = Mock()
+        conn.recv.side_effect = [b'{"method":"shadow_preview",', b'"ram_mib":1,"vram_mib":0,"gpu":false}\n']
+        with patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 1000, 1000)), \
+             patch("time.monotonic", side_effect=[0.0, 0.1, 0.6, 0.7, 1.1]):
+            handle_shadow_connection(conn, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+        self.sample.assert_not_called()
+        conn.sendall.assert_not_called()
+
+    def test_deeply_nested_json_never_crashes_handler(self):
+        conn = Mock()
+        raw = b'{"method":"shadow_preview","ram_mib":' + b'[' * 1900 + b'0' + b']' * 1900 + b'}\n'
+        conn.recv.side_effect = [raw[i:i+1024] for i in range(0, len(raw), 1024)]
+        with patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 1000, 1000)):
+            handle_shadow_connection(conn, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+        conn.sendall.assert_not_called()
+        self.sample.assert_not_called()
+
+    def test_oversized_numeric_value_never_crashes_handler(self):
+        raw = b'{"method":"shadow_preview","ram_mib":' + b'9' * 400 + b',"vram_mib":0,"gpu":false}\n'
+        conn = Mock()
+        conn.recv.return_value = raw
+        with patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 1000, 1000)):
+            handle_shadow_connection(conn, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+        conn.sendall.assert_not_called()
+        self.sample.assert_not_called()
 
     def test_server_owned_sample_and_no_dispatch(self):
         request = dict(method="shadow_reserve", job_id="ticket", ram_mib=100, vram_mib=0, gpu=False)
@@ -116,7 +157,7 @@ class ShadowIpcTests(unittest.TestCase):
             def serve():
                 with server:
                     handle_shadow_connection(server, allowed_uids=frozenset({1000}),
-                                             store=self.store, sample=self.sample)
+                                             store=self.store, sample=self.sample, allow_fixture_reserve=True)
             worker = threading.Thread(target=serve)
             worker.start()
             with user:

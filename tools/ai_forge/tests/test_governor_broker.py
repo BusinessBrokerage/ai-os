@@ -157,20 +157,25 @@ class BrokerTests(unittest.TestCase):
              patch("tools.ai_forge.governor_broker.os.chmod"), \
              patch("tools.ai_forge.governor_broker._validate_directory"), \
              patch("tools.ai_forge.governor_broker._validate_database"), \
-             patch("tools.ai_forge.governor_broker.live_snapshot", side_effect=snap), \
+             patch("tools.ai_forge.governor_broker.live_snapshot", side_effect=snap) as sample, \
              patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 0, 0)):
             broker = ShadowBroker.open(socket_path=self.sock, database_path=self.db)
             thread = threading.Thread(target=broker.serve_once)
             thread.start()
             with client:
                 client.settimeout(3)
-                request = dict(method="shadow_reserve", job_id="new", ram_mib=1500, vram_mib=0, gpu=False)
+                request = dict(method="shadow_reserve", job_id="new", ram_mib=100, vram_mib=0, gpu=False)
                 client.sendall(json.dumps(request).encode() + b"\n")
                 result = json.loads(client.recv(4096))
             thread.join(3)
             self.assertFalse(thread.is_alive())
             self.assertEqual(result["decision"], "HOLD")
+            self.assertEqual(result["reason"], "listener is preview-only")
             self.assertFalse(result["authorizes_dispatch"])
+            self.assertFalse(result["releases_resources"])
+            sample.assert_not_called()
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM managed_jobs").fetchone()[0], 1)
             broker.close()
             with self.assertRaises(OSError):
                 ShadowBroker.open(socket_path=self.sock, database_path=self.db)
