@@ -14,6 +14,17 @@ from typing import Any
 
 MAX_CHANGED_FILE_BYTES = 64 * 1024 * 1024
 POLICY_FILES = ("AGENTS.md", "llms.txt")
+_GIT_REPO_OVERRIDE_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    }
+)
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]{1,}")
 STOPWORDS = frozenset(
     {
@@ -238,10 +249,12 @@ class CTO:
         self.repo_root = pathlib.Path(repo_root or pathlib.Path.cwd()).resolve()
 
     def _git(self, *args: str) -> bytes:
+        clean_env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_OVERRIDE_VARS}
         try:
             return subprocess.check_output(
                 ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
                 cwd=self.repo_root,
+                env=clean_env,
                 stderr=subprocess.PIPE,
                 timeout=30,
             )
