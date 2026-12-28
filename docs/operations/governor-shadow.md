@@ -28,6 +28,16 @@ database is not recreated by the open path. It returns
 There is no authenticated broker, protected host-wide database path, trusted
 sensor binding, client integration, or safe real-world reconciliation yet.
 Never use this candidate to authorize real workloads or release real leases.
+
+`governor_ipc.py` adds an **unwired handler candidate**, not a listening
+service. On Linux it obtains `SO_PEERCRED` before reading requests and checks
+an explicit UID allowlist. It rejects client-provided telemetry, release
+requests, duplicate JSON fields and oversized frames. The sampling callback is
+server-supplied. Its Windows tests use mocked credentials; the real Linux
+`SO_PEERCRED` test is skipped on Windows and requires Linux verification.
+There is no protected socket creation, persistent-store ownership validation,
+authenticated release, daemon integration, or Windows named-pipe equivalent.
+UID authentication is not proof of human approval or authority to mutate.
 On Windows, a read-only pilot collects physical RAM and commit with
 `GetPerformanceInfo` and GPU usage through the existing NVIDIA sampler:
 

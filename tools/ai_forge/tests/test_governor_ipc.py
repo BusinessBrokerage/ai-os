@@ -1,0 +1,83 @@
+import json
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from tools.ai_forge.governor import Snapshot
+from tools.ai_forge.governor_ipc import _peer_credentials, handle_shadow_connection
+from tools.ai_forge.governor_reservations import ShadowReservations
+
+
+class ShadowIpcTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = ShadowReservations.create_fixture(Path(self.tmp.name) / "ipc.sqlite")
+        self.sample = Mock(side_effect=lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True))
+
+    def exchange(self, raw, *, uid=1000):
+        client, server = socket.socketpair()
+        def serve():
+            with server, patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, uid, uid)):
+                handle_shadow_connection(server, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+        thread = threading.Thread(target=serve)
+        thread.start()
+        with client:
+            client.settimeout(3)
+            client.sendall(raw)
+            client.shutdown(socket.SHUT_WR)
+            try:
+                data = client.recv(4096)
+            except ConnectionResetError:
+                data = b""
+        thread.join(3)
+        self.assertFalse(thread.is_alive())
+        return data
+
+    def test_denies_unauthorized_before_read(self):
+        conn = Mock()
+        with patch("tools.ai_forge.governor_ipc._peer_credentials", return_value=(42, 2000, 2000)):
+            handle_shadow_connection(conn, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+        conn.recv.assert_not_called()
+        self.sample.assert_not_called()
+
+    def test_kernel_credential_failure_never_reads(self):
+        conn = Mock()
+        with patch("tools.ai_forge.governor_ipc._peer_credentials", side_effect=PermissionError()):
+            handle_shadow_connection(conn, allowed_uids=frozenset({1000}), store=self.store, sample=self.sample)
+        conn.recv.assert_not_called()
+
+    def test_server_owned_sample_and_no_dispatch(self):
+        request = dict(method="shadow_reserve", job_id="ticket", ram_mib=100, vram_mib=0, gpu=False)
+        result = json.loads(self.exchange(json.dumps(request).encode() + b"\n"))
+        self.assertEqual(result["decision"], "SHADOW_RESERVED")
+        self.assertFalse(result["authorizes_dispatch"])
+        self.sample.assert_called_once()
+        self.assertEqual(json.loads(self.exchange(json.dumps(request).encode() + b"\n"))["decision"], "HOLD")
+
+    def test_client_telemetry_release_and_ambiguous_frames_rejected(self):
+        base = b'{"method":"shadow_reserve","job_id":"x","ram_mib":1,"vram_mib":0,"gpu":false'
+        for raw in (base + b',"active_jobs_known":true}\n',
+                    base + b',"ram_mib":2}\n',
+                    b'{"method":"release","token":"x"}\n',
+                    b"x" * 4097 + b"\n",
+                    base + b'}\n{}\n'):
+            self.assertEqual(self.exchange(raw), b"")
+        self.sample.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(socket, "SO_PEERCRED"), "Linux SO_PEERCRED required")
+    def test_real_linux_peer_credentials(self):
+        import os
+        left, right = socket.socketpair()
+        with left, right:
+            pid, uid, gid = _peer_credentials(left)
+            self.assertEqual((pid, uid, gid), (os.getpid(), os.geteuid(), os.getegid()))
+
+
+if __name__ == "__main__":
+    unittest.main()
