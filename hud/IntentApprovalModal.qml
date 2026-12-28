@@ -29,7 +29,6 @@ PanelWindow {
 
     signal closeRequested()
     signal intentSubmitted(string intentText)
-    signal pushToTalkToggled()
     signal approveRequested()
     signal editRequested()
     signal denyRequested()
@@ -282,7 +281,7 @@ PanelWindow {
                                 selectedTextColor: AiosTokens.inkOnAccent
                                 font.family: AiosTokens.fontSans
                                 font.pixelSize: AiosTokens.bodySize
-                                KeyNavigation.tab: pttButton
+                                KeyNavigation.tab: submitIntentButton
 
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
@@ -316,8 +315,8 @@ PanelWindow {
                             color: AiosTokens.surfaceSecondary
                             border.width: 1
                             border.color: AiosTokens.borderInteractive
-                            activeFocusOnTab: true
-                            KeyNavigation.tab: submitIntentButton
+                            enabled: false
+                            activeFocusOnTab: false
 
                             Rectangle {
                                 visible: pttButton.activeFocus
@@ -331,19 +330,13 @@ PanelWindow {
 
                             Text {
                                 anchors.centerIn: parent
-                                text: modalRoot.micActive ? "◉ Stop Push-to-Talk (Super+Shift+V)" : "◎ Push-to-Talk (Super+Shift+V)"
+                                text: "Push-to-talk unavailable"
                                 color: AiosTokens.textPrimary
                                 font.family: AiosTokens.fontSans
                                 font.pixelSize: AiosTokens.smallSize
                                 font.bold: true
                             }
 
-                            Keys.onReturnPressed: modalRoot.pushToTalkToggled()
-                            Keys.onSpacePressed: modalRoot.pushToTalkToggled()
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: modalRoot.pushToTalkToggled()
-                            }
                         }
 
                         Rectangle {

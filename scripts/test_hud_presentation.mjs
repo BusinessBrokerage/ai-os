@@ -6,7 +6,7 @@ import vm from "node:vm";
 // Load exactly the JS imported by production QML, not a second implementation.
 const api = vm.createContext({});
 vm.runInContext(readFileSync(new URL("../hud/HudPresentation.js", import.meta.url), "utf8"), api);
-const { blank, decode, invalidate, cancelStatus, modalVisible, pulseVisible } = api;
+const { blank, decode, invalidate, cancelStatus, modalVisible, pulseVisible, hotkeyAction, overlayVisible } = api;
 const wrap = (state, method = "HudWatch", ok = true) => JSON.stringify({
     method: "org.aios.Engine." + method, ok, result: state
 });
@@ -107,4 +107,47 @@ test("cancel timeout or denied ack is unknown; late ack cannot resurrect", () =>
     assert.equal(late.state,"unknown");
     assert.equal(cancelStatus(late,"task-A",1,"none",receipt,5200,5000,2).state,"unknown");
     assert.equal(cancelStatus(first,"task-A",1,"cancelling",{...receipt,status:"denied"},500,5000,2).state,"unknown");
+});
+
+test("restore is idempotent and restores a hidden Ghost Pill without authorizing anything", () => {
+    for (const mode of ["ambient", "active", "focused"]) {
+        for (const hidden of [false, true]) {
+            const restored = hotkeyAction("restore", false, mode, hidden);
+            assert.equal(restored.status, "restored");
+            assert.equal(restored.mode, "focused");
+            assert.equal(restored.hidden, false);
+            assert.equal(overlayVisible(false, restored.mode, restored.hidden), true);
+            assert.deepEqual(Object.keys(restored).sort(), ["hidden", "mode", "status"]);
+        }
+    }
+});
+
+test("hide removes the actual overlay input surface and repeated toggle restores it", () => {
+    const hidden = hotkeyAction("toggleGhostPill", false, "focused", false);
+    assert.equal(hidden.status, "hidden");
+    assert.equal(overlayVisible(false, hidden.mode, hidden.hidden), false);
+    const restored = hotkeyAction("toggleGhostPill", false, hidden.mode, hidden.hidden);
+    assert.equal(restored.status, "restored");
+    assert.equal(overlayVisible(false, restored.mode, restored.hidden), true);
+    assert.equal(hotkeyAction("toggleGhostPill", false, "active", false).hidden, false);
+});
+
+test("yield always suppresses overlay and rejects local restore and toggle", () => {
+    for (const action of ["restore", "toggleGhostPill"]) {
+        const denied = hotkeyAction(action, true, "focused", true);
+        assert.equal(denied.status, "gaming_yield");
+        assert.equal(denied.hidden, true);
+        assert.equal(overlayVisible(true, denied.mode, false), false);
+        assert.equal(modalVisible(true, true, true), false);
+    }
+});
+
+test("unknown, voice, intent and decision actions cannot modify HUD state", () => {
+    for (const action of ["status", "pushToTalk", "approve", "deny", "submitIntent", "", null]) {
+        const denied = hotkeyAction(action, false, "ambient", true);
+        assert.equal(denied.status, "unavailable");
+        assert.equal(denied.mode, "ambient");
+        assert.equal(denied.hidden, true);
+        assert.deepEqual(Object.keys(denied).sort(), ["hidden", "mode", "status"]);
+    }
 });

@@ -126,3 +126,24 @@ function modalVisible(gamingYield, open, waiting) {
 function pulseVisible(gamingYield, reducedMotion, verified, completed) {
     return !gamingYield && !reducedMotion && verified && completed;
 }
+
+// These are local presentation actions, not daemon intents or approvals.
+function hotkeyAction(action, gamingYield, workspaceMode, hidden) {
+    var unchanged = { status: "unavailable", mode: workspaceMode, hidden: hidden };
+    if (gamingYield) {
+        unchanged.status = "gaming_yield";
+        return unchanged;
+    }
+    if (action === "restore") {
+        return { status: "restored", mode: "focused", hidden: false };
+    }
+    if (action === "toggleGhostPill") {
+        var nextHidden = workspaceMode === "focused" && !hidden;
+        return { status: nextHidden ? "hidden" : "restored", mode: "focused", hidden: nextHidden };
+    }
+    return unchanged;
+}
+
+function overlayVisible(gamingYield, workspaceMode, hidden) {
+    return !gamingYield && !(workspaceMode === "focused" && hidden);
+}

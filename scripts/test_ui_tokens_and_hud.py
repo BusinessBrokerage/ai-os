@@ -151,13 +151,35 @@ class UiTokensAndHudContractTests(unittest.TestCase):
         for file in ("HudPresentation.js", "IntentApprovalModal.qml", "AiosTokens.qml", "qmldir"):
             self.assertIn(f"COPY hud/{file} /usr/share/ai-os/hud/{file}", image)
 
-    def test_hyprland_conf_documents_global_restore_hotkey_and_lf(self) -> None:
+    def test_hyprland_hotkey_commands_are_distinct_and_fail_closed(self) -> None:
         raw = (REPO_ROOT / "hud" / "hyprland-ai-os.conf").read_bytes()
         self.assertNotIn(b"\r", raw)
         text = raw.decode("utf-8")
-        self.assertIn("SUPER, SPACE", text)
-        self.assertIn("SUPER SHIFT, H", text)
-        self.assertIn("SUPER SHIFT, V", text)
+        bindings = {}
+        for line in text.splitlines():
+            if line.startswith("bind = "):
+                modifiers, key, dispatcher, command = (part.strip() for part in line.removeprefix("bind = ").split(",", 3))
+                chord = (modifiers, key)
+                self.assertNotIn(chord, bindings)
+                self.assertEqual(dispatcher, "exec")
+                bindings[chord] = command
+        prefix = "qs -p /usr/share/ai-os/hud/MorphogenicShell.qml ipc call aiosHud "
+        self.assertEqual(bindings[("SUPER", "SPACE")], prefix + "restore")
+        self.assertEqual(bindings[("SUPER SHIFT", "H")], prefix + "toggleGhostPill")
+        self.assertEqual(bindings[("SUPER SHIFT", "V")],
+                         'notify-send "AI-OS" "Push-to-talk unavailable: voice service not implemented"')
+        self.assertNotIn("ai-ctl status", "\n".join(bindings.values()))
+        self.assertEqual(len(set(bindings.values())), len(bindings))
+        shell = (REPO_ROOT / "hud" / "MorphogenicShell.qml").read_text(encoding="utf-8")
+        modal = (REPO_ROOT / "hud" / "IntentApprovalModal.qml").read_text(encoding="utf-8")
+        self.assertIn('target: "aiosHud"', shell)
+        self.assertIn("function restore(): string", shell)
+        self.assertIn("function toggleGhostPill(): string", shell)
+        self.assertIn("HudPresentation.hotkeyAction(", shell)
+        self.assertIn("HudPresentation.overlayVisible(", shell)
+        self.assertNotIn("micActive = !", shell)
+        self.assertNotIn("pushToTalkToggled()", modal)
+        self.assertIn("Push-to-talk unavailable", modal)
 
 
 if __name__ == "__main__":

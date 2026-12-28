@@ -65,6 +65,21 @@ ShellRoot {
     property int retryInterval: 2000
     property int consecutiveFailures: 0
 
+    // Quickshell per-instance IPC: presentation only, never daemon authorization.
+    function applyHotkey(action) {
+        var next = HudPresentation.hotkeyAction(action, shellRoot.gamingYieldActive,
+            shellRoot.workspaceMode, shellRoot.ghostPillHidden);
+        shellRoot.workspaceMode = next.mode;
+        shellRoot.ghostPillHidden = next.hidden;
+        return next.status;
+    }
+
+    IpcHandler {
+        target: "aiosHud"
+        function restore(): string { return shellRoot.applyHotkey("restore"); }
+        function toggleGhostPill(): string { return shellRoot.applyHotkey("toggleGhostPill"); }
+    }
+
     function panelVisible(panelKey) {
         if (shellRoot.workspaceMode !== "active") {
             return false;
@@ -309,7 +324,8 @@ ShellRoot {
             readonly property string coreState: shellRoot.coreState
             readonly property string workspaceMode: shellRoot.workspaceMode
 
-            visible: !shellRoot.gamingYieldActive
+            visible: HudPresentation.overlayVisible(shellRoot.gamingYieldActive,
+                shellRoot.workspaceMode, shellRoot.ghostPillHidden)
             color: "transparent"
 
             anchors {
@@ -478,7 +494,7 @@ ShellRoot {
 
                                     Text {
                                         anchors.centerIn: parent
-                                        text: "◎ Intent (Super+Space)"
+                                        text: "◎ Intent preview"
                                         color: AiosTokens.inkOnAccent
                                         font.family: AiosTokens.fontSans
                                         font.pixelSize: 11
@@ -493,7 +509,7 @@ ShellRoot {
 
                                 Rectangle {
                                     height: 24
-                                    width: 72
+                                    width: 104
                                     radius: AiosTokens.controlRadius
                                     color: shellRoot.micActive ? AiosTokens.accentCyan : AiosTokens.surfaceSecondary
                                     border.width: 1
@@ -501,16 +517,12 @@ ShellRoot {
 
                                     Text {
                                         anchors.centerIn: parent
-                                        text: shellRoot.micActive ? "◉ Mic" : "◎ PTT"
+                                        text: shellRoot.micActive ? "Mic active" : "PTT unavailable"
                                         color: shellRoot.micActive ? AiosTokens.inkOnAccent : AiosTokens.textPrimary
                                         font.family: AiosTokens.fontMono
                                         font.pixelSize: 11
                                     }
 
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: shellRoot.micActive = !shellRoot.micActive
-                                    }
                                 }
 
                                 Rectangle {
@@ -814,7 +826,6 @@ ShellRoot {
             shellRoot.ghostPillHidden = false;
             shellRoot.workspaceMode = "focused";
         }
-        onPushToTalkToggled: shellRoot.micActive = !shellRoot.micActive
         onIntentSubmitted: {
             shellRoot.modalOpen = false;
         }
