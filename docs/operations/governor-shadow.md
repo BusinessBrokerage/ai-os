@@ -185,6 +185,11 @@ not an authorization or reservation. The listener remains uninstalled. The
 preview client itself has not been independently verified on the target Linux
 system, and Windows has no named-pipe client;
 the command returns `HOLD` on this Windows host even with opt-in.
+An opt-in isolated root Linux end-to-end fixture uses a private temporary
+socket path with actual credentials, metadata, live sampling, and broker
+SQLite reads. It requires the exact telemetry HOLD response and unchanged
+database bytes. This fixture must pass in Linux before claiming that evidence;
+it is skipped on Windows and does not exercise production client deployment.
 
 The existing Forge `plan_ticket` method and legacy headless
 `POST /api/learning/plan` endpoint can opt into the same read-only preview:

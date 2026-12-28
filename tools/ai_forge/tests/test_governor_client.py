@@ -1,5 +1,6 @@
 import json
 import hashlib
+import os
 import socket
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from tools.ai_forge.governor_client import cli_main, preview
+from tools.ai_forge.governor_broker import ShadowBroker
 from tools.ai_forge.governor import Snapshot
 from tools.ai_forge.governor_ipc import handle_shadow_connection
 from tools.ai_forge.governor_managed import ShadowManagedStore
@@ -119,6 +121,46 @@ class ShadowClientTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(out.getvalue())["decision"], "HOLD")
         make_socket.assert_not_called()
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") and getattr(os, "geteuid", lambda: -1)() == 0
+        and hasattr(socket, "SO_PEERCRED") and os.environ.get("AIOS_GOVERNOR_LINUX_FIXTURE") == "1",
+        "requires explicitly opted-in isolated root Linux fixture",
+    )
+    def test_linux_real_client_and_broker_hold_without_authoritative_inventory(self):
+        # Only the endpoint location changes. The real kernel peer credentials,
+        # socket metadata, broker sampler and SQLite read-only path stay intact.
+        with tempfile.TemporaryDirectory(dir="/root") as root:
+            directory = Path(root)
+            database, endpoint = directory / "managed.sqlite", directory / "broker.sock"
+            store = ShadowManagedStore.create_fixture(database)
+            os.chmod(database, 0o600)
+            broker = ShadowBroker.open(socket_path=endpoint, database_path=database)
+            try:
+                broker.listener.settimeout(3)
+                before = hashlib.sha256(store.path.read_bytes()).hexdigest()
+                errors = []
+                def serve():
+                    try:
+                        broker.serve_once()
+                    except Exception as exc:
+                        errors.append(exc)
+                worker = threading.Thread(target=serve)
+                worker.start()
+                try:
+                    with patch("tools.ai_forge.governor_client.SOCKET_PATH", endpoint):
+                        result = preview(enabled=True, ram_mib=100, vram_mib=0, gpu=False)
+                finally:
+                    worker.join(4)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(result, dict(
+                    mode="shadow_preview", decision="HOLD", reason="telemetry unavailable or stale",
+                    authorizes_dispatch=False, releases_resources=False,
+                ))
+                self.assertEqual(hashlib.sha256(store.path.read_bytes()).hexdigest(), before)
+            finally:
+                broker.close()
 
     def test_end_to_end_preview_does_not_change_store(self):
         with tempfile.TemporaryDirectory() as td:
