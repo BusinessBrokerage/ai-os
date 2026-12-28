@@ -13,9 +13,38 @@ from ..backends import state_dir
 from .core import CTO, CTOError, ProjectState, utc_now
 
 MAX_NOTE_BYTES = 256 * 1024
+MAX_TASK_BYTES = 512
+VALID_TIERS = ("tier0", "tier1", "tier2", "tier3")
 COMPARISON_FIELDS = (
     "repo_root", "branch", "commit", "working_tree_clean", "worktree_fingerprint", "policy_hashes",
 )
+
+
+def _require_non_negative_int(value: Any, name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{name} must be an integer")
+    if value < 0:
+        raise CTOError(f"{name} must be non-negative")
+    return value
+
+
+def _empty_metrics(status: str, scope: str) -> dict[str, Any]:
+    return {
+        "status": status,
+        "total_entries": 0,
+        "totals": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "retries": 0,
+            "verified_entries": 0,
+        },
+        "by_tier": {},
+        "recent": [],
+        "ci_status": "UNKNOWN",
+        "approval_status": "UNKNOWN",
+        "scope": scope,
+    }
 
 
 class CheckpointManager:
@@ -67,11 +96,7 @@ class CheckpointManager:
         data["id"] = row[0]
         return data
 
-    def create_from_state(self, note: str | None = None) -> dict[str, Any]:
-        """Append a snapshot; carry earlier notes forward without revalidating them."""
-        if note is not None and len(note.encode("utf-8")) > MAX_NOTE_BYTES:
-            raise CTOError("Checkpoint note exceeds 256 KiB")
-        project = self.cto.bootstrap().as_dict()
+    def _prepare_db_file(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.db_path.is_symlink():
             raise CTOError("Checkpoint database must not be a symlink")
@@ -81,6 +106,13 @@ class CheckpointManager:
             pass
         else:
             os.close(fd)
+
+    def create_from_state(self, note: str | None = None) -> dict[str, Any]:
+        """Append a snapshot; carry earlier notes forward without revalidating them."""
+        if note is not None and len(note.encode("utf-8")) > MAX_NOTE_BYTES:
+            raise CTOError("Checkpoint note exceeds 256 KiB")
+        project = self.cto.bootstrap().as_dict()
+        self._prepare_db_file()
         try:
             conn = sqlite3.connect(self.db_path, timeout=10)
             with contextlib.closing(conn), conn:
@@ -224,4 +256,157 @@ class CheckpointManager:
             "format": "aios-cto-handoff-v1",
             "warning": "Review for sensitive data before sharing; content is not automatically redacted.",
             "checkpoint": report,
+        }
+
+    def record_metric(
+        self,
+        *,
+        task: str,
+        tier: str,
+        input_tokens: int,
+        output_tokens: int,
+        cache_read_tokens: int = 0,
+        retries: int = 0,
+        verified: bool = False,
+    ) -> dict[str, Any]:
+        """Append one local token-budget accounting row into checkpoints.sqlite3."""
+        if not isinstance(task, str):
+            raise TypeError("task must be a string")
+        cleaned_task = task.strip()
+        if not cleaned_task:
+            raise CTOError("task must not be empty")
+        if len(cleaned_task.encode("utf-8")) > MAX_TASK_BYTES:
+            raise CTOError("task exceeds 512 bytes")
+        if not isinstance(tier, str):
+            raise TypeError("tier must be a string")
+        if tier not in VALID_TIERS:
+            raise CTOError(f"tier must be one of {', '.join(VALID_TIERS)}")
+        in_tok = _require_non_negative_int(input_tokens, "input_tokens")
+        out_tok = _require_non_negative_int(output_tokens, "output_tokens")
+        cache_tok = _require_non_negative_int(cache_read_tokens, "cache_read_tokens")
+        retry_count = _require_non_negative_int(retries, "retries")
+        if not isinstance(verified, bool):
+            raise TypeError("verified must be a boolean")
+
+        recorded_at = utc_now()
+        self._prepare_db_file()
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            with contextlib.closing(conn), conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS metrics ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "recorded_at TEXT NOT NULL, "
+                    "task TEXT NOT NULL, "
+                    "tier TEXT NOT NULL, "
+                    "input_tokens INTEGER NOT NULL, "
+                    "output_tokens INTEGER NOT NULL, "
+                    "cache_read_tokens INTEGER NOT NULL, "
+                    "retries INTEGER NOT NULL, "
+                    "verified INTEGER NOT NULL"
+                    ")"
+                )
+                cursor = conn.execute(
+                    "INSERT INTO metrics "
+                    "(recorded_at, task, tier, input_tokens, output_tokens, cache_read_tokens, retries, verified) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (recorded_at, cleaned_task, tier, in_tok, out_tok, cache_tok, retry_count, int(verified)),
+                )
+                row_id = cursor.lastrowid
+        except sqlite3.Error as exc:
+            raise CTOError("Cannot save metrics database") from exc
+        return {
+            "id": row_id,
+            "recorded_at": recorded_at,
+            "task": cleaned_task,
+            "tier": tier,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cache_read_tokens": cache_tok,
+            "retries": retry_count,
+            "verified": verified,
+        }
+
+    def metrics_summary(self, *, limit: int = 50) -> dict[str, Any]:
+        """Summarize append-only local token-budget rows read-only."""
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise TypeError("metrics limit must be an integer")
+        if limit < 1 or limit > 500:
+            raise CTOError("metrics limit must be between 1 and 500")
+        scope = "Local SQLite token-budget metrics only; CI, runtime and approvals are not verified."
+        if not self.db_path.exists():
+            return _empty_metrics("MISSING", scope)
+        if self.db_path.is_symlink():
+            raise CTOError("Checkpoint database must not be a symlink")
+        try:
+            with contextlib.closing(
+                sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=5)
+            ) as conn:
+                has_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metrics'"
+                ).fetchone()
+                if has_table is None:
+                    return _empty_metrics("MISSING", scope)
+                totals_row = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
+                    "COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(retries), 0), "
+                    "COALESCE(SUM(verified), 0) FROM metrics"
+                ).fetchone()
+                total_entries = int(totals_row[0])
+                if total_entries == 0:
+                    return _empty_metrics("MISSING", scope)
+                tier_rows = conn.execute(
+                    "SELECT tier, COUNT(*), SUM(input_tokens), SUM(output_tokens), "
+                    "SUM(cache_read_tokens), SUM(retries), SUM(verified) "
+                    "FROM metrics GROUP BY tier ORDER BY tier"
+                ).fetchall()
+                recent_rows = conn.execute(
+                    "SELECT id, recorded_at, task, tier, input_tokens, output_tokens, "
+                    "cache_read_tokens, retries, verified "
+                    "FROM metrics ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        except sqlite3.Error as exc:
+            raise CTOError("Cannot read metrics database") from exc
+        by_tier = {
+            row[0]: {
+                "entries": int(row[1]),
+                "input_tokens": int(row[2]),
+                "output_tokens": int(row[3]),
+                "cache_read_tokens": int(row[4]),
+                "retries": int(row[5]),
+                "verified_entries": int(row[6]),
+            }
+            for row in tier_rows
+        }
+        recent = [
+            {
+                "id": int(row[0]),
+                "recorded_at": row[1],
+                "task": row[2],
+                "tier": row[3],
+                "input_tokens": int(row[4]),
+                "output_tokens": int(row[5]),
+                "cache_read_tokens": int(row[6]),
+                "retries": int(row[7]),
+                "verified": bool(row[8]),
+            }
+            for row in recent_rows
+        ]
+        return {
+            "status": "PRESENT",
+            "total_entries": total_entries,
+            "totals": {
+                "input_tokens": int(totals_row[1]),
+                "output_tokens": int(totals_row[2]),
+                "cache_read_tokens": int(totals_row[3]),
+                "retries": int(totals_row[4]),
+                "verified_entries": int(totals_row[5]),
+            },
+            "by_tier": by_tier,
+            "recent": recent,
+            "ci_status": "UNKNOWN",
+            "approval_status": "UNKNOWN",
+            "scope": scope,
         }

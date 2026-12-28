@@ -8,7 +8,7 @@ import pathlib
 import sys
 from typing import Any
 
-from .checkpoint import MAX_NOTE_BYTES, CheckpointManager
+from .checkpoint import MAX_NOTE_BYTES, VALID_TIERS, CheckpointManager
 from .core import CTO, CTOError
 from .review_pack import build_review_pack
 
@@ -16,7 +16,19 @@ from .review_pack import build_review_pack
 def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ai-forge cto", description="Advisory project checkpoints")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("bootstrap", "brief", "checkpoint", "resume", "verify", "history", "handoff", "export", "review-pack"):
+    for name in (
+        "bootstrap",
+        "brief",
+        "checkpoint",
+        "resume",
+        "verify",
+        "history",
+        "metrics",
+        "record-metric",
+        "handoff",
+        "export",
+        "review-pack",
+    ):
         command = commands.add_parser(name)
         command.add_argument("--root", default=str(default_root or pathlib.Path.cwd()))
         if name == "brief":
@@ -25,6 +37,16 @@ def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentP
             command.add_argument("--note-file", type=pathlib.Path)
         if name == "history":
             command.add_argument("--limit", type=int, default=20)
+        if name == "metrics":
+            command.add_argument("--limit", type=int, default=50)
+        if name == "record-metric":
+            command.add_argument("--task", required=True)
+            command.add_argument("--tier", required=True, choices=VALID_TIERS)
+            command.add_argument("--input-tokens", required=True, type=int)
+            command.add_argument("--output-tokens", required=True, type=int)
+            command.add_argument("--cache-read-tokens", type=int, default=0)
+            command.add_argument("--retries", type=int, default=0)
+            command.add_argument("--verified", action="store_true")
         if name in ("bootstrap", "brief", "resume", "verify", "history", "handoff"):
             command.add_argument("--show-note", action="store_true")
         if name == "export":
@@ -66,6 +88,18 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         return manager.create_from_state(_read_note(args.note_file)), 0
     if args.command == "history":
         return manager.history(limit=args.limit, show_note=args.show_note), 0
+    if args.command == "metrics":
+        return manager.metrics_summary(limit=args.limit), 0
+    if args.command == "record-metric":
+        return manager.record_metric(
+            task=args.task,
+            tier=args.tier,
+            input_tokens=args.input_tokens,
+            output_tokens=args.output_tokens,
+            cache_read_tokens=args.cache_read_tokens,
+            retries=args.retries,
+            verified=args.verified,
+        ), 0
     if args.command == "review-pack":
         pack = build_review_pack(cto, base=args.base, head=args.head)
         if args.out:
@@ -98,7 +132,7 @@ def main(argv: list[str] | None = None, *, default_root: pathlib.Path | None = N
     args = build_parser(default_root).parse_args(argv)
     try:
         result, code = _run(args)
-    except (CTOError, OSError, ValueError) as exc:
+    except (CTOError, OSError, TypeError, ValueError) as exc:
         print(f"cto: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2, ensure_ascii=False))

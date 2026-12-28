@@ -132,11 +132,16 @@ jobs:
               --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$" \
               "$pinned" >/dev/null
             echo "Verified signed prebuilt llama.cpp artifact: $pinned"
+            echo "artifact_hit=true" >> "$GITHUB_OUTPUT"
             echo "llama_context=llama-builder=docker-image://${pinned}" >> "$GITHUB_OUTPUT"
           else
             echo "Prebuilt llama.cpp artifact not yet published at $llama_tag; falling back to inline stage"
+            echo "artifact_hit=false" >> "$GITHUB_OUTPUT"
             echo "llama_context=" >> "$GITHUB_OUTPUT"
           fi
+      - name: Record verify-bootc build start time
+        id: verify_timer
+        run: echo "start_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Build and verify offline (cacheonly, no PR cache write)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -147,6 +152,24 @@ jobs:
           outputs: type=cacheonly
           build-contexts: ${{ steps.meta.outputs.llama_context }}
           cache-from: type=registry,ref=${{ steps.meta.outputs.repo }}:buildcache
+      - name: Record verify-bootc stage timing summary
+        if: always()
+        env:
+          START_EPOCH: ${{ steps.verify_timer.outputs.start_epoch }}
+          ARTIFACT_HIT: ${{ steps.meta.outputs.artifact_hit }}
+        run: |
+          end_epoch="$(date +%s)"
+          elapsed_s="unknown"
+          if [[ "$START_EPOCH" =~ ^[0-9]+$ ]]; then
+            elapsed_s="$((end_epoch - START_EPOCH))"
+          fi
+          hit="${ARTIFACT_HIT:-false}"
+          {
+            echo "### bootc Stage Timing (\`verify-bootc\`)"
+            echo "| Target | \`artifact_hit\` | \`build_elapsed_s\` |"
+            echo "| --- | --- | --- |"
+            echo "| \`verify\` | \`${hit}\` | \`${elapsed_s}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build-bootc:
     name: Build & Sign Immutable bootc OCI Image
@@ -196,11 +219,16 @@ jobs:
               --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$" \
               "$pinned" >/dev/null
             echo "Verified signed prebuilt llama.cpp artifact: $pinned"
+            echo "artifact_hit=true" >> "$GITHUB_OUTPUT"
             echo "llama_context=llama-builder=docker-image://${pinned}" >> "$GITHUB_OUTPUT"
           else
             echo "Prebuilt llama.cpp artifact not yet published at $llama_tag; falling back to inline stage"
+            echo "artifact_hit=false" >> "$GITHUB_OUTPUT"
             echo "llama_context=" >> "$GITHUB_OUTPUT"
           fi
+      - name: Record build-bootc build start time
+        id: build_timer
+        run: echo "start_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Build and push bootc OCI image with GHCR registry cache
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -213,6 +241,24 @@ jobs:
           build-contexts: ${{ steps.tags.outputs.llama_context }}
           cache-from: type=registry,ref=${{ steps.tags.outputs.image }}:buildcache
           cache-to: type=registry,ref=${{ steps.tags.outputs.image }}:buildcache,mode=max
+      - name: Record build-bootc stage timing summary
+        if: always()
+        env:
+          START_EPOCH: ${{ steps.build_timer.outputs.start_epoch }}
+          ARTIFACT_HIT: ${{ steps.tags.outputs.artifact_hit }}
+        run: |
+          end_epoch="$(date +%s)"
+          elapsed_s="unknown"
+          if [[ "$START_EPOCH" =~ ^[0-9]+$ ]]; then
+            elapsed_s="$((end_epoch - START_EPOCH))"
+          fi
+          hit="${ARTIFACT_HIT:-false}"
+          {
+            echo "### bootc Stage Timing (\`build-bootc\`)"
+            echo "| Target | \`artifact_hit\` | \`build_elapsed_s\` |"
+            echo "| --- | --- | --- |"
+            echo "| \`os-final\` | \`${hit}\` | \`${elapsed_s}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Sign and verify pushed candidate digest (keyless OIDC)
         run: |
           if [[ ! "$GITHUB_REF" =~ ^(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$ ]]; then

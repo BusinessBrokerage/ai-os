@@ -394,6 +394,105 @@ class TestCTO(unittest.TestCase):
         self.assertIn("2 local attempts", agents_text)
         self.assertNotIn("2 retries", agents_text)
 
+    def test_metrics_recording_and_summary_aggregation(self) -> None:
+        code, empty = self.run_cli("metrics")
+        self.assertEqual(code, 0)
+        self.assertEqual(empty["status"], "MISSING")
+        self.assertEqual(empty["total_entries"], 0)
+        self.assertEqual(empty["totals"]["input_tokens"], 0)
+        self.assertFalse(self.state.exists())
+
+        # Existing checkpoint store without a metrics table must still return MISSING cleanly.
+        self.manager.create_from_state()
+        code, empty_with_db = self.run_cli("metrics")
+        self.assertEqual(code, 0)
+        self.assertEqual(empty_with_db["status"], "MISSING")
+
+        code, first = self.run_cli(
+            "record-metric",
+            "--task", "Local scout extract",
+            "--tier", "tier1",
+            "--input-tokens", "400",
+            "--output-tokens", "120",
+            "--cache-read-tokens", "50",
+            "--retries", "1",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(first["id"], 1)
+        self.assertFalse(first["verified"])
+
+        code, second = self.run_cli(
+            "record-metric",
+            "--task", "Review wave 2 diff",
+            "--tier", "tier3",
+            "--input-tokens", "1200",
+            "--output-tokens", "300",
+            "--cache-read-tokens", "800",
+            "--verified",
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(second["verified"])
+
+        code, third = self.run_cli(
+            "record-metric",
+            "--task", "Scoped edit",
+            "--tier", "tier1",
+            "--input-tokens", "100",
+            "--output-tokens", "30",
+            "--verified",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(third["id"], 3)
+
+        code, summary = self.run_cli("metrics", "--limit", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["status"], "PRESENT")
+        self.assertEqual(summary["total_entries"], 3)
+        self.assertEqual(
+            summary["totals"],
+            {
+                "input_tokens": 1700,
+                "output_tokens": 450,
+                "cache_read_tokens": 850,
+                "retries": 1,
+                "verified_entries": 2,
+            },
+        )
+        self.assertEqual(summary["by_tier"]["tier1"]["entries"], 2)
+        self.assertEqual(summary["by_tier"]["tier1"]["input_tokens"], 500)
+        self.assertEqual(summary["by_tier"]["tier3"]["verified_entries"], 1)
+        self.assertEqual([row["id"] for row in summary["recent"]], [3, 2])
+        self.assertEqual(summary["ci_status"], "UNKNOWN")
+        self.assertEqual(summary["approval_status"], "UNKNOWN")
+
+        with self.assertRaises(CTOError):
+            self.manager.record_metric(
+                task="neg", tier="tier1", input_tokens=-1, output_tokens=0
+            )
+        with self.assertRaises(CTOError):
+            self.manager.record_metric(
+                task="bad tier", tier="tier9", input_tokens=0, output_tokens=0
+            )
+        with self.assertRaises(TypeError):
+            self.manager.record_metric(
+                task="bool count", tier="tier1", input_tokens=True, output_tokens=0  # type: ignore[arg-type]
+            )
+        with self.assertRaises(TypeError):
+            self.manager.metrics_summary(limit=True)  # type: ignore[arg-type]
+        with self.assertRaises(CTOError):
+            self.manager.metrics_summary(limit=0)
+
+    def test_ci_bootc_records_stage_timing_summary(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        ci_text = (repo_root / ".github" / "workflows" / "ci-bootc.yml").read_text(encoding="utf-8")
+        self.assertEqual(ci_text.count("artifact_hit=true"), 2)
+        self.assertEqual(ci_text.count("artifact_hit=false"), 2)
+        self.assertEqual(ci_text.count("build_elapsed_s"), 2)
+        self.assertEqual(ci_text.count('>> "$GITHUB_STEP_SUMMARY"'), 2)
+        self.assertEqual(ci_text.count("if: always()"), 2)
+        self.assertIn("target: verify", ci_text)
+        self.assertIn("target: os-final", ci_text)
+
 
 if __name__ == "__main__":
     unittest.main()

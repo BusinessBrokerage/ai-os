@@ -13,6 +13,8 @@ python tools/ai-forge.py cto brief "Describe the task"
 python tools/ai-forge.py cto checkpoint --note-file path/to/handoff.md
 python tools/ai-forge.py cto resume --show-note
 python tools/ai-forge.py cto history --limit 20
+python tools/ai-forge.py cto metrics --limit 50
+python tools/ai-forge.py cto record-metric --task "Review diff" --tier tier3 --input-tokens 1200 --output-tokens 300 --cache-read-tokens 800 --retries 0 --verified
 python tools/ai-forge.py cto review-pack --base HEAD~1 --head HEAD
 python tools/ai-forge.py cto verify
 python tools/ai-forge.py cto export
@@ -40,6 +42,10 @@ verified `relevant_files`, `missing_expected_files`, domain guardrails,
 suggested checks, matching `docs/ERROR_LEDGER.md` entries, and `llms.txt`
 invariant lines. `history` lists retained append-only checkpoint records
 newest-first while omitting note text unless `--show-note` is passed.
+`record-metric` appends a local token-budget accounting row (`tier0`–`tier3`,
+input/output/cache-read tokens, retries, verified flag) to the same SQLite
+store, and `metrics` reports read-only totals, per-tier rollups, and recent
+entries without asserting CI, runtime, or approval status.
 `review-pack --base <ref> [--head HEAD] [--out FILE]` builds an offline,
 line-verified, token-counted diff pack directly from Git commits (with
 `ci_status: UNKNOWN` and `approval_status: UNKNOWN`; `--out` refuses to
