@@ -936,7 +936,7 @@
           title: p.title,
           sub: p.name,
           badge: ['Research Packet', 'info'],
-          body: p.content || p.preview || '',
+          body: p.content ?? p.error ?? 'Document unavailable',
         });
       });
     }
@@ -947,7 +947,7 @@
           title: d.title,
           sub: d.name,
           badge: ['Spec / ADR', ''],
-          body: d.content || '',
+          body: d.content ?? d.error ?? 'Document unavailable',
         });
       });
     }
@@ -1035,7 +1035,7 @@
   async function loadResearch() {
     const data = await api(`/api/research?profile=${encodeURIComponent(activeProfile)}`);
     const last = data.meta.last_scan_ts ? new Date(data.meta.last_scan_ts * 1000).toLocaleString() : 'never';
-    document.getElementById('radar-meta').textContent = `Last checked: ${last} · ${data.meta.scan_due ? 'Check recommended' : 'Up to date'}`;
+    document.getElementById('radar-meta').textContent = `Last checked: ${last} · ${data.meta.verified !== true ? 'Upstream not verified' : (data.meta.scan_due ? 'Check recommended' : 'Verified')}`;
     if (data.meta.scan_due && !autoScannedThisSession) {
       autoScannedThisSession = true;
       api('/api/research/scan', { profile: activeProfile }).then(() => {
@@ -1053,11 +1053,11 @@
         <div class="radar-row">
           <div class="radar-main">
             <div class="radar-title">${esc(l.name)}</div>
-            <div class="radar-sub">${esc(l.upstream_repo)} · pinned: ${esc(l.ref)}${radarEntry.latest_ref ? ` → latest: ${esc(radarEntry.latest_ref)}` : ''}</div>
+            <div class="radar-sub">${esc(l.upstream_repo)} · pinned: ${esc(l.ref)}${radarEntry.verified === true && radarEntry.latest_ref ? ` → latest: ${esc(radarEntry.latest_ref)}` : ''}</div>
           </div>
           <span class="pill ${friendly[1]}">${esc(friendly[0])}</span>
           <div class="inline-group">
-            ${st === 'UPDATE_AVAILABLE' && radarEntry.latest_ref ? `<button type="button" class="btn-primary" data-upgrade-pin="${esc(l.id)}" data-new-ref="${esc(radarEntry.latest_ref)}">Safe Update</button>` : ''}
+            ${st === 'UPDATE_AVAILABLE' && radarEntry.verified === true && radarEntry.latest_ref ? `<button type="button" class="btn-primary" data-upgrade-pin="${esc(l.id)}" data-new-ref="${esc(radarEntry.latest_ref)}">Safe Update</button>` : ''}
             <button type="button" class="btn-soft" data-distill="${esc(l.id)}">Summarize (Local AI)</button>
           </div>
         </div>`;
@@ -1183,7 +1183,7 @@
 
   document.getElementById('btn-check-upgrade').addEventListener('click', async () => {
     const res = await api('/api/self-upgrade/status');
-    document.getElementById('self-upgrade-status').textContent = `HEAD: ${res.head} · ${res.message}`;
+    document.getElementById('self-upgrade-status').textContent = `HEAD: ${res.head || 'unknown'} · ${res.message}`;
   });
   document.getElementById('btn-apply-upgrade').addEventListener('click', async (ev) => {
     ev.target.disabled = true;
@@ -2015,15 +2015,20 @@
     if (!pill) return;
     try {
       const gs = await api('/api/git/status');
+      if (gs.source !== 'git' || !gs.head) {
+        pill.textContent = 'Git: Unavailable';
+        pill.className = 'pill warn';
+        return;
+      }
       const ahead = Number(gs.ahead || 0);
       const behind = Number(gs.behind || 0);
       const dirty = Number(gs.dirty_count || 0);
       const syncParts = [];
       if (ahead) syncParts.push(`↑${ahead}`);
       if (behind) syncParts.push(`↓${behind}`);
-      const syncTxt = syncParts.length ? syncParts.join(' ') : 'up to date';
+      const syncTxt = gs.ahead == null || gs.behind == null ? 'upstream unknown' : (syncParts.length ? syncParts.join(' ') : 'matches local upstream ref');
       const dirtyTxt = dirty ? ` · ${dirty} unsaved` : '';
-      pill.textContent = `Git: ${gs.branch || 'unknown'} · ${syncTxt}${dirtyTxt}`;
+      pill.textContent = `Git: ${gs.branch || 'unknown'} @ ${gs.head.slice(0, 12)} · ${syncTxt}${dirtyTxt}`;
       pill.className = `pill ${dirty || behind ? 'warn' : 'ok'}`;
     } catch {
       pill.textContent = 'Git: Unavailable';

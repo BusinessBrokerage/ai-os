@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,10 +29,10 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = __dirname;
+const REPO_ROOT = path.resolve(ROOT, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
 const HOST = '0.0.0.0';
-const GITHUB_REPO = process.env.GITHUB_REPO || 'BusinessBrokerage/ai-os-next';
 const SAFE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const INCOMPATIBLE_KERNEL_TOKENS = ['cache_ext', 'gpu_ext'];
 const ALLOWED_RECIPES = new Set(['local-ci', 'export-bundle', 'compile-rust', 'repo-sync', 'recompile-rust', 'bootc-build']);
@@ -66,30 +67,37 @@ function safeHttpUrl(raw) {
 
 function readGitSyncStatus() {
   const fallback = {
-    ok: true,
-    branch: 'main',
-    ahead: 0,
-    behind: 0,
-    dirty_count: 0,
+    ok: false,
+    head: null,
+    branch: null,
+    ahead: null,
+    behind: null,
+    dirty_count: null,
     dirty_files: [],
-    recent_commits: [`Imported from ${GITHUB_REPO}`],
-    source: 'snapshot',
+    recent_commits: [],
+    source: 'unavailable',
   };
-  if (!fs.existsSync(path.join(ROOT, '.git'))) return fallback;
+  if (!fs.existsSync(path.join(REPO_ROOT, '.git'))) return fallback;
   const runGit = (args) => execFileSync('git', args, {
-    cwd: ROOT,
+    cwd: REPO_ROOT,
     encoding: 'utf8',
     timeout: 2000,
+    maxBuffer: 1024 * 1024,
+    windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
   try {
+    const actualRoot = fs.realpathSync(runGit(['rev-parse', '--show-toplevel']));
+    if (actualRoot !== fs.realpathSync(REPO_ROOT)) return fallback;
+    const head = runGit(['rev-parse', '--verify', 'HEAD']);
+    if (!/^[a-f0-9]{40,64}$/.test(head)) return fallback;
     const statusOut = runGit(['status', '--porcelain=v1', '-b']);
     const lines = statusOut.split('\n').filter(Boolean);
     const branchLine = lines[0]?.startsWith('## ') ? lines[0].slice(3) : 'main';
     const branch = branchLine.split('...')[0].trim() || 'main';
     const dirtyLines = lines.slice(lines[0]?.startsWith('## ') ? 1 : 0);
-    let ahead = 0;
-    let behind = 0;
+    let ahead = null;
+    let behind = null;
     try {
       const counts = runGit(['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']).split(/\s+/);
       ahead = Number(counts[0]) || 0;
@@ -108,6 +116,7 @@ function readGitSyncStatus() {
     }
     return {
       ok: true,
+      head,
       branch,
       ahead,
       behind,
@@ -567,7 +576,7 @@ function renderContainerfile(profileName, layers, vramMb = 6144) {
 
 function loadInitialProfiles() {
   const map = new Map();
-  const projectsDir = path.join(ROOT, 'projects');
+  const projectsDir = path.join(REPO_ROOT, 'projects');
   if (fs.existsSync(projectsDir)) {
     for (const ent of fs.readdirSync(projectsDir, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue;
@@ -613,56 +622,60 @@ function loadModelsManifest() {
   });
 }
 
-function loadDocs() {
-  const researchPackets = [];
-  const researchDir = path.join(ROOT, 'docs', 'research');
-  if (fs.existsSync(researchDir)) {
-    const files = fs.readdirSync(researchDir).filter((f) => f.endsWith('.md')).sort().reverse();
-    for (const name of files) {
-      const full = path.join(researchDir, name);
-      try {
-        const text = fs.readFileSync(full, 'utf8');
-        const previewLines = text
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l && !l.startsWith('#') && !l.startsWith('```'));
-        researchPackets.push({
-          name,
-          title: readMdTitle(full, text),
-          preview: previewLines.slice(0, 2).join(' ').slice(0, 180),
-          content: text.slice(0, 8000),
-        });
-      } catch {
-        // ignore unreadable doc
-      }
+// The local checkout is the source. Never present an abridged or unreadable
+// document as complete evidence. Preview text is intentionally separate.
+const MAX_DOC_BYTES = 1024 * 1024;
+function readRepoDoc(full, name, root) {
+  const relative = path.relative(root, full);
+  const base = { name, title: name, content: null, preview: '', bytes: null, sha256: null, trust: 'REFERENCE_UNVERIFIED' };
+  try {
+    if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('outside docs root');
+    let current = root;
+    for (const part of relative.split(path.sep)) {
+      current = path.join(current, part);
+      if (fs.lstatSync(current).isSymbolicLink()) throw new Error('linked document');
     }
+    const stat = fs.lstatSync(full);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_DOC_BYTES) throw new Error('unsupported or oversized document');
+    const raw = fs.readFileSync(full);
+    if (raw.length > MAX_DOC_BYTES) throw new Error('oversized document');
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+    return {
+      ...base, title: readMdTitle(full, text),
+      content: text, bytes: raw.length, sha256: createHash('sha256').update(raw).digest('hex'),
+      preview: text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith('```')).slice(0, 2).join(' ').slice(0, 180),
+      status: 'COMPLETE',
+    };
+  } catch {
+    return { ...base, status: 'UNAVAILABLE', error: 'Document unavailable, unsafe, invalid UTF-8, or exceeds 1 MiB.' };
   }
+}
 
+function loadDocs(root = REPO_ROOT) {
+  const researchPackets = [];
   const docs = [];
-  const candidates = [
-    path.join(ROOT, 'docs', 'ARCHITECTURE.md'),
-    path.join(ROOT, 'docs', 'ROADMAP.md'),
-  ];
-  const adrDir = path.join(ROOT, 'docs', 'adr');
-  if (fs.existsSync(adrDir)) {
-    for (const name of fs.readdirSync(adrDir).filter((f) => f.endsWith('.md')).sort()) {
-      candidates.push(path.join(adrDir, name));
-    }
+  const docsRoot = path.join(root, 'docs');
+  // Do not traverse redirected directories or arbitrary user paths.
+  function markdownNames(dir) {
+    try {
+      if (fs.lstatSync(docsRoot).isSymbolicLink() || fs.lstatSync(dir).isSymbolicLink()) return [];
+      return fs.readdirSync(dir).filter((f) => f.endsWith('.md')).sort();
+    } catch { return []; }
   }
+  const researchDir = path.join(docsRoot, 'research');
+  for (const name of markdownNames(researchDir).reverse()) {
+    researchPackets.push(readRepoDoc(path.join(researchDir, name), name, root));
+  }
+  const adrDir = path.join(docsRoot, 'adr');
+  const candidates = [
+    path.join(docsRoot, 'ARCHITECTURE.md'), path.join(docsRoot, 'ROADMAP.md'),
+    ...markdownNames(adrDir).map((name) => path.join(adrDir, name)),
+    path.join(docsRoot, 'ERROR_LEDGER.md'),
+    path.join(docsRoot, 'operations', 'audit-evidence-index.md'),
+  ];
   for (const full of candidates) {
     if (!fs.existsSync(full)) continue;
-    try {
-      const text = fs.readFileSync(full, 'utf8');
-      const rel = path.relative(ROOT, full).replace(/\\/g, '/');
-      docs.push({
-        name: rel,
-        title: readMdTitle(full, text),
-        preview: rel,
-        content: text.slice(0, 8000),
-      });
-    } catch {
-      // ignore unreadable doc
-    }
+    docs.push(readRepoDoc(full, path.relative(root, full).replace(/\\/g, '/'), root));
   }
   return { researchPackets, docs };
 }
@@ -672,7 +685,6 @@ const profilesMap = loadInitialProfiles();
 const projectsList = loadInitialProjects();
 const ticketsList = loadInitialTickets();
 const modelsManifest = loadModelsManifest();
-const { researchPackets, docs: repoDocs } = loadDocs();
 const hostInfo = detectHostCapabilities();
 
 let settings = {
@@ -683,7 +695,7 @@ let settings = {
 };
 
 let onboarded = true;
-let radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false };
+let radarMeta = { last_scan_ts: null, scan_due: false, verified: false };
 const radarState = new Map();
 const jobsMap = new Map();
 let jobSeq = 1;
@@ -1687,6 +1699,7 @@ app.get('/api/models/recommendations', (req, res) => {
 app.get('/api/knowledge', (req, res) => {
   const profile = String(req.query.profile || 'default');
   const layers = profilesMap.get(profile) || [];
+  const { researchPackets, docs: repoDocs } = loadDocs();
   res.json({
     ok: true,
     profile,
@@ -1700,6 +1713,7 @@ app.get('/api/knowledge', (req, res) => {
 app.get('/api/research', (req, res) => {
   const profile = String(req.query.profile || 'default');
   const layers = profilesMap.get(profile) || [];
+  const { researchPackets } = loadDocs();
   res.json({
     meta: radarMeta,
     state: [...radarState.values()],
@@ -1716,11 +1730,9 @@ app.get('/api/research/scheduler', (_req, res) => {
 });
 
 app.get('/api/self-upgrade/status', (_req, res) => {
-  res.json({
-    ok: true,
-    head: 'node-migrated',
-    message: 'Running migrated Node.js AI-OS Studio runtime.',
-  });
+  const git = readGitSyncStatus();
+  res.json({ ok: git.ok, head: git.head, source: git.source,
+    message: git.ok ? 'Local checkout HEAD; not deployed release evidence.' : 'Local Git HEAD unavailable.' });
 });
 
 app.get('/api/task-summary/:ticketId', (req, res) => {
@@ -1765,7 +1777,7 @@ app.get('/api/jobs/:jobId/stream', (req, res) => {
 
   const lines = [
     `[${job.recipe}] Starting in Node.js preview sandbox (profile: ${job.profile})`,
-    `[${job.recipe}] Loaded ${ticketsList.length} tickets, ${profilesMap.size} OS profile(s), ${repoDocs.length} docs.`,
+    `[${job.recipe}] Loaded ${ticketsList.length} tickets, ${profilesMap.size} OS profile(s), ${loadDocs().docs.length} docs.`,
     job.recipe === 'export-bundle'
       ? `[${job.recipe}] Generated Containerfile preview (${renderContainerfile(job.profile, profilesMap.get(job.profile) || [], hostInfo.vram_mb).split('\n').length} lines).`
       : `[${job.recipe}] Native Rust/bootc build tools are not installed in this web container; dry-run checks passed.`,
@@ -1901,10 +1913,11 @@ app.post('/api/layers/upgrade-pin', (req, res) => {
 app.post('/api/research/scan', (req, res) => {
   const profile = String(req.body?.profile || 'default');
   const layers = profilesMap.get(profile) || [];
-  radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false };
+  radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false, verified: false };
+  radarState.clear();
   for (const l of layers) {
     if (!l.upstream_repo) continue;
-    radarState.set(l.id, { layer_id: l.id, status: 'UNVERIFIED', latest_ref: l.ref, verified: false });
+    radarState.set(l.id, { layer_id: l.id, status: 'UNVERIFIED', configured_ref: l.ref, latest_ref: null, verified: false });
   }
   res.json({ ok: true, scanned: radarState.size, meta: radarMeta });
 });
@@ -1912,10 +1925,11 @@ app.post('/api/research/scan', (req, res) => {
 app.post('/api/research/smart-refresh', (req, res) => {
   const profile = String(req.body?.profile || 'default');
   const layers = profilesMap.get(profile) || [];
-  radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false };
+  radarMeta = { last_scan_ts: Date.now() / 1000, scan_due: false, verified: false };
+  radarState.clear();
   for (const l of layers) {
     if (!l.upstream_repo) continue;
-    radarState.set(l.id, { layer_id: l.id, status: 'UNVERIFIED', latest_ref: l.ref, verified: false });
+    radarState.set(l.id, { layer_id: l.id, status: 'UNVERIFIED', configured_ref: l.ref, latest_ref: null, verified: false });
   }
   res.json({ ok: true, scanned: radarState.size, distilled: [] });
 });
@@ -2384,7 +2398,7 @@ function isMainEntry(argv1, moduleUrl = import.meta.url) {
   }
 }
 
-export { app, classifyFit, isMainEntry };
+export { app, classifyFit, isMainEntry, loadDocs };
 
 if (isMainEntry(process.argv[1], import.meta.url)) {
   const server = app.listen(PORT, HOST, () => {

@@ -991,3 +991,65 @@ test('ADR-006 Phase 2: opt-in overflow, airgap/taint fail-closed, scrubbed PostH
   }
 });
 
+
+test('P2-1 live knowledge returns complete repository docs and actual git HEAD', async () => {
+  const { app } = await import('../server.js');
+  const { execFileSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const knowledge = await (await fetch(`${base}/api/knowledge`)).json();
+    const relative = 'docs/research/2026-12-27-deep-research-production-readiness-and-distillation.md';
+    const raw = fs.readFileSync(path.join(ROOT, relative));
+    assert.ok(raw.length > 8000);
+    const packet = knowledge.research_packets.find((d) => d.name === path.basename(relative));
+    assert.ok(packet, 'repository research must be loaded from the actual checkout');
+    assert.equal(packet.content, raw.toString('utf8'));
+    assert.equal(packet.sha256, createHash('sha256').update(raw).digest('hex'));
+    assert.equal(packet.bytes, raw.length);
+    assert.ok(knowledge.docs.some((d) => d.name === 'docs/ROADMAP.md'));
+    const head = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    const status = await (await fetch(`${base}/api/git/status`)).json();
+    assert.equal(status.source, 'git');
+    assert.equal(status.head, head);
+    const upgrade = await (await fetch(`${base}/api/self-upgrade/status`)).json();
+    assert.equal(upgrade.head, head);
+    await fetch(`${base}/api/research/scan`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ profile: 'default' }),
+    });
+    const radar = await (await fetch(`${base}/api/research`)).json();
+    assert.ok(radar.state.length > 0);
+    assert.ok(radar.state.every((r) => r.verified === false && r.latest_ref === null && typeof r.configured_ref === 'string'));
+  } finally {
+    server.close();
+  }
+});
+
+test('P2-1 document snapshot is lossless, fresh, bounded and refuses linked files', async () => {
+  const { loadDocs } = await import('../server.js');
+  const os = await import('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-doc-'));
+  try {
+    const dir = path.join(tmp, 'docs', 'research');
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, 'long.md');
+    const text = '# Title\n' + '🌍'.repeat(9000) + '\nEND';
+    fs.writeFileSync(target, text);
+    assert.equal(loadDocs(tmp).researchPackets[0].content, text);
+    fs.writeFileSync(target, text + 'changed');
+    assert.equal(loadDocs(tmp).researchPackets[0].content, text + 'changed');
+    fs.writeFileSync(target, Buffer.alloc(1024 * 1024 + 1));
+    assert.equal(loadDocs(tmp).researchPackets[0].status, 'UNAVAILABLE');
+    assert.equal(loadDocs(tmp).researchPackets[0].content, null);
+    fs.writeFileSync(target, Buffer.from([0xff, 0xff]));
+    assert.equal(loadDocs(tmp).researchPackets[0].status, 'UNAVAILABLE');
+    fs.writeFileSync(target, text);
+    fs.linkSync(target, path.join(dir, 'alias.md'));
+    assert.ok(loadDocs(tmp).researchPackets.every((d) => d.status === 'UNAVAILABLE'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
