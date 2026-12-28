@@ -12,6 +12,7 @@ python tools/ai-forge.py cto bootstrap
 python tools/ai-forge.py cto brief "Describe the task"
 python tools/ai-forge.py cto checkpoint --note-file path/to/handoff.md
 python tools/ai-forge.py cto resume --show-note
+python tools/ai-forge.py cto history --limit 20
 python tools/ai-forge.py cto verify
 python tools/ai-forge.py cto export
 ```
@@ -29,6 +30,15 @@ fingerprint and two root policy-file hashes match a fresh best-effort local
 snapshot. Concurrent edits are not locked. CI, runtime behavior and approvals
 remain `UNKNOWN`. Changed submodules and files over 64 MiB fail closed instead
 of being marked current.
+
+`bootstrap` and `brief` also list active linked Git worktrees read-only
+(`worktrees`) without including them in staleness comparisons, so sibling
+branches remain visible without falsely invalidating local checkpoints.
+`brief` adds an offline `onboarding` section mapping objective keywords to
+verified `relevant_files`, `missing_expected_files`, domain guardrails,
+suggested checks, matching `docs/ERROR_LEDGER.md` entries, and `llms.txt`
+invariant lines. `history` lists retained append-only checkpoint records
+newest-first while omitting note text unless `--show-note` is passed.
 
 Exports omit note text unless `--include-note` is specified and are printed to
 stdout by default. `--out` creates a new file without overwriting an existing

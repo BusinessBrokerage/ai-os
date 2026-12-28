@@ -177,6 +177,73 @@ class TestCTO(unittest.TestCase):
         with self.assertRaises(CTOError):
             self.manager.verify()
 
+    def test_history_lists_retained_checkpoints_and_hides_notes_by_default(self) -> None:
+        code, empty = self.run_cli("history")
+        self.assertEqual(code, 0)
+        self.assertEqual(empty["status"], "MISSING")
+        self.assertEqual(empty["total_checkpoints"], 0)
+        self.manager.create_from_state(note="First secret note")
+        (self.root / "tracked.txt").write_text("step 2\n", encoding="utf-8")
+        self.manager.create_from_state(note="Second secret note")
+        (self.root / "tracked.txt").write_text("step 3\n", encoding="utf-8")
+        self.manager.create_from_state()
+        code, hist = self.run_cli("history", "--limit", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(hist["status"], "PRESENT")
+        self.assertEqual(hist["total_checkpoints"], 3)
+        self.assertEqual([item["id"] for item in hist["checkpoints"]], [3, 2])
+        self.assertNotIn("Second secret note", json.dumps(hist))
+        self.assertTrue(hist["checkpoints"][0]["handoff_present"])
+        code, with_notes = self.run_cli("history", "--limit", "2", "--show-note")
+        self.assertEqual(code, 0)
+        self.assertIn("Second secret note", json.dumps(with_notes))
+        for bad_limit in (0, -1, 501):
+            with self.assertRaises(CTOError):
+                self.manager.history(limit=bad_limit)
+        with self.assertRaises(TypeError):
+            self.manager.history(limit=True)
+
+    def test_task_briefing_routes_existing_anchors_and_error_ledger_offline(self) -> None:
+        adr_dir = self.root / "docs" / "adr"
+        adr_dir.mkdir(parents=True)
+        (adr_dir / "002-hardware-and-model-matrix.md").write_text("# ADR-002\n", encoding="utf-8")
+        (self.root / "docs" / "ERROR_LEDGER.md").write_text(
+            "| Sev | Issue | Cause | Fix | Check |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| P1 | VRAM yield timeout on RTX GPU | slow unload | fixed 500ms timeout | test_yield |\n",
+            encoding="utf-8",
+        )
+        (self.root / "llms.txt").write_text(
+            "- VRAM_CAP_INTERNAL: 5300 MB max on RTX 3060.\n- OTHER: unrelated.\n",
+            encoding="utf-8",
+        )
+        code, briefing = self.run_cli("brief", "Check RTX VRAM yield benchmark")
+        self.assertEqual(code, 0)
+        self.assertEqual(briefing["enforcement"], "ADVISORY_ONLY")
+        self.assertEqual(briefing["project"]["ci_status"], "UNKNOWN")
+        onboarding = briefing["onboarding"]
+        self.assertIn("hardware_and_models", onboarding["matched_topics"])
+        self.assertIn("docs/adr/002-hardware-and-model-matrix.md", onboarding["relevant_files"])
+        self.assertIn("benchmarks/models.manifest.json", onboarding["missing_expected_files"])
+        self.assertEqual(onboarding["error_ledger_matches"][0]["citation"], "docs/ERROR_LEDGER.md:3")
+        self.assertEqual(len(onboarding["invariant_matches"]), 1)
+
+    def test_bootstrap_reports_sibling_worktrees_read_only_without_breaking_staleness(self) -> None:
+        sibling = pathlib.Path(self.tmp) / "sibling-wt"
+        self.git("worktree", "add", str(sibling), "-b", "sibling-branch")
+        try:
+            state = self.cto.bootstrap()
+            self.assertEqual(len(state.worktrees), 2)
+            current_entries = [w for w in state.worktrees if w["current"]]
+            sibling_entries = [w for w in state.worktrees if not w["current"]]
+            self.assertEqual(len(current_entries), 1)
+            self.assertEqual(sibling_entries[0]["branch"], "sibling-branch")
+            self.assertFalse(self.state.exists())
+            self.manager.create_from_state()
+        finally:
+            self.git("worktree", "remove", "--force", str(sibling))
+        self.assertEqual(self.manager.verify()["status"], "CURRENT")
+
 
 if __name__ == "__main__":
     unittest.main()

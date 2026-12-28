@@ -158,6 +158,63 @@ class CheckpointManager:
             result["handoff"] = None
         return result
 
+    def history(self, *, limit: int = 20, show_note: bool = False) -> dict[str, Any]:
+        """List retained append-only checkpoint records; notes require explicit opt-in."""
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise TypeError("history limit must be an integer")
+        if limit < 1 or limit > 500:
+            raise CTOError("history limit must be between 1 and 500")
+        scope = "Local SQLite checkpoint history only; CI, runtime and approvals are not verified."
+        if not self.db_path.exists():
+            return {
+                "status": "MISSING",
+                "total_checkpoints": 0,
+                "checkpoints": [],
+                "ci_status": "UNKNOWN",
+                "approval_status": "UNKNOWN",
+                "scope": scope,
+            }
+        if self.db_path.is_symlink():
+            raise CTOError("Checkpoint database must not be a symlink")
+        try:
+            with contextlib.closing(
+                sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=5)
+            ) as conn:
+                total = int(conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0])
+                rows = conn.execute(
+                    "SELECT id, payload FROM checkpoints ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        except sqlite3.Error as exc:
+            raise CTOError("Cannot read checkpoint database") from exc
+        items = [self._summarize_row(row_id, payload, show_note=show_note) for row_id, payload in rows]
+        return {
+            "status": "PRESENT" if items else "MISSING",
+            "total_checkpoints": total,
+            "checkpoints": items,
+            "ci_status": "UNKNOWN",
+            "approval_status": "UNKNOWN",
+            "scope": scope,
+        }
+
+    def _summarize_row(self, row_id: int, payload: str, *, show_note: bool) -> dict[str, Any]:
+        data = self._decode(payload)
+        project = data["project"]
+        handoff = data.get("handoff")
+        summary: dict[str, Any] = {
+            "id": row_id,
+            "branch": project["branch"],
+            "commit": project["commit"],
+            "working_tree_clean": project["working_tree_clean"],
+            "observed_at": project.get("observed_at"),
+            "handoff_present": handoff is not None,
+            "handoff_trust": "USER_SUPPLIED_UNVERIFIED" if handoff is not None else None,
+            "handoff_recorded_at": handoff.get("recorded_at") if handoff is not None else None,
+        }
+        if show_note and handoff is not None:
+            summary["handoff_text"] = handoff["text"]
+        return summary
+
     def export(self, *, include_note: bool = False) -> dict[str, Any]:
         """Return a reviewable package; arbitrary note text requires explicit opt-in."""
         report = self.verify(show_note=include_note)
