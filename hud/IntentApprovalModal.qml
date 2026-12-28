@@ -11,6 +11,8 @@ PanelWindow {
 
     property bool open: false
     property bool approvalActive: false
+    property bool decisionTransportAvailable: false
+    readonly property bool decisionEnabled: approvalActive && decisionTransportAvailable
     property bool localOfflineMode: true
     property bool micActive: false
     property bool reducedMotion: false
@@ -46,13 +48,14 @@ PanelWindow {
     WlrLayershell {
         layer: WlrLayer.Overlay
         exclusionMode: ExclusionMode.Ignore
-        keyboardFocus: modalRoot.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        keyboardFocus: modalRoot.open && (!modalRoot.approvalActive || modalRoot.decisionEnabled)
+            ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     }
 
     onVisibleChanged: {
         if (visible && !approvalActive) {
             intentField.forceActiveFocus();
-        } else if (visible && approvalActive) {
+        } else if (visible && decisionEnabled) {
             denyButton.forceActiveFocus();
         }
     }
@@ -65,7 +68,7 @@ PanelWindow {
         MouseArea {
             anchors.fill: parent
             onClicked: {
-                if (!modalRoot.approvalActive) {
+                if (!modalRoot.approvalActive || !modalRoot.decisionEnabled) {
                     modalRoot.closeRequested();
                 }
             }
@@ -80,7 +83,7 @@ PanelWindow {
         height: implicitHeight
 
         Keys.onEscapePressed: {
-            if (!modalRoot.approvalActive) {
+            if (!modalRoot.approvalActive || !modalRoot.decisionEnabled) {
                 modalRoot.closeRequested();
             } else {
                 modalRoot.denyRequested();
@@ -503,6 +506,7 @@ PanelWindow {
 
                         Rectangle {
                             id: approveButton
+                            enabled: modalRoot.decisionEnabled
                             Layout.fillWidth: true
                             height: 40
                             radius: AiosTokens.controlRadius
@@ -541,6 +545,7 @@ PanelWindow {
 
                         Rectangle {
                             id: editButton
+                            enabled: modalRoot.decisionEnabled
                             Layout.fillWidth: true
                             height: 40
                             radius: AiosTokens.controlRadius
@@ -579,6 +584,7 @@ PanelWindow {
 
                         Rectangle {
                             id: denyButton
+                            enabled: modalRoot.decisionEnabled
                             Layout.fillWidth: true
                             height: 40
                             radius: AiosTokens.controlRadius
@@ -617,7 +623,9 @@ PanelWindow {
                     }
 
                     Text {
-                        text: "Decision is recorded only after authoritative backend acknowledgment. Animations do not grant approval."
+                        text: modalRoot.decisionEnabled
+                            ? "Decision is recorded only after authoritative backend acknowledgment. Animations do not grant approval."
+                            : "Result unknown. Please check for yourself. Daemon decision transport unavailable; no decision sent."
                         color: AiosTokens.textHelper
                         font.family: AiosTokens.fontSans
                         font.pixelSize: AiosTokens.smallSize

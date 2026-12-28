@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -124,6 +125,31 @@ class UiTokensAndHudContractTests(unittest.TestCase):
         ):
             self.assertIn(token, src, f"Missing contract token in IntentApprovalModal.qml: {token}")
         self.assertNotIn("clip: true", src)
+
+    def test_hud_presentation_runtime_fixtures(self) -> None:
+        # Node executes the same decoder imported by QML; no compositor claim.
+        result = subprocess.run(
+            ["node", "--test", "--test-reporter=tap", str(REPO_ROOT / "scripts" / "test_hud_presentation.mjs")],
+            cwd=REPO_ROOT, capture_output=True, encoding="utf-8", timeout=30, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"# tests (?:[1-9][0-9]*)")
+        self.assertIn("# fail 0", result.stdout)
+        self.assertIn("# skipped 0", result.stdout)
+        self.assertIn("# cancelled 0", result.stdout)
+
+    def test_presentation_is_packaged_and_decisions_fail_closed(self) -> None:
+        shell = (REPO_ROOT / "hud" / "MorphogenicShell.qml").read_text(encoding="utf-8")
+        modal = (REPO_ROOT / "hud" / "IntentApprovalModal.qml").read_text(encoding="utf-8")
+        image = (REPO_ROOT / "os" / "Containerfile").read_text(encoding="utf-8")
+        self.assertIn('import "HudPresentation.js" as HudPresentation', shell)
+        self.assertIn("readonly property bool decisionTransportAvailable: false", shell)
+        self.assertIn("HudPresentation.modalVisible(shellRoot.gamingYieldActive", shell)
+        self.assertIn("HudPresentation.pulseVisible(shellRoot.gamingYieldActive", shell)
+        self.assertEqual(modal.count("enabled: modalRoot.decisionEnabled"), 3)
+        self.assertIn("no decision sent", modal)
+        for file in ("HudPresentation.js", "IntentApprovalModal.qml", "AiosTokens.qml", "qmldir"):
+            self.assertIn(f"COPY hud/{file} /usr/share/ai-os/hud/{file}", image)
 
     def test_hyprland_conf_documents_global_restore_hotkey_and_lf(self) -> None:
         raw = (REPO_ROOT / "hud" / "hyprland-ai-os.conf").read_bytes()

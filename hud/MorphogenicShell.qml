@@ -4,6 +4,7 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import "HudPresentation.js" as HudPresentation
 
 // AI-OS v3.0 stateless Morphogenic Spatial HUD overlay (Intel iGPU, 0 MB dGPU VRAM).
 // Passive overlay: WlrKeyboardFocus.None, ExclusionMode.Ignore, scoped Region hit mask.
@@ -32,7 +33,11 @@ ShellRoot {
     property real elapsedSeconds: 0.0
     property uint schemaVersion: 1
     property ulong seq: 0
-    property ulong lastSeq: 0
+    property var presentation: HudPresentation.blank()
+    property var cancellation: ({ requestId: "", requestSeq: -1, state: "none", deadline: 0 })
+    property double lastHudContact: 0
+    readonly property bool decisionTransportAvailable: false
+    property bool approvalDismissed: false
     property string activeProfile: "unknown"
     property bool acOnline: true
     property string a2uiSceneType: "idle"
@@ -108,121 +113,97 @@ ShellRoot {
         return "idle";
     }
 
-    function parseSceneMetadata(rawSceneData) {
-        try {
-            var parsed = JSON.parse(rawSceneData || "{}");
-            if (typeof parsed !== "object" || parsed === null) {
-                return;
-            }
-            if (parsed.mode === "ambient" || parsed.mode === "active" || parsed.mode === "focused") {
-                shellRoot.workspaceMode = parsed.mode;
-            }
-            if (typeof parsed.primaryPanel === "string" && parsed.primaryPanel.length > 0) {
-                shellRoot.primaryPanel = parsed.primaryPanel;
-            }
-            if (Array.isArray(parsed.panels)) {
-                shellRoot.visiblePanels = parsed.panels.slice(0, 4);
-            }
-            if (Array.isArray(parsed.links)) {
-                shellRoot.activeLinks = parsed.links;
-            } else {
-                shellRoot.activeLinks = [];
-            }
-            shellRoot.backendVerified = parsed.verified === true;
-            shellRoot.localOfflineMode = parsed.localOffline !== false;
-            shellRoot.micActive = parsed.micActive === true;
-            shellRoot.voiceLevel = typeof parsed.voiceLevel === "number" ? parsed.voiceLevel : 0.0;
-            if (parsed.cancelState === "cancelling" || parsed.cancelState === "unknown") {
-                shellRoot.cancelState = parsed.cancelState;
-            } else {
-                shellRoot.cancelState = "none";
-            }
-            if (parsed.approval && typeof parsed.approval === "object") {
-                shellRoot.approvalActor = String(parsed.approval.actor ?? "system_gate");
-                shellRoot.approvalVerb = String(parsed.approval.verb ?? "");
-                shellRoot.approvalScope = String(parsed.approval.scope ?? "");
-                shellRoot.approvalTarget = String(parsed.approval.target ?? "");
-                shellRoot.approvalDiff = String(parsed.approval.diff ?? "");
-            }
-        } catch (e) {
-            console.debug("sceneData JSON parse skipped: " + e);
+    function parseSceneMetadata(parsed) {
+        if (parsed.mode === "ambient" || parsed.mode === "active" || parsed.mode === "focused") {
+            shellRoot.workspaceMode = parsed.mode;
+        }
+        if (typeof parsed.primaryPanel === "string" && parsed.primaryPanel.length > 0) {
+            shellRoot.primaryPanel = parsed.primaryPanel;
+        }
+        if (Array.isArray(parsed.panels)) {
+            shellRoot.visiblePanels = parsed.panels.slice(0, 4);
+        }
+        if (Array.isArray(parsed.links)) {
+            shellRoot.activeLinks = parsed.links;
+        } else {
+            shellRoot.activeLinks = [];
+        }
+        shellRoot.backendVerified = shellRoot.presentation.verified;
+        shellRoot.localOfflineMode = parsed.localOffline !== false;
+        shellRoot.micActive = parsed.micActive === true;
+        shellRoot.voiceLevel = typeof parsed.voiceLevel === "number" ? parsed.voiceLevel : 0.0;
+        shellRoot.cancellation = HudPresentation.cancelStatus(
+            shellRoot.cancellation, HudPresentation.requestId(parsed.requestId),
+            parsed.cancelRequestSeq === shellRoot.presentation.lastSeq ? parsed.cancelRequestSeq : -1,
+            parsed.cancelState, parsed.cancellationReceipt, Date.now(), 5000, shellRoot.presentation.lastSeq);
+        shellRoot.cancelState = shellRoot.cancellation.state === "acknowledged" ? "none" : shellRoot.cancellation.state;
+        if (shellRoot.cancellation.requestId === parsed.requestId &&
+                shellRoot.cancellation.state !== "none") shellRoot.backendVerified = false;
+        var approval = shellRoot.presentation.approval;
+        shellRoot.approvalActor = approval ? String(approval.actor ?? "system_gate") : "system_gate";
+        shellRoot.approvalVerb = approval ? String(approval.verb ?? "") : "";
+        shellRoot.approvalScope = approval ? String(approval.scope ?? "") : "";
+        shellRoot.approvalTarget = approval ? String(approval.target ?? "") : "";
+        shellRoot.approvalDiff = approval ? String(approval.diff ?? "") : "";
+    }
+
+    Timer {
+        interval: 250
+        repeat: true
+        running: shellRoot.cancelState === "cancelling"
+        onTriggered: {
+            shellRoot.cancellation = HudPresentation.cancelStatus(
+                shellRoot.cancellation, shellRoot.cancellation.requestId, shellRoot.cancellation.requestSeq,
+                "cancelling", null, Date.now(), 5000, -1);
+            shellRoot.cancelState = shellRoot.cancellation.state;
         }
     }
 
     // ── Reduced-motion sync with xdg-desktop-portal 1.21+ ──
     Process {
         id: reducedMotionProcess
-        program: "gdbus"
-        arguments: [
-            "call",
-            "--session",
-            "--dest", "org.freedesktop.portal.Desktop",
-            "--object-path", "/org/freedesktop/portal/desktop",
-            "--method", "org.freedesktop.portal.Settings.Read",
-            "org.freedesktop.appearance",
-            "reduced-motion"
-        ]
-        onFinished: {
-            if (exitCode === 0 && output) {
-                shellRoot.reducedMotion = output.indexOf("uint32 1") !== -1;
-            }
+        command: ["gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+            "--object-path", "/org/freedesktop/portal/desktop", "--method",
+            "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "reduced-motion"]
+        stdout: StdioCollector {
+            onStreamFinished: shellRoot.reducedMotion = text.indexOf("uint32 1") !== -1
         }
     }
 
     Timer {
-        id: reducedMotionTimer
         interval: 30000
-        running: true
+        running: !shellRoot.fixtureMode
         repeat: true
         triggeredOnStart: true
-        onTriggered: {
-            if (!reducedMotionProcess.running) {
-                reducedMotionProcess.start();
-            }
-        }
+        onTriggered: reducedMotionProcess.running = true
     }
 
-    // ── Primary feed: `ai-ctl hud-watch` (NDJSON stream) ──
     Process {
         id: hudWatchProcess
-        program: "ai-ctl"
-        arguments: ["hud-watch"]
-        onFinished: {
-            console.debug("hud-watch stream exited (code=" + exitCode + "), falling back to polling");
-            shellRoot.handleWatchFailure();
+        command: ["ai-ctl", "hud-watch"]
+        running: !shellRoot.fixtureMode
+        stdout: SplitParser {
+            onRead: line => shellRoot.applyHudStateLine(line)
         }
-        onReadyReadStandardOutput: {
-            var data = hudWatchProcess.readAllStandardOutput();
-            var lines = data.split("\n");
-            for (var i = 0; i < lines.length; i++) {
-                var line = lines[i].trim();
-                if (line.length === 0) continue;
-                shellRoot.applyHudStateLine(line);
-            }
-        }
+        onExited: (exitCode, exitStatus) => shellRoot.handleWatchFailure()
     }
 
-    // ── Fallback timer: `ai-ctl hud-state` polling ──
     Timer {
         id: hudStateTimer
         interval: shellRoot.retryInterval
-        running: true
+        running: !shellRoot.fixtureMode
         repeat: true
         triggeredOnStart: true
-        onTriggered: {
-            if (!hudStateProcess.running) {
-                hudStateProcess.start();
-            }
-        }
+        onTriggered: hudStateProcess.running = true
     }
 
     Process {
         id: hudStateProcess
-        program: "ai-ctl"
-        arguments: ["hud-state"]
-        onFinished: {
-            if (exitCode === 0 && output) {
-                shellRoot.applyHudStateLine(output.trim());
+        command: ["ai-ctl", "hud-state"]
+        stdout: StdioCollector { id: pollOutput }
+        onExited: (exitCode, exitStatus) => {
+            if (exitCode === 0 && pollOutput.text.trim()) {
+                shellRoot.applyHudStateLine(pollOutput.text.trim());
             } else {
                 shellRoot.handlePollFailure();
             }
@@ -230,71 +211,81 @@ ShellRoot {
     }
 
     function applyHudStateLine(line) {
-        try {
-            var state = JSON.parse(line);
-            if (state.schemaVersion !== 1) {
-                console.warn("HudState schemaVersion mismatch: " + state.schemaVersion + ", expected 1");
-                shellRoot.handleWatchFailure();
-                return;
-            }
-            if (state.seq !== undefined && state.seq <= shellRoot.lastSeq) {
-                console.debug("Stale HudState seq " + state.seq + " <= " + shellRoot.lastSeq + ", skipping");
-                shellRoot.handleWatchSuccess();
-                return;
-            }
-            shellRoot.lastSeq = state.seq;
-            shellRoot.gamingYieldActive = state.gamingYieldActive === true;
-            shellRoot.taintMask = state.taintMask ?? 0;
-            shellRoot.elapsedSeconds = state.elapsedSeconds ?? 0.0;
-            shellRoot.activeProfile = state.activeProfile ?? "unknown";
-            shellRoot.acOnline = state.acOnline !== false;
-            shellRoot.a2uiSceneType = state.a2uiScene?.sceneType ?? "idle";
-            shellRoot.a2uiSceneTransitionMs = state.a2uiScene?.transitionMs ?? 300;
-            shellRoot.a2uiSceneData = state.a2uiScene?.sceneData ?? "{}";
-            shellRoot.quboEnergy = state.quboMetrics?.energy ?? 0.0;
-            shellRoot.quboIterations = state.quboMetrics?.iterations ?? 0;
-            shellRoot.quboSolveTimeUs = state.quboMetrics?.solveTimeUs ?? 0;
-            shellRoot.quboConverged = state.quboMetrics?.converged ?? false;
-            shellRoot.taintDetailsJson = JSON.stringify(state.taintDetails ?? []);
-            shellRoot.parseSceneMetadata(shellRoot.a2uiSceneData);
-            shellRoot.coreState = shellRoot.resolveCoreState(shellRoot.a2uiSceneType, shellRoot.backendVerified);
-            shellRoot.handleWatchSuccess();
-        } catch (e) {
-            console.warn("HudState JSON parse error: " + e);
+        var oldId = shellRoot.presentation.activeId;
+        var event = HudPresentation.decode(line, shellRoot.presentation);
+        if (event.kind === "invalid") {
+            shellRoot.presentation = event.next;
             shellRoot.handlePollFailure();
+            return;
+        }
+        // Cached poll responses and heartbeats never reapply completion or clear failure counts.
+        if (event.kind !== "snapshot") {
+            if ((event.kind === "heartbeat" || event.kind === "duplicate") && shellRoot.consecutiveFailures === 0)
+                shellRoot.lastHudContact = Date.now();
+            return;
+        }
+        shellRoot.lastHudContact = Date.now();
+        shellRoot.presentation = event.next;
+        var state = event.state;
+        if (oldId !== event.next.activeId) shellRoot.approvalDismissed = false;
+        shellRoot.gamingYieldActive = state.gamingYieldActive;
+        if (shellRoot.gamingYieldActive) shellRoot.modalOpen = false;
+        shellRoot.taintMask = state.taintMask ?? 0;
+        shellRoot.elapsedSeconds = state.elapsedSeconds ?? 0.0;
+        shellRoot.activeProfile = state.activeProfile ?? "unknown";
+        shellRoot.acOnline = state.acOnline !== false;
+        shellRoot.a2uiSceneType = state.a2uiScene.sceneType;
+        shellRoot.a2uiSceneTransitionMs = state.a2uiScene.transitionMs ?? 300;
+        shellRoot.a2uiSceneData = state.a2uiScene.sceneData;
+        shellRoot.quboEnergy = state.quboMetrics?.energy ?? 0.0;
+        shellRoot.quboIterations = state.quboMetrics?.iterations ?? 0;
+        shellRoot.quboSolveTimeUs = state.quboMetrics?.solveTimeUs ?? 0;
+        shellRoot.quboConverged = state.quboMetrics?.converged ?? false;
+        shellRoot.taintDetailsJson = JSON.stringify(state.taintDetails ?? []);
+        shellRoot.parseSceneMetadata(event.metadata);
+        shellRoot.handleWatchSuccess();
+        shellRoot.coreState = shellRoot.resolveCoreState(shellRoot.a2uiSceneType, shellRoot.backendVerified);
+        if (shellRoot.coreState === "waiting_approval" && !event.next.approval) {
+            shellRoot.coreState = "failed_offline";
+            shellRoot.modalOpen = false;
+            shellRoot.cancelState = "unknown";
+        }
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: !shellRoot.fixtureMode && shellRoot.lastHudContact > 0 && shellRoot.consecutiveFailures === 0
+        onTriggered: {
+            if (Date.now() - shellRoot.lastHudContact > 15000) shellRoot.handlePollFailure();
         }
     }
 
     function handleWatchSuccess() {
         shellRoot.consecutiveFailures = 0;
         shellRoot.retryInterval = 2000;
-        hudStateTimer.interval = 2000;
     }
 
     function handleWatchFailure() {
         shellRoot.handlePollFailure();
     }
 
-    function handlePollSuccess() {
-        shellRoot.consecutiveFailures = 0;
-        shellRoot.retryInterval = 2000;
-        hudStateTimer.interval = 2000;
-    }
-
     function handlePollFailure() {
+        shellRoot.presentation = HudPresentation.invalidate(shellRoot.presentation);
+        shellRoot.backendVerified = false;
+        shellRoot.approvalActor = "system_gate";
+        shellRoot.approvalVerb = "";
+        shellRoot.approvalScope = "";
+        shellRoot.approvalTarget = "";
+        shellRoot.approvalDiff = "";
+        shellRoot.modalOpen = false;
         shellRoot.consecutiveFailures++;
-        if (shellRoot.consecutiveFailures === 1) {
-            shellRoot.retryInterval = 5000;
-        } else if (shellRoot.consecutiveFailures >= 2) {
-            shellRoot.retryInterval = 15000;
-            if (!shellRoot.gamingYieldActive) {
-                shellRoot.coreState = "failed_offline";
-                if (shellRoot.cancelState === "cancelling") {
-                    shellRoot.cancelState = "unknown";
-                }
-            }
+        shellRoot.retryInterval = shellRoot.consecutiveFailures === 1 ? 5000 : 15000;
+        shellRoot.coreState = shellRoot.gamingYieldActive ? "gaming" : "failed_offline";
+        if (shellRoot.cancelState === "cancelling") {
+            shellRoot.cancellation = { requestId: shellRoot.cancellation.requestId, requestSeq: shellRoot.cancellation.requestSeq, state: "unknown", deadline: 0 };
+            shellRoot.cancelState = "unknown";
         }
-        hudStateTimer.interval = shellRoot.retryInterval;
     }
 
     FrameAnimation {
@@ -396,7 +387,8 @@ ShellRoot {
                     // Single green pulse ONLY after backend verification
                     Rectangle {
                         id: verifyPulseRing
-                        visible: shellRoot.coreState === "completed" && shellRoot.backendVerified && !shellRoot.reducedMotion
+                        visible: HudPresentation.pulseVisible(shellRoot.gamingYieldActive, shellRoot.reducedMotion,
+                            shellRoot.backendVerified, shellRoot.coreState === "completed")
                         anchors.fill: parent
                         radius: AiosTokens.panelRadius
                         color: "transparent"
@@ -440,7 +432,8 @@ ShellRoot {
                                 spacing: 8
 
                                 Text {
-                                    text: AiosTokens.stateIcon(shellRoot.coreState) + " " + AiosTokens.stateLabel(shellRoot.coreState)
+                                    text: shellRoot.cancelState === "unknown" ? "Result unknown. Please check for yourself."
+                                        : AiosTokens.stateIcon(shellRoot.coreState) + " " + AiosTokens.stateLabel(shellRoot.coreState)
                                     color: AiosTokens.stateTextColor(shellRoot.coreState)
                                     font.family: AiosTokens.fontSans
                                     font.pixelSize: AiosTokens.bodySize
@@ -677,7 +670,8 @@ ShellRoot {
                                     font.bold: true
                                 }
                                 Text {
-                                    text: AiosTokens.stateIcon(shellRoot.coreState) + " " + AiosTokens.stateLabel(shellRoot.coreState)
+                                    text: shellRoot.cancelState === "unknown" ? "Result unknown. Please check for yourself."
+                                        : AiosTokens.stateIcon(shellRoot.coreState) + " " + AiosTokens.stateLabel(shellRoot.coreState)
                                     color: AiosTokens.stateTextColor(shellRoot.coreState)
                                     font.family: AiosTokens.fontMono
                                     font.pixelSize: AiosTokens.smallSize
@@ -753,7 +747,8 @@ ShellRoot {
                         spacing: 8
 
                         Text {
-                            text: AiosTokens.stateIcon(shellRoot.coreState) + " " + AiosTokens.stateLabel(shellRoot.coreState)
+                            text: shellRoot.cancelState === "unknown" ? "Result unknown. Please check for yourself."
+                                        : AiosTokens.stateIcon(shellRoot.coreState) + " " + AiosTokens.stateLabel(shellRoot.coreState)
                             color: AiosTokens.stateTextColor(shellRoot.coreState)
                             font.family: AiosTokens.fontMono
                             font.pixelSize: AiosTokens.smallSize
@@ -796,8 +791,10 @@ ShellRoot {
 
     // ── Exclusive-focus modal surface (intent entry & Tier-3 Approval Card) ──
     IntentApprovalModal {
-        open: shellRoot.modalOpen || shellRoot.coreState === "waiting_approval"
+        open: HudPresentation.modalVisible(shellRoot.gamingYieldActive, shellRoot.modalOpen,
+            shellRoot.coreState === "waiting_approval" && !shellRoot.approvalDismissed)
         approvalActive: shellRoot.coreState === "waiting_approval"
+        decisionTransportAvailable: shellRoot.decisionTransportAvailable
         localOfflineMode: shellRoot.localOfflineMode
         micActive: shellRoot.micActive
         reducedMotion: shellRoot.reducedMotion
@@ -813,6 +810,7 @@ ShellRoot {
         cancelState: shellRoot.cancelState
         onCloseRequested: {
             shellRoot.modalOpen = false;
+            shellRoot.approvalDismissed = true;
             shellRoot.ghostPillHidden = false;
             shellRoot.workspaceMode = "focused";
         }
@@ -820,16 +818,9 @@ ShellRoot {
         onIntentSubmitted: {
             shellRoot.modalOpen = false;
         }
-        onApproveRequested: {
-            shellRoot.modalOpen = false;
-        }
-        onEditRequested: {
-            shellRoot.coreState = "idle";
-            shellRoot.modalOpen = true;
-        }
-        onDenyRequested: {
-            shellRoot.modalOpen = false;
-            shellRoot.cancelState = "cancelling";
-        }
+        // No daemon approve/edit/deny RPC exists. Do not synthesize acknowledgement.
+        onApproveRequested: shellRoot.cancelState = "unknown"
+        onEditRequested: shellRoot.cancelState = "unknown"
+        onDenyRequested: shellRoot.cancelState = "unknown"
     }
 }
