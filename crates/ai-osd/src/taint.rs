@@ -61,26 +61,39 @@ impl CallerContext {
             peer_key,
             peer_uid: Some(uid),
             peer_pid: Some(pid),
-            cgroup_path: None,
+            cgroup_path: Some(format!("/user.slice/user-{uid}.slice/session-1.scope")),
             human_operator: Some(operator.to_string()),
             untrusted_origin: false,
         }
     }
 
-    /// Returns `true` when the caller originated from an untrusted or autonomous AI cgroup.
-    pub fn is_autonomous_cgroup(&self) -> bool {
+    /// Returns `true` only when the caller has a verified, non-autonomous human-session cgroup.
+    /// Unknown/missing cgroup provenance fails closed (`false`).
+    pub fn has_verified_human_session_cgroup(&self) -> bool {
         if self.untrusted_origin {
-            return true;
+            return false;
         }
+        let Some(uid) = self.peer_uid else {
+            return false;
+        };
         let Some(path) = self.cgroup_path.as_deref() else {
             return false;
         };
         let lower = path.to_ascii_lowercase();
-        lower.contains("ai-core.slice")
+        if lower.is_empty()
+            || lower.contains("ai-core.slice")
             || lower.contains("ai-worker")
             || lower.contains("ephemeral-worker")
             || lower.contains("ai-gpu-router")
             || lower.contains("ai-cpu-router")
+            || lower.contains("system.slice")
+        {
+            return false;
+        }
+        if lower.contains("user.slice") && !lower.contains(&format!("user-{uid}.slice")) {
+            return false;
+        }
+        true
     }
 }
 

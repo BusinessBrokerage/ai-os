@@ -791,9 +791,12 @@ def _manifest_target_vram_mb(manifest: dict[str, Any]) -> int | None:
     if isinstance(gpu_desc, str):
         import re
 
-        match = re.search(r"([\d,]+)\s*MB\b", gpu_desc, flags=re.IGNORECASE)
+        match = re.search(r"(?<![-\d,])([1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)\s*MB\b", gpu_desc, flags=re.IGNORECASE)
         if match:
-            parsed = int(match.group(1).replace(",", ""))
+            try:
+                parsed = int(match.group(1).replace(",", ""))
+            except ValueError:
+                return None
             if parsed > 0:
                 return parsed
     return None

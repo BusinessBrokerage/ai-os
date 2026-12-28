@@ -121,6 +121,7 @@ fn run_command_with_timeout(
 ) -> Result<std::process::Output, String> {
     use std::io::Read as _;
     use std::process::{Command, Output, Stdio};
+    use std::sync::mpsc;
     use std::time::Instant;
 
     let mut child = Command::new(program)
@@ -131,19 +132,21 @@ fn run_command_with_timeout(
         .map_err(|e| format!("{program} spawn failed: {e}"))?;
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
-    let out_thread = std::thread::spawn(move || {
+    let (out_tx, out_rx) = mpsc::channel();
+    let (err_tx, err_rx) = mpsc::channel();
+    let _out_thread = std::thread::spawn(move || {
         let mut buf = Vec::default();
         if let Some(ref mut pipe) = stdout_pipe {
             let _ = pipe.read_to_end(&mut buf);
         }
-        buf
+        let _ = out_tx.send(buf);
     });
-    let err_thread = std::thread::spawn(move || {
+    let _err_thread = std::thread::spawn(move || {
         let mut buf = Vec::default();
         if let Some(ref mut pipe) = stderr_pipe {
             let _ = pipe.read_to_end(&mut buf);
         }
-        buf
+        let _ = err_tx.send(buf);
     });
 
     let deadline = Instant::now() + timeout;
@@ -154,10 +157,6 @@ fn run_command_with_timeout(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    // Detach reader threads on timeout so a grandchild inheriting stdout/stderr
-                    // cannot stall mandatory safety shutdowns.
-                    drop(out_thread);
-                    drop(err_thread);
                     return Err(format!(
                         "{program} timed out after {} ms",
                         timeout.as_millis()
@@ -168,14 +167,18 @@ fn run_command_with_timeout(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = out_thread.join();
-                let _ = err_thread.join();
                 return Err(format!("{program} wait failed: {e}"));
             }
         }
     };
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    let out_rem = deadline.saturating_duration_since(Instant::now());
+    let stdout = out_rx
+        .recv_timeout(out_rem)
+        .map_err(|_| format!("{program} stdout pipe timed out after {} ms", timeout.as_millis()))?;
+    let err_rem = deadline.saturating_duration_since(Instant::now());
+    let stderr = err_rx
+        .recv_timeout(err_rem)
+        .map_err(|_| format!("{program} stderr pipe timed out after {} ms", timeout.as_millis()))?;
     Ok(Output {
         status,
         stdout,
@@ -199,45 +202,33 @@ fn is_transitional_state(state: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-struct RouterReconcileLock(std::path::PathBuf);
-
-#[cfg(any(target_os = "linux", test))]
-const ROUTER_LOCK_STALE_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+struct RouterReconcileLock {
+    _file: fs::File,
+}
 
 #[cfg(any(target_os = "linux", test))]
 impl RouterReconcileLock {
     fn acquire(dir: &std::path::Path, timeout: std::time::Duration) -> Result<Self, String> {
         let lock_path = dir.join("router_reconcile.lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|err| format!("failed to open {}: {err}", lock_path.display()))?;
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock_path)
-            {
-                Ok(_) => return Ok(Self(lock_path)),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Ok(meta) = fs::metadata(&lock_path) {
-                        if let Ok(modified) = meta.modified() {
-                            if modified.elapsed().is_ok_and(|age| age > ROUTER_LOCK_STALE_AGE) {
-                                let _ = fs::remove_file(&lock_path);
-                                continue;
-                            }
-                        }
-                    }
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(fs::TryLockError::WouldBlock) => {
                     if std::time::Instant::now() >= deadline {
-                        return Err(format!(
-                            "timed out acquiring {}",
-                            lock_path.display()
-                        ));
+                        return Err(format!("timed out acquiring {}", lock_path.display()));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                Err(err) => {
-                    return Err(format!(
-                        "failed to acquire {}: {err}",
-                        lock_path.display()
-                    ));
+                Err(fs::TryLockError::Error(err)) => {
+                    return Err(format!("failed to lock {}: {err}", lock_path.display()));
                 }
             }
         }
@@ -245,10 +236,23 @@ impl RouterReconcileLock {
 }
 
 #[cfg(any(target_os = "linux", test))]
-impl Drop for RouterReconcileLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+fn compensate_stop_with<A, W>(
+    unit: &str,
+    action_fn: &mut A,
+    wait_state_fn: &mut W,
+) -> Vec<String>
+where
+    A: FnMut(&str, &str) -> Result<(), String>,
+    W: FnMut(&str, fn(&str) -> bool) -> Result<String, String>,
+{
+    let mut errors: Vec<String> = Vec::default();
+    if let Err(err) = action_fn("stop", unit) {
+        errors.push(err);
     }
+    if let Err(err) = wait_state_fn(unit, is_terminal_inactive_state) {
+        errors.push(err);
+    }
+    errors
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -308,18 +312,23 @@ where
     if gaming_marker.exists() {
         return Ok(());
     }
-    action_fn("start", unit)?;
-    let post_state = wait_state_fn(unit, |s| !is_transitional_state(s))?;
+    if let Err(err) = action_fn("start", unit) {
+        let mut errors = vec![err];
+        errors.extend(compensate_stop_with(unit, &mut action_fn, &mut wait_state_fn));
+        return Err(errors.join("; "));
+    }
+    let post_state = match wait_state_fn(unit, |s| !is_transitional_state(s)) {
+        Ok(state) => state,
+        Err(err) => {
+            let mut errors = vec![err];
+            errors.extend(compensate_stop_with(unit, &mut action_fn, &mut wait_state_fn));
+            return Err(errors.join("; "));
+        }
+    };
     // Recheck gaming eligibility after activation; compensate with a verified stop if racing.
     if gaming_marker.exists() {
         if is_running_state(&post_state) {
-            let mut errors: Vec<String> = Vec::default();
-            if let Err(err) = action_fn("stop", unit) {
-                errors.push(err);
-            }
-            if let Err(err) = wait_state_fn(unit, is_terminal_inactive_state) {
-                errors.push(err);
-            }
+            let errors = compensate_stop_with(unit, &mut action_fn, &mut wait_state_fn);
             return if errors.is_empty() {
                 Ok(())
             } else {
@@ -356,16 +365,21 @@ where
         return Ok(());
     }
     // try-restart is a no-op if an intervening gaming/operator stop occurred.
-    action_fn("try-restart", unit)?;
-    let post_state = wait_state_fn(unit, |s| !is_transitional_state(s))?;
+    if let Err(err) = action_fn("try-restart", unit) {
+        let mut errors = vec![err];
+        errors.extend(compensate_stop_with(unit, &mut action_fn, &mut wait_state_fn));
+        return Err(errors.join("; "));
+    }
+    let post_state = match wait_state_fn(unit, |s| !is_transitional_state(s)) {
+        Ok(state) => state,
+        Err(err) => {
+            let mut errors = vec![err];
+            errors.extend(compensate_stop_with(unit, &mut action_fn, &mut wait_state_fn));
+            return Err(errors.join("; "));
+        }
+    };
     if gaming_marker.exists() && is_running_state(&post_state) {
-        let mut errors: Vec<String> = Vec::default();
-        if let Err(err) = action_fn("stop", unit) {
-            errors.push(err);
-        }
-        if let Err(err) = wait_state_fn(unit, is_terminal_inactive_state) {
-            errors.push(err);
-        }
+        let errors = compensate_stop_with(unit, &mut action_fn, &mut wait_state_fn);
         return if errors.is_empty() {
             Ok(())
         } else {
@@ -1334,6 +1348,121 @@ GPU 00000000:01:00.0
         let err = res.expect_err("hanging child must time out");
         assert!(err.contains("timed out"), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn run_command_with_timeout_bounds_inherited_grandchild_pipe() {
+        let started = std::time::Instant::now();
+        // Direct child exits immediately while grandchild keeps stdout pipe open past deadline.
+        #[cfg(windows)]
+        let res = run_command_with_timeout(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "Start-Process -FilePath ping -ArgumentList '-n','5','127.0.0.1' -NoNewWindow",
+            ],
+            std::time::Duration::from_millis(400),
+        );
+        #[cfg(not(windows))]
+        let res = run_command_with_timeout(
+            "sh",
+            &["-c", "sleep 5 &"],
+            std::time::Duration::from_millis(400),
+        );
+        // Either the OS closes the pipe promptly or recv_timeout fails fast within the deadline.
+        let _ = res;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn router_reconcile_lock_uses_os_lock_without_unlinking() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-flock-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let lock_path = dir.join("router_reconcile.lock");
+        let first = RouterReconcileLock::acquire(&dir, std::time::Duration::from_millis(100))
+            .expect("first lock");
+        assert!(lock_path.exists());
+        assert!(
+            RouterReconcileLock::acquire(&dir, std::time::Duration::from_millis(60)).is_err(),
+            "second lock must block while first OS lock is held"
+        );
+        drop(first);
+        assert!(lock_path.exists(), "lockfile inode must not be unlinked on Drop");
+        let _second = RouterReconcileLock::acquire(&dir, std::time::Duration::from_millis(100))
+            .expect("second lock succeeds after release");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_start_and_restart_compensate_on_timeout_while_holding_lock() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-hw-probe-timeout-comp-{}-{nonce:x}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let mut start_actions: Vec<String> = Vec::default();
+        let err = reconcile_start_with(
+            &dir,
+            "ai-gpu-router.service",
+            "gpu_router.policy_stopped",
+            "gpu_preset.applied",
+            "v1",
+            |action, _| {
+                start_actions.push(action.to_string());
+                // Lock must still be held during compensating stop.
+                assert!(
+                    RouterReconcileLock::acquire(&dir, std::time::Duration::from_millis(20))
+                        .is_err(),
+                    "reconcile lock must remain held during compensation"
+                );
+                if action == "start" {
+                    return Err("systemctl start timed out".to_string());
+                }
+                Ok(())
+            },
+            |_, _| Ok("inactive".to_string()),
+        )
+        .expect_err("timed-out start must error after compensation");
+        assert!(err.contains("timed out"), "{err}");
+        assert_eq!(start_actions, vec!["start", "stop"]);
+
+        let mut restart_actions: Vec<String> = Vec::default();
+        let err2 = reconcile_restart_with(
+            &dir,
+            "ai-gpu-router.service",
+            "gpu_preset.applied",
+            "v2",
+            |action, _| {
+                restart_actions.push(action.to_string());
+                assert!(
+                    RouterReconcileLock::acquire(&dir, std::time::Duration::from_millis(20))
+                        .is_err(),
+                    "reconcile lock must remain held during restart compensation"
+                );
+                if action == "try-restart" {
+                    return Err("systemctl try-restart timed out".to_string());
+                }
+                Ok(())
+            },
+            |_, _| Ok("inactive".to_string()),
+        )
+        .expect_err("timed-out try-restart must error after compensation");
+        assert!(err2.contains("timed out"), "{err2}");
+        assert_eq!(restart_actions, vec!["try-restart", "stop"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -180,7 +180,8 @@ class PrebootGateTests(unittest.TestCase):
         self.assertIn("group: promote-stable", ci)
         self.assertIn("Prior :stable digest", ci)
         self.assertIn("Promotion Recovery Record", ci)
-        self.assertIn("cannot inspect prior", ci)
+        self.assertIn("MANIFEST_UNKNOWN", ci)
+        self.assertIn("/manifests/stable", ci)
         self.assertIn("--prefer-index=false", ci)
         self.assertIn('--certificate-identity "$cert_identity"', ci)
         self.assertNotIn("type=gha,mode=max", ci)
@@ -239,7 +240,7 @@ class PrebootGateTests(unittest.TestCase):
         for env_fixture, app_fixture, actor in bad_cases:
             with self.assertRaises(ValueError):
                 verify_approval_records(env_fixture, app_fixture, actor)
-        # Prior run attempt must be rejected when expected_run_attempt is supplied.
+        # Prior or missing run_attempt provenance must fail closed.
         with self.assertRaises(ValueError):
             verify_approval_records(
                 env_ok,
@@ -247,12 +248,38 @@ class PrebootGateTests(unittest.TestCase):
                 "bob",
                 expected_run_attempt=2,
             )
+        with self.assertRaises(ValueError):
+            verify_approval_records(
+                env_ok,
+                approvals_ok,
+                "bob",
+                expected_run_attempt=2,
+                run_info={"run_attempt": 2},
+            )
+        with self.assertRaises(ValueError):
+            verify_approval_records(
+                env_ok,
+                approvals_ok,
+                "bob",
+                expected_run_attempt=1,
+            )
+        self.assertEqual(
+            verify_approval_records(
+                env_ok,
+                approvals_ok,
+                "bob",
+                expected_run_attempt=1,
+                run_info={"run_attempt": 1},
+            ),
+            ["alice"],
+        )
         self.assertEqual(
             verify_approval_records(
                 env_ok,
                 [{**approvals_ok[0], "run_attempt": 2}],
                 "bob",
                 expected_run_attempt=2,
+                run_info={"run_attempt": 2},
             ),
             ["alice"],
         )

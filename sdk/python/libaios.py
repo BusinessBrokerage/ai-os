@@ -72,6 +72,7 @@ class AiosClient:
         timeout_s: float = 10.0,
         *,
         runtime_dir: str | pathlib.Path | None = None,
+        no_host_yield: bool = False,
     ) -> dict[str, Any]:
         """Cross-platform helper invoking `ai-osd --serve-stdio` for one RPC frame."""
         req = json.dumps(
@@ -81,6 +82,8 @@ class AiosClient:
         cmd = [str(binary_path)]
         if runtime_dir is not None:
             cmd.extend(["--runtime-dir", str(runtime_dir)])
+        if no_host_yield:
+            cmd.append("--no-host-yield")
         cmd.append("--serve-stdio")
         proc = subprocess.run(
             cmd,
