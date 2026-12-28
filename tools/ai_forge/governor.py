@@ -53,11 +53,22 @@ def linux_memory() -> tuple[float | None, float | None, float | None]:
     """Read host physical and commit metrics without guessing unavailable data."""
     try:
         fields = {}
+        required = {"MemTotal", "MemAvailable", "CommitLimit", "Committed_AS"}
         for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
             name, sep, value = line.partition(":")
+            if name not in required:
+                continue
             parts = value.split()
-            if sep and len(parts) == 2 and parts[1] == "kB":
-                fields[name] = int(parts[0])
+            # Never let a duplicate overwrite a required reading. Validate raw
+            # kB integers before converting them to floating-point MiB.
+            if (not sep or name in fields or len(parts) != 2 or parts[1] != "kB"
+                    or not parts[0].isascii() or not parts[0].isdigit()
+                    or len(parts[0]) > 16):
+                return None, None, None
+            amount = int(parts[0])
+            if not _number(amount):
+                return None, None, None
+            fields[name] = amount
         total, available, limit, committed = (fields[k] for k in
                                               ("MemTotal", "MemAvailable", "CommitLimit", "Committed_AS"))
         if total <= 0 or not 0 <= available <= total or committed < 0 or limit < committed:

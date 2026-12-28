@@ -127,6 +127,20 @@ class GovernorTests(unittest.TestCase):
         self.gov.record_outcome(self.job, ram_mib=10000, vram_mib=None, outcome="failed", complete=False)
         self.assertEqual(self.gov.forecast(self.job)["ram_mib"], 360)
 
+    def test_linux_memory_rejects_duplicate_and_unrepresentable_fields(self):
+        sample = "MemTotal: 16384 kB\nMemAvailable: 4096 kB\nCommitLimit: 20000 kB\nCommitted_AS: 8000 kB\n"
+        for malformed in (
+                sample + "MemAvailable: 16000 kB\n",
+                sample + "MemTotal: bogus\n",
+                sample.replace("4096 kB", "4_096 kB"),
+                sample.replace("4096 kB", "+4096 kB"),
+                sample.replace("16384 kB", "1" + "0" * 400 + " kB"),
+                sample.replace("20000 kB", str(2**53) + " kB")):
+            with self.subTest(malformed=malformed[:100]), patch("pathlib.Path.read_text", return_value=malformed):
+                self.assertEqual(linux_memory(), (None, None, None))
+        with patch("pathlib.Path.read_text", return_value=sample + "HugePages_Total: 0\n"):
+            self.assertEqual(linux_memory(), (12, 4, 12000 / 1024))
+
     def test_linux_memory_missing_and_malformed_fail_closed(self):
         sample = "MemTotal: 16384 kB\nMemAvailable: 4096 kB\nCommitLimit: 20000 kB\nCommitted_AS: 8000 kB\n"
         with patch("pathlib.Path.read_text", return_value=sample):
