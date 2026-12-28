@@ -5,6 +5,7 @@
 
 | Phase | Error Signature | Root Cause | Verified Fix | Regression Check |
 | :--- | :--- | :--- | :--- | :--- |
+| P0 | A GPU lease older than 300 seconds could be reclaimed while its owner was running | Age was checked before process liveness | Do not classify a valid live owner stale by age; unknown owners remain locked. Existing file reclamation is not a host-wide broker and still needs race-safe replacement | `python -m unittest tools.ai_forge.tests.test_governor` |
 | P0 | `camel_lsm.bpf.c` verifier reject / network lockout / 4096-cgroup bypass | `bpf_d_path` in non-sleepable `lsm/file_open`; unconditional `enforce_trifecta_egress()`; `sock->sk_family` invalid; `BPF_MAP_TYPE_HASH` 4096 cap fail-open; missing `TAINT_EXTERNAL` writer | `SEC("lsm.s/file_open")` + `vmlinux.h` + `BPF_MAP_TYPE_CGRP_STORAGE` + `PERCPU_ARRAY` scratch + `ai-osd` `TAINT_EXTERNAL` sync + `0x3` gate | `make -C kernel-ai verify` in `ci-bootc.yml` |
 | P0 | `GET :12349/v1/models` `404` or `403` | GameDevAI serves `/health` and `/v1/chat/completions` without `Origin` | Probe `/health` and verify one resident model via `lms ps --json` | `python scripts/local_worker.py --self-test` |
 | P0 | `POST /models/unload` ignored / residual VRAM | `llama-server` router mode requires `{"model":"<id>"}` JSON and keeps ~200 MiB CUDA ctx | POST per-model JSON, poll `nvidia-smi == 0 MiB`, fallback `systemctl stop` + re-poll | `bash os/scripts/test_ai-os-gpu-yield-test.sh` |

@@ -102,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
         from .cto.cli import main as cto_main
 
         return cto_main(command_args[1:], default_root=repo_root)
+    if command_args and command_args[0] == "governor":
+        from .governor import cli_main
+
+        return cli_main(command_args[1:])
     parser = argparse.ArgumentParser(
         prog="ai-forge",
         description="Local-first AI task & build orchestration engine for AI-OS",

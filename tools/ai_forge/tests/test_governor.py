@@ -1,0 +1,110 @@
+import json
+import io
+import os
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing, redirect_stdout
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from tools.ai_forge.backends import _lease_file_is_stale
+from tools.ai_forge.governor import ShadowGovernor, Snapshot, Workload, cli_main, live_snapshot, linux_memory
+
+
+class GovernorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "governor.db"
+        self.gov = ShadowGovernor(self.db)
+        self.job = Workload("model", "q4", "runtime1", 4096, "cline", "coding", "cold", 100, 50)
+        self.snapshot = Snapshot(100, 10000, 3000, 4000, 4000, "internal", True)
+
+    def test_shadow_fit_and_policy_limits(self):
+        result = self.gov.recommend(self.job, self.snapshot, now=101)
+        self.assertEqual(result["recommendation"], "WOULD_FIT")
+        self.assertFalse(result["authorizes_dispatch"])
+        for snap in (replace(self.snapshot, ram_used_mib=13400),
+                     replace(self.snapshot, ram_available_mib=10),
+                     replace(self.snapshot, commit_headroom_mib=10),
+                     replace(self.snapshot, vram_used_mib=4750, display="external")):
+            self.assertEqual(self.gov.recommend(self.job, snap, now=101)["recommendation"], "HOLD")
+
+    def test_missing_stale_and_invalid_are_hold(self):
+        for snap in (replace(self.snapshot, vram_used_mib=None),
+                     replace(self.snapshot, ram_used_mib=float("nan")),
+                     replace(self.snapshot, display=None),
+                     replace(self.snapshot, active_jobs_known=False),
+                     replace(self.snapshot, captured_at=90),
+                     replace(self.snapshot, captured_at=102)):
+            self.assertEqual(self.gov.recommend(self.job, snap, now=101)["recommendation"], "HOLD")
+        result = self.gov.recommend(self.job, replace(self.snapshot, display=None, ram_used_mib=13500), now=101)
+        self.assertIn("host RAM ceiling", result["reasons"])
+
+    def test_history_is_grouped_and_oom_is_lower_bound(self):
+        for _ in range(30):
+            self.gov.record_outcome(self.job, ram_mib=200, vram_mib=100, outcome="failed", complete=True)
+        self.gov.record_outcome(self.job, ram_mib=900, vram_mib=None, outcome="oom", complete=False)
+        forecast = self.gov.forecast(self.job)
+        self.assertEqual(forecast["ram_mib"], 1080)
+        self.assertEqual(forecast["vram_mib"], 120)
+        self.assertEqual(self.gov.forecast(replace(self.job, residency="warm"))["ram_mib"], 120)
+        self.assertEqual(self.gov.forecast(replace(self.job, runtime="runtime2"))["comparable_complete_runs"], 0)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM governor_outcomes").fetchone()[0], 31)
+
+    def test_old_live_owner_not_stale(self):
+        path = Path(self.tmp.name) / "lease"
+        path.write_text(json.dumps({"pid": os.getpid(), "acquired_at": 1}), encoding="utf-8")
+        self.assertFalse(_lease_file_is_stale(path, ttl_s=1))
+        with patch("tools.ai_forge.backends._pid_is_alive", return_value=False):
+            self.assertTrue(_lease_file_is_stale(path, ttl_s=1))
+
+    def test_live_snapshot_never_invents_topology_or_jobs(self):
+        with patch("tools.ai_forge.governor.windows_memory", return_value=(10000, 3000, 4000)), \
+             patch("tools.ai_forge.governor.linux_memory", return_value=(10000, 3000, 4000)), \
+             patch("tools.ai_forge.bench_telemetry.WindowsResourceMonitor.sample_gpu", return_value=(4000, 0)):
+            sample = live_snapshot()
+        self.assertEqual((sample.ram_used_mib, sample.vram_used_mib), (10000, 4000))
+        self.assertIsNone(sample.display)
+        self.assertFalse(sample.active_jobs_known)
+        self.assertEqual(self.gov.recommend(self.job, sample)["recommendation"], "HOLD")
+
+    def test_cli_writes_advisory_only_and_missing_sensors_hold(self):
+        args = ["--model", "m", "--quantization", "q4", "--runtime", "r",
+                "--context", "4096", "--agent", "cline", "--job-type", "coding",
+                "--residency", "cold", "--ram-mib", "100", "--vram-mib", "50"]
+        with patch.dict(os.environ, {"AIOS_STATE_DIR": self.tmp.name}), \
+             patch("tools.ai_forge.governor.live_snapshot", return_value=self.snapshot), \
+             redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli_main(args), 0)
+        result = json.loads(out.getvalue())
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(result["observed_budgets"]["ram_policy_remaining_mib"], 3500)
+        with closing(sqlite3.connect(Path(self.tmp.name) / "governor-shadow.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM governor_predictions").fetchone()[0], 1)
+
+    def test_history_thresholds_and_incomplete_failed_runs(self):
+        for _ in range(9):
+            self.gov.record_outcome(self.job, ram_mib=300, vram_mib=40, outcome="failed", complete=True)
+        self.assertEqual(self.gov.forecast(self.job)["ram_mib"], 120)
+        self.gov.record_outcome(self.job, ram_mib=300, vram_mib=40, outcome="failed", complete=True)
+        self.assertEqual(self.gov.forecast(self.job)["ram_mib"], 360)
+        self.gov.record_outcome(self.job, ram_mib=10000, vram_mib=None, outcome="failed", complete=False)
+        self.assertEqual(self.gov.forecast(self.job)["ram_mib"], 360)
+
+    def test_linux_memory_missing_and_malformed_fail_closed(self):
+        sample = "MemTotal: 16384 kB\nMemAvailable: 4096 kB\nCommitLimit: 20000 kB\nCommitted_AS: 8000 kB\n"
+        with patch("pathlib.Path.read_text", return_value=sample):
+            self.assertEqual(linux_memory(), (12, 4, 12000 / 1024))
+        for text in ("", sample.replace("4096 kB", "invalid kB"),
+                     sample.replace("4096 kB", "99999 kB"),
+                     sample.replace("20000 kB", "1 kB")):
+            with patch("pathlib.Path.read_text", return_value=text):
+                self.assertEqual(linux_memory(), (None, None, None))
+
+
+if __name__ == "__main__":
+    unittest.main()

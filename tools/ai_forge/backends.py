@@ -271,11 +271,10 @@ def _lease_file_is_stale(path: pathlib.Path, ttl_s: float = _GPU_LEASE_TTL_S) ->
         return (time.time() - stat_info.st_mtime) >= 5.0
     if not isinstance(meta, dict):
         return True
-    acquired_at = float(meta.get("acquired_at", 0) or 0)
-    if acquired_at > 0 and (time.time() - acquired_at) >= ttl_s:
-        return True
     pid = meta.get("pid")
-    return bool(isinstance(pid, int) and not isinstance(pid, bool) and not _pid_is_alive(pid))
+    # Age alone cannot prove a running generation has stopped. Unknown owners
+    # remain locked rather than being reclaimed based on a timeout.
+    return bool(isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and not _pid_is_alive(pid))
 
 
 class HostGpuLease:

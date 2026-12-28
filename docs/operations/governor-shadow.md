@@ -1,0 +1,46 @@
+# Resource governor: initial shadow library
+
+`tools/ai_forge/governor.py` provides a deterministic Python API for
+recording workload outcomes and computing advisory estimates. It is not a
+service, is not wired to dispatch, and does not reserve resources. `WOULD_FIT`
+is not permission to start a workload. No applications are closed.
+
+Workload grouping includes model, quantization, runtime, context, agent, job
+type and cold/warm state. Inputs must be incremental peaks in MiB, not total
+host memory. Estimates use a static floor, historical peaks after ten complete
+runs, P95 after thirty, a 20% margin, and all observed OOM lower bounds.
+These thresholds are provisional, not validated production calibration.
+The caller supplies snapshots and must independently measure all required
+fields; unknown active jobs, stale readings and unknown display topology yield
+`HOLD`. Physical RAM, commit and the hard RAM/VRAM ceilings are separate checks.
+
+The SQLite database path is explicitly selected by the caller. It stores
+outcomes and predictions, but is not a host-wide reservation store. Inputs
+are not authenticated and the API is intended only for local evaluation.
+On Windows, a read-only pilot collects physical RAM and commit with
+`GetPerformanceInfo` and GPU usage through the existing NVIDIA sampler:
+
+```powershell
+python tools/ai-forge.py governor --model lfm3 --quantization q4 --runtime lm-studio --context 4096 --agent cline --job-type coding --residency cold --ram-mib 1480 --vram-mib 0
+```
+
+On Linux, the same command reads `/proc/meminfo` and NVIDIA usage where
+available. Linux parsing is fixture-tested but not yet verified on a real
+Bazzite host.
+
+The estimates are caller-supplied incremental MiB, not measured guarantees.
+Results are saved to `governor-shadow.sqlite3` under `AIOS_STATE_DIR`, or the
+existing Forge state directory by default. Windows display topology and a
+complete host-wide job inventory are not yet established, so this pilot
+intentionally returns `HOLD` even if individual budgets appear sufficient.
+It does not issue inference calls or modify processes.
+
+PSI, process/job attribution, protected host IPC, shared atomic reservations,
+reconciliation, resource attribution, recovery approvals and client
+integration remain unimplemented. Forge and Studio continue to have separate
+resource accounting. Do not rely on the legacy GPU lock as host-wide
+serialization across worktrees; its stale-file removal still has races.
+
+Linux/VM enforcement and release approval remain unverified. Automated
+recovery and production activation require replay evidence and independent
+human review.
