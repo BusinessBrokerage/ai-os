@@ -3,7 +3,7 @@
 - **Status:** Accepted (Phase 1 Architecture Lock — Phase 2 implementation pending human review)
 - **Date:** 2026-12-28
 - **Baseline:** branch `feat/unify-ai-os-v3` at `2920050` (draft PR #5, **5/5 DeepSource**, **5/5 CodeQL**, `test-engine`, `test-windows`, `Clippy/Ruff/ShellCheck` PASS)
-- **Related:** [ADR-001](001-kernel-and-os-base.md), [ADR-002](002-hardware-and-model-matrix.md), [ADR-003](003-taint-security-and-sandbox.md), [ADR-005](005-enterprise-os-reference-architecture.md), [models.manifest.json](../../benchmarks/models.manifest.json), [challengers.json](../../benchmarks/challengers.json)
+- **Related:** [ADR-001](001-kernel-and-os-base.md), [ADR-002](002-hardware-and-model-matrix.md), [ADR-003](003-taint-security-and-sandbox.md), [ADR-005](005-enterprise-os-reference-architecture.md), [ADR-007](007-agent-skills-standard-and-nvidia-skill-governance.md), [models.manifest.json](../../benchmarks/models.manifest.json), [challengers.json](../../benchmarks/challengers.json)
 
 ## Context
 
@@ -25,7 +25,7 @@ Lock the reconciled **6-Vendor Zero-Submission MVP Stack** without modifying `os
 | **1. OS Runtime** | Static CUDA `llama-server` (`sm_86`) + `ai-osd` / `ai-hw-probe` | `$0` (MIT / Apache 2.0) | Preserves `ExecCondition=`, `ai-core.slice`, `ai-os-airgap.nft`, and `<2s` gaming yield. Rejects RamaLama container bloat. |
 | **2. Local GPU Models** | `Qwen3.5-4B-Q4_K_M` / `9B-UD-IQ3_XXS` baseline + opt-in challengers (`Gemma 4 E2B-it`, `Gemma 4 E4B-it` **PLE-CPU only**, `Nemotron-3-Nano-4B`) | `$0` (Apache 2.0 / NVIDIA Open Model License) | Strictly 1 resident GPU model under `5,300`/`4,800 MB` VRAM caps. Full-GPU `E4B` is prohibited. |
 | **3. CPU Offload** | `llama-server` CPU (`nomic-embed-text-v1.5`, `350 MB` RAM) + `sherpa-onnx` (`moonshine-v2` + optional NVIDIA `parakeet-tdt-0.6b-v3-int8`) | `$0` (MIT / Apache 2.0 / CC-BY-4.0) | `0 MB` GPU VRAM, AMD+Intel portable. Rejects OpenVINO GenAI. |
-| **4. Local Vector DB** | `sqlite-vec + FTS5` in lean Rust `ai-osd`; optional `@lancedb/lancedb` exclusively in **Product B (`studio/`)** | `$0` (Apache 2.0) | Keeps Rust daemon minimal while enabling zero-copy disk-backed RAG for large Studio knowledge packs. |
+| **4. Local Vector DB** | `sqlite-vec + FTS5` in lean Rust `ai-osd`; optional `@lancedb/lancedb` (+ optional `nemo-retriever` `26.8.1` local ingestion) exclusively in **Product B (`studio/`)** | `$0` (Apache 2.0) | Keeps Rust daemon minimal while enabling zero-copy disk-backed RAG for large Studio knowledge packs. `nemo-retriever[local]` runs CPU-only or post-GPU-yield. |
 | **5. OCI & Edge Control Plane** | `ghcr.io` + keyless Cosign OIDC (`bootc` OS images) + **Cloudflare Workers + R2 Free** (`100K req/day`, `10 GB` R2) | `$0` (upgradeable to CF Startups credits later) | OS images stay on `ghcr.io`. `cloud/worker/` hosts manifests, auth, and overflow routing; excluded from `bootc` OS image via `.dockerignore`/`.containerignore`. |
 | **6. Cloud Overflow** | Single opt-in OpenAI-compatible client: **GroqCloud Free** (`gpt-oss-120b` / `qwen3.8-27b`) + **BYOK** -> future **Azure AI Foundry credits** | `$0` (`100 RPD` alpha; BYOK unlimited; `$1K–$150K` credits later) | Default **OFF** (`AIOS_CLOUD_OVERFLOW_OPT_IN=0`). Fail-closed when `ai-os-airgap.service` is active or `IntentGate` reports `TAINT_SECRET_READ`. |
 | **7. Telemetry & Analytics** | **PostHog Cloud Free ONLY** (`1M` analytics + `1M` flags + `100K` AI obs + `100K` errors/mo) | `$0` (MIT / Free Cloud) | Consolidates Helicone into PostHog. Default **OFF** (`AIOS_TELEMETRY_OPT_IN=0`). Airgap-blocked. Zero prompts, responses, file paths, or PII. |
@@ -44,7 +44,7 @@ All unpinned challenger models live in [benchmarks/challengers.json](../../bench
 ## Phase 2 Scope (Locked for Next Review)
 
 1. **`cloud/worker/`** (excluded from `bootc` OS image): Cloudflare Worker + `wrangler.toml` exposing `GET /v1/manifests/models.json` (R2, zero egress) and `POST /v1/overflow/chat/completions` (Groq / Azure / BYOK passthrough, anonymized PostHog AI Observability metrics, `429` backoff).
-2. **`studio/` opt-in controls & fail-closed tests:** Overflow toggle (`off` default), airgap + `TAINT_SECRET_READ` enforcement, PostHog payload scrubbing verification in `studio/tests/studio.test.mjs`, and optional `@lancedb/lancedb` RAG adapter for Product B knowledge packs.
+2. **`studio/` opt-in controls & fail-closed tests:** Overflow toggle (`off` default), airgap + `TAINT_SECRET_READ` enforcement, PostHog payload scrubbing verification in `studio/tests/studio.test.mjs`, and optional `@lancedb/lancedb` Studio RAG adapter (optionally fed by offline `nemo-retriever` `26.8.1` CLI local LanceDB ingestion, `Apache-2.0`, CPU-only or post-GPU-yield to preserve the 1-resident-GPU-model / `5,300`/`4,800 MB` VRAM caps; see [ADR-007](007-agent-skills-standard-and-nvidia-skill-governance.md)).
 3. **Stage 1 live RTX 3060 comparison:** Benchmark `Qwen3.5-4B` vs `Gemma 4 E2B-it` vs `Gemma 4 E4B-it (PLE-CPU)` vs `Nemotron-3-Nano-4B` under `5,300`/`4,800 MB` caps and pin verified SHA-256 hashes before any promotion into `models.manifest.json`.
 
 ## Consequences
