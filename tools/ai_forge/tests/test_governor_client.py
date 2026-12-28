@@ -28,6 +28,15 @@ class ShadowClientTests(unittest.TestCase):
             self.assertEqual(preview(enabled=True, ram_mib=float("nan"), vram_mib=0, gpu=False)["decision"], "HOLD")
             make_socket.assert_not_called()
 
+    def test_oversized_numeric_request_never_opens_socket(self):
+        with patch("tools.ai_forge.governor_client.socket.socket") as make_socket:
+            for invalid in (10**1000, -(10**1000), 2**63, 1e308):
+                for ram, vram in ((invalid, 0), (100, invalid)):
+                    result = preview(enabled=True, ram_mib=ram, vram_mib=vram, gpu=True)
+                    self.assertEqual(result["decision"], "HOLD")
+                    self.assertFalse(result["authorizes_dispatch"])
+            make_socket.assert_not_called()
+
     def test_unsupported_platform_returns_hold(self):
         with patch("tools.ai_forge.governor_client.sys.platform", "win32"), \
              patch("tools.ai_forge.governor_client.socket.socket") as make_socket:

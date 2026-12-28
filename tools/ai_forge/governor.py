@@ -82,7 +82,9 @@ def live_snapshot() -> "Snapshot":
 
 
 def _number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    # Bound values before any float conversion or SQLite/JSON persistence.
+    # This representability bound is not a resource ceiling or authorization.
+    return type(value) in (int, float) and 0 <= value <= (1 << 53) - 1
 
 
 @dataclass(frozen=True)

@@ -43,6 +43,24 @@ class GovernorTests(unittest.TestCase):
         result = self.gov.recommend(self.job, replace(self.snapshot, display=None, ram_used_mib=13500), now=101)
         self.assertIn("host RAM ceiling", result["reasons"])
 
+    def test_unrepresentable_numbers_fail_closed(self):
+        for invalid in (10**1000, -(10**1000), 2**63, 1e308):
+            with self.subTest(invalid_type=type(invalid).__name__):
+                snapshot = replace(self.snapshot, ram_used_mib=invalid)
+                result = self.gov.recommend(self.job, snapshot, now=101)
+                self.assertEqual(result["recommendation"], "HOLD")
+                self.assertFalse(result["authorizes_dispatch"])
+                with closing(sqlite3.connect(self.db)) as db:
+                    stored = db.execute("SELECT snapshot_json FROM governor_predictions ORDER BY id DESC LIMIT 1").fetchone()[0]
+                    self.assertIsNone(json.loads(stored)["ram_used_mib"])
+                with self.assertRaises(ValueError):
+                    self.gov.forecast(replace(self.job, static_ram_mib=invalid))
+                with self.assertRaises(ValueError):
+                    self.gov.record_outcome(self.job, ram_mib=invalid, vram_mib=0,
+                                            outcome="success", complete=True)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM governor_outcomes").fetchone()[0], 0)
+
     def test_history_is_grouped_and_oom_is_lower_bound(self):
         for _ in range(30):
             self.gov.record_outcome(self.job, ram_mib=200, vram_mib=100, outcome="failed", complete=True)
