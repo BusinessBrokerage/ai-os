@@ -636,3 +636,24 @@ test('Rejected high-priority VRAM reservation leaves active slot, monitor flag, 
   }
 });
 
+test('DTCG token alignment, dark-ink rule, and reduced-motion contract', () => {
+  const html = fs.readFileSync(path.join(STUDIO_ROOT, 'public', 'index.html'), 'utf8');
+  const tokensCss = fs.readFileSync(path.join(STUDIO_ROOT, 'public', 'tokens.css'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(STUDIO_ROOT, 'public', 'styles.css'), 'utf8');
+
+  const tokensIdx = html.indexOf('/tokens.css?v=641');
+  const stylesIdx = html.indexOf('/styles.css?v=641');
+  assert.ok(tokensIdx !== -1 && stylesIdx !== -1 && tokensIdx < stylesIdx, 'tokens.css must load before styles.css with matching cache-buster');
+  assert.equal(/<(?:link|script)[^>]+https?:\/\//iu.test(html), false, 'index.html must not reference external CDN assets');
+
+  for (const hex of ['#03090D', '#07141C', '#101F29', '#234552', '#417588', '#488095', '#E5F4FA', '#92ACB9', '#55E5FF', '#B5ADFF', '#44E59B', '#FFB547', '#FF8F9E']) {
+    assert.ok(tokensCss.includes(hex), `tokens.css missing canonical DTCG value ${hex}`);
+  }
+  assert.ok(tokensCss.includes('--aios-ink-on-accent: #03090D;'));
+  assert.match(stylesCss, /\.btn-primary\s*\{[^}]*color:\s*var\(--ink-on-accent\)/u);
+  assert.ok(stylesCss.includes('prefers-reduced-motion: reduce'));
+  assert.ok(stylesCss.includes('tabular-nums'));
+  assert.ok(stylesCss.includes('outline-offset:'));
+  assert.equal(stylesCss.includes('backdrop-filter: blur('), false, 'Cinematic blur must stay off by default in Studio');
+});
+

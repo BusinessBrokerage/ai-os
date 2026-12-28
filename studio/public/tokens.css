@@ -1,0 +1,84 @@
+/* GENERATED FROM tokens/aios-dtcg.json by scripts/generate_ui_tokens.py — DO NOT EDIT BY HAND. */
+:root {
+  /* Canonical AI-OS DTCG tokens */
+  --aios-surface-canvas: #03090D;
+  --aios-surface-secondary: #07141C;
+  --aios-surface-panel: #101F29;
+  --aios-surface-hover: #162A37;
+  --aios-border-hairline: #234552;
+  --aios-border-interactive: #417588;
+  --aios-border-interactive-strong: #488095;
+  --aios-focus-ring: #55E5FF;
+  --aios-focus-ring-width: 2px;
+  --aios-focus-ring-offset: 2px;
+  --aios-text-primary: #E5F4FA;
+  --aios-text-secondary: #92ACB9;
+  --aios-text-helper: #A6BFCC;
+  --aios-ink-on-accent: #03090D;
+  --aios-accent-cyan: #55E5FF;
+  --aios-accent-violet: #9286FF;
+  --aios-accent-violet-text: #B5ADFF;
+  --aios-accent-gold: #F2CA83;
+  --aios-accent-verified: #44E59B;
+  --aios-accent-amber: #FFB547;
+  --aios-accent-error: #FF596F;
+  --aios-accent-error-text: #FF8F9E;
+  --aios-font-sans: "Inter", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --aios-font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --aios-body-size: 14px;
+  --aios-small-size: 12px;
+  --aios-space-unit: 8px;
+  --aios-panel-radius: 14px;
+  --aios-control-radius: 8px;
+  --aios-motion-normal: 220ms;
+  --aios-motion-reduced: 0ms;
+  --aios-motion-verify-pulse: 420ms;
+
+  /* Studio Mission Control semantic aliases */
+  --bg: var(--aios-surface-canvas);
+  --surface: var(--aios-surface-panel);
+  --surface-hover: var(--aios-surface-hover);
+  --surface-sunk: var(--aios-surface-secondary);
+  --border: var(--aios-border-hairline);
+  --border-interactive: var(--aios-border-interactive);
+  --border-strong: var(--aios-border-interactive-strong);
+  --focus-ring: var(--aios-focus-ring);
+  --focus-ring-width: var(--aios-focus-ring-width);
+  --focus-ring-offset: var(--aios-focus-ring-offset);
+  --text: var(--aios-text-primary);
+  --text-soft: var(--aios-text-helper);
+  --text-helper: var(--aios-text-helper);
+  --muted: var(--aios-text-secondary);
+  --ink-on-accent: var(--aios-ink-on-accent);
+  --accent: var(--aios-accent-cyan);
+  --accent-strong: var(--aios-accent-cyan);
+  --accent-dim: rgba(85, 229, 255, 0.14);
+  --violet: var(--aios-accent-violet);
+  --violet-text: var(--aios-accent-violet-text);
+  --gold: var(--aios-accent-gold);
+  --ok: var(--aios-accent-verified);
+  --ok-dim: rgba(68, 229, 155, 0.14);
+  --warn: var(--aios-accent-amber);
+  --warn-dim: rgba(255, 181, 71, 0.14);
+  --bad: var(--aios-accent-error-text);
+  --bad-accent: var(--aios-accent-error);
+  --bad-dim: rgba(255, 89, 111, 0.16);
+  --indigo: var(--aios-accent-violet-text);
+
+  /* Back-compat aliases used by github-panel.js / app.js dynamic markup */
+  --bg-card: var(--surface);
+  --bg-input: var(--surface-sunk);
+  --cyan: var(--accent);
+  --emerald: var(--ok);
+  --amber: var(--warn);
+  --rose: var(--bad);
+
+  --font-sans: var(--aios-font-sans);
+  --font-mono: var(--aios-font-mono);
+  --radius: var(--aios-panel-radius);
+  --radius-sm: var(--aios-control-radius);
+  --space-unit: var(--aios-space-unit);
+  --motion-normal: var(--aios-motion-normal);
+  --motion-reduced: var(--aios-motion-reduced);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
