@@ -195,7 +195,7 @@ export function registerGithubOAuthRoutes(app) {
       return res.status(400).json({
         ok: false,
         configured: false,
-        error: 'Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in Settings ΓåÆ Secrets first.',
+        error: 'Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in Settings → Secrets first.',
         callback_url: getRedirectUri(),
       });
     }

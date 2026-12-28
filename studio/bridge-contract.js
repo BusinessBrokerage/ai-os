@@ -208,7 +208,7 @@ export function routeTicketTier(ticket = {}) {
   if (ticket.status === 'passed') {
     return {
       tier: 'tier0',
-      tier_label: 'Tier 0 ┬╖ Verified',
+      tier_label: 'Tier 0 · Verified',
       attempts,
       max_local_attempts: maxLocal,
       security_gated: securityGated,
@@ -219,7 +219,7 @@ export function routeTicketTier(ticket = {}) {
   if (securityGated) {
     return {
       tier: 'tier3',
-      tier_label: 'Tier 3 ┬╖ Cloud Gate',
+      tier_label: 'Tier 3 · Cloud Gate',
       attempts,
       max_local_attempts: maxLocal,
       security_gated: true,
@@ -230,7 +230,7 @@ export function routeTicketTier(ticket = {}) {
   if (attempts >= maxLocal || ticket.status === 'escalated' || ticket.status === 'failed') {
     return {
       tier: 'tier3',
-      tier_label: 'Tier 3 ┬╖ Escalate',
+      tier_label: 'Tier 3 · Escalate',
       attempts,
       max_local_attempts: maxLocal,
       security_gated: false,
@@ -241,7 +241,7 @@ export function routeTicketTier(ticket = {}) {
   if (files.length > 0 && files.every((f) => DOC_OR_TEST_RE.test(String(f))) && !/implement|build|add/i.test(title)) {
     return {
       tier: 'tier1',
-      tier_label: 'Tier 1 ┬╖ Local Scout',
+      tier_label: 'Tier 1 · Local Scout',
       attempts,
       max_local_attempts: maxLocal,
       security_gated: false,
@@ -251,7 +251,7 @@ export function routeTicketTier(ticket = {}) {
   }
   return {
     tier: 'tier2',
-    tier_label: 'Tier 2 ┬╖ Local Builder',
+    tier_label: 'Tier 2 · Local Builder',
     attempts,
     max_local_attempts: maxLocal,
     security_gated: false,
@@ -273,7 +273,7 @@ export function buildEscalationPack(ticket = {}, contract = null) {
     '- Dry-run default; no AI model may approve its own promotion.',
   ];
   if (contract) {
-    invariants.push(`- Bridge contract: ${contract.rpc_count} RPC methods ┬╖ ${contract.event_count} events (${contract.parity_status}).`);
+    invariants.push(`- Bridge contract: ${contract.rpc_count} RPC methods · ${contract.event_count} events (${contract.parity_status}).`);
   }
 
   const rawErr = String(ticket.last_error || '').trim();
@@ -313,7 +313,7 @@ export function buildEscalationPack(ticket = {}, contract = null) {
 
   // Hard cap to <= MAX_ESCALATION_TOKENS (~4 chars/token)
   const maxChars = MAX_ESCALATION_TOKENS * 4;
-  const packText = header.length > maxChars ? `${header.slice(0, maxChars - 24)}\nΓÇª [capped <=1500 tok]` : header;
+  const packText = header.length > maxChars ? `${header.slice(0, maxChars - 24)}\n… [capped <=1500 tok]` : header;
 
   return {
     ticket_id: String(ticket.id || ''),
@@ -723,7 +723,7 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
       tier: 'tier2',
       decision: 'dry_run',
       actor: 'user',
-      summary: `Reserved 1 GPU slot for ${modelName} (${vramMb}/${capMb} MB ┬╖ ${mode}).`,
+      summary: `Reserved 1 GPU slot for ${modelName} (${vramMb}/${capMb} MB · ${mode}).`,
     });
     return { ok: true, status: 200, vram: getVramStatus(), receipt };
   }
@@ -769,7 +769,7 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
       tier: 'tier1',
       decision: 'dry_run',
       actor: 'user',
-      summary: `Dual-use CPU companion ${modelName} (${rssMb} MB RAM, 0 MB VRAM ┬╖ roles: ${(roles.length ? roles : ['scout']).join(', ')}).`,
+      summary: `Dual-use CPU companion ${modelName} (${rssMb} MB RAM, 0 MB VRAM · roles: ${(roles.length ? roles : ['scout']).join(', ')}).`,
     });
     return { ok: true, status: 200, vram: getVramStatus(), receipt };
   }
@@ -798,7 +798,7 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
       decision: 'approved',
       actor: 'user',
       summary: prev
-        ? `${reason}: released ${prev.name} (${prev.vram_mb} MB) ΓåÆ 0 MB AI VRAM.`
+        ? `${reason}: released ${prev.name} (${prev.vram_mb} MB) → 0 MB AI VRAM.`
         : `${reason}: confirmed 0 MB AI VRAM reserved.`,
     });
     return {
@@ -823,12 +823,12 @@ export function createBridgeEngine({ rootDir, stateFilePath, getSeparationClean,
       '# AI-OS Bridge Audit Snapshot',
       '',
       `- Schema: v${ov.schema_version}`,
-      `- Contract: ${ov.contract.rpc_count} RPC ┬╖ ${ov.contract.event_count} Events (${ov.contract.parity_status})`,
+      `- Contract: ${ov.contract.rpc_count} RPC · ${ov.contract.event_count} Events (${ov.contract.parity_status})`,
       `- Transport: ${ov.contract.transport_label}`,
       '- Mode: Dry-Run Default',
       `- Repo Boundary: ${ov.contract.separation_clean ? 'Clean (0 Studio refs in OS)' : 'Check Required'}`,
       `- VRAM Guard: ${ov.vram.used_mb} / ${ov.vram.cap_mb} MB (${ov.vram.resident_count}/1 GPU slot)`,
-      `- CPU Companion: ${ov.vram.cpu_companion ? `${ov.vram.cpu_companion.name} (${ov.vram.cpu_companion.rss_mb} MB RAM ┬╖ 0 MB VRAM)` : 'Idle (0/1)'}`,
+      `- CPU Companion: ${ov.vram.cpu_companion ? `${ov.vram.cpu_companion.name} (${ov.vram.cpu_companion.rss_mb} MB RAM · 0 MB VRAM)` : 'Idle (0/1)'}`,
       `- Pending Approvals: ${ov.gate.pending_count}`,
       `- Receipt Chain: ${ov.receipts.chain_valid ? 'Valid' : 'Broken'} (${ov.receipts.chain_checked} checked)`,
       '',
@@ -1077,7 +1077,7 @@ function queueIntegrityCheck(tickets) {
     id: 'queue',
     name: 'Task Queue Integrity',
     status: tickets.length > 0 && badTickets.length === 0 && dupCount === 0 ? 'pass' : 'fail',
-    detail: `${tickets.length} tickets ┬╖ ${badTickets.length} invalid status ┬╖ ${dupCount} duplicates`,
+    detail: `${tickets.length} tickets · ${badTickets.length} invalid status · ${dupCount} duplicates`,
   };
 }
 
@@ -1105,7 +1105,7 @@ function knowledgeIndexCheck(rootDir) {
     id: 'knowledge',
     name: 'Knowledge Index (BOM-Safe)',
     status: packsData ? 'pass' : 'warn',
-    detail: packsData ? `Readable ┬╖ ${packCount} pack(s) indexed` : 'knowledge/packs.manifest.json unreadable',
+    detail: packsData ? `Readable · ${packCount} pack(s) indexed` : 'knowledge/packs.manifest.json unreadable',
   };
 }
 
@@ -1117,7 +1117,7 @@ function vramGuardCheck(bridge) {
     id: 'vram_guard',
     name: 'Dual-Use VRAM Invariant',
     status: vramOk ? 'pass' : 'fail',
-    detail: `GPU ${vram.resident_count}/1 (${vram.used_mb}/${vram.cap_mb} MB) ┬╖ CPU companion ${vram.cpu_resident_count}/1 (0 MB VRAM)`,
+    detail: `GPU ${vram.resident_count}/1 (${vram.used_mb}/${vram.cap_mb} MB) · CPU companion ${vram.cpu_resident_count}/1 (0 MB VRAM)`,
   };
 }
 
@@ -1131,16 +1131,16 @@ export function runStudioSelfCheck({ rootDir, bridge, tickets = [], profilesCoun
     id: 'runtime',
     name: 'Studio Runtime & Memory',
     status: rssMb < 1024 ? 'pass' : 'warn',
-    detail: `Node ${process.version} ┬╖ port ${port} ┬╖ ${rssMb} MB RSS`,
+    detail: `Node ${process.version} · port ${port} · ${rssMb} MB RSS`,
   });
 
   // 2. Dynamic OS <-> AI Contract parity
   const contract = bridge.getContract();
   checks.push({
     id: 'contract',
-    name: 'OS Γåö AI Contract Parity',
+    name: 'OS ↔ AI Contract Parity',
     status: contract.parity_status === 'drift' ? 'fail' : contract.parity_status === 'review' ? 'warn' : 'pass',
-    detail: `${contract.rpc_count} RPC ┬╖ ${contract.event_count} Events ┬╖ ${contract.parity_status} (${contract.transport_label})`,
+    detail: `${contract.rpc_count} RPC · ${contract.event_count} Events · ${contract.parity_status} (${contract.transport_label})`,
   });
 
   // 3. Repo boundary separation
@@ -1174,7 +1174,7 @@ export function runStudioSelfCheck({ rootDir, bridge, tickets = [], profilesCoun
     id: 'integrations',
     name: 'Profiles & GitHub OAuth',
     status: profilesCount > 0 ? (hasOauth ? 'pass' : 'warn') : 'fail',
-    detail: `${profilesCount} OS profile(s) ┬╖ GitHub OAuth ${hasOauth ? 'configured' : 'standby (set Secrets to enable)'}`,
+    detail: `${profilesCount} OS profile(s) · GitHub OAuth ${hasOauth ? 'configured' : 'standby (set Secrets to enable)'}`,
   });
 
   const passed = checks.filter((c) => c.status === 'pass').length;

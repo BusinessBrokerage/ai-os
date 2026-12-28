@@ -56,7 +56,7 @@ test('os-readiness returns clean Before/After Boot structure and repo separation
   assert.ok(rd.services_inventory.length >= 10, 'services inventory must track systemd units');
   assert.equal(rd.capabilities.filter((c) => c.phase === 'before_boot').length, 2);
   assert.equal(rd.capabilities.filter((c) => c.phase === 'after_boot').length, 7);
-  assert.deepEqual(rd.graph.columns, ['Before Boot ┬╖ Build & ISO', 'Boot Hand-off', 'After Boot ┬╖ Running OS']);
+  assert.deepEqual(rd.graph.columns, ['Before Boot · Build & ISO', 'Boot Hand-off', 'After Boot · Running OS']);
 });
 
 test('readiness carries CI failures and local work into the summary and graph', () => {
@@ -113,7 +113,7 @@ test('DOM contract: unique HTML IDs, zero missing JS getElementById targets, zer
   const missing = [...refIds].filter((id) => !idCounts.has(id));
   assert.deepEqual(missing, [], `Missing HTML IDs referenced by JS: ${JSON.stringify(missing)}`);
 
-  const mojibakeRe = /├â.|├óΓé¼|├óΓÇá|├óΓÇô|├ó┼ô|├ó┼í|├é┬╖|├é /gu;
+  const mojibakeRe = /├â.|├óΓé¼|├óΓÇá|├óΓÇô|├ó┼ô|├ó┼í|├é·|├é |┬╖|ΓÇ[ªóö£¥ô]|Γ£[ôò]|Γù[ïÉÅ]|Γå[ÆùÉæö]|Γû[╛▓╝]/gu;
   for (const [name, content] of [['index.html', html], ['app.js', appJs], ['github-panel.js', ghJs], ['styles.css', css]]) {
     const matches = content.match(mojibakeRe) || [];
     assert.equal(matches.length, 0, `Mojibake detected in ${name}: ${matches.slice(0, 5).join(', ')}`);

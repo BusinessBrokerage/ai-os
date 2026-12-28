@@ -1361,7 +1361,7 @@ app.post('/api/bridge/check', (_req, res) => {
     tier: 'tier0',
     decision: 'dry_run',
     actor: 'user',
-    summary: `Checked ${contract.rpc_count} RPC ┬╖ ${contract.event_count} Events (${contract.parity_status}, ${contract.transport_label}).`,
+    summary: `Checked ${contract.rpc_count} RPC · ${contract.event_count} Events (${contract.parity_status}, ${contract.transport_label}).`,
   });
   res.json({ ok: true, contract, receipt, overview: bridge.getOverview() });
 });
@@ -1552,7 +1552,7 @@ function formatReadinessMarkdown(data) {
     '# AI-OS Studio Readiness Snapshot',
     '',
     `- **Generated:** ${data.generated_at}`,
-    `- **Overall:** ${data.overall_pct}% (Before Boot: ${data.phases?.before_boot?.pct ?? 0}% ┬╖ After Boot: ${data.phases?.after_boot?.pct ?? 0}%)`,
+    `- **Overall:** ${data.overall_pct}% (Before Boot: ${data.phases?.before_boot?.pct ?? 0}% · After Boot: ${data.phases?.after_boot?.pct ?? 0}%)`,
     `- **Repo Boundary:** ${data.separation?.clean ? 'Clean (0 Studio files in Containerfile)' : `Leak detected (${(data.separation?.leaked_refs || []).join(', ')})`}`,
     `- **Summary:** ${data.live_summary}`,
     '',
@@ -1560,7 +1560,7 @@ function formatReadinessMarkdown(data) {
     ...(data.pillars || []).map((p) => `- [${p.phase}] **${p.title}**: ${p.pct}% (${p.metric}) — ${p.status_label}`),
     '',
     '## Background Services',
-    ...(data.services_inventory || []).map((s) => `- \`${s.name}\` (${s.type}) — Packaged: ${s.copied ? 'Yes' : 'No'} ┬╖ Boot: ${s.boot_label || (s.enabled ? 'Auto-start' : 'Off')}`),
+    ...(data.services_inventory || []).map((s) => `- \`${s.name}\` (${s.type}) — Packaged: ${s.copied ? 'Yes' : 'No'} · Boot: ${s.boot_label || (s.enabled ? 'Auto-start' : 'Off')}`),
     '',
     '## Capabilities',
     ...(data.capabilities || []).map((c) => `- [${c.phase}] **${c.name}** — ${c.status_label}`),
@@ -1995,7 +1995,7 @@ app.post('/api/models/download', (req, res) => {
     rpc_method: 'org.aios.Engine.ScopedWriteFile',
     taint_mask: checked.checksum_verified_pin ? 0x1 : 0x2,
     proposed_by: 'ai_proposal',
-    note: `Validated HTTPS host: ${checked.host} ┬╖ ${checked.url}`,
+    note: `Validated HTTPS host: ${checked.host} · ${checked.url}`,
   });
   if (!queued.ok) {
     return res.status(queued.status || 400).json(queued);
