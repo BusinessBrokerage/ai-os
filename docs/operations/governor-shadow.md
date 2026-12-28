@@ -92,6 +92,27 @@ not an authorization or reservation. The listener remains uninstalled, Linux
 identity/permissions are not yet verified, and Windows has no named-pipe client;
 the command returns `HOLD` on this Windows host even with opt-in.
 
+The existing Forge `plan_ticket` method and legacy headless
+`POST /api/learning/plan` endpoint can opt into the same read-only preview:
+
+```json
+{
+  "ticket_id": "T1",
+  "resource_preview": {"enabled": true, "ram_mib": 1480, "vram_mib": 0}
+}
+```
+
+Omit `resource_preview` for existing behavior and no broker query. The RAM and
+VRAM values are caller-supplied incremental MiB estimates, not measured peaks;
+the GPU flag is derived from the planned route. Ineligible routes, invalid
+estimates, unavailable telemetry, untrusted responses, and preview errors
+return an advisory `HOLD`. The plan labels these values
+`USER_SUPPLIED_UNVERIFIED`, `reservation_acquired: false`, and
+`execution_guarded: false`. `WOULD_FIT` is not dispatch authority, and
+**neither preview outcome gates a later execution**. Existing planning still
+records a plan episode in its ledger; the preview itself is read-only. This
+does not add the legacy Forge API to Studio or ship it in the OS image.
+
 On Windows, a read-only pilot collects physical RAM and commit with
 `GetPerformanceInfo` and GPU usage through the existing NVIDIA sampler:
 

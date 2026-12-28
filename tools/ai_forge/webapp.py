@@ -3097,6 +3097,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 ticket_id,
                 gpu_healthy=bool(pair["gpu"]["healthy"]),
                 cpu_healthy=bool(pair["cpu"]["healthy"]),
+                resource_preview=body.get("resource_preview"),
             )
             plan_status = str(plan.get("status", "planned"))
             final_route = str(plan.get("route_chosen", "plan"))

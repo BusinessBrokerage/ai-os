@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 
 from .backends import LocalGatewayBackend, extract_file_content
 from .escalation import build_escalation_pack
+from .governor import RAM_CAP_MIB, _number
+from .governor_client import preview as governor_preview
 from .ledger import Ledger
 from .policy import (
     COMPLEXITY_CRITICAL,
@@ -81,6 +83,38 @@ _CORRUPT_OUTPUT_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]")
 # Cache for backend.generate() signature inspection to avoid repeated reflection
 _BACKEND_SIG_CACHE: dict[type, tuple[set[str], bool]] = {}
 _BACKEND_SIG_CACHE_LOCK = threading.Lock()
+
+
+def _plan_governor_preview(request: object, *, route: str, eligible: bool) -> dict[str, Any]:
+    """Optional read-only planning annotation; never changes routing or execution."""
+    hold = {"mode": "shadow_preview", "decision": "HOLD",
+            "reason": "invalid or ineligible preview request",
+            "authorizes_dispatch": False, "releases_resources": False}
+    context = {"estimate_source": "USER_SUPPLIED_UNVERIFIED", "planned_route": route,
+               "reservation_acquired": False, "execution_guarded": False}
+    if (not isinstance(request, dict)
+            or set(request) != {"enabled", "ram_mib", "vram_mib"}
+            or request["enabled"] is not True or not eligible
+            or route not in ("cpu_router", "gpu_gateway")):
+        return {**hold, **context}
+    ram, vram = request["ram_mib"], request["vram_mib"]
+    if (not _number(ram) or not _number(vram) or ram > RAM_CAP_MIB or vram > 5300
+            or (route == "cpu_router" and vram != 0)):
+        return {**hold, **context}
+    try:
+        result = governor_preview(enabled=True, ram_mib=ram, vram_mib=vram,
+                                  gpu=route == "gpu_gateway")
+        if (not isinstance(result, dict)
+                or set(result) != {"mode", "decision", "reason", "authorizes_dispatch", "releases_resources"}
+                or result["mode"] != "shadow_preview" or result["decision"] not in ("HOLD", "WOULD_FIT")
+                or not isinstance(result["reason"], str) or len(result["reason"]) > 200
+                or (result["decision"] == "HOLD" and not result["reason"])
+                or (result["decision"] == "WOULD_FIT" and result["reason"])
+                or result["authorizes_dispatch"] is not False or result["releases_resources"] is not False):
+            raise ValueError("invalid preview response")
+    except Exception:  # noqa: BLE001 - planning must not turn preview failures into permission
+        result = {**hold, "reason": "preview unavailable or invalid"}
+    return {**result, **context}
 
 
 def max_output_tokens_for_target(original_text: str = "", existed: bool = False) -> int:
@@ -454,6 +488,8 @@ class ForgeEngine:
         ticket_id: str,
         gpu_healthy: bool = True,
         cpu_healthy: bool = False,
+        *,
+        resource_preview: object = None,
     ) -> dict[str, Any]:
         """Generates a 5-step adaptive execution plan, guarding policy before build_prompt()."""
         ticket = self.queue.get(ticket_id)
@@ -490,6 +526,15 @@ class ForgeEngine:
             hints.append(f"Prompt near tier cap ({est_tokens}/{limit} tokens); keep context minimal.")
         if not route_available:
             hints.append("Local GPU/CPU gateways offline; start :12349/:8080 or :8081 before running.")
+        advisory = None
+        if resource_preview is not None:
+            advisory = _plan_governor_preview(
+                resource_preview, route=route_chosen,
+                eligible=not (violations or budget_error) and route_available,
+            )
+            hints.append(
+                f"Resource preview: {advisory['decision']} (advisory only; execution is not guarded)."
+            )
 
         target_desc = ", ".join(ticket.target_files) if ticket.target_files else "(none)"
         max_tries = min(max(1, ticket.max_attempts), MAX_LOCAL_ATTEMPTS)
@@ -544,7 +589,7 @@ class ForgeEngine:
             status="planned",
             notes="; ".join(hints),
         )
-        return {
+        plan = {
             "ok": True,
             "episode_id": episode_id,
             "ticket_id": ticket.id,
@@ -561,6 +606,9 @@ class ForgeEngine:
             "steps": steps,
             "status": "planned",
         }
+        if advisory is not None:
+            plan["resource_preview"] = advisory
+        return plan
 
     def get_learning_state(self) -> dict[str, Any]:
         summary = self.ledger.learning_summary()

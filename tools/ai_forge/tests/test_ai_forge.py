@@ -1110,6 +1110,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_governor_ipc.py",
                 "tests/test_governor_jobs.py",
                 "tests/test_governor_managed.py",
+                "tests/test_governor_planning.py",
                 "tests/test_governor_reservations.py",
                 "tests/test_governor_telemetry.py",
                 "tests/test_layers.py",
