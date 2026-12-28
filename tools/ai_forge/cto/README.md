@@ -13,6 +13,7 @@ python tools/ai-forge.py cto brief "Describe the task"
 python tools/ai-forge.py cto checkpoint --note-file path/to/handoff.md
 python tools/ai-forge.py cto resume --show-note
 python tools/ai-forge.py cto history --limit 20
+python tools/ai-forge.py cto review-pack --base HEAD~1 --head HEAD
 python tools/ai-forge.py cto verify
 python tools/ai-forge.py cto export
 ```
@@ -39,6 +40,10 @@ verified `relevant_files`, `missing_expected_files`, domain guardrails,
 suggested checks, matching `docs/ERROR_LEDGER.md` entries, and `llms.txt`
 invariant lines. `history` lists retained append-only checkpoint records
 newest-first while omitting note text unless `--show-note` is passed.
+`review-pack --base <ref> [--head HEAD] [--out FILE]` builds an offline,
+line-verified, token-counted diff pack directly from Git commits (with
+`ci_status: UNKNOWN` and `approval_status: UNKNOWN`; `--out` refuses to
+overwrite an existing file).
 
 Exports omit note text unless `--include-note` is specified and are printed to
 stdout by default. `--out` creates a new file without overwriting an existing

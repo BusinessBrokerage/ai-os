@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import subprocess
 import sys
@@ -243,6 +244,68 @@ class TestCTO(unittest.TestCase):
         finally:
             self.git("worktree", "remove", "--force", str(sibling))
         self.assertEqual(self.manager.verify()["status"], "CURRENT")
+
+    def test_review_pack_verifies_line_numbers_and_writes_no_overwrite(self) -> None:
+        (self.root / "tracked.txt").write_text("original\nadded line\n", encoding="utf-8")
+        (self.root / "new_file.txt").write_text("hello world\n", encoding="utf-8")
+        (self.root / "llms.txt").unlink()
+        self.git("add", "-A")
+        self.git("-c", "user.name=CTO Test", "-c", "user.email=cto@example.invalid", "commit", "-qm", "second")
+
+        code, pack = self.run_cli("review-pack", "--base", "HEAD~1", "--head", "HEAD")
+        self.assertEqual(code, 0)
+        self.assertEqual(pack["files_changed"], 3)
+        self.assertGreater(pack["verified_lines"], 0)
+        self.assertGreater(pack["estimated_tokens"], 0)
+        self.assertEqual(pack["ci_status"], "UNKNOWN")
+        self.assertIn("   1| original", pack["markdown"])
+        self.assertIn("   2|+added line", pack["markdown"])
+        self.assertIn("   1|+hello world", pack["markdown"])
+        self.assertIn("    |-Project invariants", pack["markdown"])
+
+        out_path = pathlib.Path(self.tmp) / "review_pack.md"
+        code, meta = self.run_cli("review-pack", "--base", "HEAD~1", "--head", "HEAD", "--out", str(out_path))
+        self.assertEqual(code, 0)
+        self.assertEqual(meta["files_changed"], 3)
+        self.assertNotIn(b"\r", out_path.read_bytes())
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            dup_code = cli.main(["cto", "review-pack", "--base", "HEAD~1", "--out", str(out_path), "--root", str(self.root)])
+        self.assertEqual(dup_code, 2)
+        with contextlib.redirect_stderr(io.StringIO()):
+            bad_code = cli.main(["cto", "review-pack", "--base=--not-a-ref", "--root", str(self.root)])
+        self.assertEqual(bad_code, 2)
+
+    def test_repo_onboarding_docs_have_no_drift(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        llms_text = (repo_root / "llms.txt").read_text(encoding="utf-8")
+        self.assertNotIn("currently targets :8795", llms_text)
+
+        in_kp = False
+        for line in llms_text.splitlines():
+            if line.startswith("KEY_PATHS:"):
+                in_kp = True
+                continue
+            if in_kp and line and not line.startswith("- "):
+                break
+            if not in_kp or not line.startswith("- "):
+                continue
+            token = line[2:].split(" ", 1)[0].strip()
+            match = re.match(r"^(.+?)\{([^}]+)\}(.*)$", token)
+            paths = [f"{match.group(1)}{p}{match.group(3)}" for p in match.group(2).split(",")] if match else [token]
+            for rel in paths:
+                self.assertTrue((repo_root / rel).exists(), f"llms.txt KEY_PATHS missing: {rel}")
+
+        for adr in sorted((repo_root / "docs" / "adr").glob("0*.md")):
+            rel = adr.relative_to(repo_root).as_posix()
+            self.assertIn(rel, llms_text, f"ADR not indexed in llms.txt: {rel}")
+
+        for stub in ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"):
+            raw = (repo_root / stub).read_bytes()
+            self.assertNotIn(b"\r", raw, f"CR found in {stub}")
+            text = raw.decode("utf-8")
+            self.assertIn("llms.txt", text, f"{stub} must point to llms.txt")
+            self.assertIn("cto brief", text, f"{stub} must point to cto brief")
 
 
 if __name__ == "__main__":

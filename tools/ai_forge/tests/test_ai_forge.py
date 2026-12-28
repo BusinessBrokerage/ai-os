@@ -1066,6 +1066,7 @@ class TestAiForge(unittest.TestCase):
                 "cto/checkpoint.py",
                 "cto/cli.py",
                 "cto/core.py",
+                "cto/review_pack.py",
                 "discovery.py",
                 "engine.py",
                 "escalation.py",

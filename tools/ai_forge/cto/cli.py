@@ -10,12 +10,13 @@ from typing import Any
 
 from .checkpoint import MAX_NOTE_BYTES, CheckpointManager
 from .core import CTO, CTOError
+from .review_pack import build_review_pack
 
 
 def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ai-forge cto", description="Advisory project checkpoints")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("bootstrap", "brief", "checkpoint", "resume", "verify", "history", "handoff", "export"):
+    for name in ("bootstrap", "brief", "checkpoint", "resume", "verify", "history", "handoff", "export", "review-pack"):
         command = commands.add_parser(name)
         command.add_argument("--root", default=str(default_root or pathlib.Path.cwd()))
         if name == "brief":
@@ -28,6 +29,10 @@ def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentP
             command.add_argument("--show-note", action="store_true")
         if name == "export":
             command.add_argument("--include-note", action="store_true")
+            command.add_argument("--out", type=pathlib.Path)
+        if name == "review-pack":
+            command.add_argument("--base", required=True)
+            command.add_argument("--head", default="HEAD")
             command.add_argument("--out", type=pathlib.Path)
     return parser
 
@@ -61,6 +66,22 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         return manager.create_from_state(_read_note(args.note_file)), 0
     if args.command == "history":
         return manager.history(limit=args.limit, show_note=args.show_note), 0
+    if args.command == "review-pack":
+        pack = build_review_pack(cto, base=args.base, head=args.head)
+        if args.out:
+            with args.out.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(pack["markdown"])
+            return {
+                "exported_to": str(args.out),
+                "base": pack["base"],
+                "head": pack["head"],
+                "files_changed": pack["files_changed"],
+                "verified_lines": pack["verified_lines"],
+                "estimated_tokens": pack["estimated_tokens"],
+                "ci_status": pack["ci_status"],
+                "approval_status": pack["approval_status"],
+            }, 0
+        return pack, 0
     if args.command in ("resume", "verify", "handoff"):
         report = manager.verify(show_note=args.show_note)
         return report, 0 if report["status"] == "CURRENT" else 1

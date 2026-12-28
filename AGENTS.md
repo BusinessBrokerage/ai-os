@@ -1,6 +1,13 @@
-# AGENTS.md — AI-OS v2.4 Local-First Offloading & Token-Efficiency Contract
+# AGENTS.md — AI-OS v3.0 Local-First Offloading & Token-Efficiency Contract
 
 This repository is engineered to be built with **maximum local execution and minimum cloud token spend**. Every human and AI agent working in this repo must follow the 4-tier ladder below before calling a cloud model.
+
+---
+
+## Fast Agent Onboarding (Run First — 0 Tokens)
+- **Read invariants & known bugs:** `llms.txt` and `docs/ERROR_LEDGER.md` (before editing any core/OS/workflow/Studio file).
+- **Builders:** run `python tools/ai-forge.py cto brief "<your task>"` and `python tools/ai-forge.py cto resume` (`cto history` lists retained local checkpoints; `ci_status` and `approval_status` stay `UNKNOWN` until verified separately).
+- **Reviewers:** run `python tools/ai-forge.py cto review-pack --base <ref> --head HEAD` to get a deterministic, line-verified, token-counted diff pack instead of reading whole files.
 
 ---
 
