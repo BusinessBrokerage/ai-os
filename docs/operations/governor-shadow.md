@@ -59,7 +59,8 @@ holds because job completeness is unknown. The old stores are not migrated
 or consolidated.
 
 Linux identity uses PID, kernel boot UUID and `/proc/<pid>/stat` start ticks;
-the Linux implementation has fixture coverage only. Windows uses a process
+the Ubuntu guest fixture below exercised a real child identity and its exit.
+Bazzite and actual workload ownership remain unverified. Windows uses a process
 handle, PID and creation FILETIME and checks the handle is still running.
 Windows FILETIME is not a verified boot identifier and PID/time observations
 are not proof of process ownership. The live Windows check covers only the
@@ -71,7 +72,7 @@ or exited processes remain uncertain, never automatically reclaimed.
 an explicit UID allowlist. It rejects client-provided telemetry, release
 requests, duplicate JSON fields and oversized frames. The sampling callback is
 server-supplied. Its Windows tests use mocked credentials; the real Linux
-`SO_PEERCRED` test is skipped on Windows and requires Linux verification.
+`SO_PEERCRED` test is skipped on Windows and passed in the guest below.
 The handler enforces a one-second monotonic total frame-read deadline (not a
 renewable per-read timeout), rejects malformed/overflowing JSON without
 sampling or changing the store, and defaults to preview-only. The `shadow_reserve`
@@ -92,13 +93,16 @@ failed startup closes its descriptors and deliberately retains any bound socket
 for operator investigation. The lock is not a host-wide authority: it does not
 exclude direct fixture writers, different database files, or privileged inode
 replacement. It is intended for a trusted local Linux filesystem only; actual
-kernel locking and crash behavior still need isolated Linux evidence. It is not installed, started, or wired
-for automatic execution. Its sampler reports unknown job inventory, so previews hold.
+kernel locking and crash behavior passed the isolated Ubuntu fixtures below;
+independent review and target-host validation remain required. It is not
+installed, started on the host, or wired for automatic execution. Its sampler
+reports unknown job inventory, so previews hold.
 The socket does not accept reservations even with complete mocked telemetry.
 The listener tests on Windows
 mock filesystem security and socket creation; the privileged Linux tests are
-explicitly opt-in and have not run. In a separately verified disposable Linux
-environment only, as root with a local filesystem, run from the checkout:
+explicitly opt-in and passed once in the isolated guest described below.
+In a separately verified disposable Linux environment only, as root with a
+local filesystem, run from the checkout:
 
 ```sh
 AIOS_GOVERNOR_LINUX_FIXTURE=1 python -B -m unittest -v tools.ai_forge.tests.test_governor_broker tools.ai_forge.tests.test_governor_ipc
@@ -115,6 +119,53 @@ There is no authenticated release, daemon integration, canonical shared state
 location, or Windows named-pipe equivalent.
 UID authentication is not proof of human approval or authority to mutate.
 
+### Observed isolated Linux fixture run (2026-12-28 UTC)
+
+**Scope: observed local guest test, not independent review or release evidence.**
+The tested source was `a8313283203cdd0231cfbf036088a131b21180b9`.
+The Debian cloud image previously staged had a matching checksum but no verified
+publisher signature and was not used. Instead the Ubuntu Minimal 24.04 LTS
+`release-20261211` amd64 cloud image was downloaded from
+[Canonical's release directory](https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261211/).
+The detached SHA256SUMS signature returned GnuPG `VALIDSIG` for the published
+Ubuntu cloud image signing key `D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81`
+(the fingerprint was checked against [Canonical documentation](https://documentation.ubuntu.com/_/downloads/public-images/en/latest/pdf/#page=18)).
+The downloaded image SHA256 matched that signed manifest:
+`998917f30f02a11770923b651ee0b8526b54096b375981b4b3d1fbf232e59b60`.
+
+QEMU ran with 1,024 MiB guest RAM, two vCPUs, a disposable qcow2 overlay,
+read-only FAT12 NoCloud metadata disk, no NIC, no GPU passthrough, no host
+filesystem mount and no interactive login credentials. Only the six named
+Python package/modules and three test files from the exact Git commit were
+copied into the guest; the guest printed the matching archive digest. Kernel
+`6.8.0-155-generic`, Python `3.12.3`. The test command was the command above
+with `tools.ai_forge.tests.test_governor_managed` appended. Observed result:
+**39/39 passed, zero skips**, 1.822 seconds for unittest, guest marker
+`GOVERNOR_FIXTURE_EXIT=0` and QEMU exit 0. Real Linux cases passed:
+
+- `test_linux_abrupt_broker_exit_preserves_uncertain_budget`
+- `test_linux_distinct_uid_denied_by_socket_permissions_and_peer_auth`
+- `test_linux_real_socket_peer_and_restart`
+- `test_real_linux_peer_credentials`
+
+Host preflight RAM 10,537.79 MiB; peak sampled host RAM 10,971.25 MiB and
+VRAM 918 MiB, below the fixed ceilings. No host applications or models were
+closed or changed by this run. Guest boot and network-free startup took longer than the
+unit tests; this is not a production performance benchmark.
+
+Local untracked run artifacts are retained under
+`tools/ai_forge/state/governor-linux-fixture/`:
+`fixture-input.json`, `vm-run.json`, `fixture-serial.log`, `SHA256SUMS`,
+`SHA256SUMS.gpg` and the guest input artifacts. The guest archive SHA256
+was `82cdcc8941e03c62b12b666058a04ba7e573701faea2867b2f7838b586bac60f`;
+serial log SHA256 was
+`ead00c767fb2dfa85492a5f47c1d99a6e87e0ce29b4b7709759cbb855659ef5c`.
+These are local observations, not signed attestations. No claim is made about
+Bazzite/bootc, real active-job completeness, trusted host-wide telemetry,
+production IPC setup, rollback, resource reclamation or independent approval.
+Dispatch remains forbidden; readiness remains 38/100, release `HOLD`, approval
+`AWAITING_HUMAN`.
+
 An explicit opt-in read-only client is available for the staged Linux listener:
 
 ```sh
@@ -127,8 +178,9 @@ endpoint and a root kernel peer, and fails closed on errors or invalid replies.
 It sends only the resource estimate and does not create, bind, or release a job
 or reservation. The broker reads its store in SQLite read-only mode for this
 request. `WOULD_FIT` is a non-binding, immediately stale advisory observation,
-not an authorization or reservation. The listener remains uninstalled, Linux
-identity/permissions are not yet verified, and Windows has no named-pipe client;
+not an authorization or reservation. The listener remains uninstalled. The
+preview client itself has not been independently verified on the target Linux
+system, and Windows has no named-pipe client;
 the command returns `HOLD` on this Windows host even with opt-in.
 
 The existing Forge `plan_ticket` method and legacy headless
