@@ -1155,6 +1155,7 @@ class TestAiForge(unittest.TestCase):
                 "policy.py",
                 "provider_advice.py",
                 "provider_quota.py",
+                "provider_wire.py",
                 "queue.py",
                 "research.py",
                 "r4_shadow.py",

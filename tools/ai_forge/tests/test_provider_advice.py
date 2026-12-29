@@ -462,5 +462,137 @@ class ProviderQuotaReceiptTests(unittest.TestCase):
             tls.return_value.close.assert_called_once()
 
 
+class WireFixtureTests(unittest.TestCase):
+    def setUp(self):
+        from tools.ai_forge import provider_wire as wire
+        self.wire = wire
+        row = CatalogContractTests().row()
+        row["id"] = wire.MODEL
+        self.catalog = json.dumps({"data": [row]}).encode()
+        self.endpoint = wire.EndpointFixture(wire.MODEL, wire.ENDPOINT_SLUG,
+            wire.RESPONSE_PROVIDER, NOW, {key: "0" for key in wire._PRICE_AXES},
+            True, True, True)
+        keys = (QuotaKey("openrouter", "shared", "rpm"),
+                QuotaKey("openrouter", "shared", "rpd"))
+        self.contract = FreeRouteContract(
+            replace(ROUTE, provider="openrouter", model=wire.MODEL), keys, True, True)
+        self.windows = (QuotaWindow(keys[0], 20, 10, NOW, NOW + timedelta(seconds=30)),
+                        QuotaWindow(keys[1], 50, 49, NOW, NOW + timedelta(hours=4)))
+
+    def prepare(self, **kw):
+        args = dict(catalog=self.catalog, catalog_at=NOW, now=NOW, endpoint=self.endpoint,
+                    contract=self.contract, windows=self.windows)
+        args.update(kw)
+        return self.wire.prepare_fixture(**args)
+
+    def good(self):
+        return {"id": "PRIVATE_ID_NOT_FOR_OUTPUT", "model": self.wire.MODEL,
+                "provider": self.wire.RESPONSE_PROVIDER, "choices": [{"index": 0,
+                "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 1, "total_tokens": 16, "cost": 0}}
+
+    def inspect(self, data=None, **kw):
+        preview = self.prepare()
+        args = dict(request_url=self.wire.URL, request_body=preview.body, status=200,
+                    response_url=self.wire.URL, raw=json.dumps(self.good() if data is None else data).encode(),
+                    latency_s=0.25)
+        args.update(kw)
+        result = self.wire.inspect_fixture_response(preview, **args)
+        self.assertFalse(result["dispatch_allowed"])
+        self.assertEqual(result["status"], "HOLD")
+        self.assertNotIn("PRIVATE_ID_NOT_FOR_OUTPUT", json.dumps(result))
+        return result
+
+    def test_exact_closed_request_and_response(self):
+        preview = self.prepare()
+        self.assertFalse(preview.dispatch_allowed)
+        self.assertEqual(preview.reason, "fixture_candidate_only")
+        b = json.loads(preview.body)
+        self.assertEqual(b["model"], self.wire.MODEL)
+        self.assertEqual(b["provider"]["max_price"], dict.fromkeys(("prompt","completion","request","image"),0))
+        self.assertFalse(b["provider"]["allow_fallbacks"])
+        self.assertTrue(b["provider"]["require_parameters"])
+        self.assertTrue(b["provider"]["zdr"])
+        self.assertEqual(b["provider"]["only"], [self.wire.ENDPOINT_SLUG])
+        self.assertFalse({"models","tools","plugins","user","reasoning"}.intersection(b))
+        self.assertTrue(self.inspect()["fixture_pass"])
+
+    def test_price_and_endpoint_unknown_holds(self):
+        for bad in (replace(self.endpoint, price_axes={"prompt":"0","completion":"0"}),
+                    replace(self.endpoint, price_axes={**self.endpoint.price_axes,"request":"1"}),
+                    replace(self.endpoint, price_axes={**self.endpoint.price_axes,"cache_extra":"0"}),
+                    replace(self.endpoint, conditional_pricing_absent=False),
+                    replace(self.endpoint, addons_disabled=False),
+                    replace(self.endpoint, max_tokens_supported=False),
+                    replace(self.endpoint, endpoint_slug="paid"),
+                    replace(self.endpoint, observed_at=NOW-timedelta(minutes=6))):
+            self.assertIsNone(self.prepare(endpoint=bad).body)
+
+    def test_quota_catalog_and_policy_hold(self):
+        for args in ({"windows": ()}, {"windows": (replace(self.windows[0],remaining=0),self.windows[1])},
+                     {"contract":replace(self.contract,coverage_complete=False)},
+                     {"contract":replace(self.contract,policy_eligible=False)},
+                     {"contract":replace(self.contract,required_windows=(self.contract.required_windows[1],)),
+                      "windows":(self.windows[1],)},
+                     {"catalog_at":NOW-timedelta(minutes=6)}, {"catalog":b"{}"},
+                     {"contract":replace(self.contract,route=replace(self.contract.route,model="other:free"))}):
+            self.assertIsNone(self.prepare(**args).body)
+
+    def test_tampered_body_and_origin_rejected(self):
+        preview = self.prepare()
+        for key,value in (("model","openrouter/auto"),("models",["paid/model"]),
+                          ("messages",[{"role":"user","content":"PRIVATE_ID_NOT_FOR_OUTPUT"}]),
+                          ("plugins",[{"id":"web"}]),("stream",True)):
+            body=json.loads(preview.body); body[key]=value
+            self.assertEqual(self.inspect(request_body=json.dumps(body).encode())["reason"],
+                             "request_contract_rejected")
+        self.assertEqual(self.inspect(request_url="https://evil.invalid")["reason"],"request_contract_rejected")
+        self.assertFalse(self.wire.validate_fixture_request(preview,method="GET",url=self.wire.URL,body=preview.body))
+        self.assertEqual(self.inspect(response_url="https://evil.invalid")["reason"],"redirect_or_endpoint_mismatch")
+
+    def test_http_and_provider_errors_no_retry(self):
+        for status,reason in ((302,"redirect_or_endpoint_mismatch"),(401,"authentication_rejected"),
+                              (402,"payment_required"),(403,"permission_rejected"),(429,"rate_limited"),
+                              (503,"http_rejected")):
+            r=self.inspect(status=status)
+            self.assertEqual(r["reason"],reason)
+            self.assertIsNone(r["cost_credits"])
+            self.assertFalse(r["fixture_pass"])
+        d=self.good();d["error"]={"message":"PRIVATE_ID_NOT_FOR_OUTPUT"}
+        self.assertEqual(self.inspect(d)["reason"],"provider_error")
+
+    def test_identity_and_finish_reason(self):
+        for field in ("model","provider"):
+            for value in (None,"PRIVATE_ID_NOT_FOR_OUTPUT"):
+                d=self.good();d[field]=value
+                self.assertEqual(self.inspect(d)["reason"],"response_identity_mismatch")
+        for reason in ("length","tool_calls","content_filter"):
+            d=self.good();d["choices"][0]["finish_reason"]=reason
+            self.assertEqual(self.inspect(d)["reason"],"incomplete_or_unsupported_finish")
+        d=self.good();d["choices"][0]["message"]["content"]="PRIVATE_ID_NOT_FOR_OUTPUT"
+        self.assertEqual(self.inspect(d)["reason"],"synthetic_answer_mismatch")
+        d=self.good();d["choices"][0]["message"]["tool_calls"]=[]
+        self.assertEqual(self.inspect(d)["reason"],"unsupported_message")
+
+    def test_usage_null_nonzero_and_over_budget(self):
+        d=self.good();del d["usage"]
+        r=self.inspect(d);self.assertEqual(r["reason"],"usage_missing")
+        self.assertIsNone(r["total_tokens"]);self.assertIsNone(r["cost_credits"])
+        for cost,reason in ((None,"cost_unknown"),("0","cost_unknown"),(True,"cost_unknown"),
+                            (0.0001,"nonzero_cost")):
+            d=self.good();d["usage"]["cost"]=cost
+            self.assertEqual(self.inspect(d)["reason"],reason)
+        d=self.good();d["usage"]["total_tokens"]=50
+        self.assertEqual(self.inspect(d)["reason"],"usage_invalid")
+        d=self.good();d["usage"].update(completion_tokens=9,total_tokens=24)
+        self.assertEqual(self.inspect(d)["reason"],"token_bound_exceeded")
+
+    def test_malformed_and_oversized_receipts(self):
+        for raw in (b"[]",b"not json",b'{"model":"a","model":"b"}',
+                    b'{"x":NaN}',b" "*(self.wire.MAX_BODY+1)):
+            self.assertEqual(self.inspect(raw=raw)["reason"],"malformed_response")
+        self.assertIsNone(self.inspect(latency_s=float("inf"))["latency_s"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -406,3 +406,44 @@ conditional prices, not merely the catalog model price. See
 [provider routing](https://openrouter.ai/docs/guides/routing/provider-selection)
 and [model pricing metadata](https://openrouter.ai/docs/guides/overview/models).
 These controls are candidate fixture requirements, not a proof of zero cost.
+
+### Implemented offline OpenRouter request/response contract
+
+`provider_wire.py` is a closed, deliberately transport-free fixture. The
+historical native catalog included `google/gemma-4-31b-it:free`; the Google
+slug/response name is a synthetic endpoint binding, not verified account or
+live endpoint metadata. Fixture-only endpoint prices must explicitly be zero
+for applicable token, request, reasoning, cache, image and search dimensions;
+conditional prices, add-ons or unknown output-limit support fail closed.
+Use the previous catalog and multi-window advisory checks, requiring at least
+RPM and RPD for this free model. Both remain caller-supplied fixture inputs.
+The real account receipt remains incomplete and cannot compile an eligible
+live request.
+
+Only one fixed, short synthetic challenge, eight output tokens, non-streaming,
+no arbitrary prompt, model list, tools, plugins or fallback. Request validation
+requires exact canonical bytes and POST to the fixed HTTPS origin/path.
+Documented provider caps are prompt/completion/request/image, all zero;
+additional price evidence is verified separately, not sent as invented caps.
+Restrict to the fixture endpoint, require supported parameters, deny data
+collection and require ZDR. The latter is a requested control, not a verified
+endpoint capability. See [request contract](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion),
+[routing](https://openrouter.ai/docs/guides/routing/provider-selection),
+and [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting).
+
+The response projection rejects redirects, identity mismatches, errors, tool
+calls, incomplete or incorrect answers, malformed/oversize JSON, duplicate
+keys, inconsistent or excessive tokens, and missing/nonzero cost.
+It retains only allowlisted identity, finish, usage, cost and timing fields;
+no raw prompt, model content, generation ID or credential. Fixtures validate
+the structure, not the actual provider's willingness to honor the caps,
+latency, billability, availability, token bounds or privacy. No network client,
+secret handling, retry, dispatch integration or route promotion was added.
+
+Tests: `python -B -m unittest tools.ai_forge.tests.test_provider_advice`.
+Next: independently verify endpoint metadata and all price dimensions
+(including conditional pricing/active add-ons), account-side settings that
+could change routing, and the actual quota scope/reset evidence. Unknown
+controls remain HOLD; no live probe until all prerequisites and separate
+authorization are satisfied. PIR task.route/verify.command; no inference
+performance or savings claim.
