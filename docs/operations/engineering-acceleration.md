@@ -981,3 +981,25 @@ https://c4model.com/diagrams, https://backstage.io/docs/features/software-catalo
 https://opentelemetry.io/docs/specs/semconv/cicd/,
 https://modelcontextprotocol.io/specification/2025-11-25/server/resources,
 https://doc.rust-lang.org/cargo/reference/timings.html. No implementation yet.
+
+### BLD-03i: native ACP response observed; process inventory still HOLD
+
+At b47d9c7 the authorized diagnostic retry returned one real ACP v1
+initialize response (571 bytes, exact `agentInfo.name=OpenCode`, version
+2.6.7; stderr empty). The prior synthetic lower-case name was incorrect.
+The direct worker identity matched and it was alive; two cgroup process
+IDs were observed instead of the required one. Additional process identity
+and parentage remain unknown. No OOM or PID-limit events; guest cgroup peak
+169.52 MiB. Guest exit 1; host VM exit and unchanged base/seed confirmed,
+165.312 s VM duration, 159 samples, peak RAM 11643.94 MiB and VRAM 439 MiB
+(external). Captured response validates against the exact corrected parser;
+this is not a successful native isolation or session test.
+
+The next diagnostic collects stable birth identity, parent PID, executable
+basename/device/inode and no-new-privileges for unexpected cgroup members.
+Missing or changed observations remain unknown. Do not admit additional
+processes solely from an executable name, child PID or one sample. Existing
+sole-membership, cleanup, isolation and resource checks stay unchanged.
+Neither session/new nor a model/provider request was attempted. Re-run only
+with specific authorization; no live dispatch or release evidence.
+PIR: verify.sandbox, verify.command, host.ram, host.vram; no model performance.

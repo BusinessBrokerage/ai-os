@@ -18,7 +18,7 @@ from unittest.mock import patch
 from tools.ai_forge.governor_jobs import process_identity
 from tools.ai_forge.tests.test_governor_lifecycle import wait_for
 from tools.ai_forge.tests.test_eaa_opencode_native import (
-    MAX_FRAME, VERSION, _frame, _result, _wire, require_guest, staged_requests,
+    AGENT_NAME, MAX_FRAME, VERSION, _frame, _result, _wire, require_guest, staged_requests,
 )
 
 NATIVE_OPT_IN = 'AIOS_EAA_NATIVE_INIT'
@@ -169,13 +169,29 @@ def _capture(child, deadline):
     return {k:bytes(v) for k,v in streams.items()}
 
 
+def _member_observation(pid):
+    """Bounded guest-only diagnostic, not membership or credential authority."""
+    before = _identity(pid)
+    proc = Path(f'/proc/{pid}')
+    fields = dict(line.split(':', 1) for line in
+                  (proc/'status').read_text().splitlines() if ':' in line)
+    exe = proc/'exe'
+    executable = Path(os.readlink(exe)).name[:256]
+    info = exe.stat()
+    if _identity(pid) != before:
+        raise RuntimeError('member changed during observation')
+    return {'pid': pid, 'birth': before.birth, 'parent_pid': int(fields['PPid']),
+            'no_new_privs': int(fields['NoNewPrivs']), 'executable': executable,
+            'device': info.st_dev, 'inode': info.st_ino}
+
+
 def _post_capture_status(child, cg, identity, output):
     # Evaluate separately: a single compound guard concealed the failing axis.
     # This is diagnostic only; unknown/extra members never authorize a pass.
     def observe(fn):
         try:
             return fn()
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError, KeyError):
             return None
 
     actual = observe(lambda: _identity(child.pid))
@@ -192,6 +208,9 @@ def _post_capture_status(child, cg, identity, output):
         'identity_matched': None if actual is None else actual == identity,
         'pre_cleanup_returncode': rc, 'members': members,
         'expected_pid': child.pid, 'peak_cgroup_bytes': peak,
+        'extra_member_observations': None if members is None or len(members)>PIDS else
+            {str(pid): observe(lambda: _member_observation(pid))
+             for pid in members if pid != child.pid},
         'memory_events': events, 'pids_events': pid_events,
         'output': {name: {'bytes': len(data),
                           'sha256': hashlib.sha256(data).hexdigest(),
@@ -205,7 +224,7 @@ def _validate_initialize(stdout):
     init = _result(_frame(stdout), 1)
     info = init.get('agentInfo')
     if (type(init.get('protocolVersion')) is not int or init['protocolVersion'] != 1
-            or type(info) is not dict or info.get('name') != 'opencode'
+            or type(info) is not dict or info.get('name') != AGENT_NAME
             or info.get('version') != VERSION):
         raise ValueError('unexpected native runtime identity')
 
@@ -351,18 +370,36 @@ class NativeControllerTests(unittest.TestCase):
         self.assertIsNone(result['identity_matched'])
         self.assertEqual(result['pre_cleanup_returncode'],17)
         self.assertEqual(result['members'],[42,43])
+        self.assertEqual(result['extra_member_observations'], {'43': None})
         self.assertEqual(result['memory_events']['oom_kill'],'1')
         self.assertEqual(result['decision'],'HOLD')
         self.assertFalse(result['dispatch_allowed'])
         self.assertEqual(len(base64.b64decode(result['output']['stdout']['tail_b64'])),4096)
         self.assertTrue(result['output']['stdout']['truncated'])
 
+    def test_member_observation_stable_identity(self):
+        from types import SimpleNamespace
+        identity=SimpleNamespace(birth='123')
+        with patch(__name__+'._identity', return_value=identity), \
+                patch.object(Path,'read_text',return_value='PPid: 42\nNoNewPrivs: 1'), \
+                patch.object(os,'readlink',return_value='/tmp/fixture/opencode'), \
+                patch.object(Path,'stat',return_value=SimpleNamespace(st_dev=1,st_ino=2)):
+            self.assertEqual(_member_observation(43), {'pid':43,'birth':'123',
+                'parent_pid':42,'no_new_privs':1,'executable':'opencode','device':1,'inode':2})
+        with patch(__name__+'._identity', side_effect=[identity,SimpleNamespace(birth='124')]), \
+                patch.object(Path,'read_text',return_value='PPid: 42\nNoNewPrivs: 1'), \
+                patch.object(os,'readlink',return_value='/tmp/fixture/opencode'), \
+                patch.object(Path,'stat',return_value=SimpleNamespace(st_dev=1,st_ino=2)):
+            with self.assertRaises(RuntimeError):
+                _member_observation(43)
+
     def test_initialize_alone_and_exact_runtime_identity(self):
-        response={'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'agentInfo':{'name':'opencode','version':VERSION}}}
+        response={'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'agentInfo':{'name':AGENT_NAME,'version':VERSION}}}
         _validate_initialize(_wire(response))
         for bad in (b'', _wire(response)+_wire(response), _wire({**response,'id':2}),
+                    _wire({**response,'result':{**response['result'],'agentInfo':{'name':'opencode','version':VERSION}}}),
                     _wire({**response,'result':{**response['result'],'protocolVersion':True}}),
-                    _wire({**response,'result':{**response['result'],'agentInfo':{'name':'opencode','version':'other'}}})):
+                    _wire({**response,'result':{**response['result'],'agentInfo':{'name':AGENT_NAME,'version':'other'}}})):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 _validate_initialize(bad)
 

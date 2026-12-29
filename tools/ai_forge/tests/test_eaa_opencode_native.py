@@ -17,6 +17,7 @@ from tools.ai_forge.tests.test_governor_lifecycle import _require_isolated_guest
 OPT_IN = 'AIOS_EAA_OPENCODE_FIXTURE'
 MARKER = 'DISPOSABLE_ACP_INITIALIZE_ONLY'
 VERSION = '2.6.7'
+AGENT_NAME = 'OpenCode'  # exact name observed in pinned offline ACP response
 MODEL = 'fixture-local/fixture-model'
 ROLE = 'aios-eaa-coordinator'
 MAX_FRAME = 65536
@@ -95,7 +96,7 @@ def validate_transcript(frames):
     init = _result(_frame(frames[0]), 1)
     info = init.get('agentInfo')
     if (type(init.get('protocolVersion')) is not int or init['protocolVersion'] != 1
-            or type(info) is not dict or info.get('name') != 'opencode'
+            or type(info) is not dict or info.get('name') != AGENT_NAME
             or info.get('version') != VERSION):
         raise ValueError('unexpected ACP runtime identity')
     session = _result(_frame(frames[1]), 2)
@@ -113,7 +114,7 @@ def _wire(obj):
 
 def _fixture_frames():
     init = {'jsonrpc': '2.0', 'id': 1, 'result': {
-        'protocolVersion': 1, 'agentInfo': {'name': 'opencode', 'version': VERSION}}}
+        'protocolVersion': 1, 'agentInfo': {'name': AGENT_NAME, 'version': VERSION}}}
     session = {'jsonrpc': '2.0', 'id': 2, 'result': {'sessionId': 'ses_fixture',
         'configOptions': [{'id': key, 'category': key, 'type': 'select',
                            'currentValue': value, 'options': [{'value': value, 'name': key}]}
@@ -165,7 +166,7 @@ class AcpContractTests(unittest.TestCase):
             s['result']['configOptions'][0][key] = value
         for mutate in (
                 lambda i,s: change_init(i, 'protocolVersion', True),
-                lambda i,s: change_init(i, 'agentInfo', {'name':'opencode','version':'2.6.6'}),
+                lambda i,s: change_init(i, 'agentInfo', {'name':AGENT_NAME,'version':'2.6.6'}),
                 lambda i,s: i.update(id=True),
                 lambda i,s: change_option(s,'currentValue','paid/model'),
                 lambda i,s: change_option(s,'options',[{'value':MODEL},{'value':'paid/model'}]),
