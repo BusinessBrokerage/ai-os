@@ -1,9 +1,10 @@
-"""Windows-only named-pipe peer observation fixture; no payload or dispatch API."""
+"""Windows-only named-pipe fixture; fixed HOLD exchange, never dispatch."""
 from __future__ import annotations
 
 import ctypes
 import os
 import re
+import time
 import uuid
 from contextlib import contextmanager
 from ctypes import wintypes as w
@@ -12,6 +13,11 @@ from .governor_jobs import ProcessIdentity, windows_identity
 
 _PREFIX = r"\\.\pipe\aios-governor-fixture-"
 _INVALID = ctypes.c_void_p(-1).value
+_MAX_MESSAGE = 256
+_EXCHANGE_SECONDS = 1.0
+_REQUEST = b'{"method":"fixture_status"}\n'
+_RESPONSE = (b'{"decision":"HOLD","reason":"fixture-only",'
+             b'"authorizes_dispatch":false,"releases_resources":false}\n')
 
 
 class _SecurityAttributes(ctypes.Structure):
@@ -53,6 +59,11 @@ class _Api:
         bind(kernel, "CreateFileW", [w.LPCWSTR, w.DWORD, w.DWORD, ptr, w.DWORD,
                                    w.DWORD, w.HANDLE], w.HANDLE)
         bind(kernel, "ConnectNamedPipe", [w.HANDLE, ptr], w.BOOL)
+        bind(kernel, "SetNamedPipeHandleState", [w.HANDLE, dword_ptr, ptr, ptr], w.BOOL)
+        bind(kernel, "GetNamedPipeHandleStateW",
+             [w.HANDLE, dword_ptr, ptr, ptr, ptr, ptr, w.DWORD], w.BOOL)
+        bind(kernel, "ReadFile", [w.HANDLE, ptr, w.DWORD, dword_ptr, ptr], w.BOOL)
+        bind(kernel, "WriteFile", [w.HANDLE, ptr, w.DWORD, dword_ptr, ptr], w.BOOL)
         bind(kernel, "GetNamedPipeClientProcessId", [w.HANDLE, dword_ptr], w.BOOL)
         bind(kernel, "GetNamedPipeServerProcessId", [w.HANDLE, dword_ptr], w.BOOL)
 
@@ -125,8 +136,8 @@ def _validate_name(name):
 def fixture_server(name: str):
     """One local-only, non-inheritable instance restricted to this user SID.
 
-    PIPE_NOWAIT is used only for the fixture's connection polling, never as
-    production asynchronous I/O. There is deliberately no read/write method.
+    PIPE_NOWAIT is used only for the fixture's bounded polling, never as
+    production asynchronous I/O. The sole protocol reply is HOLD.
     """
     _validate_name(name)
     api = _Api()
@@ -136,8 +147,9 @@ def fixture_server(name: str):
     attrs = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
     try:
         # PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
-        # PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS; one instance only.
-        handle = api.CreateNamedPipeW(name, 0x00080003, 0x00000009, 1, 4096, 4096, 0,
+        # PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT |
+        # PIPE_REJECT_REMOTE_CLIENTS; one instance only.
+        handle = api.CreateNamedPipeW(name, 0x00080003, 0x0000000f, 1, 4096, 4096, 0,
                                       ctypes.byref(attrs))
         if handle == _INVALID:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -190,11 +202,96 @@ def fixture_client(name: str, expected_server: ProcessIdentity):
     api = _Api()
     # Individual data/attribute/synchronize rights, no GENERIC_WRITE /
     # FILE_CREATE_PIPE_INSTANCE. SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION.
-    handle = api.CreateFileW(name, 0x00100083, 0, None, 3, 0x00110000, None)
+    handle = api.CreateFileW(name, 0x00100183, 0, None, 3, 0x00110000, None)
     if handle == _INVALID:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         fixture_peer(handle, expected_server, server_end=False)
+        mode = w.DWORD(3)  # PIPE_READMODE_MESSAGE | PIPE_NOWAIT
+        api.check(api.SetNamedPipeHandleState(handle, ctypes.byref(mode), None, None))
+        _require_message_nowait(api, handle)
         yield handle
     finally:
         api.CloseHandle(handle)
+
+
+def _require_message_nowait(api, handle):
+    mode = w.DWORD()
+    api.check(api.GetNamedPipeHandleStateW(handle, ctypes.byref(mode), None, None, None, None, 0))
+    if mode.value & 3 != 3:
+        raise PermissionError("fixture requires nonblocking message handles")
+
+
+def _check_deadline(deadline):
+    if time.monotonic() >= deadline:
+        raise TimeoutError("fixture exchange deadline expired")
+
+
+def _poll(deadline):
+    _check_deadline(deadline)
+    time.sleep(min(0.005, max(0.0, deadline - time.monotonic())))
+
+
+def _read_message(api, handle, deadline):
+    _require_message_nowait(api, handle)
+    buffer = ctypes.create_string_buffer(_MAX_MESSAGE)
+    while True:
+        _check_deadline(deadline)
+        size = w.DWORD()
+        ok = api.ReadFile(handle, buffer, _MAX_MESSAGE, ctypes.byref(size), None)
+        error = ctypes.get_last_error()
+        _check_deadline(deadline)
+        if ok:
+            if not 0 < size.value <= _MAX_MESSAGE:
+                raise ValueError("empty or invalid fixture message")
+            return buffer.raw[:size.value]
+        if error == 234:  # ERROR_MORE_DATA: never assemble a partial message.
+            raise ValueError("oversized fixture message")
+        if error != 232:  # ERROR_NO_DATA (nonblocking pipe)
+            raise ctypes.WinError(error)
+        _poll(deadline)
+
+
+def _write_message(api, handle, data, deadline):
+    if type(data) is not bytes or not 0 < len(data) <= _MAX_MESSAGE:
+        raise ValueError("invalid fixture message size")
+    _require_message_nowait(api, handle)
+    buffer = ctypes.create_string_buffer(data)
+    while True:
+        _check_deadline(deadline)
+        size = w.DWORD()
+        ok = api.WriteFile(handle, buffer, len(data), ctypes.byref(size), None)
+        error = ctypes.get_last_error()
+        _check_deadline(deadline)
+        if not ok:
+            raise ctypes.WinError(error)
+        if size.value == len(data):
+            return
+        if size.value:
+            raise ValueError("partial fixture message write")
+        _poll(deadline)
+
+
+def fixture_status_server(handle, expected_client: ProcessIdentity) -> None:
+    """Serve exactly one fixed status request; caller closes the fixture handle."""
+    deadline = time.monotonic() + _EXCHANGE_SECONDS
+    api = _Api()
+    fixture_peer(handle, expected_client, server_end=True)
+    if _read_message(api, handle, deadline) != _REQUEST:
+        raise ValueError("unrecognized fixture request")
+    fixture_peer(handle, expected_client, server_end=True)
+    _write_message(api, handle, _RESPONSE, deadline)
+
+
+def fixture_status_client(name: str, expected_server: ProcessIdentity) -> dict:
+    """The only recognized result is HOLD; missing/late/invalid replies raise."""
+    deadline = time.monotonic() + _EXCHANGE_SECONDS
+    with fixture_client(name, expected_server) as handle:
+        api = _Api()
+        _write_message(api, handle, _REQUEST, deadline)
+        if _read_message(api, handle, deadline) != _RESPONSE:
+            raise ValueError("unrecognized fixture response")
+        fixture_peer(handle, expected_server, server_end=False)
+        _check_deadline(deadline)
+        return {"decision": "HOLD", "reason": "fixture-only",
+                "authorizes_dispatch": False, "releases_resources": False}

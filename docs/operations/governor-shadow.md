@@ -346,7 +346,7 @@ identity and restart behavior; then authoritative inventory and atomic
 ownership/reservation reconciliation must be tested before real dispatch.
 Release remains HOLD, readiness 38/100 and approval AWAITING_HUMAN.
 
-### Windows protected pipe observation fixture
+### Windows protected pipe observation fixture (checkpoint 40)
 
 `governor_windows_fixture.py` is a native Windows test-only step, not a
 broker implementation, live preview endpoint, or worker admission authority.
@@ -355,7 +355,7 @@ remote clients rejected, a protected DACL restricted to the creating user SID,
 and a non-inheritable handle. It reads back the operating system's DACL and
 inheritance flag before yielding the handle. Clients request explicit data and
 attribute rights rather than generic write; they cannot supply a peer PID in
-a request. There is no payload reader, writer, reservation, or dispatch API.
+a request. At checkpoint 40 there was no payload reader or writer; the bounded fixture-only status protocol below adds no reservation or dispatch API.
 
 The fixture obtains client and server PIDs from the actual pipe handles and
 compares two live creation FILETIME observations to the expected identity
@@ -385,7 +385,7 @@ References: [CreateNamedPipeW](https://learn.microsoft.com/en-us/windows/win32/a
 [GetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo).
 
 Still required: isolated distinct-principal and remote access denial,
-protected service identity, bounded message transport and authenticated
+protected service identity, production message transport and authenticated
 ownership, canonical shared store, trusted telemetry and complete active-job
 inventory, atomic reservations and fail-closed crash reconciliation, and
 independent review. The live Windows preview still returns HOLD.
@@ -397,3 +397,31 @@ The initial full Windows CI run intentionally detected both new Python files
 missing from the explicit Forge structural inventory (L055). The repair adds
 only those two paths to the inventory, retaining its exact equality check.
 The failed log is retained separately from the rerun.
+
+### Windows bounded fixture status exchange
+
+The existing isolated native pipe now accepts only one exact fixed status
+request, and the only valid response is HOLD with both dispatch authorization
+and resource release false. Message mode preserves framing; each side uses a
+one-second monotonic exchange deadline, 256-byte maximum message and bounded
+nonblocking polling. Peer identities are rechecked before a response and before
+accepting a result. Empty, oversized, malformed, incomplete or unexpected
+messages and invalid or missing responses fail closed. No payload is treated
+as a peer identity, telemetry, reservation or command. The polling is a
+fixture mechanism, not production asynchronous I/O or a hard cancellation
+guarantee under arbitrary host stalls.
+
+Nine native Windows tests passed, including a real cross-process exchange,
+invalid and oversized messages, silent-peer timeouts, wrong pinned peers and
+a forged authorization response. These tests do not establish deployment
+security, access denial across distinct user accounts or remote machines,
+durable shared ownership, complete active-job inventory or safety of real
+dispatch. The Windows planning preview remains unconnected to this protocol
+and continues to be advisory HOLD. No worker/model calls occurred.
+
+References: [Named pipe type, read, and wait modes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-type-read-and-wait-modes),
+[SetNamedPipeHandleState](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-setnamedpipehandlestate),
+[Named pipe open modes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-open-modes).
+PIR operations: verify.command, host.ram, host.vram; spot readings only, no
+inference or speed claims. Release HOLD, readiness 38/100, approval
+AWAITING_HUMAN.
