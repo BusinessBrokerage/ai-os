@@ -955,3 +955,55 @@ and retained UNCERTAIN budget. Five other sources, resource samples and the
 host scan are fixtures. No production service, protected key provisioning,
 exclusive gateway or live admission is verified. `host.ram`, `host.vram`
 peaks and IPC latency unmeasured; zero model calls.
+
+### Native LM Studio CPU runtime reporting on Windows
+
+`python -B -m tools.ai_forge.governor_lmstudio_native` starts an isolated
+controller-pinned Python supervisor child serving a private stdio channel.
+The supervisor discovers the locally installed LM Studio CPU backend
+`llama-server.exe` under
+`~/.lmstudio/extensions/backends/llama.cpp-win-x86_64-avx2-*/` (regular,
+non-reparse file; the binary is not signature-attested) and signs observations
+in memory using `aios.collector.v1`. The controller pins the supervisor user,
+PID and creation FILETIME and provisions a fresh 32-byte key over inherited
+stdin; no key is placed in arguments, environment or a file. No listener is
+opened by the supervisor.
+
+After an authenticated idle report, only the private channel can start one
+fixed disposable CPU runtime worker. `llama-server.exe` is launched with
+`--host 127.0.0.1 --port 0 --models-dir <empty temporary directory> --no-ui
+--no-models-autoload --device none`. It runs in router mode with zero models
+and performs no inference. The supervisor reads its ephemeral loopback port,
+requires `/v1/models` to return an empty list, and checks the worker PID and
+listener. The controller independently pins the worker PID and creation
+FILETIME, ordinary-user token, and exact loopback LISTEN socket ownership on a
+port other than 1234 or 3000 before and after exchanges. The resulting job is
+`lmstudio-probe`, owned by the supervisor, with `gpu: false`.
+
+LM Studio's `llama-server.exe` cannot sign HMAC itself; the pinned supervisor
+signs observations about the pinned worker it launched. Completeness covers
+only this isolated supervisor/runtime pair. The running LM Studio application
+and service, its internal server on port 1234, user model files and any direct
+model load are neither contacted nor attested. Missing models, non-empty model
+inventory, changed worker identity or listener, missing or surplus bindings,
+generation changes and replayed challenges fail closed. `stop-probe`
+terminates only the disposable worker, waits for exit and removes its temporary
+directory; replay rejection and channel exit reap it too. Its shadow
+reservation remains `UNCERTAIN` after exit and blocks later requests; there is
+no automatic release. `observe_native()` always returns `decision: "HOLD"`,
+`inventory_verified: false`, `authorizes_dispatch: false` and
+`releases_resources: false`, with only source-authentication, completeness and
+report-acceptance booleans plus job count.
+
+PIR `verify.command`, `verify.sandbox`: run
+`python -B -m unittest -v tools.ai_forge.tests.test_governor_collectors`.
+Windows checks cover isolated idle and active signed reports, a real
+disposable `llama-server.exe` worker binding, empty-model routing, listener
+ownership, broker and child replay rejection, unattributed binding rejection,
+exit reaping and retained `UNCERTAIN` budget. Five other sources, resource
+samples and the host scan are fixtures. Existing Studio port 3000, LM Studio
+port 1234 and gateway port 12349 were unchanged after the run and no
+`llama-server.exe` process remained. No production service, protected key
+provisioning, exclusive gateway, real model load or live admission is
+verified. `host.ram`, `host.vram` peaks and IPC latency unmeasured; zero model
+calls.

@@ -1136,6 +1136,7 @@ class TestAiForge(unittest.TestCase):
                 "governor_gateway.py",
                 "governor_collectors.py",
                 "governor_forge_native.py",
+                "governor_lmstudio_native.py",
                 "governor_studio_collector.py",
                 "governor_studio_native.py",
                 "governor_jobs.py",

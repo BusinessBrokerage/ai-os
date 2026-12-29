@@ -209,6 +209,14 @@ with win.fixture_client(name, ProcessIdentity("windows", int(pid), epoch, birth)
         if not (Path(__file__).resolve().parents[3] / "studio/node_modules/express").is_dir():
             self.skipTest("Studio dependencies unavailable")
 
+    def require_lmstudio(self):
+        self.require_ordinary()
+        from tools.ai_forge.governor_lmstudio_native import _find_runtime
+        try:
+            _find_runtime()
+        except (FileNotFoundError, OSError):
+            self.skipTest("LM Studio CPU llama-server runtime unavailable")
+
     @unittest.skipUnless(os.name == "nt", "Windows Forge pin")
     def test_forge_real_worker_reconciliation(self):
         from tools.ai_forge.governor_forge_native import launch_forge
@@ -446,3 +454,154 @@ with win.fixture_client(name, ProcessIdentity("windows", int(pid), epoch, birth)
             self.channels["studio"] = channel
             self.broker = CollectorBroker({**self.pins, "studio": channel.pin})
             self.observe(False)
+
+    @unittest.skipUnless(os.name == "nt", "Windows LM Studio pin")
+    def test_lmstudio_missing_runtime_holds(self):
+        from tools.ai_forge import governor_lmstudio_native as lms
+        with patch.object(lms, "_find_runtime", side_effect=FileNotFoundError("absent")):
+            result = lms.observe_native()
+        self.assertEqual(result["source"], "lm-studio")
+        self.assertEqual(result["decision"], "HOLD")
+        self.assertFalse(result["source_authenticated"])
+        for key in ("report_accepted", "inventory_verified", "authorizes_dispatch",
+                    "releases_resources"):
+            self.assertIs(result[key], False)
+
+    @unittest.skipUnless(os.name == "nt", "Windows LM Studio pin")
+    def test_lmstudio_real_worker_reconciliation(self):
+        from tools.ai_forge.governor_lmstudio_native import launch_lmstudio
+        self.require_lmstudio()
+        with launch_lmstudio() as channel:
+            owner = channel.peer()
+            self.channels["lm-studio"] = channel
+            self.broker = CollectorBroker({**self.pins, "lm-studio": channel.pin})
+            with self.assertRaises(PermissionError):
+                channel.start_probe()
+            self.observe(True)
+            sample = lambda: Snapshot(time.time(), 8000, 7000, 6000, 500, "external", True)
+            reserved = self.store.begin_fixture(job_id="lmstudio-probe", ram_mib=64, vram_mib=0,
+                                                gpu=False, owner=owner, verify_owner=channel.peer,
+                                                sample=sample)
+            self.assertEqual(reserved["decision"], "SHADOW_RESERVED")
+            self.assertFalse(reserved["authorizes_dispatch"])
+            job = channel.start_probe()
+            self.assertEqual(job.job_id, "lmstudio-probe")
+            self.assertEqual(job.owner, owner)
+            self.assertEqual(windows_identity(job.worker.pid), job.worker)
+            self.assertNotEqual(job.owner.pid, job.worker.pid)
+            self.assertNotIn(channel._port, (1234, 3000))
+            self.store.bind_fixture(job.job_id, job.worker.pid, verify_owner=channel.peer)
+            self.processes = (owner, job.worker)
+            self.source_pins = {job.job_id: "lm-studio"}
+            self.assertEqual(self.store.reconcile_fixture()[0]["state"], "OBSERVED")
+            self.observe(True)
+            generation = self.broker.generation
+            nonce = secrets.token_hex(16)
+            frame = channel.exchange(generation, nonce, time.monotonic() + 5)
+            with self.assertRaises(PermissionError):
+                channel.exchange(generation, nonce, time.monotonic() + 5)
+            with self.assertRaises(PermissionError):
+                channel.exchange(secrets.token_hex(16), secrets.token_hex(16), time.monotonic() + 5)
+            with patch.object(channel, "exchange", return_value=frame):
+                self.observe(False)
+            self.observe(True)
+            channel.stop_probe()
+            self.assertNotEqual(windows_identity(job.worker.pid), job.worker)
+            self.processes = ()
+            reconciled = self.store.reconcile_fixture()[0]
+            self.assertEqual(reconciled["state"], "UNCERTAIN")
+            self.assertFalse(reconciled["releases_resources"])
+            self.assertEqual(self.observe()["reason"], "reservation coverage mismatch")
+            blocked = self.store.begin_fixture(job_id="next", ram_mib=1, vram_mib=0,
+                                               gpu=False, sample=sample)
+            self.assertEqual(blocked["decision"], "HOLD")
+        self.assertNotEqual(windows_identity(owner.pid), owner)
+
+    @unittest.skipUnless(os.name == "nt", "Windows LM Studio pin")
+    def test_lmstudio_replayed_request_reaps_probe(self):
+        from dataclasses import asdict
+        from tools.ai_forge.governor_collectors import _json
+        from tools.ai_forge.governor_lmstudio_native import launch_lmstudio
+        self.require_lmstudio()
+        with launch_lmstudio() as channel:
+            gen, challenge = secrets.token_hex(16), secrets.token_hex(16)
+            channel.exchange(gen, challenge, time.monotonic() + 5)
+            job = channel.start_probe()
+            duplicate = _json({
+                "generation": gen, "challenge": challenge, "process": asdict(job.owner),
+                "key": channel.pin.key.hex(),
+                "bindings": [{"job_id": job.job_id, "worker": asdict(job.worker), "gpu": False}],
+            })
+            channel._send(duplicate)
+            self.assertEqual(channel._child.wait(timeout=5), 1)
+        deadline = time.monotonic() + 3
+        while windows_identity(job.worker.pid) == job.worker:
+            if time.monotonic() >= deadline:
+                self.fail("disposable LM Studio worker survived channel exit")
+            time.sleep(0.01)
+
+    @unittest.skipUnless(os.name == "nt", "Windows LM Studio pin")
+    def test_lmstudio_native_in_process_round_and_replay(self):
+        from tools.ai_forge.governor_lmstudio_native import launch_lmstudio, observe_native
+        from tools.ai_forge.governor_collectors import _decode
+        self.require_lmstudio()
+        with launch_lmstudio() as channel:
+            owner = channel.peer()
+            self.assertEqual(channel.pin.process, owner)
+            gen, challenge = secrets.token_hex(16), secrets.token_hex(16)
+            issued = time.time()
+            frame = channel.exchange(gen, challenge, time.monotonic() + 5)
+            self.assertEqual(_decode(frame, channel.pin, "lm-studio", gen, challenge, issued).jobs, ())
+            with self.assertRaises(PermissionError):
+                channel.exchange(gen, challenge, time.monotonic() + 5)
+            with self.assertRaises(PermissionError):
+                channel.exchange(secrets.token_hex(16), secrets.token_hex(16), time.monotonic() + 5)
+            with self.assertRaises(ValueError):
+                _decode(frame, channel.pin, "lm-studio", gen, "d" * 32, issued)
+            fresh_challenge = secrets.token_hex(16)
+            fresh = channel.exchange(gen, fresh_challenge, time.monotonic() + 5)
+            self.assertEqual(
+                _decode(fresh, channel.pin, "lm-studio", gen, fresh_challenge, issued).jobs, ())
+            job = channel.start_probe()
+            active_challenge = secrets.token_hex(16)
+            active = channel.exchange(gen, active_challenge, time.monotonic() + 5)
+            report = _decode(active, channel.pin, "lm-studio", gen, active_challenge, issued)
+            self.assertEqual(report.jobs, (job,))
+            channel.stop_probe()
+        with self.assertRaises(PermissionError):
+            channel.peer()
+        self.assertNotEqual(windows_identity(owner.pid), owner)
+        result = observe_native()
+        self.assertEqual(result["source"], "lm-studio")
+        self.assertEqual(result["decision"], "HOLD")
+        for key in ("source_authenticated", "complete", "report_accepted"):
+            self.assertIs(result[key], True)
+        for key in ("inventory_verified", "authorizes_dispatch", "releases_resources"):
+            self.assertIs(result[key], False)
+        self.assertEqual(result["job_count"], 0)
+
+    @unittest.skipUnless(os.name == "nt", "Windows LM Studio pin")
+    def test_lmstudio_unattributed_binding_rejected(self):
+        import base64
+        from dataclasses import asdict
+        import json
+        from tools.ai_forge.governor_collectors import _decode, _json
+        from tools.ai_forge.governor_lmstudio_native import launch_lmstudio
+        from tools.ai_forge.governor_studio_native import _line
+        self.require_lmstudio()
+        with launch_lmstudio() as channel:
+            generation, challenge = secrets.token_hex(16), secrets.token_hex(16)
+            fake_worker = windows_identity(os.getpid())
+            request = _json({
+                "generation": generation, "challenge": challenge,
+                "process": asdict(channel.pin.process), "key": channel.pin.key.hex(),
+                "bindings": [{"job_id": "lmstudio-probe",
+                              "worker": asdict(fake_worker), "gpu": False}],
+            })
+            issued = time.time()
+            channel._send(request)
+            frame = base64.b64decode(
+                _line(channel._child.stdout, time.monotonic() + 5), validate=True)
+            with self.assertRaises(ValueError):
+                _decode(frame, channel.pin, "lm-studio", generation, challenge, issued)
+            self.assertIs(json.loads(frame[32:].decode("ascii"))["complete"], False)
