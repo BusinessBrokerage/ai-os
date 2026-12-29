@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import stat
 import sys
@@ -72,6 +73,16 @@ def _acquire_database_lock(path: Path) -> BinaryIO:
         raise
 
 
+def _verify_locked_store(store: ShadowManagedStore, handle: BinaryIO) -> None:
+    """The retained lock must protect the same inode as the pinned store."""
+    store._check_path()
+    opened = os.fstat(handle.fileno())
+    if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+            or (opened.st_dev, opened.st_ino) != store._file_id):
+        raise PermissionError("locked database does not match pinned fixture store")
+    store._check_path()
+
+
 class ShadowBroker:
     """Root-only pre-provisioned Linux listener, not installed or production-ready."""
 
@@ -81,11 +92,13 @@ class ShadowBroker:
         self._database_lock = database_lock
 
     @classmethod
-    def open(cls, *, socket_path: Path, database_path: Path) -> "ShadowBroker":
+    def open(cls, *, socket_path: Path, database_path: Path, expected_store_id: str) -> "ShadowBroker":
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise RuntimeError("Linux SO_PEERCRED required")
         if os.geteuid() != 0:
             raise PermissionError("root-owned broker required")
+        if type(expected_store_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", expected_store_id):
+            raise ValueError("controller-pinned store identity required")
         socket_path, database_path = Path(socket_path), Path(database_path)
         if not socket_path.is_absolute() or not database_path.is_absolute():
             raise ValueError("absolute paths required")
@@ -96,7 +109,8 @@ class ShadowBroker:
         try:
             # Recheck protected state after obtaining the single-broker lock.
             _validate_database(database_path)
-            store = ShadowManagedStore(database_path)
+            store = ShadowManagedStore(database_path, expected_store_id=expected_store_id)
+            _verify_locked_store(store, database_lock)
             with closing(store._connect()) as db:
                 if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise RuntimeError("reservation database integrity failure")
@@ -110,6 +124,7 @@ class ShadowBroker:
             # Only the lock holder with a successfully bound private endpoint
             # may reconcile. No connection is accepted until this commits.
             store.reconcile_fixture()
+            _verify_locked_store(store, database_lock)
             listener.listen(8)
             return cls(listener, store, database_lock)
         except BaseException:
@@ -121,8 +136,10 @@ class ShadowBroker:
             raise
 
     def serve_once(self) -> None:
+        _verify_locked_store(self.store, self._database_lock)
         conn, _address = self.listener.accept()
         with conn:
+            _verify_locked_store(self.store, self._database_lock)
             handle_shadow_connection(conn, allowed_uids=frozenset({0}),
                                      store=self.store, sample=live_snapshot)
 

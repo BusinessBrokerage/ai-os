@@ -470,3 +470,17 @@ by this mechanism. The broker still needs an independently protected
 controller pin and binding to its held inode lock before real coordination.
 No actual client dispatch or release is enabled. PIR verify.command, host.ram,
 host.vram. Release HOLD, readiness 38/100, approval AWAITING_HUMAN.
+
+### Broker controller pin and lock continuity
+
+The staged Linux broker now requires an explicit controller-provided schema-v2
+store UUID before path access. It refuses to open a different store and checks
+that the retained lock handle names the same regular single-link file as the
+pinned store before integrity inspection, listening, and request handling.
+The regression tests exercise wrong UUIDs and mismatched real file handles,
+including closing the rejected lock without opening a socket. Windows tests
+mock Linux platform and permission checks; native Linux verification of this
+revision is still required. The fixture controller is not a trusted service
+identity, and the UUID is not proof against an authorized copy or rollback.
+No workload dispatch, reservation release, automatic recovery or installed
+host authority is introduced. Release HOLD; readiness 38/100; AWAITING_HUMAN.

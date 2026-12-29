@@ -144,7 +144,7 @@ class ShadowClientTests(unittest.TestCase):
             database, endpoint = directory / "managed.sqlite", directory / "broker.sock"
             store = ShadowManagedStore.create_fixture(database)
             os.chmod(database, 0o600)
-            broker = ShadowBroker.open(socket_path=endpoint, database_path=database)
+            broker = ShadowBroker.open(socket_path=endpoint, database_path=database, expected_store_id=store.store_id)
             try:
                 broker.listener.settimeout(3)
                 before = hashlib.sha256(store.path.read_bytes()).hexdigest()
