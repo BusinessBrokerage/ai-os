@@ -1,0 +1,200 @@
+"""Windows-only named-pipe peer observation fixture; no payload or dispatch API."""
+from __future__ import annotations
+
+import ctypes
+import os
+import re
+import uuid
+from contextlib import contextmanager
+from ctypes import wintypes as w
+
+from .governor_jobs import ProcessIdentity, windows_identity
+
+_PREFIX = r"\\.\pipe\aios-governor-fixture-"
+_INVALID = ctypes.c_void_p(-1).value
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("length", w.DWORD), ("descriptor", ctypes.c_void_p),
+                ("inherit", w.BOOL)]
+
+
+class _Api:
+    def __init__(self):
+        if os.name != "nt":
+            raise RuntimeError("Windows fixture only")
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+
+        def bind(dll, name, args, result):
+            func = getattr(dll, name)
+            func.argtypes, func.restype = args, result
+            setattr(self, name, func)
+
+        ptr = ctypes.c_void_p
+        dword_ptr = ctypes.POINTER(w.DWORD)
+        handle_ptr = ctypes.POINTER(w.HANDLE)
+        bind(kernel, "CloseHandle", [w.HANDLE], w.BOOL)
+        bind(kernel, "LocalFree", [ptr], ptr)
+        bind(kernel, "GetCurrentProcess", [], w.HANDLE)
+        bind(advapi, "OpenProcessToken", [w.HANDLE, w.DWORD, handle_ptr], w.BOOL)
+        bind(advapi, "GetTokenInformation", [w.HANDLE, w.DWORD, ptr, w.DWORD, dword_ptr], w.BOOL)
+        bind(advapi, "ConvertSidToStringSidW", [ptr, ctypes.POINTER(ptr)], w.BOOL)
+        bind(advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+             [w.LPCWSTR, w.DWORD, ctypes.POINTER(ptr), dword_ptr], w.BOOL)
+        bind(advapi, "GetSecurityInfo",
+             [w.HANDLE, w.DWORD, w.DWORD, ptr, ptr, ptr, ptr, ctypes.POINTER(ptr)], w.DWORD)
+        bind(advapi, "ConvertSecurityDescriptorToStringSecurityDescriptorW",
+             [ptr, w.DWORD, w.DWORD, ctypes.POINTER(ptr), dword_ptr], w.BOOL)
+        bind(kernel, "GetHandleInformation", [w.HANDLE, dword_ptr], w.BOOL)
+        bind(kernel, "CreateNamedPipeW", [w.LPCWSTR, w.DWORD, w.DWORD, w.DWORD,
+                                        w.DWORD, w.DWORD, w.DWORD,
+                                        ctypes.POINTER(_SecurityAttributes)], w.HANDLE)
+        bind(kernel, "CreateFileW", [w.LPCWSTR, w.DWORD, w.DWORD, ptr, w.DWORD,
+                                   w.DWORD, w.HANDLE], w.HANDLE)
+        bind(kernel, "ConnectNamedPipe", [w.HANDLE, ptr], w.BOOL)
+        bind(kernel, "GetNamedPipeClientProcessId", [w.HANDLE, dword_ptr], w.BOOL)
+        bind(kernel, "GetNamedPipeServerProcessId", [w.HANDLE, dword_ptr], w.BOOL)
+
+    @staticmethod
+    def check(ok):
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def user_sid(self):
+        token = w.HANDLE()
+        self.check(self.OpenProcessToken(self.GetCurrentProcess(), 0x0008, ctypes.byref(token)))
+        try:
+            needed = w.DWORD()
+            ok = self.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+            if ok or ctypes.get_last_error() != 122 or not 0 < needed.value <= 65536:
+                raise PermissionError("could not size TokenUser")
+            buffer = ctypes.create_string_buffer(needed.value)
+            self.check(self.GetTokenInformation(token, 1, buffer, needed.value, ctypes.byref(needed)))
+            # TOKEN_USER begins with SID_AND_ATTRIBUTES, whose first field is PSID.
+            sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+            text = ctypes.c_void_p()
+            self.check(self.ConvertSidToStringSidW(sid, ctypes.byref(text)))
+            try:
+                value = ctypes.wstring_at(text)
+                if not re.fullmatch(r"S-1-(?:[0-9]+-)*[0-9]+", value):
+                    raise PermissionError("invalid user SID")
+                return value
+            finally:
+                self.LocalFree(text)
+        finally:
+            self.CloseHandle(token)
+
+
+def fixture_private(handle) -> bool:
+    """Read back kernel DACL and inheritance flag; do not expose the SID."""
+    api = _Api()
+    flags = w.DWORD()
+    api.check(api.GetHandleInformation(handle, ctypes.byref(flags)))
+    descriptor = ctypes.c_void_p()
+    error = api.GetSecurityInfo(handle, 6, 4, None, None, None, None, ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    try:
+        text = ctypes.c_void_p()
+        api.check(api.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, 4, ctypes.byref(text), None))
+        try:
+            actual = ctypes.wstring_at(text)
+            sid = api.user_sid()
+            return not flags.value & 1 and actual in (
+                "D:P(A;;" + rights + ";;;" + sid + ")"
+                for rights in ("GA", "FA", "0x1f01ff")
+            )
+        finally:
+            api.LocalFree(text)
+    finally:
+        api.LocalFree(descriptor)
+
+
+def fixture_name() -> str:
+    return _PREFIX + uuid.uuid4().hex
+
+
+def _validate_name(name):
+    if not isinstance(name, str) or not re.fullmatch(re.escape(_PREFIX) + r"[0-9a-f]{32}", name):
+        raise ValueError("not a disposable fixture pipe name")
+
+
+@contextmanager
+def fixture_server(name: str):
+    """One local-only, non-inheritable instance restricted to this user SID.
+
+    PIPE_NOWAIT is used only for the fixture's connection polling, never as
+    production asynchronous I/O. There is deliberately no read/write method.
+    """
+    _validate_name(name)
+    api = _Api()
+    descriptor = ctypes.c_void_p()
+    api.check(api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        "D:P(A;;GA;;;" + api.user_sid() + ")", 1, ctypes.byref(descriptor), None))
+    attrs = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+    try:
+        # PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+        # PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS; one instance only.
+        handle = api.CreateNamedPipeW(name, 0x00080003, 0x00000009, 1, 4096, 4096, 0,
+                                      ctypes.byref(attrs))
+        if handle == _INVALID:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        api.LocalFree(descriptor)
+    try:
+        if not fixture_private(handle):
+            raise PermissionError('fixture DACL or inheritance mismatch')
+        yield handle
+    finally:
+        api.CloseHandle(handle)
+
+
+def fixture_connected(handle) -> bool:
+    """Poll without hanging; no client connected is not success."""
+    api = _Api()
+    if api.ConnectNamedPipe(handle, None):
+        return True
+    error = ctypes.get_last_error()
+    if error == 535:  # ERROR_PIPE_CONNECTED
+        return True
+    if error == 536:  # ERROR_PIPE_LISTENING
+        return False
+    raise ctypes.WinError(error)
+
+
+def fixture_peer(handle, expected: ProcessIdentity, *, server_end: bool) -> ProcessIdentity:
+    """Compare kernel-reported peer PID and observed creation time to pinned fixture peer.
+
+    A same-user process is NOT automatically trusted. This check is an
+    observation and not a production ownership or boot-identity assertion.
+    """
+    if not isinstance(expected, ProcessIdentity) or expected.platform != "windows":
+        raise PermissionError("missing pinned fixture process identity")
+    api = _Api()
+    query = api.GetNamedPipeClientProcessId if server_end else api.GetNamedPipeServerProcessId
+    pid = w.DWORD()
+    api.check(query(handle, ctypes.byref(pid)))
+    first = windows_identity(pid.value)
+    api.check(query(handle, ctypes.byref(pid)))
+    second = windows_identity(pid.value)
+    if first is None or first != expected or second != expected or pid.value != expected.pid:
+        raise PermissionError("fixture peer identity mismatch")
+    return second
+
+
+@contextmanager
+def fixture_client(name: str, expected_server: ProcessIdentity):
+    _validate_name(name)
+    api = _Api()
+    # Individual data/attribute/synchronize rights, no GENERIC_WRITE /
+    # FILE_CREATE_PIPE_INSTANCE. SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION.
+    handle = api.CreateFileW(name, 0x00100083, 0, None, 3, 0x00110000, None)
+    if handle == _INVALID:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fixture_peer(handle, expected_server, server_end=False)
+        yield handle
+    finally:
+        api.CloseHandle(handle)

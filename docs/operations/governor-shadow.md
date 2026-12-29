@@ -116,7 +116,7 @@ budget reconciliation. Never run privileged fixtures against production state.
 A skip, a Windows mock or a successful syntax check is not Linux evidence. Its security properties and restart behavior require independent Linux
 review and testing. It is not a host-wide authority or a production broker.
 There is no authenticated release, daemon integration, canonical shared state
-location, or Windows named-pipe equivalent.
+location, or installed Windows named-pipe equivalent.
 UID authentication is not proof of human approval or authority to mutate.
 
 ### Observed isolated Linux fixture run (2026-12-28 UTC)
@@ -345,3 +345,55 @@ protected Windows broker/client fixture with kernel-authenticated peer
 identity and restart behavior; then authoritative inventory and atomic
 ownership/reservation reconciliation must be tested before real dispatch.
 Release remains HOLD, readiness 38/100 and approval AWAITING_HUMAN.
+
+### Windows protected pipe observation fixture
+
+`governor_windows_fixture.py` is a native Windows test-only step, not a
+broker implementation, live preview endpoint, or worker admission authority.
+It creates only a random local fixture name, with one first-instance pipe,
+remote clients rejected, a protected DACL restricted to the creating user SID,
+and a non-inheritable handle. It reads back the operating system's DACL and
+inheritance flag before yielding the handle. Clients request explicit data and
+attribute rights rather than generic write; they cannot supply a peer PID in
+a request. There is no payload reader, writer, reservation, or dispatch API.
+
+The fixture obtains client and server PIDs from the actual pipe handles and
+compares two live creation FILETIME observations to the expected identity
+of a known fixture process. That identity is pinned by the test controller,
+not learned from the connected peer. A wrong PID or creation time is rejected.
+This does not authenticate arbitrary clients of the same user, prove a
+Windows boot identity, establish a service-account boundary, or resist a
+privileged or same-user adversary. DACL readback is not a distinct-user or
+remote-client access-denial test. Restart tests concern the pipe only, not
+durable shared-resource reconciliation.
+
+Run the native fixture:
+```powershell
+python -B -m unittest -v tools.ai_forge.tests.test_governor_windows_fixture
+```
+
+Observed on the Windows development host: five tests passed, including
+cross-process kernel IDs both directions, wrong identities, competing
+instance rejection, normal reopen and abrupt disposable-server exit/reopen.
+No model inference, application closure, or live worker activation occurred.
+On non-Windows the four native tests skip; the invalid-name guard is portable.
+
+References: [CreateNamedPipeW](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew),
+[Named Pipe Security and Access Rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights),
+[client PID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeclientprocessid),
+[server PID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeserverprocessid),
+[GetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo).
+
+Still required: isolated distinct-principal and remote access denial,
+protected service identity, bounded message transport and authenticated
+ownership, canonical shared store, trusted telemetry and complete active-job
+inventory, atomic reservations and fail-closed crash reconciliation, and
+independent review. The live Windows preview still returns HOLD.
+PIR operations: verify.command (native local fixture, not a sandbox),
+host.ram, host.vram; no model measurements or speed claims.
+Release HOLD, readiness 38/100, approval AWAITING_HUMAN.
+
+The initial full Windows CI run intentionally detected both new Python files
+missing from the explicit Forge structural inventory (L055). The repair adds
+only those two paths to the inventory, retaining its exact equality check.
+The failed log is retained separately from the rerun.
