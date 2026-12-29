@@ -141,7 +141,7 @@ internal static class BoundaryFixture {
         NoThreadToken();return sid;
     }
     static void WriteReceipt(string run,string name,string text){
-        Check(text.Length<=4096&&Regex.IsMatch(name,"\\Aservice-(ready|store|before|after|cleanup|error)\\.json\\z"));
+        Check(text.Length<=4096&&Regex.IsMatch(name,"\\Aservice-(ready|store|before|after|exchanges-complete|cleanup|error)\\.json\\z"));
         Direct(Observe(run),true);string path=Path.Combine(Observe(run),name);
         using(FileStream f=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){byte[] b=ASCII.GetBytes(text+"\n");f.Write(b,0,b.Length);f.Flush(true);}
     }
@@ -201,7 +201,7 @@ internal static class BoundaryFixture {
                     WriteReceipt(run,"service-"+phase+".json","{\"run\":"+Q(run)+",\"phase\":"+Q(phase)+",\"client_seen_by_server\":"+peer.Json()+",\"effective_client_sid\":"+Q(effective)+",\"response\":\"HOLD\",\"dispatch_allowed\":false}");
                     // Wait for the client to read the response and close before disconnect.
                     byte[] extra=new byte[1];while(true){uint n;bool ok=ReadFile(pipe,extra,1,out n,IntPtr.Zero);if(ok){Check(n==0);}else{int e=Marshal.GetLastWin32Error();if(e==109||e==233)break;Check(e==232);}Pause(clock,end,stopping);}Check(DisconnectNamedPipe(pipe)||Marshal.GetLastWin32Error()==233);
-                }completed=true;while(!stopping.WaitOne(100)&&clock.ElapsedMilliseconds<end){}
+                }completed=true;WriteReceipt(run,"service-exchanges-complete.json","{\"run\":"+Q(run)+",\"exchanges_disconnected\":true,\"dispatch_allowed\":false}");while(!stopping.WaitOne(100)&&clock.ElapsedMilliseconds<end){}
             }catch(Exception){try{WriteReceipt(run,"service-error.json","{\"run\":"+Q(run)+",\"decision\":\"HOLD\"}");}catch{}}
             finally{bool pipeClosed=pipe==Invalid;try{if(pipe!=Invalid){Check(CloseHandle(pipe));pipeClosed=true;}}catch{}bool handlesClosed=true;foreach(IntPtr h in new IntPtr[]{dirMeta,dbMeta,journalMeta})if(h!=Invalid&&!CloseHandle(h))handlesClosed=false;try{if(prepared){CloseStore(run,db);clean=handlesClosed;}else if(db!=IntPtr.Zero)sqlite3_close(db);}catch{}try{WriteReceipt(run,"service-cleanup.json","{\"run\":"+Q(run)+",\"completed\":"+(completed?"true":"false")+",\"protected_absent\":"+(clean?"true":"false")+",\"pipe_closed\":"+(pipeClosed?"true":"false")+",\"decision\":\"HOLD\",\"dispatch_allowed\":false}");}catch{}if(!stopping.WaitOne(0))Stop();}
         }

@@ -3,6 +3,9 @@
 // authorization decisions. Caller independently validates evidence and owns cleanup.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Threading;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -174,6 +177,7 @@ public sealed class AiosGovernorServiceControl : IDisposable {
         // Prevent subsequent writes/deletes until independent cleanup. A
         // service writer still holding the file causes this open to fail.
         SafeFileHandle h=OpenFile(path,Read|ReadControl,1,IntPtr.Zero,OpenExisting,Direct,IntPtr.Zero);
+        if(h.IsInvalid){int error=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(error);}
         try {
             FI i=Inspect(h,false);ExactSecurity(h.DangerousGetHandle(),1,sddl);
             if(created.HasValue) {
@@ -235,17 +239,29 @@ public sealed class AiosGovernorServiceControl : IDisposable {
         // provenance, contents, SCM and retained client/negative child handles.
         Check((phase=="before"&&beforePin&&receipts.Contains("service-ready.json")&&receipts.Contains("service-store.json"))||
               (phase=="denied"&&receipts.Contains("service-before.json"))||
-              (phase=="after"&&afterPin)||(phase=="ack"&&receipts.Contains("service-after.json")));
+              (phase=="after"&&afterPin)||(phase=="ack"&&receipts.Contains("service-after.json")&&receipts.Contains("service-exchanges-complete.json")));
         SafeWaitHandle h=events[phase];
         Check(WaitForSingleObject(h,0)==258&&SetEvent(h));next++;
     }
     public string ReadReceipt(string name) {
-        Active();Check(name=="service-ready.json"||name=="service-store.json"||name=="service-before.json"||name=="service-after.json"||name=="service-cleanup.json"||name=="service-error.json");
+        Active();Check(name=="service-ready.json"||name=="service-store.json"||name=="service-before.json"||name=="service-after.json"||name=="service-exchanges-complete.json"||name=="service-cleanup.json"||name=="service-error.json");
         Evidence item;
         if(!evidence.TryGetValue(name,out item))item=RetainEvidence(name,Path.Combine(observation,name),
             "O:"+broker+"D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x001301bf;;;"+broker+")",null,null);
         receipts.Add(name);
         return item.text;
+    }
+    // Only absence or a writer's sharing/lock violation is transient. Do not
+    // retry identity, ACL, content or other access failures.
+    public string ReadReceiptWhenReady(string name,int milliseconds) {
+        Check(milliseconds>0&&milliseconds<=15000);
+        Stopwatch clock=Stopwatch.StartNew();
+        while(true){
+            try{return ReadReceipt(name);}
+            catch(Win32Exception e){if(e.NativeErrorCode!=2&&e.NativeErrorCode!=32&&e.NativeErrorCode!=33)throw;}
+            if(clock.ElapsedMilliseconds>=milliseconds)throw new TimeoutException("receipt writer did not finish");
+            Thread.Sleep(20);
+        }
     }
     public Dictionary<string,string> EvidenceHashes() {
         Active();Dictionary<string,string> hashes=new Dictionary<string,string>(StringComparer.Ordinal);

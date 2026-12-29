@@ -1114,7 +1114,7 @@ inventory and protected admission remain unverified; real dispatch HOLD.
 ### Bounded runtime diagnostic preparation
 
 The controller-owned Windows Job Object now optionally accepts a bounded
-1–512 MiB committed-memory ceiling, rejects invalid values before any OS
+1â€“512 MiB committed-memory ceiling, rejects invalid values before any OS
 call, and reads back the kernel limit flags and byte ceiling before assigning
 its blocked child. A native 64-bit fixture independently read back a 512 MiB
 limit and kill-on-close flag, then released and reaped a fixed Python child.
@@ -1846,7 +1846,7 @@ resources. Authentication, live collection and host protection remain separate.
 
 Five read-only calls to the new Windows advisory census at the development
 revision (before commit) took 37.064, 13.242, 13.303, 12.761 and 13.146 ms.
-Four stable calls saw 19–20 candidate processes; one discarded its observation
+Four stable calls saw 19â€“20 candidate processes; one discarded its observation
 and returned no rows. Every call returned HOLD and incomplete inventory.
 These are local observations, not a paired benchmark or evidence of complete
 coverage. PIR: `verify.command`, `task.route`; host peaks and model throughput
@@ -2017,3 +2017,43 @@ controller and cleanup are reviewed, and the operator can complete normal UAC.
 No alternate account, ACL weakening, privilege bypass, repeated native run, or
 unattended elevation. All native claims remain unverified. PIR `verify.command`;
 no model invocation, actual service latency, resource peak or dispatch evidence.
+
+### Authenticated service exchange (source-only integration)
+
+The controller library now compiles the fixed cross-elevation bridge, one-shot
+UAC launcher, independently observed positive child, account ownership journal,
+exact receipt validators, fixed embedded staging adapter and inner
+before/denied/after/ACK exchange. A normal process retains its exact reviewed
+controller image and authoritative UAC process handle; the elevated side
+requires the same split-token account and independently matching process
+identity. The bridge authenticates both peers before any provisioning and
+uses bounded local-only messages, fixed HOLD receipts and final disconnect.
+Missing cross-integrity access stops before fixture creation. No UAC prompt,
+service, account, native bridge, or dispatch has occurred in this step.
+
+Account creation now requires a separate precreated protected admin-only
+journal with independently pinned identity. Intent and success are recorded
+separately before/after SAM creation. Direct SAM SID and independent account
+name resolution must agree before the SID pin is durably recorded. No account
+launch or deletion based only on name/comment. Launch, owned process cleanup,
+removal intent and absence have distinct receipts; a crash between a SAM call
+and its journal record remains ambiguous, not automatically recoverable.
+The inner exchange independently checks the retained service store metadata,
+both positive exchanges and the denied receipt, then waits for the service's
+explicit completed/disconnected marker before ACK. Service stop, cleanup
+receipt verification and all owned-resource reconciliation belong to the outer
+controller; the inner exchange never asserts native cleanup or admits jobs.
+
+The staging adapter embeds the exact reviewed script and restricts its runspace
+to explicit inbox system dependencies; machine-specific system DLL/executable
+hash pins must be reviewed again after an OS update. Compilation establishes
+neither runspace compatibility nor successful staging. The pure receipt and
+journal checks reject malformed/replayed/wrong-identity records and incomplete
+state transitions without running a native fixture. The remaining executable
+outer controller requires independently pinned admission, recovery-root
+creation, archive/cleanup ordering and interactive UAC participation before the
+single authorized native experiment. Keep release/inventory HOLD and all
+native performance/cleanup claims unverified. PIR `verify.command` only.
+References: [USER_INFO_23](https://learn.microsoft.com/windows/win32/api/lmaccess/ns-lmaccess-user_info_23),
+[NetUserGetInfo](https://learn.microsoft.com/windows/win32/api/lmaccess/nf-lmaccess-netusergetinfo),
+[Named pipe impersonation](https://learn.microsoft.com/windows/win32/ipc/impersonating-a-named-pipe-client).

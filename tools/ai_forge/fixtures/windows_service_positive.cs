@@ -219,6 +219,8 @@ internal sealed class OwnedPositiveParent : IDisposable {
         finally{lock(sync){stderrDone=true;Monitor.PulseAll(sync);}}
     }
     static string Principal(string sid,uint pid,ulong birth){return "{\"sid\":\""+sid+"\",\"pid\":"+N(pid)+",\"birth\":"+N(birth)+"}";}
+    public uint HandoffBrokerPid {get{VerifyLive();return brokerPid;}}
+    public ulong HandoffBrokerBirth {get{VerifyLive();return brokerBirth;}}
     public uint PinnedPid {get{VerifyLive();return pid;}}
     public ulong PinnedBirth {get{VerifyLive();return birth;}}
     public string ReadNextPhase(){
