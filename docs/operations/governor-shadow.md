@@ -1975,3 +1975,45 @@ Before a single native run, an independently reviewed controller must:
 References: [CreateServiceW](https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-createservicew),
 [Named Pipe Security and Access Rights](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights),
 [CreateNamedPipeW](https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew).
+
+### Native service controller primitives (source-only)
+
+The approved experiment remains **NOT_RUN**. The five bounded C# controller
+primitives compile together (`windows_service_scm.cs`, `windows_service_account.cs`,
+`windows_service_control.cs`, `windows_service_positive.cs`, and
+`windows_service_store_observer.cs`). They are not an installed controller or
+service. SCM creation is unique, demand-start, own-process; the retained exact
+image and token pin brackets cleanup. Unpinned startup failures require stopped
+SCM status and independent image absence, never unknown-PID termination.
+The disposable account uses an explicit unique name, exact SID and standard
+membership, an in-memory secret and fixed suspended child/job. Account deletion
+requires explicit verified process cleanup and profile/SAM absence checks.
+Native cross-account receipt inheritance remains unverified.
+
+The stage now records successfully created direct object identities and attempts
+reverse nonrecursive rollback by pinned handles, not name-only recursive deletion.
+On unknown identity, extra object, unexpected ACL or cleanup failure the test
+must HOLD and retain the evidence. The positive parent consumes a protected
+one-time handoff, compares the independently supplied artifact hash and keeps
+one child and bounded output through before/after/ACK. The controller gates use
+exact event ACLs and archive the known artifacts before deletion. The broker and
+positive child grant *only* their disposable peer process query/synchronize and
+token-query access on their **own** objects; no existing host process is modified,
+no generic token access or store ACL grant is added. Runtime DACL compatibility
+is unverified. Store reference values are untrusted: the independently pinned
+SCM process handle may duplicate only READ_CONTROL | FILE_READ_ATTRIBUTES for
+all three objects, checking exact paths, owner, DACL, identity and live journal
+size. These handles must close before service stop. The transcript parser rejects
+wrong identities, duplicate keys, extra/missing rows, malformed types and replay;
+matching content is not independent native evidence or dispatch authorization.
+
+Remaining integration is the authenticated, bounded cross-elevation positive
+parent/controller bridge and independent controller lifecycle (including partial
+account creation with failed SID lookup, a retained exact recovery record,
+receipt-writer completion, bounded observer, and fully ordered cleanup). A failed
+SID resolution after successful account creation must not trigger name-only
+removal. No actual account/service can be started until the complete executable
+controller and cleanup are reviewed, and the operator can complete normal UAC.
+No alternate account, ACL weakening, privilege bypass, repeated native run, or
+unattended elevation. All native claims remain unverified. PIR `verify.command`;
+no model invocation, actual service latency, resource peak or dispatch evidence.

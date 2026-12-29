@@ -27,6 +27,7 @@ public static class AiosGovernorStageNativeV1 {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true, EntryPoint="CreateFileW")]
     static extern SafeFileHandle OpenFile(string path, uint access, uint share, IntPtr attrs, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out FileInfo info);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int kind, ref byte disposition, uint size);
     static SA Security(string sddl) {
         IntPtr d;
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out d, IntPtr.Zero))
@@ -44,11 +45,30 @@ public static class AiosGovernorStageNativeV1 {
     public static void FileNew(string path, string sddl, byte[] bytes) {
         SA a=Security(sddl);
         try {
-            using (SafeFileHandle h=CreateFileW(path, 0x40000000, 0, ref a, 1, 0x00200080, IntPtr.Zero)) {
+            using (SafeFileHandle h=CreateFileW(path, 0x40010000, 0, ref a, 1, 0x00200080, IntPtr.Zero)) {
                 if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-                using (FileStream f=new FileStream(h, FileAccess.Write)) { f.Write(bytes,0,bytes.Length); f.Flush(true); }
+                using (FileStream f=new FileStream(h, FileAccess.Write)) {
+                    try { f.Write(bytes,0,bytes.Length); f.Flush(true); }
+                    catch { byte disposition=1; if(!SetFileInformationByHandle(h,4,ref disposition,1)) throw new IOException("owned partial artifact cleanup failed"); throw; }
+                }
             }
         } finally { LocalFree(a.Descriptor); }
+    }
+    static string Identity(SafeFileHandle h, bool directory) {
+        FileInfo i;
+        if(h.IsInvalid || !GetFileInformationByHandle(h,out i) || (i.Attributes&0x400)!=0 || ((i.Attributes&0x10)!=0)!=directory || (!directory&&i.Links!=1) || (i.IndexHigh==0&&i.IndexLow==0))
+            throw new IOException("direct fixture identity unavailable");
+        return String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:x8}:{1:x8}{2:x8}:{3:x8}{4:x8}",i.Volume,i.IndexHigh,i.IndexLow,i.Created.dwHighDateTime,i.Created.dwLowDateTime);
+    }
+    public static string Pin(string path,bool directory) {
+        using(SafeFileHandle h=OpenFile(path,0x80,7,IntPtr.Zero,3,0x00200000|(directory?0x02000000u:0u),IntPtr.Zero)) return Identity(h,directory);
+    }
+    public static void RemovePinned(string path,bool directory,string expected) {
+        using(SafeFileHandle h=OpenFile(path,0x10080,7,IntPtr.Zero,3,0x00200000|(directory?0x02000000u:0u),IntPtr.Zero)) {
+            if(Identity(h,directory)!=expected) throw new IOException("owned object identity changed");
+            byte disposition=1;
+            if(!SetFileInformationByHandle(h,4,ref disposition,1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
     }
     public static FileStream OpenDirectRead(string path) {
         SafeFileHandle h=OpenFile(path, 0x80000000, 1, IntPtr.Zero, 3, 0x00200080, IntPtr.Zero);
@@ -106,7 +126,9 @@ function Get-AiosStagePlan([string]$Run,[string]$BrokerSid,[string]$ClientSid,[s
     # neither FILE_ADD_FILE nor DELETE_CHILD. Non-inherited; no store grant.
     $rootAcl="O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x001200ad;;;$BrokerSid)(A;;0x001000a0;;;$ClientSid)(A;;0x001000a0;;;$DeniedSid)"
     $binaryAcl="O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;$BrokerSid)(A;;FRFX;;;$ClientSid)(A;;FRFX;;;$DeniedSid)"
-    $controlAcl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;$BrokerSid)"
+    # Positive parent may verify the direct directory and traverse to its
+    # separately protected handoff; no directory listing or inherited grant.
+    $controlAcl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;$BrokerSid)(A;;0x001000a0;;;$ClientSid)"
     # Create files in observation; modify inherited receipt files only. The
     # service cannot delete or replace the observation directory itself.
     $observationAcl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x001200ab;;;$BrokerSid)(A;OIIO;0x001301bf;;;$BrokerSid)"
@@ -147,6 +169,30 @@ function Read-AiosStagePinned([string]$Path,[string]$ExpectedHash) {
         return ,$bytes
     } finally {$stream.Dispose()}
 }
+function Assert-AiosStageServiceAbsent([string]$Run) {
+    $sc=Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+    Assert-AiosStagePath $sc $false
+    if(Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue){$PSNativeCommandUseErrorActionPreference=$false}
+    $null=& $sc query ('AIOSGovernorFixture-'+$Run) 2>&1
+    if($LASTEXITCODE -ne 1060){throw 'Service absence not established'}
+}
+function Add-AiosStageOwned($Journal,[string]$Path,[bool]$Directory,[string]$Acl) {
+    # Only called after successful exclusive creation. Unknown identities are
+    # retained for diagnosis, never guessed or removed by path.
+    $entry=[ordered]@{path=$Path;directory=$Directory;acl=$Acl;identity=$null}
+    $Journal.Add($entry)
+    $entry.identity=[AiosGovernorStageNativeV1]::Pin($Path,$Directory)
+    Assert-AiosStageAcl $Path $Acl $Directory
+}
+function Undo-AiosStageOwned([string]$Run,$Journal) {
+    Assert-AiosStageServiceAbsent $Run
+    for($i=$Journal.Count-1;$i -ge 0;$i--){
+        $entry=$Journal[$i]
+        if($null -eq $entry.identity){throw 'Owned stage object identity unknown; cleanup HOLD'}
+        Assert-AiosStageAcl $entry.path $entry.acl $entry.directory
+        [AiosGovernorStageNativeV1]::RemovePinned($entry.path,$entry.directory,$entry.identity)
+    }
+}
 function New-AiosServiceFixtureStage {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][string]$BrokerSid,
@@ -158,41 +204,47 @@ function New-AiosServiceFixtureStage {
     if([IO.Path]::GetExtension($BinaryPath) -ine '.exe'){throw 'Exact reviewed EXE required'}
     Initialize-AiosStageNative
     $bytes=Read-AiosStagePinned $BinaryPath $BinarySHA256
+    Assert-AiosStageServiceAbsent $Run
+    $journal=[Collections.Generic.List[object]]::new()
     # Never reuse, create with explicit ACL atomically, no mutation on collision.
     [AiosGovernorStageNativeV1]::DirectoryNew($plan.root,$plan.root_acl)
     try {
-        Assert-AiosStageAcl $plan.root $plan.root_acl $true
+        Add-AiosStageOwned $journal $plan.root $true $plan.root_acl
         [AiosGovernorStageNativeV1]::FileNew($plan.executable,$plan.executable_acl,$bytes)
-        Assert-AiosStageAcl $plan.executable $plan.executable_acl $false
+        Add-AiosStageOwned $journal $plan.executable $false $plan.executable_acl
         $null=Read-AiosStagePinned $plan.executable $BinarySHA256
         [AiosGovernorStageNativeV1]::DirectoryNew($plan.control,$plan.control_acl)
+        Add-AiosStageOwned $journal $plan.control $true $plan.control_acl
         [AiosGovernorStageNativeV1]::DirectoryNew($plan.observation,$plan.observation_acl)
-        Assert-AiosStageAcl $plan.control $plan.control_acl $true
-        Assert-AiosStageAcl $plan.observation $plan.observation_acl $true
+        Add-AiosStageOwned $journal $plan.observation $true $plan.observation_acl
         if(Test-Path -LiteralPath $plan.protected){throw 'Protected store must be created by actual service'}
-        return [ordered]@{scope='staging_only';decision='HOLD';authorizes_dispatch=$false;model_invoked=$false;run=$Run;binary_sha256=$BinarySHA256;protected_absent=$true}
+        return [ordered]@{scope='staging_only';decision='HOLD';authorizes_dispatch=$false;model_invoked=$false;run=$Run;binary_sha256=$BinarySHA256;protected_absent=$true;owned_objects=$journal.ToArray()}
     } catch {
-        # No blind rollback after a partial stage. Cleanup independently
-        # validates exact identity/objects; leave evidence for controller.
-        throw
+        $original=$_
+        try { Undo-AiosStageOwned $Run $journal } catch { throw "Stage failed; owned partial rollback HOLD: $($_.Exception.Message)" }
+        throw $original
     }
 }
 function Remove-AiosServiceFixtureStage {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][string]$BrokerSid,
           [Parameter(Mandatory)][string]$ClientSid,[Parameter(Mandatory)][string]$DeniedSid,
-          [Parameter(Mandatory)][string]$BinarySHA256)
+          [Parameter(Mandatory)][string]$BinarySHA256,
+          [Parameter(Mandatory)][object[]]$OwnedObjects)
     $ErrorActionPreference='Stop'
     Assert-AiosStageAdmin
     $plan=Get-AiosStagePlan $Run $BrokerSid $ClientSid $DeniedSid
     Initialize-AiosStageNative
     # Only cleanup after independently verified service absence; this helper
     # makes no claims about client/account/process/pipe lifecycle.
-    $sc=Join-Path ([Environment]::SystemDirectory) 'sc.exe'
-    Assert-AiosStagePath $sc $false
-    if(Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue){$PSNativeCommandUseErrorActionPreference=$false}
-    $null=& $sc query ('AIOSGovernorFixture-'+$Run) 2>&1
-    if($LASTEXITCODE -ne 1060){throw 'Service absence not established'}
+    Assert-AiosStageServiceAbsent $Run
+    $keys=@('root','executable','control','observation')
+    if($OwnedObjects.Count -ne $keys.Count){throw 'Complete retained creation journal required'}
+    for($i=0;$i -lt $keys.Count;$i++){
+        $key=$keys[$i];$entry=$OwnedObjects[$i]
+        if($entry.path -cne $plan[$key] -or $entry.acl -cne $plan[$key+'_acl'] -or
+           $entry.directory -ne ($key -ne 'executable') -or $entry.identity -cnotmatch '\A[0-9a-f]{8}:[0-9a-f]{16}:[0-9a-f]{16}\z') {throw 'Creation journal does not match exact fixture plan'}
+    }
     Assert-AiosStageAcl $plan.root $plan.root_acl $true
     Assert-AiosStageAcl $plan.executable $plan.executable_acl $false
     $null=Read-AiosStagePinned $plan.executable $BinarySHA256
@@ -208,10 +260,7 @@ function Remove-AiosServiceFixtureStage {
     }
     # No recursion, no takeover, no permission widening. Nonempty directory
     # deletion fails if an object appears after the enumeration.
-    [IO.Directory]::Delete($plan.control,$false)
-    [IO.Directory]::Delete($plan.observation,$false)
-    [IO.File]::Delete($plan.executable)
-    [IO.Directory]::Delete($plan.root,$false)
+    Undo-AiosStageOwned $Run $OwnedObjects
     if(Test-Path -LiteralPath $plan.root){throw 'Fixture root remains'}
     return [ordered]@{scope='staging_cleanup_only';decision='HOLD';authorizes_dispatch=$false;model_invoked=$false;run=$Run;root_absent=$true}
 }

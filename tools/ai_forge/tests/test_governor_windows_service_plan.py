@@ -10,7 +10,8 @@ import uuid
 from dataclasses import replace
 
 from tools.ai_forge.governor_windows_service_plan import (
-    Exchange, Pins, Principal, Scenario, StoreObject, simulate,
+    Exchange, Pins, Principal, Scenario, StoreObject, simulate, verify_fixture_transcript,
+    parse_fixture_store_references,
 )
 
 
@@ -101,9 +102,72 @@ class ServicePlanTests(unittest.TestCase):
             missing = tuple(x for x in self.s.absent if x != item)
             self.check(replace(self.s, absent=missing, after=None), "positive_after", "cleanup")
 
+    def test_strict_fixed_transcript_is_content_only(self):
+        p = self.p
+        def line(value):
+            return (json.dumps(value, separators=(",", ":")) + "\n").encode("ascii")
+        base = {"run": p.run, "dispatch_allowed": False}
+        raw = {"service-ready": line(dict(base, store_id=p.store_id, service_process=vars(p.broker),
+                                         sqlite=True, rollback_journal=True)),
+               "denied": line(dict(base, denied_process=vars(p.denied), pipe_open_error=5,
+                                    store_read_error=5, store_write_error=5)),
+               "service-cleanup": line(dict(base, completed=True, protected_absent=True,
+                                             pipe_closed=True, decision="HOLD"))}
+        for phase in ("before", "after"):
+            shared = dict(base, phase=phase, response="HOLD")
+            raw[f"client-{phase}"] = line(dict(shared, client=vars(p.client), server_seen_by_client=vars(p.broker)))
+            raw[f"service-{phase}"] = line(dict(shared, client_seen_by_server=vars(p.client),
+                                                effective_client_sid=p.client.sid))
+        result = verify_fixture_transcript(p, raw)
+        self.assertTrue(result["transcript_matches"])
+        self.assertFalse(result["dedicated_service_verified"])
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(result["decision"], "HOLD")
+        for key, changed in (
+            ("denied", raw["denied"].replace(b'"pipe_open_error":5', b'"pipe_open_error":5.0')),
+            ("service-ready", raw["service-ready"].replace(b'"sqlite":true', b'"sqlite":1')),
+            ("service-before", raw["service-before"].replace(b'"phase":"before"', b'"phase":"before","phase":"before"')),
+            ("client-after", raw["client-before"]),
+            ("service-cleanup", raw["service-cleanup"][:-1]),
+            ("service-cleanup", b" " * 4097 + b"\n"),
+        ):
+            with self.subTest(key=key, changed=changed[:100]):
+                result = verify_fixture_transcript(p, dict(raw, **{key: changed}))
+                self.assertEqual(result["failures"], [key])
+                self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(verify_fixture_transcript(p, dict(raw, error=b"{}\n"))["failures"], ["receipt_set"])
+        self.assertEqual(verify_fixture_transcript(p, {k:v for k,v in raw.items() if k != "denied"})["failures"], ["receipt_set"])
+
+    def test_store_handles_are_bounded_distinct_untrusted_references(self):
+        obj = {"run": self.p.run, "dispatch_allowed": False, "directory_handle": 16,
+               "sqlite_handle": 20, "journal_handle": 24}
+        def line(value):
+            return (json.dumps(value) + "\n").encode("ascii")
+        self.assertEqual(parse_fixture_store_references(self.p.run, line(obj)), (16, 20, 24))
+        for change in ({"run": "f"*32}, {"dispatch_allowed": 0}, {"journal_handle": True},
+                       {"directory_handle": 0}, {"directory_handle": 2**63},
+                       {"sqlite_handle": 16}, {"journal_handle": 24.0}, {"extra": 1}):
+            with self.assertRaises(ValueError):
+                parse_fixture_store_references(self.p.run, line(dict(obj, **change)))
+
 
 @unittest.skipUnless(os.name == "nt", "Windows Framework compiler required")
 class ServiceFixtureCompileTests(unittest.TestCase):
+    def test_controller_primitives_compile_together_without_execution(self):
+        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
+        folder = Path(__file__).resolve().parents[1] / "fixtures"
+        sources = [folder / f"windows_service_{name}.cs" for name in
+                   ("scm", "account", "control", "positive", "store_observer")]
+        with tempfile.TemporaryDirectory(prefix="aios-controller-compile-") as temp:
+            output = Path(temp) / "controller-primitives.dll"
+            result = subprocess.run([str(compiler), "/nologo", "/target:library", "/platform:x64",
+                                     "/warnaserror+", f"/out:{output}", *map(str, sources)],
+                                    cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(output.is_file())
+
     def test_fixed_service_source_compiles_without_provisioning(self):
         """Compile the candidate only; never start a service or create an account in CI."""
         framework = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
