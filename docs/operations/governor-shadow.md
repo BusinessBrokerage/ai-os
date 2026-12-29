@@ -1116,3 +1116,32 @@ not establish the cause of the earlier timeout. No Ollama runtime was launched.
 
 PIR `verify.command`, `verify.sandbox`: bounded native Windows fixture and
 regressions; host peak memory and performance not measured. Dispatch HOLD.
+
+### ClineCore isolated SDK feasibility result
+
+The installed Node 26.15.0 [permission model](https://nodejs.org/download/docs/latest-v26.x/api/permissions.html)
+provides trusted-code resource restrictions, not a malicious-code or OS-wide
+sandbox. A bounded disposable Node process under a 512 MiB kernel job cap
+proved that network permission was false, a connection to a controller-owned
+ephemeral listener was denied, a read of a synthetic sibling file was denied,
+a child-process invocation was denied, and a fixture-local write succeeded.
+The owned listener accepted zero connections; no live service was queried.
+
+Two separate ClineCore 0.2.3 import experiments used the same restricted
+permissions, a fresh private profile, explicit local backend environment,
+no provider credentials, and a denied global fetch adapter. The first failed
+at import with ERR_ACCESS_DENIED (4.015 s). The second was a narrower
+import-only diagnostic (1.282 s), returning FileSystemRead denied outside
+the fixture and installed Cline package. ClineCore.create/listHistory were
+never reached; source authentication and native inventory remain unverified.
+Only the resource classification was retained, not an external filename or
+contents. No session or model calls, no broad filesystem allowance, no native
+Cline CLI launch; both owned processes exited, temp profiles removed and
+controller-owned listeners accepted no connection. Existing services remain
+untouched. Two attempts exhausted: do not widen permissions or retry.
+
+Escalation: require a separately verifiable isolated native environment or
+review a narrowly vendored SDK adapter with an explicit dependency boundary;
+no assumption that the Node permission model is a production sandbox.
+PIR `verify.command`, `verify.sandbox`: measured diagnostic elapsed times above
+only; no speedup, resource peak or host-wide inventory claim. HOLD.
