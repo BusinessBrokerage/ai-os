@@ -9,12 +9,12 @@ sources of truth. No ledger is created to hide missing evidence.
 
 `studio/performance-registry.js` is the versioned operation catalog. Its API
 projection is included in `GET /api/engineering-acceleration` under
-`performance_registry`, with no new polling or additional receipt reads. The
+`performance_registry`, with no new polling; a single bounded receipt read per fixed historical source. The
 existing EAA display exposes coverage. Registered does not mean instrumented.
-Two historical measurement families are available from the existing validated
-EAA projection: exact six-task retrieval (paired trial medians) and a single
-Forge suite profile. Neither is live, neither proves end-to-end speed, and
-neither is independently authenticated. A missing/invalid receipt is
+Historical measurement families are available from validated EAA projections:
+exact six-task retrieval (paired trial medians), a single Forge suite profile,
+and the pinned corrected Governor lifecycle receipt described below. None is
+live, proves end-to-end speed, or is independently authenticated by the adapter. A missing/invalid receipt is
 `UNMEASURED`; no zero latency, invented percentile, or fictional frequency.
 R4 replay readiness is a status, not a measured model benchmark.
 
@@ -196,3 +196,27 @@ scoped task context to the current revision, verify admission, and schedule
 one worker at a time only after the existing resource and approval policies
 permit real dispatch. Adopt candidate changes only after deterministic tests
 and independent review. The supervisor integrates the pure helpers separately.
+
+
+### PIR-05: corrected lifecycle historical adapter
+
+The existing EAA read path accepts only the fixed local file
+`pir-governor-corrected-linux-c9a6b15.json` with its exact reviewed SHA-256
+`bf2c84db095e97173ea2f6f9ab489fcb4ac45908a13f8716912a3c5bb0ece6fd`
+and source revision `f0e7dfe59346c8607d4c9a229315f04455c81aa1`.
+Missing, changed, oversized, malformed or contradictory receipts remain
+unavailable. The local pin verifies byte continuity, not external
+attestation. No arbitrary receipt paths, raw process identities, launch
+arguments, or secrets are exported.
+
+The projection contains three historical observations: `verify.command`
+(one 12-test guest suite, 288 ms), `host.ram` and `host.vram` (sampled
+maxima, one run, 157 host samples over 162.859 s). The full VM elapsed
+time includes guest boot/workload/shutdown and is deliberately NOT mapped
+to `verify.sandbox` startup/teardown duration. No P95, baseline, speedup,
+model usage measurement or optimization rank is invented. Linux synthetic
+CPU evidence is distinct from native Windows/GPU execution and complete
+host inventory; the reservation remains UNCERTAIN. Existing API/registry
+outputs stay read-only, with dispatch and release authority false.
+New receipt families require their own reviewed scope/validator; do not
+silently replace this pin with a newer revision or a directory scan.

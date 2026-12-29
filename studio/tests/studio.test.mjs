@@ -1286,3 +1286,76 @@ test('performance registry compact navigation is bounded and exact-ID only', asy
     await post.text();
   } finally { server.close(); }
 });
+
+
+test('governor historical lifecycle projection rejects unpinned and unsafe receipts', async () => {
+  const { projectGovernorLifecycle, readEaaEvidence } = await import('../eaa-evidence.js');
+  const { performanceRegistry } = await import('../performance-registry.js');
+  const os = await import('node:os');
+  const revision = 'f0e7dfe59346c8607d4c9a229315f04455c81aa1';
+  const filename = 'pir-governor-corrected-linux-c9a6b15.json';
+  // Test fixture, not runtime evidence. The filesystem adapter must reject it.
+  const data = {
+    schema_version: 1, source_revision: revision, commit: 'c9a6b15b0c390b82203f2053b8a89d44546014e8',
+    fixture: { commit: revision, qemu_args: ['PRIVATE PATH'] },
+    scope: 'single authorized corrected exact tracked offline Linux synthetic CPU lifecycle fixture',
+    corrected_fixture_linux_status: 'PASS', guest_exit: 0, qemu_exit: 0,
+    owned_exit_confirmed: true, lifecycle_workload_executed: true,
+    actual_model_invocations: 0, dispatch_authorized: false, release_evidence: false,
+    operation_ids: ['verify.command', 'verify.sandbox', 'host.ram', 'host.vram'],
+    verification: { linux_guest_tests: 12, linux_guest_passed: 12, linux_guest_seconds: 0.3 },
+    duration_s: 160, host_sample_count: 155, sampled_peak_ram_mib: 10400, sampled_peak_vram_mib: 670,
+    observations: {
+      live: { active_jobs_known: false, vram_used_mib: null, display: null },
+      ipc: { decision: 'HOLD', authorizes_dispatch: false, releases_resources: false },
+      recovery: { state: 'UNCERTAIN', retained_mib: 64, release: false, dispatch: false },
+      cleanup: { reservation_retained: true, populated: 0 },
+    },
+  };
+  const g = projectGovernorLifecycle(data);
+  assert.equal(g.status, 'HISTORICAL_LOCAL_OBSERVATION');
+  assert.equal(g.native_execution_verified, false);
+  assert.equal(g.gpu_execution_verified, false);
+  assert.equal(g.reservation_state, 'UNCERTAIN');
+  assert.ok(!JSON.stringify(g).includes('PRIVATE PATH'));
+  const r = performanceRegistry({ governor: g });
+  assert.deepEqual(r.coverage, { registered: 40, historical: 3, live: 0, unmeasured: 37 });
+  const obs = id => r.operations.find(o => o.id === id).observation;
+  assert.equal(obs('verify.command').observed, 300);
+  assert.equal(obs('verify.command').workload_count, 12);
+  assert.equal(obs('host.ram').observed, 10400);
+  assert.equal(obs('host.vram').sensor_samples, 155);
+  assert.equal(obs('host.vram').samples, 1); // one run, not 155 independent benchmarks
+  assert.equal(obs('host.vram').p95, null);
+  assert.equal(obs('verify.sandbox'), null); // full VM wall time cannot be attributed to sandbox startup
+  assert.equal(obs('model.generation'), null);
+  assert.equal(r.dispatch_authorized, false);
+  assert.equal(r.release_evidence, false);
+  assert.equal(r.optimization_rank, null);
+  assert.equal(performanceRegistry({ governor: { ...g, sampled_peak_ram_mib: null } }).coverage.historical, 0);
+  assert.equal(performanceRegistry({ governor: { ...g, source: 'PRIVATE PATH' } }).coverage.historical, 0);
+  for (const patch of [
+    { guest_test_seconds: '0.3' }, { vm_wall_seconds: true }, { vm_wall_seconds: 3601 },
+    { reservation_state: 'RELEASED' },
+  ]) assert.equal(performanceRegistry({ governor: { ...g, ...patch } }).coverage.historical, 0);
+  for (const patch of [
+    { source_revision: 'a'.repeat(40) }, { guest_exit: 1 }, { qemu_exit: null },
+    { lifecycle_workload_executed: false }, { release_evidence: true }, { dispatch_authorized: true },
+    { actual_model_invocations: 1 }, { host_sample_count: 0 }, { sampled_peak_ram_mib: null },
+    { sampled_peak_vram_mib: 4801 }, { duration_s: Infinity }, { verification: { ...data.verification, linux_guest_passed: 11 } },
+    { observations: { ...data.observations, live: { ...data.observations.live, active_jobs_known: true } } },
+    { observations: { ...data.observations, recovery: { ...data.observations.recovery, release: true } } },
+    { operation_ids: ['verify.command', 'host.ram', 'host.ram', 'host.vram'] },
+  ]) assert.equal(projectGovernorLifecycle({ ...data, ...patch }).status, 'UNAVAILABLE_OR_INVALID');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eaa-governor-'));
+  try {
+    const dir = path.join(tmp, 'tools', 'ai_forge', 'state');
+    fs.mkdirSync(dir, { recursive: true });
+    assert.equal(readEaaEvidence(tmp).governor.status, 'UNAVAILABLE_OR_INVALID');
+    fs.writeFileSync(path.join(dir, filename), JSON.stringify(data));
+    assert.equal(readEaaEvidence(tmp).governor.status, 'UNAVAILABLE_OR_INVALID');
+    assert.equal(performanceRegistry(readEaaEvidence(tmp)).coverage.historical, 0);
+    fs.writeFileSync(path.join(dir, filename), Buffer.alloc(65537));
+    assert.equal(readEaaEvidence(tmp).governor.status, 'UNAVAILABLE_OR_INVALID');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

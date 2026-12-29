@@ -45,7 +45,7 @@ const catalog = [
 
 // Only already-validated EAA projections may populate historical fields. The
 // source is local and unverified, not a current measurement or trusted trace.
-const finiteMs = seconds => Number.isFinite(seconds * 1000) && seconds > 0;
+const finiteMs = seconds => typeof seconds === 'number' && Number.isFinite(seconds * 1000) && seconds > 0;
 
 export function performanceRegistry(eaa) {
   const observations = new Map();
@@ -65,6 +65,35 @@ export function performanceRegistry(eaa) {
       baseline: null, observed: p.wall_seconds * 1000,
       workload_count: p.tests_run, skipped: p.skipped, source: 'eaa03-profile-3b0c371.json',
     });
+  }
+  const g = eaa?.governor;
+  // A single guest test suite and sampled host maxima, not a paired speed
+  // benchmark. VM wall time includes boot/workload/shutdown, so it is NOT a
+  // measurement of verify.sandbox (startup/teardown alone).
+  if (g?.status === 'HISTORICAL_LOCAL_OBSERVATION'
+      && g.workload_scope === 'ISOLATED_LINUX_SYNTHETIC_CPU'
+      && g.revision === 'f0e7dfe59346c8607d4c9a229315f04455c81aa1'
+      && g.source === 'pir-governor-corrected-linux-c9a6b15.json'
+      && g.evidence_commit === 'c9a6b15b0c390b82203f2053b8a89d44546014e8'
+      && g.native_execution_verified === false && g.gpu_execution_verified === false
+      && g.active_jobs_known === false && g.dispatch_authorized === false && g.release_evidence === false
+      && g.reservation_state === 'UNCERTAIN'
+      && g.actual_model_invocations === 0 && g.guest_tests === 12 && g.guest_passed === 12
+      && finiteMs(g.guest_test_seconds) && finiteMs(g.vm_wall_seconds)
+      && g.vm_wall_seconds >= g.guest_test_seconds && g.vm_wall_seconds <= 3600
+      && Number.isSafeInteger(g.host_sample_count) && g.host_sample_count > 0
+      && g.host_sample_count <= 10000 && g.host_display === 'external'
+      && Number.isFinite(g.sampled_peak_ram_mib) && g.sampled_peak_ram_mib >= 0 && g.sampled_peak_ram_mib <= 13500
+      && Number.isFinite(g.sampled_peak_vram_mib) && g.sampled_peak_vram_mib >= 0 && g.sampled_peak_vram_mib <= 4800) {
+    const common = { revision: g.revision, samples: 1, baseline: null,
+      source: g.source, workload_scope: g.workload_scope, native_execution_verified: false,
+      active_jobs_known: false, dispatch_authorized: false, release_evidence: false };
+    observations.set('verify.command', { ...common, statistic: 'single_guest_test_suite_wall_time',
+      observed: g.guest_test_seconds * 1000, workload_count: g.guest_tests });
+    const host = { ...common, statistic: 'sampled_host_maximum',
+      sensor_samples: g.host_sample_count, sample_window_s: g.vm_wall_seconds, host_display: g.host_display };
+    observations.set('host.ram', { ...host, observed: g.sampled_peak_ram_mib });
+    observations.set('host.vram', { ...host, observed: g.sampled_peak_vram_mib });
   }
   const operations = catalog.map(([id, domain, unit, scope]) => {
     const observation = observations.get(id);

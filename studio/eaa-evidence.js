@@ -1,6 +1,7 @@
 // Read-only display adapter. Local JSON receipts are observations, never authority.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const MAX_BYTES = 64 * 1024;
 const sha = v => typeof v === 'string' && /^[a-f0-9]{40}$/.test(v);
@@ -14,7 +15,7 @@ const median = values => {
 const unavailable = () => ({ status: 'UNAVAILABLE_OR_INVALID' });
 
 // Exact filenames only; no filename/path parameters, directory scans or raw receipt output.
-function readReceipt(root, name) {
+function readReceipt(root, name, digest = null) {
   const dir = path.join(fs.realpathSync(root), 'tools', 'ai_forge', 'state');
   const file = path.join(dir, name);
   if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) throw Error('not regular local receipt');
@@ -30,7 +31,9 @@ function readReceipt(root, name) {
       len += n;
     }
     if (len !== stat.size || len > MAX_BYTES || fs.fstatSync(fd).mtimeMs !== stat.mtimeMs) throw Error('changed receipt');
-    return JSON.parse(buf.subarray(0, len).toString('utf8'));
+    const raw = buf.subarray(0, len);
+    if (digest !== null && createHash('sha256').update(raw).digest('hex') !== digest) throw Error('receipt digest mismatch');
+    return JSON.parse(raw.toString('utf8'));
   } finally { fs.closeSync(fd); }
 }
 
@@ -85,9 +88,50 @@ function replay(r) {
     eligible_episodes: r.eligible_episodes, expected_total_runs: r.expected_total_runs, actual_runs: 0 };
 }
 
+// Pin exactly the reviewed corrected lifecycle receipt, not the earlier one-off
+// run or failed/diagnostic attempts. Hash continuity is not attestation.
+const GOVERNOR_RECEIPT = 'pir-governor-corrected-linux-c9a6b15.json';
+const GOVERNOR_DIGEST = 'bf2c84db095e97173ea2f6f9ab489fcb4ac45908a13f8716912a3c5bb0ece6fd';
+const GOVERNOR_REVISION = 'f0e7dfe59346c8607d4c9a229315f04455c81aa1';
+const GOVERNOR_EVIDENCE_COMMIT = 'c9a6b15b0c390b82203f2053b8a89d44546014e8';
+const bounded = (v, max) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max;
+
+// Pure shape validation is deliberately separate from the byte pin; calling
+// this helper is not proof of receipt authenticity or native execution.
+export function projectGovernorLifecycle(r) {
+  const v = r?.verification, o = r?.observations;
+  if (r?.schema_version !== 1 || r.source_revision !== GOVERNOR_REVISION
+      || r.commit !== GOVERNOR_EVIDENCE_COMMIT || r.fixture?.commit !== GOVERNOR_REVISION
+      || r.scope !== 'single authorized corrected exact tracked offline Linux synthetic CPU lifecycle fixture'
+      || r.corrected_fixture_linux_status !== 'PASS' || r.guest_exit !== 0 || r.qemu_exit !== 0
+      || r.owned_exit_confirmed !== true || r.lifecycle_workload_executed !== true
+      || r.actual_model_invocations !== 0 || r.dispatch_authorized !== false || r.release_evidence !== false
+      || !Array.isArray(r.operation_ids)
+      || JSON.stringify(r.operation_ids) !== '["verify.command","verify.sandbox","host.ram","host.vram"]'
+      || v?.linux_guest_tests !== 12 || v.linux_guest_passed !== 12
+      || !positive(v.linux_guest_seconds) || !bounded(r.duration_s, 3600)
+      || r.duration_s < v.linux_guest_seconds
+      || !count(r.host_sample_count) || r.host_sample_count < 1 || r.host_sample_count > 10000
+      || !bounded(r.sampled_peak_ram_mib, 13500) || !bounded(r.sampled_peak_vram_mib, 4800)
+      || o?.live?.active_jobs_known !== false || o.live.vram_used_mib !== null || o.live.display !== null
+      || o.ipc?.decision !== 'HOLD' || o.ipc.authorizes_dispatch !== false || o.ipc.releases_resources !== false
+      || o.recovery?.state !== 'UNCERTAIN' || o.recovery.release !== false || o.recovery.dispatch !== false
+      || o.recovery.retained_mib !== 64 || o.cleanup?.reservation_retained !== true
+      || o.cleanup.populated !== 0) return unavailable();
+  return { status: 'HISTORICAL_LOCAL_OBSERVATION', revision: GOVERNOR_REVISION,
+    source: GOVERNOR_RECEIPT, evidence_commit: GOVERNOR_EVIDENCE_COMMIT,
+    workload_scope: 'ISOLATED_LINUX_SYNTHETIC_CPU', guest_tests: 12, guest_passed: 12,
+    guest_test_seconds: v.linux_guest_seconds, vm_wall_seconds: r.duration_s,
+    host_sample_count: r.host_sample_count, sampled_peak_ram_mib: r.sampled_peak_ram_mib,
+    sampled_peak_vram_mib: r.sampled_peak_vram_mib, host_display: 'external',
+    active_jobs_known: false, native_execution_verified: false, gpu_execution_verified: false,
+    reservation_state: 'UNCERTAIN', actual_model_invocations: 0,
+    dispatch_authorized: false, release_evidence: false };
+}
+
 export function readEaaEvidence(root) {
-  const read = (name, validate) => {
-    try { return validate(readReceipt(root, name)); } catch { return unavailable(); }
+  const read = (name, validate, digest = null) => {
+    try { return validate(readReceipt(root, name, digest)); } catch { return unavailable(); }
   };
   return {
     trust: 'LOCAL_RECEIPT_UNVERIFIED', scope: 'Historical offline observations; not live benchmark, CI or release evidence.',
@@ -95,5 +139,6 @@ export function readEaaEvidence(root) {
     retrieval: read('eaa08-retrieval-paired-ee12981.json', retrieval),
     profile: read('eaa03-profile-3b0c371.json', profile),
     replay: read('eaa10-replay-readiness.json', replay),
+    governor: read(GOVERNOR_RECEIPT, projectGovernorLifecycle, GOVERNOR_DIGEST),
   };
 }
