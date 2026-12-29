@@ -169,6 +169,38 @@ def _capture(child, deadline):
     return {k:bytes(v) for k,v in streams.items()}
 
 
+def _post_capture_status(child, cg, identity, output):
+    # Evaluate separately: a single compound guard concealed the failing axis.
+    # This is diagnostic only; unknown/extra members never authorize a pass.
+    def observe(fn):
+        try:
+            return fn()
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    actual = observe(lambda: _identity(child.pid))
+    rc = child.poll()
+    members = observe(lambda: sorted(_members(cg)))
+    peak = observe(lambda: int((cg/'memory.peak').read_text()))
+    events = observe(lambda: dict(line.split() for line in
+                                  (cg/'memory.events').read_text().splitlines()))
+    pid_events = observe(lambda: dict(line.split() for line in
+                                      (cg/'pids.events').read_text().splitlines()))
+    return {
+        'scope': 'native_offline_initialize_diagnostic', 'decision': 'HOLD',
+        'dispatch_allowed': False, 'release_evidence': False,
+        'identity_matched': None if actual is None else actual == identity,
+        'pre_cleanup_returncode': rc, 'members': members,
+        'expected_pid': child.pid, 'peak_cgroup_bytes': peak,
+        'memory_events': events, 'pids_events': pid_events,
+        'output': {name: {'bytes': len(data),
+                          'sha256': hashlib.sha256(data).hexdigest(),
+                          'tail_b64': base64.b64encode(data[-4096:]).decode('ascii'),
+                          'truncated': len(data)>4096}
+                   for name, data in output.items()},
+    }
+
+
 def _validate_initialize(stdout):
     init = _result(_frame(stdout), 1)
     info = init.get('agentInfo')
@@ -243,12 +275,17 @@ def run_native_initialize():
             os.close(write_fd)
             write_fd=None
             output=_capture(child,start+DEADLINE_S)
-            if (_identity(child.pid)!=identity or child.poll() is not None
-                    or _members(cg)!={child.pid}):
+            diagnostic = _post_capture_status(child, cg, identity, output)
+            if (diagnostic['identity_matched'] is not True
+                    or diagnostic['pre_cleanup_returncode'] is not None
+                    or diagnostic['members'] != [child.pid]):
+                print('EAA_NATIVE_DIAGNOSTIC='+json.dumps(diagnostic), flush=True)
                 raise RuntimeError('native worker identity or cgroup membership lost')
-            peak=int((cg/'memory.peak').read_text())
-            events=dict(line.split() for line in (cg/'memory.events').read_text().splitlines())
-            if not 0<peak<=CAP or events.get('oom')!='0' or events.get('oom_kill')!='0':
+            peak=diagnostic['peak_cgroup_bytes']
+            events=diagnostic['memory_events']
+            if (type(peak) is not int or not 0<peak<=CAP or events is None
+                    or events.get('oom')!='0' or events.get('oom_kill')!='0'):
+                print('EAA_NATIVE_DIAGNOSTIC='+json.dumps(diagnostic), flush=True)
                 raise RuntimeError('resource ceiling or OOM evidence failed')
             matched=True
             try:
@@ -301,6 +338,24 @@ class NativeControllerTests(unittest.TestCase):
         for bad in ('', 'MemAvailable: 655359 kB', 'MemAvailable: 655360 kB'+chr(10)+'MemAvailable: 655360 kB'):
             with patch.object(Path,'read_text',return_value=bad), self.assertRaises(RuntimeError):
                 _require_headroom()
+
+    def test_post_capture_diagnostic_independent_observations(self):
+        from unittest.mock import Mock
+        child=Mock(pid=42)
+        child.poll.return_value=17
+        output={'stdout':b'x'*5000,'stderr':b'fixture error'}
+        with patch(__name__+'._identity', side_effect=RuntimeError('gone')), \
+                patch(__name__+'._members', return_value={42,43}), \
+                patch.object(Path,'read_text', side_effect=['1024','oom 1\noom_kill 1','max 0']):
+            result=_post_capture_status(child, Path('fixture'), object(), output)
+        self.assertIsNone(result['identity_matched'])
+        self.assertEqual(result['pre_cleanup_returncode'],17)
+        self.assertEqual(result['members'],[42,43])
+        self.assertEqual(result['memory_events']['oom_kill'],'1')
+        self.assertEqual(result['decision'],'HOLD')
+        self.assertFalse(result['dispatch_allowed'])
+        self.assertEqual(len(base64.b64decode(result['output']['stdout']['tail_b64'])),4096)
+        self.assertTrue(result['output']['stdout']['truncated'])
 
     def test_initialize_alone_and_exact_runtime_identity(self):
         response={'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'agentInfo':{'name':'opencode','version':VERSION}}}

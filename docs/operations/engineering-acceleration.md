@@ -961,3 +961,23 @@ planner proposal reconciled to pinned task manifest and independently authored
 verifier; no live planner call before quota/egress/admission.
 PIR: verify.sandbox, verify.command, task.route, task.execution, model.tokens,
 host.ram/host.vram. Real agent speed, tokens, quality, and cost UNMEASURED.
+
+### BLD-03h: first offline native initialization (failed)
+
+At 3ec6825 the guest guard and package extraction succeeded, but the native
+post-capture identity/live-process/sole-cgroup check failed after 2.181 s.
+The controller did not retain the failing axis or captured bytes; root cause
+is unconfirmed. The offline VM ended after 166.609 s with sampled peaks
+11767.93 MiB RAM and 439 MiB VRAM (external); base and seed hashes unchanged.
+Host wrapper exit confirmed, no native success receipt or application session.
+Next isolated test must preserve independent observations and bounded
+diagnostic output while retaining all existing gates. No model or provider
+request, promotion, or dispatch evidence.
+
+Deferred after local execution readiness: agent-first numbered engineering
+atlas (logical IDs rather than directory renames), reuse CTO/PIR, C4-style
+map, read-only MCP navigation and timed DAG smoke checks. Research references:
+https://c4model.com/diagrams, https://backstage.io/docs/features/software-catalog/system-model/,
+https://opentelemetry.io/docs/specs/semconv/cicd/,
+https://modelcontextprotocol.io/specification/2025-11-25/server/resources,
+https://doc.rust-lang.org/cargo/reference/timings.html. No implementation yet.
