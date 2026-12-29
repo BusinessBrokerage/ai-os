@@ -1,0 +1,130 @@
+"""One-shot broker channel for an isolated, read-only Studio Node process."""
+import base64
+from contextlib import contextmanager
+from dataclasses import asdict
+import os
+from pathlib import Path
+import queue
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+
+from .governor_collectors import Pin, _decode, _json
+from .governor_inventory import Job, _identity
+from .governor_jobs import windows_identity
+from .governor_studio_collector import _check_target, _HOLD
+from .governor_windows_fixture import _Api
+from .governor_windows_harness import _ordinary_user, _check_process
+
+
+def _line(stream, deadline):
+    results = queue.Queue(maxsize=1)
+
+    def read():
+        try:
+            results.put(stream.readline(5500))
+        except (ValueError, OSError):
+            results.put(b"")
+
+    threading.Thread(target=read, daemon=True).start()
+    line = results.get(timeout=max(0, deadline - time.monotonic()))
+    if not line.endswith(b"\n") or time.monotonic() >= deadline:
+        raise ValueError("invalid or late Studio frame")
+    return line[:-1]
+
+
+class StudioChannel:
+    """Only controller-launched children and controller-pinned workers are eligible."""
+    def __init__(self, child, pin, port, bindings):
+        self._child, self.pin, self.port = child, pin, port
+        self._bindings = bindings
+        self._used = False
+
+    def peer(self):
+        if self._child.poll() is not None:
+            raise PermissionError("Studio exited")
+        _check_target(self.pin.process, port_number=self.port)
+        return windows_identity(self._child.pid)
+
+    def _check_workers(self):
+        for job in self._bindings:
+            if (not _identity(job.worker) or windows_identity(job.worker.pid) != job.worker
+                    or job.owner != self.pin.process or type(job.gpu) is not bool):
+                raise PermissionError("invalid worker pin")
+
+    def exchange(self, generation, challenge, deadline):
+        if self._used or self.peer() != self.pin.process:
+            raise PermissionError("spent or invalid Studio channel")
+        self._used = True
+        self._check_workers()
+        request = _json({"generation": generation, "challenge": challenge,
+                         "process": asdict(self.pin.process), "key": self.pin.key.hex(),
+                         "bindings": [{"job_id": j.job_id, "worker": asdict(j.worker), "gpu": j.gpu}
+                                      for j in self._bindings]})
+        if len(request) >= 4096 or time.monotonic() >= deadline:
+            raise ValueError("invalid Studio request")
+        issued = time.time()
+        self._child.stdin.write(request + b"\n")
+        self._child.stdin.flush()
+        frame = base64.b64decode(_line(self._child.stdout, deadline), validate=True)
+        report = _decode(frame, self.pin, "studio", generation, challenge, issued)
+        self._check_workers()
+        if (self.peer() != self.pin.process or time.monotonic() >= deadline
+                or report.jobs != self._bindings):
+            raise PermissionError("unattributed Studio report")
+        return frame
+
+
+@contextmanager
+def launch_studio(*, bindings_for=lambda owner: ()):
+    api = _Api()
+    sid = _ordinary_user(api)
+    node = shutil.which("node.exe")
+    if not node:
+        raise FileNotFoundError("node.exe")
+    root = Path(__file__).resolve().parents[2] / "studio"
+    env = {k: v for k, v in os.environ.items() if k.upper() in
+           {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"}}
+    with subprocess.Popen([node, str(root / "server.js"), "--collector-stdio"], cwd=root,
+                          env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        try:
+            owner = windows_identity(child.pid)
+            _check_process(api, owner, sid)
+            port = int(_line(child.stdout, time.monotonic() + 5))
+            if not 0 < port <= 65535:
+                raise ValueError("invalid Studio port")
+            _check_target(owner, port_number=port)
+            bindings = bindings_for(owner)
+            if type(bindings) is not tuple or len(bindings) > 12 or any(type(j) is not Job for j in bindings):
+                raise ValueError("invalid broker bindings")
+            yield StudioChannel(child, Pin(owner, secrets.token_bytes(32)), port, bindings)
+        finally:
+            try:
+                child.stdin.close()
+                child.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=2)
+
+
+def observe_native():
+    try:
+        with launch_studio() as channel:
+            gen, challenge = secrets.token_hex(16), secrets.token_hex(16)
+            issued = time.time()
+            frame = channel.exchange(gen, challenge, time.monotonic() + 5)
+            report = _decode(frame, channel.pin, "studio", gen, challenge, issued)
+            pid = channel.pin.process.pid
+        return {**_HOLD, "scope": "isolated_studio_process", "studio_pid": pid,
+                "source_authenticated": True, "complete": report.complete,
+                "report_accepted": True, "job_count": len(report.jobs)}
+    except Exception:
+        return {**_HOLD, "scope": "isolated_studio_process", "source_authenticated": False}
+
+
+if __name__ == "__main__":
+    print(_json(observe_native()).decode("ascii"))

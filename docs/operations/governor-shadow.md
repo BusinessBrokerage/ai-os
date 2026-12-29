@@ -834,3 +834,29 @@ PIR `verify.command`: Windows live sample for PID 21060 authenticated the
 adapter and observed zero running jobs and an idle sprint. An intentionally
 different creation FILETIME returned no counts. Both returned HOLD. Five
 adapter tests passed. `host.ram`, `host.vram` peaks and IPC latency unmeasured.
+
+### Native Studio reporting on Windows
+
+`python -B -m tools.ai_forge.governor_studio_native` starts a separate
+`studio/server.js --collector-stdio` instance on an ephemeral loopback port.
+It requires a non-elevated controller, Node and installed Studio dependencies.
+Only GET `/api/jobs` and `/api/sprint/live` are available over HTTP. The
+controller pins the child user, PID, creation FILETIME and listener and
+provisions a one-use key, challenge and generation through inherited stdin.
+The Node process signs the snapshot in memory using `aios.collector.v1`.
+No authentication material is placed in arguments, environment or a file.
+Closing stdin ends this instance; no existing dashboard is restarted.
+
+Completeness covers this instance's job map only. Running jobs require a
+broker binding and matching internal worker PID, birth and GPU attribution;
+Studio is the owner. The controller checks worker identities before and
+after the exchange. Unknown activity, missing or surplus bindings and
+replay fail closed. Hosted job entries currently lack those worker fields;
+they cannot be accepted as running managed jobs. A successful idle report
+does not attest port 3000, host inventory, other applications or admission.
+
+PIR `verify.command`: five consecutive isolated native idle reports accepted
+on Windows. One native Studio channel and five simulated channels reconciled
+under HOLD. A fabricated binding was rejected. Positive active attribution
+was tested with synthetic Node state only. The existing dashboard remained
+on its original PID. `host.ram`, `host.vram` peaks and IPC latency unmeasured.

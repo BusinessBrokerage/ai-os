@@ -19,6 +19,7 @@ import {
 } from './cloud-edge.js';
 import { createStudioRagAdapter } from './rag-lancedb.js';
 import { localAssistanceHandler } from './local-assistance.js';
+import { serveCollector } from './collector.js';
 import {
   createBridgeEngine,
   routeTicketTier,
@@ -36,6 +37,7 @@ const REPO_ROOT = path.resolve(ROOT, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
 const HOST = '127.0.0.1';
+const collectorMode = isMainEntry(process.argv[1]) && process.argv[2] === '--collector-stdio';
 const SAFE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const INCOMPATIBLE_KERNEL_TOKENS = ['cache_ext', 'gpu_ext'];
 const ALLOWED_RECIPES = new Set(['local-ci', 'export-bundle', 'compile-rust', 'repo-sync', 'recompile-rust', 'bootc-build']);
@@ -1230,6 +1232,13 @@ app.use((_req, res, next) => {
   next();
 });
 
+// Isolated reporting instances cannot start jobs or invoke other dashboard APIs.
+if (collectorMode) {
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && ['/api/jobs', '/api/sprint/live'].includes(req.path)) return next();
+    return res.sendStatus(403);
+  });
+}
 app.use(express.json({ limit: '1mb' }));
 
 // S-55: Same-host Origin check on state-changing /api requests (permits headerless CLI/tests)
@@ -2425,7 +2434,16 @@ function isMainEntry(argv1, moduleUrl = import.meta.url) {
 export { app, classifyFit, isMainEntry, loadDocs };
 
 if (isMainEntry(process.argv[1], import.meta.url)) {
-  const server = app.listen(PORT, HOST, () => {
+  const server = app.listen(collectorMode ? 0 : PORT, HOST, () => {
+    if (collectorMode) {
+      serveCollector(server, () => ({
+        jobs: jobsMap, executions: tracker.active_executions, sprint: sprintLive.running,
+        scheduled: sprintSchedule.enabled,
+        untracked: process.getActiveResourcesInfo().filter((kind) => kind === 'ProcessWrap').length,
+      }));
+      process.stdout.write(`${server.address().port}\n`);
+      return;
+    }
     process.stdout.write(`AI-OS Studio running at http://${HOST}:${PORT}\n`);
   });
 

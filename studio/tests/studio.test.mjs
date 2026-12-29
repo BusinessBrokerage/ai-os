@@ -9,6 +9,31 @@ import { once } from 'node:events';
 import { registerGithubOAuthRoutes, createOAuthState, consumeOAuthState } from '../github-oauth.js';
 import { createGithubControl } from '../github-control.js';
 import { localAssistanceHandler } from '../local-assistance.js';
+import { studioFrame } from '../collector.js';
+
+test('native Studio requires exact worker attribution and excludes unknown activity', () => {
+  const owner = { platform: 'windows', epoch: 'windows-filetime-v1', pid: process.pid, birth: '123' };
+  const worker = { ...owner, pid: process.pid + 1, birth: '134429816707768138' };
+  const request = { process: owner, challenge: 'a'.repeat(32), generation: 'b'.repeat(32),
+    key: 'c'.repeat(64), bindings: [{ job_id: 'job-1', worker, gpu: false }] };
+  const job = { id: 'job-1', status: 'running', workerPid: worker.pid, workerBirth: worker.birth, gpu: false };
+  const state = { jobs: new Map([[job.id, job]]), executions: 0, sprint: false, scheduled: false, untracked: 0 };
+  const read = (req, current) => JSON.parse(studioFrame(req, current).subarray(32));
+  const report = read(request, state);
+  assert.equal(report.complete, true);
+  assert.deepEqual(report.jobs, [{ job_id: job.id, owner, worker, gpu: false }]);
+  assert.throws(() => studioFrame({ ...request, process: worker }, state));
+  assert.throws(() => studioFrame({ ...request, key: '' }, state));
+  for (const change of [{ workerPid: undefined }, { workerBirth: '124' }, { gpu: true }, { status: 'unknown' }]) {
+    const invalid = read(request, { ...state, jobs: new Map([[job.id, { ...job, ...change }]]) });
+    assert.equal(invalid.complete, false);
+    assert.deepEqual(invalid.jobs, []);
+  }
+  for (const change of [{ executions: 1 }, { untracked: 1 }, { scheduled: true }, { sprint: true }]) {
+    assert.equal(read(request, { ...state, ...change }).complete, false);
+  }
+  assert.equal(read({ ...request, bindings: [] }, state).complete, false);
+});
 
 async function withChat(app, check) {
   const server = app.listen(0, '127.0.0.1');

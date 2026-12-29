@@ -46,13 +46,13 @@ def _tcp_rows():
     return [tuple(entry) for entry in (row * count).from_buffer(buf, 4)]
 
 
-def _check_target(target, client_port=0):
+def _check_target(target, client_port=0, *, port_number=_PORT):
     if windows_identity(target.pid) != target:
         raise PermissionError("Studio process changed")
     loopback = int.from_bytes(socket.inet_aton(_HOST), "little")
     state = 5 if client_port else 2  # ESTABLISHED / LISTEN
     owners = [(addr, pid) for st, addr, port, remote, rport, pid, _ in _tcp_rows()
-              if st == state and port == socket.htons(_PORT)
+              if st == state and port == socket.htons(port_number)
               and (not client_port or (remote == loopback and rport == socket.htons(client_port)))]
     if owners != [(loopback, target.pid)] or windows_identity(target.pid) != target:
         raise PermissionError("Studio socket owner mismatch")

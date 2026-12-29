@@ -5,6 +5,7 @@
 
 | Phase | Error Signature | Root Cause | Verified Fix | Regression Check |
 | :--- | :--- | :--- | :--- | :--- |
+| P2 | Fresh native Studio reports intermittently preceded the broker challenge | Node Date.now truncates sub-millisecond issuance timestamps | Sample after the receipt clock tick; retain strict broker checks | `test_native_studio_in_process_round_and_replay` |
 | P2 | Small shadow requests still fit after an owner crash | Accounting retained the budget but accepted complete inventory despite UNCERTAIN jobs | Block preview and reservation inside the validated transaction before sampling | `test_uncertain_job_blocks_even_tiny_requests_after_reopen` |
 | P2 | Oversized numeric input raised OverflowError or persisted impossible resource values | Float conversion of arbitrary integers and unbounded finite floats preceded validation and persistence | Require nonnegative built-in integers/floats within the exact JSON integer range before conversion, IPC or persistence; invalid telemetry is HOLD and stored as null | `python -m unittest tools.ai_forge.tests.test_governor tools.ai_forge.tests.test_governor_client` (Windows fixtures) |
 | P2 | Slow or late shadow preview response could return WOULD_FIT after the timeout | Per-socket-operation timeouts renewed on every receive; malformed deeply nested JSON could escape | Bound the full IPC exchange with a monotonic deadline; reject late replies and return HOLD on parser recursion or overflow | `python -m unittest tools.ai_forge.tests.test_governor_client` (Windows fixtures) |

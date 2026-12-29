@@ -184,3 +184,46 @@ with win.fixture_client(name, ProcessIdentity("windows", int(pid), epoch, birth)
             finally:
                 if child.poll() is None:
                     child.kill()
+
+    @unittest.skipUnless(os.name == "nt", "Windows Studio pin")
+    def test_native_studio_in_process_round_and_replay(self):
+        import ctypes
+        import http.client
+        from tools.ai_forge.governor_studio_native import launch_studio
+        from tools.ai_forge.governor_collectors import _decode
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            self.skipTest("non-elevated only")
+        if not (Path(__file__).resolve().parents[3] / "studio/node_modules/express").is_dir():
+            self.skipTest("Studio dependencies unavailable")
+        with launch_studio() as channel:
+            owner = channel.peer()
+            self.assertEqual(channel.pin.process, owner)
+            conn = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=2)
+            try:
+                conn.request("GET", "/api/jobs")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                response.read()
+                conn.request("POST", "/api/local-assistance", b"{}")
+                self.assertEqual(conn.getresponse().status, 403)
+            finally:
+                conn.close()
+            gen, challenge = secrets.token_hex(16), secrets.token_hex(16)
+            issued = time.time()
+            frame = channel.exchange(gen, challenge, time.monotonic() + 5)
+            self.assertEqual(_decode(frame, channel.pin, "studio", gen, challenge, issued).jobs, ())
+            with self.assertRaises(PermissionError):
+                channel.exchange(gen, challenge, time.monotonic() + 5)
+            with self.assertRaises(ValueError):
+                _decode(frame, channel.pin, "studio", gen, "d"*32, issued)
+        self.assertNotEqual(windows_identity(owner.pid), owner)
+        with launch_studio() as channel:
+            self.channels["studio"] = channel
+            self.broker = CollectorBroker({**self.pins, "studio": channel.pin})
+            self.observe(True)
+        # A real process pin alone cannot invent a running Studio job.
+        with launch_studio(bindings_for=lambda p: (
+                Job("invented", p, windows_identity(os.getpid()), False),)) as channel:
+            self.channels["studio"] = channel
+            self.broker = CollectorBroker({**self.pins, "studio": channel.pin})
+            self.observe(False)
