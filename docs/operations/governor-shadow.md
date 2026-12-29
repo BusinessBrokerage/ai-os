@@ -776,3 +776,33 @@ found a 12349 listener, an LM Studio 1234 listener and two unclassified LM Studi
 listeners. No matching established connections were observed at that instant.
 All six sources remain unverified. `host.ram`, `host.vram` peaks and scan latency
 unmeasured. No dispatch, release, or endpoint changes; decision HOLD.
+
+### Authenticated collector rounds (read-only fixtures)
+
+`governor_collectors.CollectorBroker` requires distinct process and 32-byte
+key pins for Forge, Studio, Cline, OpenCode, LM Studio and Ollama. A trusted
+controller must supply pins independently of the reports. Each broker instance
+creates a fresh generation. A single round issues a random 128-bit challenge
+per source, checks the connected peer before and after each exchange and again
+at completion, and rejects concurrent rounds. Transport adapters must derive
+the identity from OS handles and enforce the shared five-second monotonic
+deadline; the broker rejects late returns but cannot interrupt a blocked adapter.
+
+The frame is a 32-byte HMAC-SHA256 tag followed by ASCII JSON, 4096 bytes
+maximum including the tag. The MAC covers the versioned source, generation,
+challenge and process identity context plus the exact payload. It provides
+integrity, not confidentiality. Only complete observations captured after
+challenge issuance and still fresh at completion reach a consistent result.
+The inventory comparison independently checks job-to-source assignments,
+host observations and the pinned read-only SQLite journal. Missing, invalid
+or replayed reports discard the entire round. No result authorizes dispatch,
+releases resources or marks live inventory verified.
+
+PIR `verify.command`: Windows tests exercise an ephemeral key delivered over
+child stdin and a pinned named pipe for a synthetic Studio-role idle report
+(256-byte fixture transport); five other channels are in-memory fixtures.
+Tests also exercise six simulated sources with a nonempty journal, replay
+under fixed wall time, process replacement and payload tampering. No live
+application collectors, durable key provisioning, dedicated service isolation
+or host-wide coverage are established. IPC latency and `host.ram`/`host.vram`
+peaks are unmeasured. No model invocation.
