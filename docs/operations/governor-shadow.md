@@ -1563,3 +1563,44 @@ inventory and trusted shared admission still block live routing; readiness
 38/100, release HOLD, approval AWAITING_HUMAN. A stronger coding-specific CPU
 model or a more task-appropriate scout benchmark would require a separately
 bounded and authorized pilot with new provenance and resource checks.
+
+
+### Matched Qwen Coder offline CPU pilot
+
+A separately authorized single attempt at source revision
+`fc94e80bfc286cc6efc6f65714928e95fa2ce76a` used the official Qwen2.5-Coder-1.5B-Instruct
+Q4_K_M GGUF at publisher revision `f86cb2c1fa58255f8052cc32aeede1b7482d4361`,
+1,117,320,768 bytes; SHA-256 `cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046`.
+Publisher scan notes PAIT-GGUF-100 (Jinja template present), not proof
+of safety or malicious code. No host model parsing or template execution;
+raw completion only in the independently reviewed offline VM, with identical
+prompt, grammar, AST predicate, CPU runtime, 512 context, two threads,
+24-token limit, 2,304 MiB guest and 1,800 MiB/16-task/zero-swap worker caps.
+No real client dispatch, GPU access, network or host shares.
+
+**Runtime PASS; candidate PASS.** Generated `max(0, limit - used)`;
+the unchanged AST-only verifier accepted it without executing model code.
+First pass 1, recovered 0, verified 1. Wrapper 1.6560 s, reported
+load 197.65 ms, prompt eval 20 tokens in 197.29 ms, decode eight runs
+in 324.94 ms (24.62 tok/s), 28 reported evaluation tokens. Exact generated
+tokens and TTFT unknown; seed output 4294967295 despite requested 42,
+greedy temp 0, no claim of repeatability. No hosted inference.
+
+Matched LFM3 attempt: first pass 0, 1.9575 s wrapper, reported 21.50 tok/s.
+This one pair favors Qwen for the synthetic constrained completion, not a
+validated general coding ranking, throughput guarantee or routing promotion.
+
+Guest/QEMU exit 0, owned exit confirmed. Base, seed and payload hashes
+unchanged, existing listener PIDs unchanged. 315 host samples,
+RAM 12,869.34 MiB, VRAM 695 MiB external maxima,
+VM elapsed 171.032 s includes offline boot/shutdown. Guest sampled
+cgroup memory.peak 903,323,648 bytes vs systemd summary
+1.7M; keep separate observations.
+
+Historical PIR receipt `pir-governor-offline-qwen-fc94e80.json` SHA-256
+`715801b2fbf5f8a1458e965be5e5f38b657553e81eaae4f92a954e255fa5a74e`. Raw evidence in `governor-linux-fixture/qwen-pilot-fc94e80/`.
+Serial SHA-256 `cf81534411af08f13e97b606aa34a5924387e8bafd6495fed62f7dbf1ab79257`; VM receipt SHA-256
+`cae6e7360a0226e871d30b8d4083d227d6b370875b26b99ccbe4c514e8f38f16`. Same PIR operations as LFM3 pilot; separate
+verification/sandbox timing and actual live dispatch unmeasured.
+No projection, routing/admission or release change. Readiness 38/100,
+release HOLD, approval AWAITING_HUMAN.
