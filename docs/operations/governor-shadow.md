@@ -749,3 +749,30 @@ restarts, stale observations, GPU conflicts, and journal inconsistencies.
 `host.ram` and `host.vram` spot sample: 10,322.8125 and 603 MiB respectively,
 external display, active jobs unknown. Peaks and reconciliation latency
 unmeasured. No model invocation.
+
+### Passive gateway coverage
+
+Run `python -B -m tools.ai_forge.governor_gateway` as a regular Windows
+user. A fixed local PowerShell query reads process names and the TCP table.
+It does not probe endpoints, read command lines or IDE profiles, change
+configuration, or load a model. Output omits raw URLs, PIDs and host addresses.
+The observer checks listener ports and established destination ports for
+12349, 8080, 8081, 1234 and 11434 plus other ports associated with selected
+runtime process names. A port match alone cannot identify inference traffic.
+An address other than 127.0.0.1 is marked noncanonical, including IPv6 loopback.
+
+Forge hints use the observer's environment, saved endpoints and defaults.
+Studio hints mirror the dashboard defaults and environment; its chat handler
+remains disconnected. OpenCode hints use the repository template's baseURLs.
+Ollama may supply OLLAMA_HOST. Missing Cline, LM Studio or other configuration
+is explicit. No hint proves what a running client uses. Multiple routes can
+include legitimate CPU and fallback settings. An alternate listener is distinct
+from an established connection. Process names are unauthenticated, and a
+snapshot misses transient traffic, custom endpoints and non-TCP transports.
+No finding or absence of findings establishes exclusive gateway ownership.
+
+PIR `verify.command`: six gateway tests passed. A non-elevated Windows sample
+found a 12349 listener, an LM Studio 1234 listener and two unclassified LM Studio
+listeners. No matching established connections were observed at that instant.
+All six sources remain unverified. `host.ram`, `host.vram` peaks and scan latency
+unmeasured. No dispatch, release, or endpoint changes; decision HOLD.
