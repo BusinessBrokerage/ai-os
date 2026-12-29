@@ -1344,6 +1344,56 @@ observations are failures, not permission to reconfigure the guest.
 The test requires existing memory and pids cgroup controllers and cleans
 only its uniquely owned fixture. Host controller must independently capture
 guest exit, serial evidence and VM exit; guest observations alone do not
-prove the host boundary. This tracked revision has not yet been rerun in a
-real Linux guest; the earlier one-off evidence above remains distinct.
+prove the host boundary. The earlier one-off evidence above remains distinct from the
+tracked regression attempt documented below.
 No live dispatch, automatic release, installation or promotion is enabled.
+
+
+### Tracked exact regression attempt (checkpoint 70 input)
+
+**HOLD: guest guard incompatibility, no synthetic workload executed.**
+One separately human-authorized offline QEMU run used exact Git source
+`33acf0ffb8793c4b8e33d0cbf57051d36a870c1a`. Both archive and tracked test
+SHA-256 checks passed inside the guest. The previously signature-verified
+Ubuntu Minimal 24.04 image and read-only NoCloud CIDATA seed hashes
+matched before/after. The fresh overlay ran with 1 GiB RAM, 2 CPUs and
+the same reviewed no-NIC/no-GPU/no-sharing launch boundary.
+
+Seven cross-platform guard tests actually passed in Linux; the eighth
+test stopped before `live_snapshot`, cgroup creation, broker/worker
+launch or reservation mutation. The exact error was
+`RuntimeError: lifecycle fixture guard failed: fixture identity`.
+Read-only diagnostic observations in that guest:
+
+- QEMU Standard PC, expected hostname and exact pinned instance ID.
+- cloud-init 26.2 reported `v1.cloud_name=unknown`, not `nocloud`.
+  This does not identify the datasource; do not treat unknown as trusted.
+- Only loopback, no observed GPU, 2 CPUs, 984,168 KiB RAM; verified
+  read-only CIDATA seed on vdb.
+- Disk names included vda, vdb, sr0 and fd0. Presence does not establish
+  whether the legacy removable devices are empty. The local-mount
+  predicate and root-on-vda string predicate were false. Kernel serial
+  independently shows ext4 vda1 mounted as root (253:1), but complete
+  mount types and current mount device identity were not captured.
+
+No guard was bypassed, no guest reconfiguration was attempted, and
+there was no second VM launch. Guest test exit **1**, QEMU exit **0**,
+owned QEMU exited; existing listener PIDs unchanged. Host sampled
+maxima 10,581.94 MiB RAM and 567 MiB VRAM (external), wall time 163.844 s.
+These are sampled observations, not guaranteed true peaks or speedup.
+
+Evidence in ignored state `governor-linux-fixture/tracked-33acf0f/`:
+pinned Git archive, launch source, fresh seed/overlay, serial and VM
+receipts. Serial SHA-256
+`a910b001bd4fc499f3b05b1c52573e8c3059403ae1907c55ad82af17c32cc97c`;
+VM receipt SHA-256
+`2d5cc80828765585991ab84067557cd77578f33f9a93d67ba2dc861c0f84ddde`.
+PIR: verify.command, verify.sandbox, host.ram, host.vram. This is negative
+compatibility evidence, not a Linux lifecycle PASS. Do not waive identity,
+disk or mount checks to turn it green. Next separately authorized step:
+small read-only guest diagnostic of actual datasource/platform and exact
+instance, mount types and root major/minor mapped to sysfs block identity,
+legacy removable disk size/identity, explicit host launch arguments and
+seed identity; then repair only demonstrated observation mismatch with
+deterministic rejection tests. No production dispatch or permission
+change. Readiness 38/100, release HOLD, approval AWAITING_HUMAN.
