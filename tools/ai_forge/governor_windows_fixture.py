@@ -335,15 +335,19 @@ def _preview_frame(message: dict) -> bytes:
     return json.dumps(message, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
 
 
+def _require_store_pin(store: ShadowManagedStore, expected_store_id: str) -> None:
+    if (type(expected_store_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", expected_store_id)
+            or expected_store_id != store.store_id):
+        raise PermissionError("fixture store pin mismatch")
+
+
 def fixture_preview_server(handle, expected_client: ProcessIdentity, *, store: ShadowManagedStore,
                            expected_store_id: str, sample) -> None:
     """Use a controller-pinned fixture store; never reserve or authorize."""
     deadline = time.monotonic() + _EXCHANGE_SECONDS
     api = _Api()
     fixture_peer(handle, expected_client, server_end=True)
-    if (type(expected_store_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", expected_store_id)
-            or expected_store_id != store.store_id):
-        raise PermissionError("fixture store pin mismatch")
+    _require_store_pin(store, expected_store_id)
     request = _preview_json(_read_message(api, handle, deadline))
     _preview_requirements(request)
     fixture_peer(handle, expected_client, server_end=True)
@@ -368,3 +372,37 @@ def fixture_preview_client(name: str, expected_server: ProcessIdentity, *, ram_m
         fixture_peer(handle, expected_server, server_end=False)
         _check_deadline(deadline)
         return result
+
+
+
+def fixture_reserve_server(handle, expected_client: ProcessIdentity, *, store: ShadowManagedStore,
+                           expected_store_id: str, sample, allow_fixture_reserve: bool = False) -> None:
+    """Explicitly enabled disposable fixture only, not a workload admission API."""
+    deadline = time.monotonic() + _EXCHANGE_SECONDS
+    api = _Api()
+
+    def verify_owner() -> ProcessIdentity:
+        _check_deadline(deadline)
+        return fixture_peer(handle, expected_client, server_end=True)
+
+    owner = verify_owner()
+    _require_store_pin(store, expected_store_id)
+    request = _preview_json(_read_message(api, handle, deadline))
+    if (set(request) != _PREVIEW_FIELDS | {"job_id"} or request["method"] != "fixture_reserve"
+            or not isinstance(request["job_id"], str)
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", request["job_id"])):
+        raise ValueError("invalid fixture reservation request")
+    _preview_requirements(dict(method="fixture_preview", ram_mib=request["ram_mib"],
+                               vram_mib=request["vram_mib"], gpu=request["gpu"]))
+    if allow_fixture_reserve is not True:
+        result = {"decision": "HOLD", "reason": "fixture reserve disabled",
+                  "authorizes_dispatch": False, "releases_resources": False}
+    else:
+        result = store.begin_fixture(job_id=request["job_id"], ram_mib=request["ram_mib"],
+                                     vram_mib=request["vram_mib"], gpu=request["gpu"], sample=sample,
+                                     owner=owner, verify_owner=verify_owner)
+    if result.get("authorizes_dispatch") is not False or result.get("releases_resources", False) is not False:
+        raise ValueError("fixture reservation cannot authorize or release resources")
+    result["releases_resources"] = False
+    verify_owner()
+    _write_message(api, handle, _preview_frame(result), deadline)

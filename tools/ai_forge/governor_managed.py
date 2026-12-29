@@ -1,6 +1,8 @@
 """Fixture-only atomic managed-job/reservation store, never an admission gate."""
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import stat
@@ -19,8 +21,37 @@ _APP_ID = 0x41494F53
 
 def _insert_job(db: sqlite3.Connection, values: tuple) -> None:
     db.execute("""INSERT INTO managed_jobs
-        (job_id,token,state,ram_mib,vram_mib,gpu,created,updated)
-        VALUES(?,?,'PENDING',?,?,?,?,?)""", values)
+        (job_id,token,state,ram_mib,vram_mib,gpu,created,updated,
+         owner_platform,owner_pid,owner_epoch,owner_birth)
+        VALUES(?,?,'PENDING',?,?,?,?,?,?,?,?,?)""", values)
+
+
+def _valid_owner(owner: ProcessIdentity | None) -> bool:
+    return (isinstance(owner, ProcessIdentity) and owner.platform in ("windows", "linux")
+            and type(owner.pid) is int and 0 < owner.pid <= 0xffffffff
+            and isinstance(owner.epoch, str) and 0 < len(owner.epoch) <= 64
+            and isinstance(owner.birth, str) and 0 < len(owner.birth) <= 32
+            and owner.birth.isascii() and owner.birth.isdigit() and bool(owner.birth.lstrip("0")))
+
+
+def _check_owner(expected: ProcessIdentity | None, verify_owner: Callable | None) -> None:
+    if expected is None:
+        if verify_owner is not None:
+            raise PermissionError("unexpected owner verification for unowned fixture")
+    elif not _valid_owner(expected) or not callable(verify_owner) or verify_owner() != expected:
+        raise PermissionError("fixture reservation owner identity mismatch")
+
+
+def _owner_from_row(row: tuple) -> ProcessIdentity | None:
+    return None if all(value is None for value in row) else ProcessIdentity(*row)
+
+
+def _created_reason(owner: ProcessIdentity | None) -> str:
+    if owner is None:
+        return "created"
+    identity = json.dumps([owner.platform, owner.pid, owner.epoch, owner.birth],
+                          separators=(",", ":")).encode("utf-8")
+    return "owned_created:" + hashlib.sha256(identity).hexdigest()
 
 
 def _validate_journal(db: sqlite3.Connection) -> None:
@@ -45,8 +76,12 @@ def _validate_journal(db: sqlite3.Connection) -> None:
     tokens = set()
     total_ram = total_vram = total_gpu = 0
     for row in db.execute("""SELECT job_id,token,state,ram_mib,vram_mib,gpu,
-                            platform,pid,epoch,birth,created,updated FROM managed_jobs"""):
-        job_id, token, state, ram, vram, gpu, platform, pid, epoch, birth, created, updated = row
+                            platform,pid,epoch,birth,created,updated,
+                            owner_platform,owner_pid,owner_epoch,owner_birth FROM managed_jobs"""):
+        job_id, token, state, ram, vram, gpu, platform, pid, epoch, birth, created, updated = row[:12]
+        owner = _owner_from_row(row[12:])
+        if owner is not None and not _valid_owner(owner):
+            invalid()
         if (not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200
                 or not isinstance(token, str) or not token or token in tokens
                 or type(ram) is not int or not 0 <= ram <= RAM_CAP_MIB
@@ -62,7 +97,7 @@ def _validate_journal(db: sqlite3.Connection) -> None:
             invalid()
 
         history = events.pop(job_id, [])
-        if (not history or history[0] != ("PENDING", "created", created)
+        if (not history or history[0] != ("PENDING", _created_reason(owner), created)
                 or history[-1][0] != state or history[-1][2] != updated):
             invalid()
         transitions = [(event_state, reason) for event_state, reason, _ts in history[1:]]
@@ -125,7 +160,7 @@ class ShadowManagedStore:
     @staticmethod
     def _read_store_id(db):
         if (db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID
-                or db.execute("PRAGMA user_version").fetchone()[0] != 2):
+                or db.execute("PRAGMA user_version").fetchone()[0] != 3):
             raise sqlite3.DatabaseError("unknown managed-job store")
         rows = db.execute("SELECT singleton,store_id FROM fixture_identity LIMIT 2").fetchall()
         if (len(rows) != 1 or rows[0][0] != 1 or
@@ -159,12 +194,13 @@ class ShadowManagedStore:
                 vram_mib INTEGER NOT NULL CHECK(vram_mib>=0),
                 gpu INTEGER NOT NULL CHECK(gpu IN (0,1)),
                 platform TEXT, pid INTEGER, epoch TEXT, birth TEXT,
+                owner_platform TEXT, owner_pid INTEGER, owner_epoch TEXT, owner_birth TEXT,
                 created REAL NOT NULL, updated REAL NOT NULL)""")
             db.execute("""CREATE TABLE events (
                 id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES managed_jobs(job_id),
                 state TEXT NOT NULL, reason TEXT NOT NULL, ts REAL NOT NULL)""")
             db.execute(f"PRAGMA application_id={_APP_ID}")
-            db.execute("PRAGMA user_version=2")
+            db.execute("PRAGMA user_version=3")
         return cls(path, expected_store_id=store_id)
 
     def _connect(self):
@@ -216,7 +252,8 @@ class ShadowManagedStore:
                     "reason": reason, "authorizes_dispatch": False, "releases_resources": False}
 
     def begin_fixture(self, *, job_id: str, ram_mib: float, vram_mib: float,
-                      gpu: bool, sample: Callable[[], Snapshot]) -> dict:
+                      gpu: bool, sample: Callable[[], Snapshot], owner: ProcessIdentity | None = None,
+                      verify_owner: Callable | None = None) -> dict:
         if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200:
             raise ValueError("invalid job identity")
         if not _number(ram_mib) or not _number(vram_mib) or type(gpu) is not bool:
@@ -232,6 +269,7 @@ class ShadowManagedStore:
                 if db.execute("SELECT 1 FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone():
                     db.rollback()
                     return {"decision": "HOLD", "reason": "duplicate job", "authorizes_dispatch": False}
+                _check_owner(owner, verify_owner)
                 snap = sample()
                 now = time.time()
                 values = (snap.captured_at, snap.ram_used_mib, snap.ram_available_mib,
@@ -251,8 +289,11 @@ class ShadowManagedStore:
                     db.rollback()
                     return {"decision": "HOLD", "reason": "insufficient budget or GPU slot", "authorizes_dispatch": False}
                 token = uuid.uuid4().hex
-                _insert_job(db, (job_id, token, ram, vram, int(gpu), now, now))
-                db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,'PENDING','created',?)", (job_id, now))
+                owner_values = (owner.platform, owner.pid, owner.epoch, owner.birth) if owner else (None,) * 4
+                _insert_job(db, (job_id, token, ram, vram, int(gpu), now, now, *owner_values))
+                db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,'PENDING',?,?)",
+                           (job_id, _created_reason(owner), now))
+                _check_owner(owner, verify_owner)
                 self._check_store(db)
                 db.commit()
                 return {"decision": "SHADOW_RESERVED", "token": token,
@@ -261,7 +302,8 @@ class ShadowManagedStore:
                 db.rollback()
                 raise
 
-    def bind_fixture(self, job_id: str, pid: int, *, probe: Callable = process_identity) -> dict:
+    def bind_fixture(self, job_id: str, pid: int, *, probe: Callable = process_identity,
+                     verify_owner: Callable | None = None) -> dict:
         if type(pid) is not int or pid <= 0:
             raise ValueError("invalid PID")
         with closing(self._connect()) as db:
@@ -271,6 +313,9 @@ class ShadowManagedStore:
                 _validate_journal(db)
                 if db.execute("SELECT state FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone() != ("PENDING",):
                     raise ValueError("job not pending")
+                owner = _owner_from_row(db.execute("SELECT owner_platform,owner_pid,owner_epoch,owner_birth "
+                                                  "FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone())
+                _check_owner(owner, verify_owner)
                 first, second = probe(pid), probe(pid)
                 valid = (isinstance(first, ProcessIdentity) and first == second and first.pid == pid
                          and first.platform in ("windows", "linux")
@@ -284,6 +329,7 @@ class ShadowManagedStore:
                                                    first.birth if valid else None, now, job_id))
                 db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,?,?,?)",
                            (job_id, state, "identity_observed" if valid else "identity_unknown", now))
+                _check_owner(owner, verify_owner)
                 self._check_store(db)
                 db.commit()
                 return {"state": state, "authorizes_dispatch": False, "releases_resources": False}
@@ -297,11 +343,15 @@ class ShadowManagedStore:
                 db.execute("BEGIN IMMEDIATE")
                 self._check_store(db)
                 _validate_journal(db)
-                rows = db.execute("SELECT job_id,state,platform,pid,epoch,birth FROM managed_jobs ORDER BY job_id").fetchall()
+                rows = db.execute("SELECT job_id,state,platform,pid,epoch,birth,owner_platform,owner_pid,owner_epoch,owner_birth FROM managed_jobs ORDER BY job_id").fetchall()
                 result = []
-                for job_id, state, platform, pid, epoch, birth in rows:
+                for row in rows:
+                    job_id, state, platform, pid, epoch, birth = row[:6]
+                    owner = _owner_from_row(row[6:])
                     new_state = state
-                    if state == "PENDING" or (state == "OBSERVED" and probe(pid) != ProcessIdentity(platform, pid, epoch, birth)):
+                    if state == "PENDING" or (state == "OBSERVED" and (
+                            probe(pid) != ProcessIdentity(platform, pid, epoch, birth)
+                            or (owner is not None and probe(owner.pid) != owner))):
                         new_state = "UNCERTAIN"
                     if new_state != state:
                         now = time.time()

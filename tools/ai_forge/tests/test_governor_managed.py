@@ -39,6 +39,47 @@ class ManagedStoreTests(unittest.TestCase):
             return (db.execute("SELECT job_id,state,ram_mib,vram_mib,gpu FROM managed_jobs ORDER BY job_id").fetchall(),
                     db.execute("SELECT job_id,state FROM events ORDER BY id").fetchall())
 
+    def test_owner_identity_is_atomic_and_rechecked(self):
+        from unittest.mock import Mock
+        owner = ProcessIdentity("windows", 42, "windows-filetime-v1", "100")
+        changed = ProcessIdentity("windows", 42, "windows-filetime-v1", "101")
+        sample = Mock(side_effect=snapshot)
+        with self.assertRaises(PermissionError):
+            self.begin(owner=owner, verify_owner=lambda: changed, sample=sample)
+        sample.assert_not_called()
+        checks = iter((owner, changed))
+        with self.assertRaises(PermissionError):
+            self.begin(owner=owner, verify_owner=lambda: next(checks), sample=sample)
+        self.assertEqual(self.rows(), ([], []))
+        self.assertEqual(self.begin(owner=owner, verify_owner=lambda: owner)["decision"], "SHADOW_RESERVED")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT owner_platform,owner_pid,owner_epoch,owner_birth FROM managed_jobs").fetchall(),
+                             [(owner.platform, owner.pid, owner.epoch, owner.birth)])
+            self.assertRegex(db.execute("SELECT reason FROM events").fetchone()[0], r"^owned_created:[0-9a-f]{64}$")
+        with self.assertRaises(PermissionError):
+            self.store.bind_fixture("job", 43, probe=lambda _: ProcessIdentity("windows", 43, "windows-filetime-v1", "200"))
+        worker = ProcessIdentity("windows", 43, "windows-filetime-v1", "200")
+        self.assertEqual(self.store.bind_fixture("job", 43, probe=lambda _: worker,
+                         verify_owner=lambda: owner)["state"], "OBSERVED")
+        self.assertEqual(self.store.reconcile_fixture(probe=lambda pid: worker if pid == 43 else changed)[0]["state"], "UNCERTAIN")
+        self.assertEqual(self.begin("blocked")["decision"], "HOLD")
+
+    def test_owner_history_mismatch_blocks_before_sampling(self):
+        from unittest.mock import Mock
+        owner = ProcessIdentity("linux", 42, "boot", "100")
+        self.begin(owner=owner, verify_owner=lambda: owner)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE managed_jobs SET owner_birth='101'")
+        sample = Mock(side_effect=snapshot)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.begin("other", sample=sample)
+        sample.assert_not_called()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE managed_jobs SET owner_platform=NULL,owner_pid=NULL,owner_epoch=NULL,owner_birth=NULL")
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.begin("other", sample=sample)
+        sample.assert_not_called()
+
     def test_six_clients_one_combined_reservation(self):
         with ProcessPoolExecutor(max_workers=6) as pool:
             results = list(pool.map(competing_client, [str(self.path)] * 6,

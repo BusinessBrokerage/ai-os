@@ -349,6 +349,92 @@ print(json.dumps(fixture_preview_client(name, ProcessIdentity('windows', int(pid
                 future.result(timeout=2)
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_fixture_reserve_requires_opt_in_and_complete_inventory(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        from tools.ai_forge.governor import live_snapshot
+        from tools.ai_forge.governor_managed import ShadowManagedStore
+        from tools.ai_forge.governor_windows_fixture import fixture_reserve_server
+        parent = windows_identity(os.getpid())
+        with tempfile.TemporaryDirectory() as td:
+            store = ShadowManagedStore.create_fixture(Path(td) / "fixture.db")
+            before = hashlib.sha256(store.path.read_bytes()).hexdigest()
+            actual = live_snapshot()
+            self.assertFalse(actual.active_jobs_known)
+            sample = Mock(return_value=actual)
+            for opt_in, reason in ((False, "fixture reserve disabled"), (True, "telemetry unavailable or stale")):
+                name = fixture_name()
+                with fixture_server(name) as server, fixture_client(name, parent) as client:
+                    self.assertTrue(fixture_connected(server))
+                    deadline = time.monotonic() + 0.8
+                    api = _Api()
+                    _write_message(api, client, b'{"method":"fixture_reserve","job_id":"owned","ram_mib":1500,"vram_mib":0,"gpu":false}\n', deadline)
+                    fixture_reserve_server(server, parent, store=store, expected_store_id=store.store_id,
+                                           sample=sample, allow_fixture_reserve=opt_in)
+                    self.assertEqual(json.loads(_read_message(api, client, deadline)), {"decision": "HOLD",
+                                     "reason": reason, "authorizes_dispatch": False, "releases_resources": False})
+                    self.assertEqual(sample.call_count, int(opt_in))
+            self.assertEqual(hashlib.sha256(store.path.read_bytes()).hexdigest(), before)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_owned_fixture_reservation_survives_client_exit(self):
+        import json
+        import sqlite3
+        import tempfile
+        from contextlib import closing
+        from pathlib import Path
+        from tools.ai_forge.governor import Snapshot
+        from tools.ai_forge.governor_managed import ShadowManagedStore
+        from tools.ai_forge.governor_windows_fixture import fixture_reserve_server
+        parent = windows_identity(os.getpid())
+        script = """import sys, time
+from tools.ai_forge.governor_jobs import ProcessIdentity
+from tools.ai_forge.governor_windows_fixture import fixture_client, _Api, _read_message, _write_message
+name, pid, epoch, birth = sys.argv[1:]
+with fixture_client(name, ProcessIdentity('windows', int(pid), epoch, birth)) as handle:
+    deadline = time.monotonic() + 1
+    _write_message(_Api(), handle, b'{"method":"fixture_reserve","job_id":"owned","ram_mib":1500,"vram_mib":0,"gpu":false}\\n', deadline)
+    print(_read_message(_Api(), handle, deadline).decode())
+"""
+        with tempfile.TemporaryDirectory() as td:
+            store = ShadowManagedStore.create_fixture(Path(td) / "fixture.db")
+            good = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+            name = fixture_name()
+            with fixture_server(name) as server:
+                child = subprocess.Popen([sys.executable, "-B", "-c", script, name, str(parent.pid), parent.epoch, parent.birth],
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not fixture_connected(server):
+                        if child.poll() is not None or time.monotonic() >= deadline:
+                            self.fail("fixture client did not connect")
+                        time.sleep(0.01)
+                    owner = windows_identity(child.pid)
+                    fixture_reserve_server(server, owner, store=store, expected_store_id=store.store_id,
+                                           sample=good, allow_fixture_reserve=True)
+                    output, errors = child.communicate(timeout=5)
+                    self.assertEqual(child.returncode, 0, errors.decode(errors="replace"))
+                    result = json.loads(output)
+                    self.assertEqual(result["decision"], "SHADOW_RESERVED")
+                    self.assertIs(result["authorizes_dispatch"], False)
+                    self.assertIs(result["releases_resources"], False)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.communicate(timeout=5)
+            self.assertIsNone(windows_identity(owner.pid))
+            with closing(sqlite3.connect(store.path)) as db:
+                self.assertEqual(db.execute("SELECT owner_pid,owner_birth,ram_mib,state FROM managed_jobs").fetchall(),
+                                 [(owner.pid, owner.birth, 1500, "PENDING")])
+            restarted = ShadowManagedStore(store.path, expected_store_id=store.store_id)
+            self.assertEqual(restarted.reconcile_fixture()[0]["state"], "UNCERTAIN")
+            self.assertEqual(restarted.begin_fixture(job_id="other", ram_mib=1500, vram_mib=0,
+                                                     gpu=False, sample=good)["decision"], "HOLD")
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_managed_preview_wrong_pin_denied_before_sample(self):
         import tempfile
         from pathlib import Path

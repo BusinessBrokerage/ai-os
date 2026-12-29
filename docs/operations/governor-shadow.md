@@ -499,3 +499,42 @@ remain unchanged. The real sample still has active_jobs_known=false and returns
 HOLD. No installed broker, distinct principal, production trust, dispatch or
 resource release. PIR verify.command, host.ram, host.vram; no model measurements.
 Release HOLD, readiness 38/100, approval AWAITING_HUMAN.
+
+### Native Linux checkpoint 44 retest
+
+Exact source `c7944620d4ca7f3f42de969412984f08666373c1` was retested in the
+previously signature-verified Ubuntu Minimal 24.04 image, read-only seed,
+separate overlay, QEMU WHPX 1 GiB/2 vCPU, no NIC, host mounts or GPU. Archive
+SHA-256 `90630a30684f894eb18590a10b5b16e0592f494816231a3ccb4fc8d1069e48a3`
+matched the guest. The full selected suite ran 79 tests in 2.136 s: 77 passed,
+2 Windows-only skips, all five native Linux socket/UID/restart/client checks
+passed. Guest and QEMU exit 0; sampled host peaks 9,424.26 MiB RAM and 670 MiB
+VRAM, 166.875 s total, signed base hash unchanged. The live guest sample had
+unknown GPU/display and active-job completeness false. This is local guest
+verification, not distinct independent review or Bazzite production evidence.
+The following schema-v3 change requires a new native retest.
+
+### Atomic fixture owner binding (schema v3)
+
+Owned shadow reservations persist the controller-pinned process identity
+separately from the observed worker identity in the same transaction as the
+job, budget and creation event. An owner fingerprint in the journal detects
+inconsistent owner-field edits, not coordinated malicious rewriting or rollback.
+The owner callback is rechecked before sampling and before commit; a lost or
+changed owner aborts the transaction. Owned worker binding requires the same
+owner before and after the observation. Restart reconciliation never releases
+budget, including if either the observed worker or owner identity changes.
+Older schemas are refused, not migrated. Unowned fixture paths remain for
+existing test callers only and are not an execution admission mechanism.
+
+The native Windows disposable pipe has an explicit, default-off fixture
+reserve operation. The server obtains the owner from the existing pinned
+kernel peer check and rechecks it, including the IPC deadline, within the
+reservation transaction. Synthetic known-inventory data allows the test to
+create a reservation. The actual host observation cannot: inventory remains
+unknown. Cross-process tests prove owner persistence, denial with default-off
+or missing inventory, and UNCERTAIN budget retention after the disposable
+client exits. This is not a real service or worker dispatch, a protected
+principal, independent review, host-wide inventory or actual resource release.
+PIR verify.command, verify.sandbox, host.ram, host.vram; no model measurements.
+Release HOLD, readiness 38/100, approval AWAITING_HUMAN.
