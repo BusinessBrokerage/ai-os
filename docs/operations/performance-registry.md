@@ -312,3 +312,40 @@ not only decoding throughput.
 
 All recommendations are research hypotheses. No runtime, policy or
 admission change; no inferred speedup; readiness/release remain unchanged.
+
+### Bounded edit-choice prototype (offline EAA)
+
+`scripts/eaa_choice.py` reuses `scripts/eaa_edit.py` instead of adding
+a second editor. A trusted controller selects the pinned revision, ticket,
+symbol, and two to four exact old/new alternatives. Each alternative must
+pass the existing target, exact-line, Python syntax, and function-body
+scope checks. Duplicate candidates or ambiguous rules fail closed.
+One known deterministic rule does not need a model.
+
+`prepare_catalog(...)` returns a controller-local immutable catalog;
+`catalog.grammar` emits GBNF literal choices (zero = abstain). The model
+can return only a canonical choice number plus catalog SHA-256, with a
+112-byte input ceiling. No model-selected paths, code, arguments,
+commands or verifier changes. `resolve_choice(catalog, reply_bytes)`
+returns a historical pinned diff preview or HOLD for invalid or stale
+responses. It never writes, runs tests, executes candidates, or authorizes
+dispatch. The catalog is trusted controller memory, not a deserializable
+model-supplied object. A matching choice ID from a different catalog is
+rejected; same-catalog replay still cannot apply a patch. Live worktree
+freshness and real execution admission remain separate gates.
+
+The fixed tests exercise grammar literal parity, malformed/oversized
+responses, abstention, wrong catalog, protected targets, ambiguity,
+duplicate candidates, and both selected alternatives without writing.
+The GBNF runtime itself and model choice accuracy remain unmeasured.
+Successful syntax/scope validation does not establish semantic correctness;
+independently authored held-out tests must verify any future candidate.
+For future separately authorized evaluation, use distinct held-out tasks
+with matched baseline and choice plans; count incorrect selections,
+abstention, setup, model invocation and verifier time. Do not retry the
+rejected FIFO or paired-statistics tickets. This prototype is not wired
+to Studio dispatch, and does not change model ranking or resource policy.
+
+PIR operations: retrieval.context, verify.command, model.generation,
+model.tokens. No model calls, no live measurements or inferred speedup;
+report test wall time solely as verification evidence.
