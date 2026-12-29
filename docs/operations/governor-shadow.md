@@ -425,3 +425,28 @@ References: [Named pipe type, read, and wait modes](https://learn.microsoft.com/
 PIR operations: verify.command, host.ram, host.vram; spot readings only, no
 inference or speed claims. Release HOLD, readiness 38/100, approval
 AWAITING_HUMAN.
+
+### Windows restricted-token denial fixture
+
+A disposable child process uses the native Windows API to create a restricted
+version of **its own** process token, disables maximum privileges and adds the
+NULL SID as a restricting SID. The child verifies that the effective thread
+token is restricted, attempts the exact existing fixture-pipe open and requires
+the kernel to return ERROR_ACCESS_DENIED (not a missing or busy endpoint).
+It reverts the thread token, verifies there is no remaining impersonation
+token, and opens the same still-listening pipe with the same access flags as a
+positive control. Failure to revert terminates only the disposable child.
+No credentials, account changes, service configuration, network access or
+production pipe are involved.
+
+The observed denial tests a reduced-rights **same-account** security context
+and kernel DACL enforcement. It is not proof of distinct-user or remote
+denial, a protected service identity, or a boundary against arbitrary
+same-account or privileged code. The live preview and local worker queue
+remain unconnected; no reservations, dispatch or resource release occur.
+
+References: [Restricted Tokens](https://learn.microsoft.com/en-us/windows/win32/SecAuthZ/restricted-tokens),
+[CreateRestrictedToken](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken),
+[IsTokenRestricted](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-istokenrestricted).
+PIR operations: verify.command, host.ram, host.vram; no model measurements.
+Release HOLD, readiness 38/100, approval AWAITING_HUMAN.
