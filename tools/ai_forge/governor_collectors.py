@@ -56,7 +56,8 @@ def _decode(frame, pin, source, generation, challenge, issued):
             raise ValueError("invalid job")
         job = Job(row["job_id"], ProcessIdentity(**row["owner"]), ProcessIdentity(**row["worker"]), row["gpu"])
         if (type(job.job_id) is not str or not job.job_id.strip() or len(job.job_id) > 200
-                or not _identity(job.owner) or not _identity(job.worker) or type(job.gpu) is not bool):
+                or not _identity(job.owner) or not _identity(job.worker) or type(job.gpu) is not bool
+                or job.owner != pin.process or job.worker.pid == pin.process.pid):
             raise ValueError("invalid job fields")
         jobs.append(job)
     return Report(source, generation, data["captured_at"], True, tuple(jobs))
@@ -102,6 +103,7 @@ class CollectorBroker:
             channels = channels.copy()
             deadline = time.monotonic() + 5
             reports = []
+            collector_pids = {pin.process.pid for pin in self._pins.values()}
             for source in SOURCES:
                 channel, pin = channels[source], self._pins[source]
                 _check_peer(channel, pin, deadline)
@@ -109,7 +111,10 @@ class CollectorBroker:
                 issued = time.time()
                 frame = channel.exchange(self.generation, challenge, deadline)
                 _check_peer(channel, pin, deadline)
-                reports.append(_decode(frame, pin, source, self.generation, challenge, issued))
+                report = _decode(frame, pin, source, self.generation, challenge, issued)
+                if any(job.worker.pid in collector_pids for job in report.jobs):
+                    raise ValueError("collector cannot also be a worker")
+                reports.append(report)
             result = reconcile_inventory(store, expected_store_id=expected_store_id,
                                          reports=tuple(reports), scan=scan, snapshot=snapshot,
                                          generation=self.generation, started_at=self.started_at,

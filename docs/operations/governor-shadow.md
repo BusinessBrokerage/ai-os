@@ -1055,3 +1055,39 @@ collector regressions exercise real Windows supervisor termination, contained
 worker cleanup and port rejection. No inference or measured speed improvement;
 live peaks and IPC latency remain unmeasured. Real dispatch, release and
 automatic recovery remain HOLD.
+
+### Collector role binding and parallel native-runtime research
+
+An authenticated report must now identify its exact controller-pinned process
+as job owner. A worker cannot be any collector PID, including its own. The
+adversarial regression first reproduced both false-consistent outcomes with
+matching fixture journal/source pins and synthetic host scan; both now reject
+before reconciliation. The journal bytes are unchanged. This improves the
+fixture comparator, not live inventory, and does not authorize dispatch.
+
+Three independent read-only reviews provided these next-step candidates:
+
+- OpenCode: [ACP stdio](https://opencode.ai/docs/cli/acp/) is a private
+  initialization channel, not a network sandbox. [Automatic discovery](https://opencode.ai/docs/models/)
+  can contact local model services; [mandatory plugins](https://opencode.ai/docs/plugins/)
+  cannot all be disabled. Desktop metadata 2.6.6 and npm metadata 2.6.7
+  differ. No launch, version handshake, or complete inventory evidence.
+  Require proven network isolation before native initialization.
+- Cline: installed 3.0.77 native binary inspection indicates the ACP branch
+  precedes normal data-directory sandbox setup. Explicitly isolated environment
+  and credential-free configuration are needed; initialize alone does not
+  advertise session enumeration, and new-session initialization can access
+  providers. Consider the local-only ClineCore SDK with a denied fetch adapter
+  for a disposable fixture only after dependency/egress validation. No launch.
+- Ollama: installed binary metadata v0.40.26, source revision
+  `e26e8ad74e547a85e3c723c7410cee2ffe87cedf`. Pinned upstream startup code
+  creates an identity key in the process home before binding and emits the
+  listener log after server setup. Port zero is accepted by envconfig. A
+  separate diagnostic should distinguish process exit, actual PID-owned socket
+  bind and HTTP readiness; bound startup logs must be privately retained with
+  secrets redacted. See [pinned source](https://github.com/ollama/ollama/tree/e26e8ad74e547a85e3c723c7410cee2ffe87cedf).
+  No further runtime attempt in this review; cause of prior timeout unknown.
+
+PIR `verify.command`, `verify.sandbox`: fixture ownership regression only.
+No local model calls, no native runtime inference or measured speedup. Host
+inventory and protected admission remain unverified; real dispatch HOLD.

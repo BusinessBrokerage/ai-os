@@ -73,6 +73,32 @@ class CollectorTests(unittest.TestCase):
         self.observe()
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_signed_report_cannot_claim_another_collector_owner_or_worker(self):
+        # A valid signature authenticates the source, not a foreign process.
+        owner = self.pins["forge"].process
+        worker = replace(owner, pid=401)
+        for source, job_owner, job_worker in (
+                ("studio", owner, worker),
+                ("forge", owner, self.pins["studio"].process)):
+            with self.subTest(source=source, worker=job_worker):
+                temp = tempfile.TemporaryDirectory()
+                self.addCleanup(temp.cleanup)
+                self.store = ShadowManagedStore.create_fixture(Path(temp.name) / "inventory.sqlite")
+                self.store.begin_fixture(job_id="a", ram_mib=1, vram_mib=0, gpu=False,
+                                         owner=job_owner, verify_owner=lambda: job_owner,
+                                         sample=lambda: Snapshot(time.time(), 8000, 7000, 6000, 500, "external", True))
+                self.store.bind_fixture("a", job_worker.pid, probe=lambda _: job_worker,
+                                        verify_owner=lambda: job_owner)
+                self.processes = (job_owner, job_worker)
+                self.source_pins = {"a": source}
+                for channel in self.channels.values():
+                    channel.jobs = ()
+                self.channels[source].jobs = (Job("a", job_owner, job_worker, False),)
+                before = self.store.path.read_bytes()
+                self.observe(False)
+                self.assertEqual(self.store.path.read_bytes(), before)
+                self.channels[source].jobs = ()
+
     def test_missing_and_shared_pins_or_channels(self):
         for source in SOURCES:
             pins = self.pins.copy()
