@@ -1262,3 +1262,63 @@ do not infer host-wide active inventory or dispatch rights from this.
 PIR: verify.command, verify.sandbox, host.ram, host.vram. Diagnostic time
 and pre-launch samples only, no peak measurement or speed improvement
 claim. Release HOLD, approval AWAITING_HUMAN, readiness 38/100.
+
+### Offline Linux synthetic execution lifecycle (checkpoint 68 input)
+
+A separately authorized, independently source-reviewed test used exact
+Git source `c28d737176b52d812608ad97e19fe21cbd3a38ff` from the integration
+worktree. The previously signature-verified Ubuntu Minimal 24.04 image
+had the same published SHA-256 before and after the test. A fresh qcow2
+overlay and read-only NoCloud seed contained only 17 selected Git files and
+the self-authored fixed fixture. QEMU WHPX ran with 1 GiB RAM, 2 vCPUs,
+`-nic none -vga none -display none -monitor none`, no GPU passthrough,
+host mounts, or credentials. Guest kernel 6.8.0-155-generic, Python 3.12.3.
+The guest saw loopback only and no tested NVIDIA/render device paths.
+
+**Synthetic lifecycle PASS**, guest marker and QEMU exit both zero:
+
+- Actual root-private socket and DB mode 0600; a competing broker could not
+  acquire the retained lock. Real IPC `shadow_reserve` returned HOLD
+  (preview-only), with no change to the database or dispatch authority.
+- Separate direct fixture-store contention used an explicitly synthetic
+  100 MiB free budget: two concurrent 64 MiB CPU requests produced exactly
+  one SHADOW_RESERVED and one HOLD. One PENDING row; neither authorized
+  dispatch. The test workload was explicitly human-authorized, not launched
+  by the broker or the reservation API.
+- Read-back cgroup v2 limits: 64 MiB memory, 4 tasks, zero swap.
+  A blocked disposable unprivileged worker entered the cgroup before
+  performing the fixed calculation. Parent and descendant PID/boot UUID/
+  start ticks matched kernel observations. Two tasks, current
+  12,681,216 bytes, peak 12,836,864 bytes, zero OOM events; deterministic
+  SHA-256 matched the controller calculation.
+- While the worker remained live, the owned broker was killed and reaped.
+  Stale socket prevented startup without altering DB bytes. After removing
+  only that fixture socket, restart against the pinned store identity
+  changed OBSERVED to UNCERTAIN. History PENDING/OBSERVED/UNCERTAIN,
+  original reservation token and 64 MiB retained; both new reservations
+  and previews HOLD. No release or dispatch.
+- Killing the unique owned cgroup reaped the worker and left
+  `cgroup.events populated 0`, no surviving observed worker identity.
+  Even after confirmed containment cleanup the UNCERTAIN reservation stayed
+  allocated; the temporary fixture was removed inside the guest, and QEMU
+  exited normally. Existing Studio and model listeners were unchanged.
+
+Host sampled peak: 10,259.32 MiB RAM, 566 MiB VRAM (external display);
+165.063 s total including offline boot/network wait. This is not a
+performance improvement claim. The actual live guest sample had unknown
+GPU/display, `active_jobs_known=false`; the guest's 1 GiB is below the
+production hardware floor. Synthetic numbers cannot establish real client
+admission, authoritative inventory or production dispatch. No real model,
+agent, gateway or Bazzite production workload executed.
+
+Evidence retained under ignored state
+`governor-linux-fixture/lifecycle-c28d737/`: fixture and launch sources,
+input manifest, seed/archive/overlay, serial and VM receipts.
+Serial SHA-256 `e47caa47ebbfa4151d644c50635e178440a49c100265f5626264a9c7141a63bd`;
+VM receipt SHA-256 `528a1b516603bd09af634808361c55efbb4d0e2566500ce0785c0de8ccbf9c7a`.
+References: [QEMU invocation](https://www.qemu.org/docs/master/system/qemu-manpage.html)
+and [kernel cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html).
+PIR: verify.command, verify.sandbox, host.ram, host.vram. This validates
+only the isolated synthetic lifecycle, not the integration of a new dispatch
+path. Keep native Windows execution HOLD, real client dispatch disabled,
+readiness 38/100, release HOLD and approval AWAITING_HUMAN.
