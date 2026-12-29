@@ -53,6 +53,55 @@ class EaaContextTest(unittest.TestCase):
         self.assertIsNone(result["verified_success"])
         self.assertEqual(result["dependency_completeness"], "UNKNOWN")
 
+    def _commit_source(self, text):
+        self.target.write_bytes(text.encode())
+        self.git("add", ".")
+        self.git("commit", "-qm", "dependency fixture")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def test_expansion_is_pinned_transitive_bounded_and_advisory(self):
+        text = ("def entry():\n    return helper() + external.run()\n\n"
+                "def helper():\n    return nested()\n\n"
+                "def nested():\n    return helper()\n\n"
+                "def unused():\n    raise AssertionError('not executed')\n")
+        rev = self._commit_source(text)
+        self.target.write_bytes(b"not the pinned file")
+        original = compare_capsule(self.cto, rev, self.ticket, ["entry"])
+        expanded = compare_capsule(self.cto, rev, self.ticket, ["entry"], expand_candidates=True,
+                                   snapshot=PinnedSnapshot(self.cto, rev))
+        self.assertEqual(original["retrieved_symbols"], ["entry"])
+        self.assertEqual(expanded["required_symbols"], ["entry"])
+        self.assertEqual(expanded["retrieved_symbols"], ["entry", "helper", "nested"])
+        self.assertEqual(expanded["dependency_navigation"]["nominated_symbols"], ["helper", "nested"])
+        self.assertEqual(expanded["dependency_completeness"], "UNKNOWN")
+        self.assertIsNone(expanded["verified_success"])
+        parsed = json.loads(expanded["compact_capsule"])
+        self.assertEqual(parsed["task"]["verify_cmd"], self.ticket.to_dict()["verify_cmd"])
+        self.assertEqual(parsed["policies"], json.loads(original["compact_capsule"])["policies"])
+        self.assertEqual(parsed["source"][1]["text"], "def helper():\n    return nested()\n")
+        self.assertNotIn("unused", expanded["retrieved_symbols"])
+        self.assertEqual(expanded, compare_capsule(self.cto, rev, self.ticket, ["entry"],
+                                                  expand_candidates=True))
+
+    def test_expansion_rejects_ambiguous_limit_and_overlapping_definitions(self):
+        for text, seed in (
+                ("def main():\n    return helper()\ndef helper():\n    pass\ndef helper():\n    pass\n", "main"),
+                ("def main():\n    return [" + ", ".join(f"f{i}()" for i in range(16)) + "]\n" +
+                 "".join(f"def f{i}():\n    pass\n" for i in range(16)), "main"),
+                ("class Example:\n    def work(self):\n        return Example()\n", "Example.work")):
+            with self.subTest(seed=seed, text=text):
+                rev = self._commit_source(text)
+                with self.assertRaises(ValueError):
+                    compare_capsule(self.cto, rev, self.ticket, [seed], expand_candidates=True)
+
+    def test_candidate_expansion_never_trims_oversized_context(self):
+        rev = self._commit_source("def main():\n    return helper()\ndef helper():\n    return " + repr("x" * 5000) + "\n")
+        result = compare_capsule(self.cto, rev, self.ticket, ["main"], expand_candidates=True,
+                                 context_limit=512, completion_reserve=128, harness_reserve=64)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertEqual(result["retrieved_symbols"], ["helper", "main"])
+        self.assertGreater(result["compact_estimated_tokens"], result["input_budget_estimate"])
+
     def test_snapshot_matches_uncached_and_never_reuses_new_revision(self):
         snapshot = PinnedSnapshot(self.cto, self.rev)
         first = compare_capsule(self.cto, self.rev, self.ticket, ["Example.work"], snapshot=snapshot)

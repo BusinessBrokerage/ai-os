@@ -61,12 +61,59 @@ def bench(revision, trials):
             'verified_model_quality': None, 'release_evidence': False}
 
 
+def dependency_bench(revision):
+    """Compare a seed-only nomination against predeclared reference symbols.
+
+    References are historical manual selections, not exhaustive ground truth.
+    No model evaluation or production eligibility is implied.
+    """
+    cto = CountingCTO(ROOT)
+    snapshot = PinnedSnapshot(cto, revision)
+    queue = json.loads(snapshot.read('tasks/queue.json')['text'])
+    tickets = {t['id']: t for t in queue['tickets']}
+    rows = []
+    for tid, reference in CASES.items():
+        ticket = TaskTicket.from_dict(tickets[tid])
+        manual = compare_capsule(cto, revision, ticket, reference, snapshot=snapshot)
+        seeds = reference[:1]
+        start = time.perf_counter()
+        try:
+            candidate = compare_capsule(cto, revision, ticket, seeds, snapshot=snapshot,
+                                        expand_candidates=True)
+        except ValueError as exc:
+            rows.append({'ticket': tid, 'reference_symbols': reference, 'seed_symbols': seeds,
+                         'status': 'HOLD', 'reason': str(exc),
+                         'manual_estimated_tokens': manual['compact_estimated_tokens'],
+                         'candidate_estimated_tokens': None,
+                         'seconds': time.perf_counter() - start})
+            continue
+        retrieved = set(candidate['retrieved_symbols'])
+        missing = sorted(set(reference) - retrieved)
+        rows.append({'ticket': tid, 'reference_symbols': reference, 'seed_symbols': seeds,
+                     'retrieved_symbols': sorted(retrieved), 'missing_reference_symbols': missing,
+                     'extra_symbols': sorted(retrieved - set(reference)),
+                     'status': 'HOLD' if missing or candidate['status'] != 'SHADOW_CANDIDATE'
+                     else 'SHADOW_CANDIDATE',
+                     'compact_status': candidate['status'],
+                     'manual_status': manual['status'],
+                     'manual_estimated_tokens': manual['compact_estimated_tokens'],
+                     'candidate_estimated_tokens': candidate['compact_estimated_tokens'],
+                     'input_budget_estimate': candidate['input_budget_estimate'],
+                     'seconds': time.perf_counter() - start})
+    return {'scope': 'offline lexical nomination vs historical manual selection',
+            'revision': revision, 'cases': rows, 'git_calls': cto.calls,
+            'dependency_completeness': 'UNKNOWN', 'verified_model_quality': None,
+            'release_evidence': False, 'dispatch_allowed': False}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--revision', required=True)
     p.add_argument('--trials', type=int, default=3)
+    p.add_argument('--dependency-navigation', action='store_true')
     args = p.parse_args(argv)
-    print(json.dumps(bench(args.revision, args.trials), indent=2, allow_nan=False))
+    result = dependency_bench(args.revision) if args.dependency_navigation else bench(args.revision, args.trials)
+    print(json.dumps(result, indent=2, allow_nan=False))
 
 
 if __name__ == '__main__':

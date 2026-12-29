@@ -114,9 +114,42 @@ def _resolve_symbol(body: list[ast.stmt], symbol: str) -> ast.AST:
     return node
 
 
+def _nominate_symbols(tree: ast.Module, seeds: list[str]) -> list[str]:
+    """Bounded lexical candidates, NOT Python binding or dependency resolution.
+
+    Consider loaded names matching top-level definitions, transitively. Imports,
+    assignments, attributes, dynamic calls and shadowing remain unresolved.
+    Ambiguous definitions or an oversized candidate set fail rather than trim.
+    """
+    definitions = {}
+    for node in tree.body:
+        if isinstance(node, SYMBOL_TYPES):
+            definitions.setdefault(node.name, []).append(node)
+    selected = set(seeds)
+    pending = list(seeds)
+    while pending:
+        symbol = pending.pop()
+        node = _resolve_symbol(tree.body, symbol)
+        names = {item.id for item in ast.walk(node)
+                 if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)}
+        for name in sorted(names & definitions.keys()):
+            if len(definitions[name]) != 1:
+                raise ValueError(f"ambiguous nominated definition: {name}")
+            if name in selected:
+                continue
+            if len(selected) >= 16:
+                raise ValueError("dependency candidate symbol limit exceeded")
+            selected.add(name)
+            pending.append(name)
+    return sorted(selected)
+
+
 def symbol_spans(source: dict, symbols: list[str]) -> list[dict]:
     """Parse once, retrieve complete explicit definitions and exact decorator spans."""
-    tree = ast.parse(source["text"], filename=source["path"])
+    return _symbol_spans(source, symbols, ast.parse(source["text"], filename=source["path"]))
+
+
+def _symbol_spans(source: dict, symbols: list[str], tree: ast.Module) -> list[dict]:
     lines = source["text"].split("\n")
     tokens = None
     spans = []
@@ -151,11 +184,12 @@ def _encode(data: dict) -> str:
 
 def compare_capsule(cto: CTO, revision: str, ticket: TaskTicket, symbols: list[str], *,
                     context_limit: int = 8192, completion_reserve: int = 2048,
-                    harness_reserve: int = 512, snapshot: PinnedSnapshot | None = None) -> dict:
+                    harness_reserve: int = 512, snapshot: PinnedSnapshot | None = None,
+                    expand_candidates: bool = False) -> dict:
     """Compare full-file vs exact selected-symbol representations of the same task.
 
-    The caller must supply required symbol coverage; this does not infer dependencies
-    or prove that the local model can solve the ticket. All policy/tool inputs remain
+    The caller supplies required symbols; optional lexical nominations are not
+    dependency completeness or proof of model success. All policy/tool inputs remain
     present in both variants. The verifier command is data, never executed here.
     """
     if (ticket.tier != "tier2_builder" or validate_ticket_for_local(ticket.to_dict())
@@ -175,7 +209,11 @@ def compare_capsule(cto: CTO, revision: str, ticket: TaskTicket, symbols: list[s
         raise ValueError("snapshot revision or repository mismatch")
     read = snapshot.read if snapshot is not None else lambda name: pinned_text(cto, revision, name)
     source = read(path)
-    spans = sorted(symbol_spans(source, symbols),
+    if type(expand_candidates) is not bool:
+        raise ValueError("invalid candidate expansion flag")
+    tree = ast.parse(source["text"], filename=source["path"])
+    selected = _nominate_symbols(tree, symbols) if expand_candidates else symbols
+    spans = sorted(_symbol_spans(source, selected, tree),
                    key=lambda span: (span["first_line"], span["last_line"]))
     # Reject overlapping selections instead of counting the same source twice.
     if any(left["last_line"] >= right["first_line"] for left, right in zip(spans, spans[1:])):
@@ -189,6 +227,12 @@ def compare_capsule(cto: CTO, revision: str, ticket: TaskTicket, symbols: list[s
         "required_symbols": sorted(symbols),
         "output_contract": "Candidate only. Never change verifier or protected paths. No execution authorization.",
     }
+    if expand_candidates:
+        metadata["dependency_navigation"] = {
+            "mode": "lexical_same_file_candidates_only",
+            "nominated_symbols": sorted(set(selected) - set(symbols)),
+            "dependency_completeness": "UNKNOWN",
+        }
     full = _encode({**metadata, "source": [source]})
     # One exact provenance record per source, not per symbol. Span offsets
     # still refer to that pinned blob, with verbatim source text.
@@ -218,6 +262,7 @@ def compare_capsule(cto: CTO, revision: str, ticket: TaskTicket, symbols: list[s
         "token_estimator": "Existing Forge character heuristic; actual tokenizer usage unmeasured",
         "verified_success": None, "dependency_completeness": "UNKNOWN",
         "compact_capsule": compact,
+        **({"dependency_navigation": metadata["dependency_navigation"]} if expand_candidates else {}),
     }
 
 
@@ -227,6 +272,8 @@ def main(argv=None) -> int:
     parser.add_argument("--ticket-id", required=True)
     parser.add_argument("--symbol", action="append", required=True)
     parser.add_argument("--emit-capsule", action="store_true", help="Print source in local output only")
+    parser.add_argument("--expand-candidates", action="store_true",
+                        help="Include bounded same-file lexical nominations; completeness remains unknown")
     args = parser.parse_args(argv)
     cto = CTO(ROOT)
     snapshot = PinnedSnapshot(cto, args.revision)
@@ -234,7 +281,8 @@ def main(argv=None) -> int:
     matches = [row for row in queue["tickets"] if row["id"] == args.ticket_id]
     if len(matches) != 1:
         parser.error("ticket missing or ambiguous at pinned revision")
-    result = compare_capsule(cto, args.revision, TaskTicket.from_dict(matches[0]), args.symbol, snapshot=snapshot)
+    result = compare_capsule(cto, args.revision, TaskTicket.from_dict(matches[0]), args.symbol,
+                             snapshot=snapshot, expand_candidates=args.expand_candidates)
     if not args.emit_capsule:
         result.pop("compact_capsule")
     print(json.dumps(result, indent=2, allow_nan=False))

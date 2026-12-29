@@ -652,3 +652,49 @@ checks unchanged). [Microsoft process creation flags](https://learn.microsoft.co
 All 31 native/mocked Windows fixture tests passed in five consecutive module
 runs (155 total). This is fixture stability evidence only; not a new trusted
 Windows or Linux execution boundary.
+
+## BLD-01: pinned lexical dependency navigation (offline, 2026-12-29)
+
+Reuse `scripts/eaa_context.py`: opt-in `--expand-candidates` nominates same-file
+module-level definitions transitively from lexical loaded names. This is not
+Python binding analysis: imports, assignments, shadowing, attributes and dynamic
+calls remain unresolved. Keep explicit seeds, full policy and verifier, exact
+Git source and provenance. Reject ambiguous definitions, overlapping spans and
+more than 16 symbols; over-budget complete capsules are HOLD, never truncated.
+No inference or dispatch. Dependency completeness and verified quality remain
+unknown. Default explicit retrieval is unchanged.
+
+Reproduce `python -B -m scripts.eaa_retrieval_bench --revision <full-commit>
+--dependency-navigation`. Seed the first symbol from each fixed historical
+manual selection; the manual list is a reference, not complete ground truth.
+Base fixture revision `fc780c289401db3185c137741a1faf4222381fbd`:
+
+| Ticket | Manual token estimate | Candidate estimate | Missing reference definitions | Result |
+|---|---:|---:|---:|---|
+| L-15 | 7018 | 7586 | 0 | HOLD |
+| L-109 | 4901 | 4700 | 1 | HOLD |
+| L-112 | 5887 | 5436 | 2 | HOLD |
+| L-114 | 6867 | 4220 | 4 | HOLD |
+| L-124 | 9626 | 10339 | 0 | HOLD |
+| L-129 | 5903 | 5935 | 0 | HOLD |
+
+Six cases HOLD; three missing manual symbols, three covered reference names
+but did not fit or did not reduce the full capsule. No token-efficiency or
+model-quality claim. Scout candidates only; explicit required-symbol manifests
+remain necessary. 28 Git commands across the cached comparison. Timing is a
+single warm candidate observation, not a paired latency benchmark. Local JSON
+receipt `tools/ai_forge/state/model-comparison/bld01-dependency-navigation-20261229.json`.
+PIR: `retrieval.context`, `retrieval.query`, `verify.command`; actual tokenizer,
+verified model success and full task timings unmeasured.
+
+### BLD-04 inventory: existing Windows compiler tools
+
+Verified Visual Studio Build Tools 2026 (18.12.12412.261), installed MSVC x64
+14.52.37025, CMake workload and Windows SDK 26100 via vswhere. A scoped x64
+VsDevCmd shell located cl/link, CMake 4.3.1-msvc1, Ninja 1.13.2, MSBuild
+18.12.3.55912. Rust 1.100.1 host x86_64-pc-windows-msvc; Cargo 1.100.1. Not on
+ordinary PATH; use scoped developer environment, not global environment edits.
+No new install, compiled performance, real native worker build or Linux OS
+evidence. Consider pinned CMake/Ninja incremental build pilot after task
+manifest; keep Linux-specific enforcement and boot testing isolated.
+[Microsoft build-tools documentation](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line).
