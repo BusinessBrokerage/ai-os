@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, timezone
 import unittest
 import json
 
-from tools.ai_forge.provider_advice import PoolObservation, RouteObservation, advise, project_snapshot
+from tools.ai_forge.provider_advice import (PoolObservation, RouteObservation, advise, project_snapshot,
+    project_catalog, advise_catalog_request, RequestRequirements)
 
 NOW = datetime(2026, 12, 29, 16, tzinfo=timezone.utc)
 POOL = PoolObservation("example", "shared", "requests", 50, 50, NOW,
@@ -146,6 +147,104 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(project_snapshot(
             json.dumps(self.snapshot()).encode("utf-8-sig"), now=NOW)["receipt_valid"])
         self.assertFalse(project_snapshot(b"\xff", now=NOW)["receipt_valid"])
+
+
+
+class CatalogContractTests(unittest.TestCase):
+    def row(self):
+        return {
+            "providerID": "openrouter", "id": "vendor/model:free",
+            "package": "@opencode/ai/providers/openrouter", "type": "chat",
+            "status": "active", "enabled": True,
+            "capabilities": {"tools": True, "temperature": False,
+                             "input": ["text"], "output": ["text"]},
+            "limit": {"context": 4096, "input": 3000, "output": 1024},
+            "compatibility": {"reasoningField": "reasoning_content"},
+            "headers": {"authorization": "SECRET_NOT_FOR_OUTPUT"},
+            "settings": {"apiKey": "SECRET_NOT_FOR_OUTPUT"},
+        }
+
+    def raw(self, *rows):
+        return json.dumps({"data": list(rows) or [self.row()]}).encode()
+
+    def advice(self, req=RequestRequirements(1200, 512), raw=None, **kw):
+        return advise_catalog_request(
+            raw if raw is not None else self.raw(), observed_at=kw.get("observed_at", NOW),
+            now=NOW, provider=kw.get("provider", "openrouter"),
+            model=kw.get("model", "vendor/model:free"), requirements=req)
+
+    def test_project_minimal_and_no_secrets(self):
+        view = project_catalog(self.raw(), observed_at=NOW, now=NOW)
+        self.assertTrue(view["catalog_valid"])
+        self.assertEqual(view["model_count"], 1)
+        self.assertIsNone(view["models"][0]["structured_output"])
+        self.assertIsNone(view["models"][0]["max_tokens_field"])
+        self.assertNotIn("SECRET_NOT_FOR_OUTPUT", json.dumps(view))
+        self.assertFalse(view["dispatch_allowed"])
+        self.assertFalse(view["models"][0]["dispatch_allowed"])
+
+    def test_exact_identity_no_alias_and_no_dispatch(self):
+        result = self.advice()
+        self.assertTrue(result.candidate)
+        self.assertFalse(result.dispatch_allowed)
+        self.assertEqual(self.advice(model="vendor/model").reason, "unknown_model")
+        self.assertEqual(self.advice(provider="other").reason, "unknown_model")
+        row = dict(self.row(), providerID="other")
+        self.assertEqual(self.advice(raw=self.raw(row, self.row())).reason, "catalog_candidate_only")
+
+    def test_duplicate_invalid_clock_unknown_package_and_status(self):
+        self.assertEqual(self.advice(raw=self.raw(self.row(), self.row())).reason, "invalid_catalog")
+        self.assertEqual(self.advice(observed_at=NOW + timedelta(seconds=1)).reason, "invalid_catalog")
+        self.assertEqual(self.advice(observed_at=NOW - timedelta(minutes=6)).reason, "stale_catalog")
+        for change in ({"package": "unknown"}, {"status": "beta"}, {"enabled": False}, {"type": None}):
+            self.assertEqual(self.advice(raw=self.raw(dict(self.row(), **change))).reason,
+                             "unsupported_or_inactive_model")
+
+    def test_native_missing_compatibility_and_prefixed_ids(self):
+        row = dict(self.row(), id="@cf/vendor/model", compatibility=None)
+        view = project_catalog(self.raw(row), observed_at=NOW, now=NOW)
+        self.assertTrue(view["catalog_valid"])
+        self.assertIsNone(view["models"][0]["reasoning_field"])
+        self.assertTrue(self.advice(raw=self.raw(row), model=row["id"]).candidate)
+        row["id"] = "~vendor/model-latest"
+        self.assertEqual(self.advice(raw=self.raw(row), model=row["id"]).reason,
+                         "mutable_model_alias")
+        row["compatibility"] = "invalid"
+        self.assertEqual(self.advice(raw=self.raw(row), model=row["id"]).reason,
+                         "invalid_catalog")
+
+    def test_requested_capabilities_must_be_explicit(self):
+        self.assertTrue(self.advice(RequestRequirements(1200, 512, tools=True)).candidate)
+        for req in (RequestRequirements(1200, 512, structured_output=True),
+                    RequestRequirements(1200, 512, temperature=True)):
+            self.assertEqual(self.advice(req).reason, "capability_not_proven")
+        row = self.row()
+        del row["capabilities"]["tools"]
+        self.assertEqual(self.advice(RequestRequirements(1200, 512, tools=True),
+                                     raw=self.raw(row)).reason, "capability_not_proven")
+        self.assertEqual(self.advice(RequestRequirements(1200, 512, tools=1)).reason,
+                         "invalid_requirements")
+
+    def test_context_bound_and_unknown_counts(self):
+        for req in (RequestRequirements(3001, 100), RequestRequirements(1200, 1025)):
+            self.assertEqual(self.advice(req).reason, "context_budget_exceeded")
+        row = self.row()
+        row["limit"]["input"] = None
+        self.assertEqual(self.advice(RequestRequirements(3500, 600), raw=self.raw(row)).reason,
+                         "context_budget_exceeded")
+        self.assertTrue(self.advice(RequestRequirements(3500, 596), raw=self.raw(row)).candidate)
+        for req in (RequestRequirements(None, 100), RequestRequirements(100, True),
+                    RequestRequirements(100, 0)):
+            self.assertEqual(self.advice(req).reason, "unknown_token_bound")
+
+    def test_invalid_budget_receipt_and_duplicate_json(self):
+        for bad in (0, True, float("nan"), -1):
+            row = self.row()
+            row["limit"]["context"] = bad
+            self.assertEqual(self.advice(raw=self.raw(row)).reason, "invalid_catalog")
+        for raw in (b" " * (2 * 1024 * 1024 + 1), b'{"data":[],"data":[]}', b"not-json"):
+            self.assertEqual(self.advice(raw=raw).reason, "invalid_catalog")
+
 
 
 if __name__ == "__main__":

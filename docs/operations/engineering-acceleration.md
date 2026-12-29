@@ -273,3 +273,34 @@ time, token counts, cost, attempts and verified success; no performance gain
 claimed from mock tests. Current live free capacity and end-to-end speed are
 unverified. No provider request, model launch, reservation, egress enablement,
 routing promotion, release or change to hardware limits in this change.
+
+### Native model capability registry (PIR-04/05, advisory)
+
+`tools/ai_forge/provider_advice.py:project_catalog` projects the native
+`opencode api model.list` JSON into an allowlisted, bounded catalog without
+retaining provider headers, settings, URLs or description text. Exact
+provider/model pairs are required; duplicate identities invalidate the receipt.
+The model-specific adapter, chat/text availability, context and output limits,
+optional input cap, tools and temperature flags are metadata hints, not a
+verified API request contract. Missing compatibility fields remain null;
+structured output remains unknown. Mutable `~` aliases cannot become candidates.
+`advise_catalog_request` rejects stale receipts, unsupported capabilities,
+unknown token bounds and over-budget requests. Its candidate result never
+allows dispatch; independent account quota, zero-price, privacy, wire-level
+contract and local admission checks are still required.
+
+Read-only observation on 2026-12-29 (UTC): 626 exact model entries across 19
+providers, 613 active entries, 26 mutable aliases, 522 missing independent input
+caps. Metadata scan took 0.203 s on this workstation (one observation, not an
+inference or throughput benchmark). The sanitized local receipt is ignored at
+`tools/ai_forge/state/model-comparison/provider-catalog-current.json`.
+Treat its timestamp as historical after five minutes, even if its stored
+`catalog_fresh` flag was true when created. Refresh using the native metadata
+command captured in memory and `project_catalog` with the observation timestamp;
+only persist the projected result, never the raw native response.
+No API requests to models, reservations, or route activation were performed.
+
+Sources: [OpenCode models](https://opencode.ai/docs/models/),
+[Models.dev](https://models.dev/). Next: model-specific request adapters and
+multi-axis quota evidence (RPM, TPM, daily and shared account limits) before
+considering any bounded synthetic wire probes.

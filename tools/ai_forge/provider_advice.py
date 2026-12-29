@@ -250,6 +250,169 @@ def project_snapshot(raw: bytes, *, now: datetime) -> dict:
     return result
 
 
+
+# Native OpenCode metadata is not a request adapter or an account entitlement.
+# Map only observed package names; a new package needs explicit review.
+_CATALOG_PACKAGES = {
+    "@opencode/ai/providers/openrouter": "openrouter",
+    "@opencode/ai/providers/openai-compatible": "openai_compatible",
+    "@opencode/ai/providers/alibaba/chat": "alibaba_chat",
+    "@opencode/ai/providers/google/interactions": "google_interactions",
+    "@opencode/ai/providers/openai/responses": "openai_responses",
+    "@opencode/ai/providers/cohere": "cohere_native",
+    "@opencode/ai/providers/groq": "groq",
+    "@opencode/ai/providers/moonshot/chat": "moonshot_chat",
+    "@opencode/ai/providers/cohere/chat": "cohere_chat",
+    "@opencode/ai/providers/google": "google_native",
+}
+_CATALOG_MAX_BYTES = 2 * 1024 * 1024
+_CATALOG_MAX_MODELS = 4096
+
+
+def _catalog_id(value: object) -> bool:
+    import re
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9@~][A-Za-z0-9_.:/@+~-]{0,255}", value))
+
+
+def _positive_count(value: object) -> bool:
+    return _count(value) and value > 0
+
+
+def _tri_bool(value: object) -> bool | None:
+    return value if type(value) is bool else None
+
+
+def project_catalog(raw: bytes, *, observed_at: datetime, now: datetime) -> dict:
+    """Bounded native model.list projection, no network or credentials retained.
+
+    The timestamp is caller supplied and cannot prove provider availability.
+    Unknown capabilities remain null; an absent independent input ceiling is
+    not a live token count. All output is advisory and never permits dispatch.
+    """
+    import json
+    result = {
+        "schema_version": 1, "trust": "CALLER_SUPPLIED_UNVERIFIED",
+        "status": "HOLD", "dispatch_allowed": False, "models": [],
+        "catalog_valid": False, "catalog_fresh": False,
+    }
+    try:
+        if (not isinstance(raw, bytes) or len(raw) > _CATALOG_MAX_BYTES
+                or not _utc(now) or not _utc(observed_at) or observed_at > now):
+            raise ValueError("invalid catalog envelope")
+        obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_pairs,
+                         parse_constant=_reject_constant)
+        rows = obj.get("data") if isinstance(obj, dict) else None
+        if not isinstance(rows, list) or not 1 <= len(rows) <= _CATALOG_MAX_MODELS:
+            raise ValueError("invalid catalog rows")
+        seen = set()
+        projected = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("invalid row")
+            provider, model = row.get("providerID"), row.get("id")
+            if not _catalog_id(provider) or not _catalog_id(model):
+                raise ValueError("invalid identity")
+            key = (provider, model)
+            if key in seen:
+                raise ValueError("ambiguous identity")
+            seen.add(key)
+            caps = row.get("capabilities")
+            limits = row.get("limit")
+            compat = row.get("compatibility")
+            if compat is None:
+                compat = {}
+            if not all(isinstance(v, dict) for v in (caps, limits, compat)):
+                raise ValueError("invalid metadata")
+            context, output, input_cap = (limits.get(k) for k in ("context", "output", "input"))
+            if (not _positive_count(context) or not _positive_count(output)
+                    or output > context or (input_cap is not None
+                    and (not _positive_count(input_cap) or input_cap > context))):
+                raise ValueError("invalid budget")
+            package = row.get("package")
+            if not isinstance(package, str):
+                raise ValueError("invalid package")
+            in_modes, out_modes = caps.get("input"), caps.get("output")
+            if not isinstance(in_modes, list) or not isinstance(out_modes, list):
+                raise ValueError("invalid modalities")
+            # Do not echo arbitrary vendor settings, headers, descriptions or URLs.
+            projected.append({
+                "provider": provider, "model": model,
+                "adapter": _CATALOG_PACKAGES.get(package),
+                "chat": row.get("type") == "chat",
+                "mutable_alias": model.startswith("~"),
+                "active": row.get("status") == "active" and row.get("enabled") is True,
+                "context": context, "max_input": input_cap, "max_output": output,
+                "text_input": "text" in in_modes, "text_output": "text" in out_modes,
+                "tools": _tri_bool(caps.get("tools")),
+                "temperature": _tri_bool(caps.get("temperature")),
+                # The native inventory does not establish a structured-output contract.
+                "structured_output": None,
+                "reasoning_field": (
+                    compat.get("reasoningField") if compat.get("reasoningField")
+                    in ("reasoning_content", "reasoning_details") else None
+                ),
+                "max_tokens_field": (
+                    compat.get("maxTokensField") if compat.get("maxTokensField")
+                    in ("max_tokens", "max_completion_tokens") else None
+                ),
+                "dispatch_allowed": False,
+            })
+        result.update(
+            catalog_valid=True, catalog_fresh=_fresh(observed_at, now),
+            observed_at=observed_at.isoformat(), models=projected,
+            provider_count=len({row["provider"] for row in projected}),
+            model_count=len(projected),
+        )
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        result["reason"] = "invalid_catalog"
+    return result
+
+
+@dataclass(frozen=True)
+class RequestRequirements:
+    """Upper bounds include all message framing, tools and reasoning overhead."""
+    input_tokens: int | None
+    output_tokens: int | None
+    tools: bool = False
+    structured_output: bool = False
+    temperature: bool = False
+
+
+def advise_catalog_request(raw: bytes, *, observed_at: datetime, now: datetime,
+                           provider: str, model: str, requirements: RequestRequirements) -> Advice:
+    """Evaluate exact native catalog identity and capability hints, not wire or quota authority."""
+    view = project_catalog(raw, observed_at=observed_at, now=now)
+    if not view["catalog_valid"]:
+        return Advice("invalid_catalog")
+    if not view["catalog_fresh"]:
+        return Advice("stale_catalog")
+    matches = [row for row in view["models"]
+               if row["provider"] == provider and row["model"] == model]
+    if len(matches) != 1:
+        return Advice("unknown_model")
+    row = matches[0]
+    if not (row["active"] and row["chat"] and row["adapter"]
+            and row["text_input"] and row["text_output"]):
+        return Advice("unsupported_or_inactive_model")
+    if row["mutable_alias"]:
+        return Advice("mutable_model_alias")
+    for capability in ("tools", "structured_output", "temperature"):
+        needed = getattr(requirements, capability)
+        if type(needed) is not bool:
+            return Advice("invalid_requirements")
+        if needed and row[capability] is not True:
+            return Advice("capability_not_proven")
+    inputs, outputs = requirements.input_tokens, requirements.output_tokens
+    if not _positive_count(inputs) or not _positive_count(outputs):
+        return Advice("unknown_token_bound")
+    if (outputs > row["max_output"] or inputs + outputs > row["context"]
+            or (row["max_input"] is not None and inputs > row["max_input"])):
+        return Advice("context_budget_exceeded")
+    # Same non-authorizing Advice contract; callers must separately check quota,
+    # cost, privacy, local admission and actual protocol/inference verification.
+    return Advice("catalog_candidate_only", candidate=True)
+
+
 def main() -> int:
     import argparse
     import json
