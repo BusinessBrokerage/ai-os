@@ -2135,3 +2135,25 @@ read-only observation. Query-only x64 and x86 .NET Framework probes
 and adversarial buffer tests pass. A separate exact-source normal token
 probe changed from SecurityException to PASS. No elevated or service token
 lifecycle is proven by those normal-token checks.
+
+### Second operator-approved native Windows attempt (checkpoint 124)
+
+The corrected query-only token candidate was independently staged and its
+three protected artifact hashes/DACLs reverified. A fresh run passed the
+normal preflight (9,817 MiB host RAM used and 489 MiB VRAM used) and returned
+exit 1/HOLD. The operator reported seeing and accepting UAC; this is operator
+observation, not a verified elevated process identity. Exact service/account
+queries were empty, all four run-scoped ProgramData roots were absent and no
+matching process was observed. The read-only corrected token probe passed.
+The failure phase remains unknown and neither launch package is reusable.
+
+The source-only diagnostic candidate preserves all identity, manifest, ACL,
+resource and authentication checks. It reports a closed phase/category and
+bounded numeric Win32 code, never raw exception text, paths or identities.
+The elevated process may return a fixed nonzero phase code; any such code
+observed through the retained launch handle is diagnostic only. A failed
+launch may wait up to 35 seconds on an existing handle, without termination;
+wait failures remain explicit and cannot hide the earlier exception. This
+is not native runtime evidence or authorization to retry. Any further native
+attempt must be separately authorized with fresh pins; release, dispatch,
+service lifecycle and authoritative inventory remain HOLD.

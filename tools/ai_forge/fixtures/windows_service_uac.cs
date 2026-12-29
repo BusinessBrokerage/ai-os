@@ -14,6 +14,40 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
+// Closed diagnostic vocabulary. Observations never authorize dispatch or prove cleanup.
+internal enum FixtureNativePhase {
+    entry=10, manifest=11, own_image=12, own_identity=13,
+    elevated_arguments=14, parent_identity=15, consent=16,
+    returned_handle=17, elevated_identity=18, bridge_open=20,
+    bridge_verify=21, ready=22, hello=23, exchange=24,
+    controller_wait=25, complete_check=26, outer=27,
+    identity_birth=28, identity_image=29, identity_token_open=30,
+    identity_token_scalars=31, identity_groups=32, identity_recheck=33
+}
+internal static class FixtureNativeTrace {
+    internal static FixtureNativePhase Phase {get;private set;}
+    static string controllerExit="not_observed", identityLevel="none";
+    internal static bool ControllerWaitFailed {get;set;}
+    internal static void MarkIdentity(bool high){identityLevel=high?"high":"medium";}
+    static FixtureNativeTrace(){Phase=FixtureNativePhase.entry;}
+    internal static void Mark(FixtureNativePhase phase){Phase=phase;}
+    internal static void ObserveExit(uint code){
+        controllerExit=code==0?"zero":code>=10&&code<=33&&Enum.IsDefined(typeof(FixtureNativePhase),(int)code)?
+            ((FixtureNativePhase)code).ToString():"other_nonzero";
+    }
+    internal static string Hold(Exception error){
+        Win32Exception native=error as Win32Exception;
+        string kind=native!=null?"win32":error is System.Security.SecurityException?"security":
+            error is UnauthorizedAccessException?"access":error is InvalidOperationException?"validation":
+            error is IOException?"io":"other";
+        string code=native!=null&&native.NativeErrorCode>=0&&native.NativeErrorCode<=65535?
+            native.NativeErrorCode.ToString(CultureInfo.InvariantCulture):"none";
+        return "Disposable service fixture HOLD; completion not verified. phase="+Phase+" kind="+kind+
+            " win32="+code+" identity_level="+identityLevel+" controller_exit="+controllerExit+
+            " controller_wait_failed="+(ControllerWaitFailed?"true":"false")+" (diagnostic only)";
+    }
+}
+
 internal sealed class FixtureUacLaunch : IDisposable {
     const uint QuerySync=0x101000;
     [StructLayout(LayoutKind.Sequential)] struct FT {public uint low,high;public ulong Value{get{return((ulong)high<<32)|low;}}}
@@ -88,18 +122,19 @@ internal sealed class FixtureUacLaunch : IDisposable {
         Native(QueryFullProcessImageNameW(h,0,path,ref length));Check(length>0&&length<4096,"process image unavailable");return path.ToString();
     }
     static FixtureElevationBridge.Pin Observe(IntPtr h,string expectedImage,string expectedHash,bool high,string expectedSid){
-        uint pid=GetProcessId(h);ulong birth=ProcessBirth(h,pid,true);
-        Check(String.Equals(ProcessImage(h),expectedImage,StringComparison.OrdinalIgnoreCase),"actual process image differs from reviewed dual-role EXE");
-        IntPtr token;Native(OpenProcessToken(h,8,out token));string sid;
+        FixtureNativePhase callerPhase=FixtureNativeTrace.Phase;FixtureNativeTrace.MarkIdentity(high);FixtureNativeTrace.Mark(FixtureNativePhase.identity_birth);uint pid=GetProcessId(h);ulong birth=ProcessBirth(h,pid,true);
+        FixtureNativeTrace.Mark(FixtureNativePhase.identity_image);Check(String.Equals(ProcessImage(h),expectedImage,StringComparison.OrdinalIgnoreCase),"actual process image differs from reviewed dual-role EXE");
+        FixtureNativeTrace.Mark(FixtureNativePhase.identity_token_open);IntPtr token;Native(OpenProcessToken(h,8,out token));string sid;
         try{
-            Check(TokenUInt(token,20)==(high?1u:0u)&&TokenUInt(token,18)==(high?2u:3u)&&Integrity(token)==(high?12288u:8192u),"same-account split-token medium/high required");
-            using(WindowsIdentity id=new WindowsIdentity(token)){
+            FixtureNativeTrace.Mark(FixtureNativePhase.identity_token_scalars);Check(TokenUInt(token,20)==(high?1u:0u)&&TokenUInt(token,18)==(high?2u:3u)&&Integrity(token)==(high?12288u:8192u),"same-account split-token medium/high required");
+            FixtureNativeTrace.Mark(FixtureNativePhase.identity_groups);using(WindowsIdentity id=new WindowsIdentity(token)){
                 Check(id.User!=null&&FixtureTokenGroups.HasEnabledAdministrator(token)==high,"unexpected process admin role");
                 sid=Sid(id.User.Value);Check(expectedSid==null||sid==expectedSid,"alternate-account elevation rejected");
             }
         }finally{CloseHandle(token);}
-        Check(ProcessBirth(h,pid,true)==birth,"process identity changed");
-        return new FixtureElevationBridge.Pin(pid,birth,sid,expectedImage,expectedHash,high);
+        FixtureNativeTrace.Mark(FixtureNativePhase.identity_recheck);Check(ProcessBirth(h,pid,true)==birth,"process identity changed");
+        FixtureElevationBridge.Pin pin=new FixtureElevationBridge.Pin(pid,birth,sid,expectedImage,expectedHash,high);
+        FixtureNativeTrace.Mark(callerPhase);return pin;
     }
     static void Same(FixtureElevationBridge.Pin a,FixtureElevationBridge.Pin b){
         Check(a!=null&&b!=null&&a.Pid==b.Pid&&a.Birth==b.Birth&&a.Sid==b.Sid&&a.Image==b.Image&&a.Sha256==b.Sha256&&a.Elevated==b.Elevated,"retained process identity changed");
@@ -132,7 +167,7 @@ internal sealed class FixtureUacLaunch : IDisposable {
         Check(Run(r)&&Run(s)&&r!=s&&Digest(hash)&&Digest(fixture),"invalid independent run/store/artifact pins");
         run=r;store=s;controllerHash=hash;fixtureHash=fixture;elevated=high;
         NoThreadToken();image=ProcessImage(GetCurrentProcess());
-        try{LockOwnImage();if(high)controller=Observe(GetCurrentProcess(),image,controllerHash,true,null);else parent=Observe(GetCurrentProcess(),image,controllerHash,false,null);}
+        try{FixtureNativeTrace.Mark(FixtureNativePhase.own_image);LockOwnImage();FixtureNativeTrace.Mark(FixtureNativePhase.own_identity);if(high)controller=Observe(GetCurrentProcess(),image,controllerHash,true,null);else parent=Observe(GetCurrentProcess(),image,controllerHash,false,null);}
         catch{Dispose();throw;}
     }
     internal static FixtureUacLaunch PrepareNormal(string run,string store,string independentlyExpectedControllerSha256,string independentlyExpectedFixtureSha256){
@@ -140,12 +175,12 @@ internal sealed class FixtureUacLaunch : IDisposable {
     }
     internal static FixtureUacLaunch AttachElevated(string[] args,string independentlyExpectedControllerSha256,string independentlyExpectedFixtureSha256){
         // No arbitrary arguments, paths, commands or alternate account.
-        Check(args!=null&&args.Length==8&&args[0]=="controller"&&args[3]==independentlyExpectedControllerSha256&&args[4]==independentlyExpectedFixtureSha256,"exact independently expected elevated argument pins required");
+        FixtureNativeTrace.Mark(FixtureNativePhase.elevated_arguments);Check(args!=null&&args.Length==8&&args[0]=="controller"&&args[3]==independentlyExpectedControllerSha256&&args[4]==independentlyExpectedFixtureSha256,"exact independently expected elevated argument pins required");
         uint parentPid=Pid(args[5]);ulong parentBirth=Birth(args[6]);string parentSid=Sid(args[7]);
         FixtureUacLaunch owner=new FixtureUacLaunch(args[1],args[2],independentlyExpectedControllerSha256,independentlyExpectedFixtureSha256,true);
         try{
-            Check(owner.controller.Sid==parentSid&&owner.controller.Pid!=parentPid,"same-account UAC identity mismatch");
-            owner.otherProcess=OpenProcess(QuerySync,false,parentPid);Native(owner.otherProcess!=IntPtr.Zero);
+            FixtureNativeTrace.Mark(FixtureNativePhase.parent_identity);Check(owner.controller.Sid==parentSid&&owner.controller.Pid!=parentPid,"same-account UAC identity mismatch");
+            FixtureNativeTrace.Mark(FixtureNativePhase.parent_identity);owner.otherProcess=OpenProcess(QuerySync,false,parentPid);Native(owner.otherProcess!=IntPtr.Zero);
             owner.parent=Observe(owner.otherProcess,owner.image,owner.controllerHash,false,parentSid);
             Check(owner.parent.Pid==parentPid&&owner.parent.Birth==parentBirth,"normal parent identity mismatch");
             owner.VerifyLive();return owner;
@@ -165,11 +200,11 @@ internal sealed class FixtureUacLaunch : IDisposable {
         // wait is controlled by Windows/operator, not an unattended timer.
         SEI info=new SEI{size=Marshal.SizeOf(typeof(SEI)),mask=0x40|0x100,verb="runas",file=image,directory=Path.GetDirectoryName(image),
             parameters="controller "+run+" "+store+" "+controllerHash+" "+fixtureHash+" "+N(parent.Pid)+" "+N(parent.Birth)+" "+parent.Sid,show=0};
-        bool ok=ShellExecuteExW(ref info);int error=Marshal.GetLastWin32Error();
+        FixtureNativeTrace.Mark(FixtureNativePhase.consent);bool ok=ShellExecuteExW(ref info);int error=Marshal.GetLastWin32Error();
         otherProcess=info.process; // retain authoritative handle even on a failed post-launch check
         if(!ok)throw new Win32Exception(error);
-        Check(otherProcess!=IntPtr.Zero,"UAC returned no authoritative process handle");
-        controller=Observe(otherProcess,image,controllerHash,true,parent.Sid);
+        FixtureNativeTrace.Mark(FixtureNativePhase.returned_handle);Check(otherProcess!=IntPtr.Zero,"UAC returned no authoritative process handle");
+        FixtureNativeTrace.Mark(FixtureNativePhase.elevated_identity);controller=Observe(otherProcess,image,controllerHash,true,parent.Sid);
         Check(controller.Pid!=parent.Pid,"elevated and normal PIDs collide");VerifyLive();
     }
     internal void VerifyLive(){
@@ -181,7 +216,14 @@ internal sealed class FixtureUacLaunch : IDisposable {
     internal uint WaitControllerExit(uint milliseconds){
         Check(!disposed&&!elevated&&attempted&&controller!=null&&otherProcess!=IntPtr.Zero&&milliseconds>0&&milliseconds<=300000,"bounded authoritative controller wait required");
         Check(WaitForSingleObject(otherProcess,milliseconds)==0&&ProcessBirth(otherProcess,controller.Pid,false)==controller.Birth,"controller exit not independently verified");
-        uint code;Native(GetExitCodeProcess(otherProcess,out code));return code;
+        uint code;Native(GetExitCodeProcess(otherProcess,out code));FixtureNativeTrace.ObserveExit(code);return code;
+    }
+    // Bounded exit observation only: the retained handle is not proof of identity.
+    // Never force termination, claim cleanup, or launch another process.
+    internal void ObserveFailedLaunchExit(){
+        if(elevated||!attempted||otherProcess==IntPtr.Zero)return;
+        if(WaitForSingleObject(otherProcess,35000)!=0){FixtureNativeTrace.ControllerWaitFailed=true;return;}
+        uint code;if(GetExitCodeProcess(otherProcess,out code))FixtureNativeTrace.ObserveExit(code);else FixtureNativeTrace.ControllerWaitFailed=true;
     }
     public void Dispose(){
         if(disposed)return;disposed=true;

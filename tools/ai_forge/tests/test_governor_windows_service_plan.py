@@ -312,6 +312,13 @@ class TokenQueryProbe {
                 rejected = subprocess.run([str(output), *invalid], cwd=temp,
                                           capture_output=True, text=True, timeout=5, check=False)
                 self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+            # Invalid manifest pin must fail before any UAC or provisioning.
+            rejected = subprocess.run([str(output), "parent", "invalid-private-message"], cwd=temp,
+                                      capture_output=True, text=True, timeout=5, check=False)
+            self.assertEqual(rejected.returncode, 1, rejected.stdout + rejected.stderr)
+            self.assertIn("phase=manifest", rejected.stderr)
+            self.assertNotIn("invalid-private-message", rejected.stderr)
+            self.assertNotIn(temp, rejected.stderr)
             pure = tmp / "ManifestCheck.cs"
             pure.write_text(r'''using System; using System.Text;
 class ManifestCheck {
@@ -345,6 +352,14 @@ class ManifestCheck {
       if(FixtureApprovedManifest.IsProtectedLaunchAcl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")||FixtureApprovedManifest.IsProtectedLaunchAcl("O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)")||FixtureApprovedManifest.IsProtectedLaunchAcl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)(A;;FR;;;WD)"))return 14;
       if(!RecoveryRootDraft.VerifiedAccountArchive.MatchesPins(r,sid,124,457,125,458,r,sid,124,457,125,458))return 15;
       if(RecoveryRootDraft.VerifiedAccountArchive.MatchesPins(r,sid,124,457,125,458,s,sid,124,457,125,458)||RecoveryRootDraft.VerifiedAccountArchive.MatchesPins(r,sid,124,457,125,458,r,sid,124,457,125,459))return 16;
+      FixtureNativeTrace.Mark(FixtureNativePhase.identity_token_open);
+      FixtureNativeTrace.MarkIdentity(true);
+      FixtureNativeTrace.ObserveExit((uint)FixtureNativePhase.bridge_open);
+      string diagnostic=FixtureNativeTrace.Hold(new System.ComponentModel.Win32Exception(5,"PRIVATE-RAW-MESSAGE"));
+      if(!diagnostic.Contains("phase=identity_token_open kind=win32 win32=5 identity_level=high controller_exit=bridge_open")||diagnostic.Contains("PRIVATE-RAW-MESSAGE"))return 17;
+      FixtureNativeTrace.ObserveExit(UInt32.MaxValue);
+      diagnostic=FixtureNativeTrace.Hold(new InvalidOperationException("PRIVATE-RAW-MESSAGE"));
+      if(!diagnostic.Contains("kind=validation win32=none")||!diagnostic.Contains("controller_exit=other_nonzero")||diagnostic.Contains("PRIVATE-RAW-MESSAGE"))return 18;
       return 0;
     }
 }''', encoding="utf-8")

@@ -174,26 +174,28 @@ internal sealed class FixtureApprovedManifest : IDisposable {
 internal static class FixtureMain {
     static void Check(bool ok,string reason){if(!ok)throw new InvalidOperationException(reason);}
     static int RunParent(string approvedManifestSha256){
-        using(FixtureApprovedManifest manifest=FixtureApprovedManifest.OpenParent(approvedManifestSha256))
+        FixtureNativeTrace.Mark(FixtureNativePhase.manifest);using(FixtureApprovedManifest manifest=FixtureApprovedManifest.OpenParent(approvedManifestSha256))
         using(FixtureUacLaunch launch=FixtureUacLaunch.PrepareNormal(manifest.Run,manifest.Store,manifest.ControllerSha256,manifest.FixtureSha256)){
             // Explicit one-run opt-in must already have been set by the
             // operator in the normal parent process. The helper also checks.
             Check(Environment.GetEnvironmentVariable("AIOS_GOVERNOR_UAC_FIXTURE")==manifest.Run,"operator one-run opt-in required");
-            launch.LaunchApprovedController(); // Windows/owner controls UAC consent
-            bool protocolComplete=false;uint controllerExit=UInt32.MaxValue;
+            try{launch.LaunchApprovedController();}catch{launch.ObserveFailedLaunchExit();throw;} // Windows/owner controls UAC consent
+            bool protocolComplete=false,primaryFailure=false;uint controllerExit=UInt32.MaxValue;
             try{
-                using(FixtureElevationBridge bridge=FixtureElevationBridge.OpenNormalClient(manifest.Run,launch.ParentPin,launch.ControllerPin)){
-                    launch.VerifyLive();
-                    bridge.ParentWaitReady();bridge.ParentHello();
-                    FixtureLiveExchange.RunParent(bridge,manifest.Run,manifest.FixtureSha256);
+                FixtureNativeTrace.Mark(FixtureNativePhase.bridge_open);using(FixtureElevationBridge bridge=FixtureElevationBridge.OpenNormalClient(manifest.Run,launch.ParentPin,launch.ControllerPin)){
+                    FixtureNativeTrace.Mark(FixtureNativePhase.bridge_verify);launch.VerifyLive();
+                    FixtureNativeTrace.Mark(FixtureNativePhase.ready);bridge.ParentWaitReady();FixtureNativeTrace.Mark(FixtureNativePhase.hello);bridge.ParentHello();
+                    FixtureNativeTrace.Mark(FixtureNativePhase.exchange);FixtureLiveExchange.RunParent(bridge,manifest.Run,manifest.FixtureSha256);
                     protocolComplete=bridge.ProtocolComplete;
                 }
-            }finally{
+            }catch{primaryFailure=true;throw;}finally{
                 // Close bridge first so any controller failure can reconcile.
                 // Exact retained UAC process exit, never force terminate it.
-                controllerExit=launch.WaitControllerExit(300000);
+                if(!primaryFailure)FixtureNativeTrace.Mark(FixtureNativePhase.controller_wait);
+                try{controllerExit=launch.WaitControllerExit(300000);}
+                catch{FixtureNativeTrace.ControllerWaitFailed=true;if(!primaryFailure)throw;}
             }
-            Check(protocolComplete&&controllerExit==0,"native fixture protocol/cleanup not independently verified");
+            FixtureNativeTrace.Mark(FixtureNativePhase.complete_check);Check(protocolComplete&&controllerExit==0,"native fixture protocol/cleanup not independently verified");
             return 0;
         }
     }
@@ -203,14 +205,14 @@ internal static class FixtureMain {
         // alone authorization. The compiled fixture literal, own image hash,
         // same-account retained parent and authenticated READY/HELLO all have
         // to agree before any outer-controller mutation.
-        using(FixtureApprovedManifest manifest=FixtureApprovedManifest.OpenController())
+        FixtureNativeTrace.Mark(FixtureNativePhase.manifest);using(FixtureApprovedManifest manifest=FixtureApprovedManifest.OpenController())
         using(FixtureUacLaunch launch=FixtureUacLaunch.AttachElevated(args,manifest.ControllerSha256,manifest.FixtureSha256)){
             Check(launch.RunId==manifest.Run&&launch.StoreId==manifest.Store,"manifest/launch run pins differ");
-            using(FixtureElevationBridge bridge=FixtureElevationBridge.OpenElevatedServer(manifest.Run,launch.ControllerPin,launch.ParentPin)){
-                launch.VerifyLive();
+            FixtureNativeTrace.Mark(FixtureNativePhase.bridge_open);using(FixtureElevationBridge bridge=FixtureElevationBridge.OpenElevatedServer(manifest.Run,launch.ControllerPin,launch.ParentPin)){
+                FixtureNativeTrace.Mark(FixtureNativePhase.bridge_verify);launch.VerifyLive();
                 // Outer owns READY/HELLO and all provisioning/cleanup. It must
                 // authenticate before creating its journal/account/stage/service.
-                FixtureControllerOuter.Report report=FixtureControllerOuter.RunController(launch,bridge,manifest.ManifestSha256);
+                FixtureNativeTrace.Mark(FixtureNativePhase.outer);FixtureControllerOuter.Report report=FixtureControllerOuter.RunController(launch,bridge,manifest.ManifestSha256);
                 Check(report!=null&&report.Completed,"controller did not prove complete fixture and cleanup");
                 return 0;
             }
@@ -221,11 +223,11 @@ internal static class FixtureMain {
             if(args!=null&&args.Length==2&&args[0]=="parent")return RunParent(args[1]);
             if(args!=null&&args.Length==8&&args[0]=="controller")return RunElevated(args);
             return 2;
-        }catch(Exception){
-            // Do not leak paths, secrets, raw untrusted receipts or exception
-            // messages. Outer protected evidence records exact bounded failure.
-            Console.Error.WriteLine("Disposable service fixture HOLD; completion not verified.");
-            return 1;
+        }catch(Exception error){
+            // Fixed phase/category/numeric code only. Never print raw messages,
+            // paths, token IDs or evidence; all nonzero exits remain HOLD.
+            Console.Error.WriteLine(FixtureNativeTrace.Hold(error));
+            return args!=null&&args.Length==8&&args[0]=="controller"?(int)FixtureNativeTrace.Phase:1;
         }
     }
 }
