@@ -74,6 +74,26 @@ internal static class ServiceHostGuard {
             stream.Position=0;return stream;
         }catch{stream.Dispose();throw;}
     }
+    // NVML needs ProgramFiles on this driver. Resolve from the OS known
+    // folder, not the inherited process environment. Keep the child environment
+    // narrowly allowlisted, and reject unexpected/reparse locations.
+    internal static void ConfigureGpuEnvironment(ProcessStartInfo info) {
+        string system=Environment.SystemDirectory;
+        string windows=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string programFiles=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        Check(IntPtr.Size==8 && !String.IsNullOrEmpty(programFiles) &&
+            String.Equals(programFiles,Path.Combine(Path.GetPathRoot(system),"Program Files"),StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFullPath(programFiles)==programFiles &&
+            new DriveInfo(Path.GetPathRoot(programFiles)).DriveType==DriveType.Fixed,
+            "system Program Files path unavailable");
+        for(DirectoryInfo dir=new DirectoryInfo(programFiles);dir!=null;dir=dir.Parent)
+            Check(dir.Exists && (dir.Attributes&FileAttributes.ReparsePoint)==0,"Program Files ancestor unavailable");
+        info.EnvironmentVariables.Clear();
+        info.EnvironmentVariables["SystemRoot"]=windows;
+        info.EnvironmentVariables["WINDIR"]=windows;
+        info.EnvironmentVariables["PATH"]=system;
+        info.EnvironmentVariables["ProgramFiles"]=programFiles;
+    }
     static ulong ReadVram() {
         string system=Environment.SystemDirectory;
         string path=Path.Combine(system,"nvidia-smi.exe");
@@ -84,10 +104,7 @@ internal static class ServiceHostGuard {
             info.RedirectStandardOutput=true;info.RedirectStandardError=true;
             info.WorkingDirectory=system;
             // Do not inherit caller's PATH, NVIDIA overrides or credentials.
-            info.EnvironmentVariables.Clear();
-            info.EnvironmentVariables["SystemRoot"]=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            info.EnvironmentVariables["WINDIR"]=info.EnvironmentVariables["SystemRoot"];
-            info.EnvironmentVariables["PATH"]=system;
+            ConfigureGpuEnvironment(info);
             probe.StartInfo=info;
             bool started=false;
             Stopwatch clock=Stopwatch.StartNew();

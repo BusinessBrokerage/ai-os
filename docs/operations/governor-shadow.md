@@ -2157,3 +2157,25 @@ wait failures remain explicit and cannot hide the earlier exception. This
 is not native runtime evidence or authorization to retry. Any further native
 attempt must be separately authorized with fresh pins; release, dispatch,
 service lifecycle and authoritative inventory remain HOLD.
+### Third operator-approved native Windows diagnostic (checkpoint 125)
+
+The new pinned package passed independent protected staging checks. At setup
+host RAM was 9,865.4 MiB and VRAM was 489 MiB. The retained UAC controller
+returned the fixed outer failure code; the parent reported exchange,
+validation, high-integrity identity, and successful retained-handle wait.
+The exact service/account and four run-scoped root queries were empty after
+the attempt. No matching process was observed; this is not proof of complete
+host inventory. The protected launch folder is retained and cannot be reused.
+
+A separate normal-user read-only probe compiled from the exact host guard
+reproduced failure. NVIDIA's pinned executable returned 255 and NVML Unknown
+Error with the minimized environment. Adding only OS-derived ProgramFiles
+restored the query; the other seven tested single-variable additions failed.
+The narrowly corrected exact-source probe returned RAM 9,870 MiB, VRAM
+489 MiB, available RAM 6,152 MiB, commit available 16,504 MiB in 77 ms.
+The child environment remains fixed and stripped of arbitrary inherited
+values. All hash, identity, resource, timeout and cleanup guards remain.
+The exact elevated outer step is still unknown; this is a demonstrated
+normal-process failure mechanism, not proof of the elevated root cause.
+Three native attempts have failed; no further native attempt is authorized.
+The service lifecycle, inventory, dispatch and release remain HOLD.

@@ -429,6 +429,16 @@ class ExactChecks {
         if(ServiceHostGuard.FitsSetupCeilings(12732,768,767,4800))return 22;
         if(ServiceHostGuard.FitsSetupCeilings(12732,768,768,4801))return 23;
         if(ServiceHostGuard.FitsSetupCeilings(ulong.MaxValue,768,768,4800))return 24;
+        var probeInfo=new System.Diagnostics.ProcessStartInfo();
+        probeInfo.UseShellExecute=false;
+        probeInfo.EnvironmentVariables["PRIVATE_TEST_SENTINEL"]="not-in-child";
+        probeInfo.EnvironmentVariables["ProgramFiles"]=@"C:\untrusted";
+        ServiceHostGuard.ConfigureGpuEnvironment(probeInfo);
+        var env=probeInfo.EnvironmentVariables;
+        if(env.Count!=4||env.ContainsKey("PRIVATE_TEST_SENTINEL")||
+           env["ProgramFiles"]!=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)||
+           env["PATH"]!=Environment.SystemDirectory||env["SystemRoot"]!=Environment.GetFolderPath(Environment.SpecialFolder.Windows)||
+           env["WINDIR"]!=env["SystemRoot"])return 25;
         return 0;
     }
 }'''
