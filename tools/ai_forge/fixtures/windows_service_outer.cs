@@ -33,6 +33,50 @@ internal static class FixtureControllerOuter {
     // No raw exceptions, key material, external data, or model content.
     static void Failed(List<string> failures,string stage,Exception error){failures.Add(stage+":"+error.GetType().Name);}
     static void Attempt(List<string> failures,string stage,Action action){try{action();}catch(Exception error){Failed(failures,stage,error);}}
+    // First recorded failure only: later cleanup findings must not hide the
+    // initiating fault. Translate exact static stage names into bounded exit
+    // codes; arbitrary text, exception details, and unknown stages are never
+    // returned through the cross-elevation diagnostic.
+    internal static FixtureNativePhase FirstFailurePhase(string[] failures){
+        if(failures==null||failures.Length==0||failures[0]==null)return FixtureNativePhase.outer_incomplete;
+        string first=failures[0];int colon=first.IndexOf(':');
+        string stage=colon<0?first:first.Substring(0,colon);
+        switch(stage){
+            case "bridge-authentication":return FixtureNativePhase.outer_bridge_authentication;
+            case "watchdog-start":return FixtureNativePhase.outer_watchdog_start;
+            case "recovery-root":return FixtureNativePhase.outer_recovery_root;
+            case "account-create":return FixtureNativePhase.outer_account_create;
+            case "stage-create":return FixtureNativePhase.outer_stage_create;
+            case "control-create":return FixtureNativePhase.outer_control_create;
+            case "service-create":return FixtureNativePhase.outer_service_create;
+            case "fixed-exchange":return FixtureNativePhase.outer_fixed_exchange;
+            case "service-stop-delete":return FixtureNativePhase.outer_service_stop_delete;
+            case "service-cleanup-receipt":return FixtureNativePhase.outer_service_cleanup_receipt;
+            case "account-remove":return FixtureNativePhase.outer_account_remove;
+            case "service-archive":return FixtureNativePhase.outer_service_archive;
+            case "account-journal-archive":return FixtureNativePhase.outer_account_journal_archive;
+            case "stage-remove":return FixtureNativePhase.outer_stage_remove;
+            case "bridge-close":return FixtureNativePhase.outer_bridge_close;
+            case "positive-abort-exit":return FixtureNativePhase.outer_positive_abort_exit;
+            case "positive-handle-close":return FixtureNativePhase.outer_positive_handle_close;
+            case "positive-launch-unresolved":return FixtureNativePhase.outer_positive_launch_unresolved;
+            case "denied-process-cleanup":return FixtureNativePhase.outer_denied_process_cleanup;
+            case "owned-service-reconcile":return FixtureNativePhase.outer_owned_service_reconcile;
+            case "service-handle-close":return FixtureNativePhase.outer_service_handle_close;
+            case "service-absence-unresolved":return FixtureNativePhase.outer_service_absence_unresolved;
+            case "owned-account-remove":return FixtureNativePhase.outer_owned_account_remove;
+            case "account-handle-close":return FixtureNativePhase.outer_account_handle_close;
+            case "account-absence-unresolved":return FixtureNativePhase.outer_account_absence_unresolved;
+            case "control-handle-close":return FixtureNativePhase.outer_control_handle_close;
+            case "stage-handle-close":return FixtureNativePhase.outer_stage_handle_close;
+            case "recovery-handle-close":return FixtureNativePhase.outer_recovery_handle_close;
+            case "watchdog-stop":return FixtureNativePhase.outer_watchdog_stop;
+            case "watchdog-close":return FixtureNativePhase.outer_watchdog_close;
+            case "opt-in-restore":return FixtureNativePhase.outer_opt_in_restore;
+            case "final-evidence-seal":return FixtureNativePhase.outer_final_evidence_seal;
+            default:return FixtureNativePhase.outer_incomplete;
+        }
+    }
     static string ServiceSid(string run){
         byte[] digest;
         using(System.Security.Cryptography.SHA1 sha=System.Security.Cryptography.SHA1.Create())

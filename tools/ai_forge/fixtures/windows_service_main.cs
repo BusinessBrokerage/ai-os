@@ -213,6 +213,8 @@ internal static class FixtureMain {
                 // Outer owns READY/HELLO and all provisioning/cleanup. It must
                 // authenticate before creating its journal/account/stage/service.
                 FixtureNativeTrace.Mark(FixtureNativePhase.outer);FixtureControllerOuter.Report report=FixtureControllerOuter.RunController(launch,bridge,manifest.ManifestSha256);
+                if(report==null||!report.Completed)
+                    FixtureNativeTrace.Mark(FixtureControllerOuter.FirstFailurePhase(report==null?null:report.Failures));
                 Check(report!=null&&report.Completed,"controller did not prove complete fixture and cleanup");
                 return 0;
             }

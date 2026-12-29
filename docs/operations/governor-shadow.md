@@ -2179,3 +2179,41 @@ The exact elevated outer step is still unknown; this is a demonstrated
 normal-process failure mechanism, not proof of the elevated root cause.
 Three native attempts have failed; no further native attempt is authorized.
 The service lifecycle, inventory, dispatch and release remain HOLD.
+
+### Component-first Windows retest plan (after checkpoint 126)
+
+Do not repeat the integrated administrator test simply because a normal-user
+probe passed. The circuit breaker stays locked. Use the following sequence;
+no stage may substitute for evidence at the next stage.
+
+| Gate | Test | Evidence required | Current scope |
+| --- | --- | --- | --- |
+| W0 | Pure diagnostics and argument rejection | All closed outer failure phases round-trip via retained exit code; first primary failure wins over cleanup; unknown phase maps to incomplete; no raw output | CI, no UAC |
+| W1 | Normal-user GPU/RAM and watchdog | Exact pinned NVIDIA binary, four-variable child environment, fresh bounded RAM/VRAM, at least three valid watchdog samples and verified watchdog exit | Explicit observational probe, no provisioning |
+| W2 | Elevated telemetry only | Same pinned source and environment, independently verified high-integrity identity, sampled watchdog exit, no account/service/staging changes except separately reviewed protected launch | Not run; separate human authorization needed |
+| W3 | Isolated account/stage and SCM component controls | Exact principal, ACL/ownership, verified absence/cleanup; no generic command, no model | Not run; separate human authorization and design review |
+| W4 | Integrated native lifecycle | Fresh unique run, manually reset circuit breaker, pinned artifacts, independent identity and original protected IPC/cleanup evidence | HOLD; separate approval |
+
+The normal-user preflight fixture is compiled from only the read-only probe,
+host guard and watchdog. It has no reference to UAC, service, account,
+exchange or dispatch code. The exact opt-in is --readonly; the probe refuses
+other arguments, non-x64, session 0 or elevated identities. On Windows,
+compile with the inbox x64 Framework compiler and run explicitly from a
+normal shell. Ordinary CI compiles and tests argument rejection only; it
+must not depend on the presence of the target GPU or driver.
+
+The controller now translates the first already-recorded outer failure
+to a closed vocabulary of exit codes. A later cleanup failure cannot replace
+the first recorded error. Unrecognized or missing stages are incomplete,
+never successful. This is diagnostic only; the fixed exchange is still a
+single outer phase, not proof of its internal operations. The next actual
+native attempt, if approved, will distinguish watchdog startup, recovery
+root, account, staging, control, SCM, exchange, cleanup and evidence phases.
+This change does not add a new elevated entrypoint or alter the protocol,
+resource limits, cleanup or authorization. Native service lifecycle remains
+HOLD and no local model is authorized by this evidence.
+
+Normal-user observations on the target laptop: single paired sample 69 ms,
+RAM 9,870 MiB, VRAM 489 MiB; four watchdog samples in 4,083 ms with sampled
+peak RAM 9,905 MiB, peak VRAM 489 MiB, minimum available RAM 6,117 MiB,
+minimum commit 16,510 MiB, watchdog exit verified. No elevated test was run.

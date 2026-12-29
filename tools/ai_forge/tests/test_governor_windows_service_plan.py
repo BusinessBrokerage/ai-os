@@ -360,6 +360,19 @@ class ManifestCheck {
       FixtureNativeTrace.ObserveExit(UInt32.MaxValue);
       diagnostic=FixtureNativeTrace.Hold(new InvalidOperationException("PRIVATE-RAW-MESSAGE"));
       if(!diagnostic.Contains("kind=validation win32=none")||!diagnostic.Contains("controller_exit=other_nonzero")||diagnostic.Contains("PRIVATE-RAW-MESSAGE"))return 18;
+      string[] stageNames={"bridge-authentication","watchdog-start","recovery-root","account-create","stage-create","control-create","service-create","fixed-exchange","service-stop-delete","service-cleanup-receipt","account-remove","service-archive","account-journal-archive","stage-remove","bridge-close","positive-abort-exit","positive-handle-close","positive-launch-unresolved","denied-process-cleanup","owned-service-reconcile","service-handle-close","service-absence-unresolved","owned-account-remove","account-handle-close","account-absence-unresolved","control-handle-close","stage-handle-close","recovery-handle-close","watchdog-stop","watchdog-close","opt-in-restore","final-evidence-seal"};
+      for(int i=0;i<stageNames.Length;i++){
+        var failed=FixtureControllerOuter.FirstFailurePhase(new[]{stageNames[i]+":PRIVATE-RAW-MESSAGE","watchdog-close:Exception"});
+        if((int)failed!=40+i)return 19;
+        FixtureNativeTrace.ObserveExit((uint)failed);
+        diagnostic=FixtureNativeTrace.Hold(new InvalidOperationException("PRIVATE-RAW-MESSAGE"));
+        if(!diagnostic.Contains("controller_exit=outer_"+stageNames[i].Replace('-','_')+" ")||diagnostic.Contains("PRIVATE-RAW-MESSAGE"))return 20;
+      }
+      if(FixtureControllerOuter.FirstFailurePhase(null)!=FixtureNativePhase.outer_incomplete||
+         FixtureControllerOuter.FirstFailurePhase(new[]{"private-unrecognized:SECRET"})!=FixtureNativePhase.outer_incomplete||
+         FixtureControllerOuter.FirstFailurePhase(new[]{"watchdog-start-unknown:Exception"})!=FixtureNativePhase.outer_incomplete)return 21;
+      FixtureNativeTrace.ObserveExit(73);
+      if(!FixtureNativeTrace.Hold(new InvalidOperationException()).Contains("controller_exit=other_nonzero "))return 22;
       return 0;
     }
 }''', encoding="utf-8")
@@ -454,6 +467,27 @@ class ExactChecks {
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             checked = subprocess.run([str(output)], cwd=temp, capture_output=True, text=True, timeout=5, check=False)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_readonly_watchdog_probe_compiles_and_requires_explicit_opt_in(self):
+        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
+        folder = Path(__file__).resolve().parents[1] / "fixtures"
+        with tempfile.TemporaryDirectory(prefix="aios-readonly-guard-") as temp:
+            output = Path(temp) / "probe.exe"
+            built = subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64",
+                                    "/warnaserror+", f"/out:{output}",
+                                    *[str(folder / f"windows_service_{name}.cs")
+                                      for name in ("host_guard", "host_watchdog", "readonly_probe")]],
+                                   cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            # Do not invoke telemetry on CI hosts: invalid opt-in must exit before
+            # any native query. Real samples are a separate normal-host preflight.
+            for args in ([], ["--invalid"], ["--readonly", "--invalid"]):
+                result = subprocess.run([str(output), *args], cwd=temp,
+                                        capture_output=True, text=True, timeout=5, check=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout + result.stderr, "")
 
     def test_fixed_service_source_compiles_without_provisioning(self):
         """Compile the candidate only; never start a service or create an account in CI."""

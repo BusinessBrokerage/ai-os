@@ -22,7 +22,18 @@ internal enum FixtureNativePhase {
     bridge_verify=21, ready=22, hello=23, exchange=24,
     controller_wait=25, complete_check=26, outer=27,
     identity_birth=28, identity_image=29, identity_token_open=30,
-    identity_token_scalars=31, identity_groups=32, identity_recheck=33
+    identity_token_scalars=31, identity_groups=32, identity_recheck=33,
+    outer_bridge_authentication=40, outer_watchdog_start=41, outer_recovery_root=42,
+    outer_account_create=43, outer_stage_create=44, outer_control_create=45,
+    outer_service_create=46, outer_fixed_exchange=47, outer_service_stop_delete=48,
+    outer_service_cleanup_receipt=49, outer_account_remove=50, outer_service_archive=51,
+    outer_account_journal_archive=52, outer_stage_remove=53, outer_bridge_close=54,
+    outer_positive_abort_exit=55, outer_positive_handle_close=56, outer_positive_launch_unresolved=57,
+    outer_denied_process_cleanup=58, outer_owned_service_reconcile=59, outer_service_handle_close=60,
+    outer_service_absence_unresolved=61, outer_owned_account_remove=62, outer_account_handle_close=63,
+    outer_account_absence_unresolved=64, outer_control_handle_close=65, outer_stage_handle_close=66,
+    outer_recovery_handle_close=67, outer_watchdog_stop=68, outer_watchdog_close=69,
+    outer_opt_in_restore=70, outer_final_evidence_seal=71, outer_incomplete=72
 }
 internal static class FixtureNativeTrace {
     internal static FixtureNativePhase Phase {get;private set;}
@@ -32,7 +43,7 @@ internal static class FixtureNativeTrace {
     static FixtureNativeTrace(){Phase=FixtureNativePhase.entry;}
     internal static void Mark(FixtureNativePhase phase){Phase=phase;}
     internal static void ObserveExit(uint code){
-        controllerExit=code==0?"zero":code>=10&&code<=33&&Enum.IsDefined(typeof(FixtureNativePhase),(int)code)?
+        controllerExit=code==0?"zero":code>=10&&code<=72&&Enum.IsDefined(typeof(FixtureNativePhase),(int)code)?
             ((FixtureNativePhase)code).ToString():"other_nonzero";
     }
     internal static string Hold(Exception error){
