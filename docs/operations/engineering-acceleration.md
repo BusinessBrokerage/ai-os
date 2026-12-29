@@ -499,3 +499,57 @@ actual endpoint/model identity, price coverage, no paid BYOK/fallback/default
 plugins and exact quota scope/reset evidence. Do not equate an omitted fee
 or model suffix with total cost. No live probe until all gates and separately
 authorized isolated execution.
+
+### LiteLLM SDK candidate: static preflight, not a promotion
+
+Candidate `litellm==1.115.1`, Python 3.12 Linux amd64. The
+[publisher release](https://github.com/BerriAI/litellm/releases/tag/v1.115.1)
+is tagged at `e52bd40`; [PyPI distribution](https://pypi.org/project/litellm/1.115.1/)
+is the staged candidate. The earlier [PyPI compromise](https://github.com/BerriAI/litellm/issues/24518)
+affected 1.82.7/1.82.8; neither is used. Do not equate release tag or
+publisher checksum with artifact attestation or security clearance.
+
+Downloaded binary wheels only, no source builds or host installation.
+The candidate Linux wheel is 57,991,471 bytes (180,477,471 uncompressed),
+SHA-256 `60e029d15a939c1452995e5687f6ef4fbf0bc526e47724ccc4623ff1d83dda8e`.
+The staged cross-platform dependency resolution has 62 wheels,
+100,666,655 compressed bytes / 284,991,597 uncompressed bytes; all matched
+their PyPI release digests and none was reported yanked. A ZIP entry scan
+found no .pth/sitecustomize/usercustomize candidates. This is not a
+malware scan or full dependency/security audit; verify guest-specific
+dependency closure, attestation and advisories before execution. Exact
+filename/version/hash manifest and requirements are ignored local receipts
+in `state/model-comparison/litellm-probe/`. No wheel was imported.
+
+Static inspection of the pinned wheel's
+`litellm/llms/openrouter/chat/transformation.py` lines 172-198 and
+222-269: OpenRouter transformation adds usage.include if absent and
+normalizes upstream provider and cost into hidden response metadata.
+This may help accounting, but is not equivalent to the existing closed
+wire format: extra request fields and normalized floats are not independently
+verified raw provider evidence. No drop-in replacement of the strict
+validator, policy owner, quota ledger, gateway, or approval boundary.
+
+Windows control measured 100 warm, successful pure fixture
+compile-and-inspect operations after 10 warmups: median 0.0806 ms,
+P95 0.0877 ms, separate Python allocation trace peak 12,118 bytes.
+This is **not** HTTP, actual inference, host peak RAM or a matched SDK
+benchmark. SDK latency and memory remain null. 49 targeted regression
+tests passed. PIR task.route/verify.command; no actual speed claim.
+
+Next separately authorized disposable offline guest: verify wheel lock
+and security/provenance checks, install **only** into a guest-local
+environment from a read-only wheel bundle with hash checking and no index.
+No credentials, host home/shared folders, external network, model server,
+proxy extras, external telemetry or live request. Fixed local synthetic
+HTTP server, same response and body contract for direct and SDK variants.
+Rotate order, 30 or more paired warm trials plus separate cold startup;
+capture actual wire fields and attempt count, status/error classification,
+raw identity/usage/cost (including missing/nonzero), redirect refusal,
+size caps and timing. Test 401/402/403/429/503, malformed/oversize JSON,
+identity and paid fallback mismatch. No unexpected egress/retries or
+variance in verification is acceptable. Measure wall median/P95, guest
+process peak RSS and host RAM/VRAM with existing resource policy; stop at
+hard ceilings, unknown telemetry or non-clean shutdown. No promotion or
+new runtime dependency until evidence shows genuine benefit. Do not run
+third-party code in the credential-bearing host merely to measure it.
