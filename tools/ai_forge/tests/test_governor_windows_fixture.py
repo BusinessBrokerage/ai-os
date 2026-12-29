@@ -9,7 +9,7 @@ import unittest
 from dataclasses import replace
 from ctypes import wintypes as w
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from tools.ai_forge.governor_jobs import windows_identity
 from tools.ai_forge.governor_windows_principal import observe_service_sid
@@ -127,6 +127,122 @@ def _probe_store_access(api, store, *, denied):
                     raise AssertionError(f"restricted token obtained access {right}")
             elif not denied or error != 5:
                 raise ctypes.WinError(error)
+
+
+class FixtureTreeCleanupMockTests(unittest.TestCase):
+    def test_timeout_and_exception_leave_tree_cleanup_to_job(self):
+        from contextlib import contextmanager
+        from tools.ai_forge import governor_windows_fixture as fixture
+
+        child = MagicMock()
+        child.poll.return_value = None
+        child.communicate.side_effect = subprocess.TimeoutExpired("fixture", 5)
+        events = []
+
+        @contextmanager
+        def owned_tree(actual):
+            self.assertIs(actual, child)
+            events.append("assigned")
+            try:
+                yield "job"
+            finally:
+                events.append("job cleanup")
+                child.poll.return_value = 0
+
+        with patch.object(fixture.subprocess, "Popen", return_value=child), \
+                patch.object(fixture, "disposable_job_tree", owned_tree), \
+                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                with fixture.fixture_job_tree() as (job, actual):
+                    self.assertEqual((job, actual), ("job", child))
+                    events.append("body")
+                    raise RuntimeError("fixture failure")
+        self.assertEqual(events, ["assigned", "body", "job cleanup"])
+        child.communicate.assert_called_once_with(input=b"q", timeout=5)
+        child.kill.assert_not_called()
+        child.wait.assert_called_once_with(timeout=5)
+        child.stdin.close.assert_called_once()
+        child.stderr.close.assert_called_once()
+
+    def test_assignment_failure_reaps_only_direct_child(self):
+        from contextlib import contextmanager
+        from tools.ai_forge import governor_windows_fixture as fixture
+
+        child = MagicMock()
+        child.poll.return_value = None
+
+        @contextmanager
+        def rejected_tree(actual):
+            self.assertIs(actual, child)
+            raise PermissionError("assignment rejected")
+            yield  # pragma: no cover
+
+        with patch.object(fixture.subprocess, "Popen", return_value=child), \
+                patch.object(fixture, "disposable_job_tree", rejected_tree), \
+                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+            with self.assertRaisesRegex(PermissionError, "assignment rejected"):
+                with fixture.fixture_job_tree():
+                    self.fail("unassigned child exposed")
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=5)
+        child.communicate.assert_not_called()
+
+    def test_unconfirmed_job_cleanup_is_not_suppressed(self):
+        from contextlib import contextmanager
+        from tools.ai_forge import governor_windows_fixture as fixture
+
+        child = MagicMock()
+        child.poll.return_value = 0
+
+        @contextmanager
+        def uncertain_tree(actual):
+            yield "job"
+            raise PermissionError("tree reaping unconfirmed")
+
+        with patch.object(fixture.subprocess, "Popen", return_value=child), \
+                patch.object(fixture, "disposable_job_tree", uncertain_tree), \
+                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+            with self.assertRaisesRegex(PermissionError, "reaping unconfirmed"):
+                with fixture.fixture_job_tree():
+                    pass
+        child.kill.assert_not_called()
+        child.wait.assert_called_once_with(timeout=5)
+
+    def test_child_cleanup_failure_closes_streams_and_chains_original(self):
+        from contextlib import contextmanager
+        from tools.ai_forge import governor_windows_fixture as fixture
+
+        child = MagicMock()
+        child.poll.return_value = None
+        child.kill.side_effect = OSError("kill failed")
+
+        @contextmanager
+        def rejected_tree(actual):
+            raise PermissionError("assignment rejected")
+            yield  # pragma: no cover
+
+        with patch.object(fixture.subprocess, "Popen", return_value=child), \
+                patch.object(fixture, "disposable_job_tree", rejected_tree), \
+                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+            with self.assertRaisesRegex(OSError, "kill failed") as caught:
+                with fixture.fixture_job_tree():
+                    self.fail("unassigned child exposed")
+        self.assertIsInstance(caught.exception.__context__, PermissionError)
+        child.wait.assert_called_once_with(timeout=5)
+        child.stdin.close.assert_called_once()
+        child.stderr.close.assert_called_once()
+
+    def test_kernel_binding_failure_does_not_create_job(self):
+        from tools.ai_forge import governor_windows_fixture as fixture
+
+        api = MagicMock()
+        with patch.object(fixture, "_Api", return_value=api), \
+                patch.object(fixture.ctypes, "WinDLL", side_effect=OSError("unavailable"),
+                             create=True):
+            with self.assertRaisesRegex(OSError, "unavailable"):
+                with fixture.disposable_job_tree(MagicMock()):
+                    self.fail("unavailable job API accepted")
+        api.CreateJobObjectW.assert_not_called()
 
 
 @unittest.skipUnless(os.name == "nt", "requires native Windows")

@@ -476,15 +476,8 @@ def fixture_job_members(handle, *, max_members: int = 16) -> tuple[ProcessIdenti
 @contextmanager
 def fixture_job_tree():
     """Own one unnamed job and fixed disposable Python process tree, never arbitrary PIDs."""
-    api = _Api()
-    job = api.CreateJobObjectW(None, None)
-    api.check(job)
     child = None
     try:
-        flags = w.DWORD()
-        api.check(api.GetHandleInformation(job, ctypes.byref(flags)))
-        if flags.value & 1 or fixture_job_members(job) != ():
-            raise PermissionError("fixture job was not empty and noninheritable")
         # The child blocks on stdin before starting its one grandchild. Only
         # after assignment and verification can the test send the first byte.
         script = """import subprocess, sys
@@ -502,26 +495,32 @@ if sys.stdin.buffer.read(1) == b'g':
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", script], stdin=subprocess.PIPE,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                  creationflags=subprocess.CREATE_NO_WINDOW)
-        # Use the actual process handle retained by our Popen, not OpenProcess
-        # on a caller-supplied PID. The fixture never assigns other processes.
-        api.check(api.AssignProcessToJobObject(job, int(child._handle)))
-        identity = windows_identity(child.pid)
-        if identity is None or fixture_job_members(job) != (identity,):
-            raise PermissionError("fixture child membership unverified")
-        yield job, child
+        # Assignment and strict membership checks happen before the child is
+        # released. The job context requests termination of remaining members.
+        with disposable_job_tree(child) as job:
+            try:
+                yield job, child
+            finally:
+                if child.poll() is None:
+                    try:
+                        child.communicate(input=b"q", timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass  # The job context reaps the owned tree.
     finally:
         if child is not None:
-            if child.poll() is None:
+            try:
                 try:
-                    child.communicate(input=b"q", timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()  # only this disposable fixture child
-                    child.communicate(timeout=5)
-            elif child.stderr is not None:
-                child.stderr.close()
-            if child.stdin is not None:
-                child.stdin.close()
-        api.CloseHandle(job)
+                    if child.poll() is None:
+                        child.kill()  # Setup failure may precede job assignment.
+                finally:
+                    child.wait(timeout=5)
+            finally:
+                try:
+                    if child.stderr is not None:
+                        child.stderr.close()
+                finally:
+                    if child.stdin is not None:
+                        child.stdin.close()
 
 
 @contextmanager
@@ -535,8 +534,6 @@ def disposable_job_tree(child, *, commit_limit_mib=None):
                                         or not 1 <= commit_limit_mib <= 512):
         raise ValueError("invalid disposable job commit limit")
     api = _Api()
-    handle = api.CreateJobObjectW(None, None)
-    api.check(handle)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     set_info = kernel.SetInformationJobObject
     set_info.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
@@ -558,6 +555,8 @@ def disposable_job_tree(child, *, commit_limit_mib=None):
                     ("peak_process_memory", ctypes.c_size_t),
                     ("peak_job_memory", ctypes.c_size_t)]
 
+    handle = api.CreateJobObjectW(None, None)
+    api.check(handle)
     assigned = False
     try:
         flags = w.DWORD()

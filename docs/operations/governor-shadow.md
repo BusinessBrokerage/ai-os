@@ -1499,3 +1499,17 @@ VM receipt SHA-256
 PIR: verify.command, verify.sandbox, host.ram, host.vram. No speedup
 claimed. No change to release or dispatch authority; readiness 38/100,
 release HOLD, approval AWAITING_HUMAN.
+
+### Fixed disposable Windows fixture cleanup
+
+The prior full CI reported unexpected surplus membership before the fixed
+child received its start byte; a subsequent retry passed. Cause unknown.
+The fixed fixture now reuses the existing private kill-on-close job context
+with exact membership checks, graceful exit within the context and direct
+owned-child wait/stream closure even on setup failure. API binding precedes
+job allocation. Cleanup errors propagate; no claim of complete descendant
+history, peer authentication, network or filesystem isolation, or authoritative
+host inventory is made. The detached exploratory OpenCode candidate is retained
+without merging its unconditional snapshot-uncertainty tracker or unconnected
+handle-transfer prototypes. PIR: verify.command; verify.sandbox, host.ram and
+host.vram unmeasured for this change. Dispatch remains HOLD.
