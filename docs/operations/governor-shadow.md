@@ -1649,3 +1649,44 @@ model.tokens, host.ram, host.vram; no completed-run timing or quality metrics.
 Next: a separately authorized fresh run with reliable supervision and the
 same caps, only after fresh headroom checks. Assignment remains HOLD;
 readiness 38/100, release HOLD, approval AWAITING_HUMAN.
+
+
+### Authorized real-helper retry with durable telemetry (PIR-06A)
+
+At clean source `41040f37cd5701812d1aef01b808dcd4e39ff1e7`, one fresh, independently
+reviewed offline VM retried the same Qwen Coder CPU model, runtime, task and
+21 planned cooperative verification cases. The new exclusive JSONL journal
+fsynced preflight, launch intent, process identity, sampled telemetry,
+owned exit and listener snapshots; the final VM receipt was atomically
+replaced and its hash journaled. This is measured crash-evidence
+persistence for the completed run, not proof of kill-on-supervisor-death
+containment. No host model/code execution or production reservation.
+
+**Runtime PASS; candidate verification UNAVAILABLE/HOLD.** Guest
+guard passed and actual generation exited 0 after 19.267 s
+wrapper, reported load 1219.05 ms, prompt evaluation 136 tokens in
+1218.20 ms, decode 383 runs in 16940.38 ms (22.61 tokens/s), 519 total
+reported evaluation tokens. Exact generated-token count unknown. The
+384-token budget yielded an incomplete placeholder plus unrelated
+tests; no candidate was adopted. The fixed known-good Node verifier
+control exited 127 because the minimal Ubuntu guest lacks
+`libatomic.so.1`; zero of 21 fixed cases executed, candidate was not run.
+Do not score this as a verified model pass or failure. Guest exit 1,
+QEMU exit 0, owned exit confirmed. Host listener PIDs unchanged and
+input hashes unchanged; 347 samples, peak RAM
+12626.26 MiB, VRAM 695 MiB external,
+VM wall time 193.093 s. Guest sampled cgroup peak
+943693824 bytes differs from systemd summary 2.0M;
+retain as distinct observations. No hosted inference or new run.
+
+Ignored receipt `pir-governor-real-helper-retry-41040f3.json`, SHA-256 `a74fd13b4d7d0c6d652a1281939c7c9345f24cbbf0ab5834c33cc867e6555c25`.
+Raw inputs and journal under `governor-linux-fixture/real-helper-41040f3/`;
+journal SHA-256 `bbec9f36906324a4546073129c3cb1fe3036f8423ce5ae168fffa434584243a0`;
+VM receipt SHA-256 `e3981ac2ea42c95462179752288dc7aaa9ed511e0286af07181d3b7409346640`.
+PIR model.load/generation/throughput/tokens, verify.sandbox/command,
+host.ram/host.vram. Verification time and verified quality remain
+unmeasured. Next: independently pin required Node dependencies and
+validate the control fixture before any new model generation; new
+isolated execution requires separate authorization. PIR-06A remains
+HOLD; no dispatch or release change, readiness 38/100, approval
+AWAITING_HUMAN.
