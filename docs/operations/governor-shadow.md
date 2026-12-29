@@ -1397,3 +1397,48 @@ legacy removable disk size/identity, explicit host launch arguments and
 seed identity; then repair only demonstrated observation mismatch with
 deterministic rejection tests. No production dispatch or permission
 change. Readiness 38/100, release HOLD, approval AWAITING_HUMAN.
+
+
+### Read-only guest diagnostic and observation correction (checkpoint 71 input)
+
+One separately authorized offline Ubuntu guest diagnostic completed with
+exit 0 in guest and QEMU. Input revision
+`4d41bf6b9bbfd867d23b2b320fbf6cd6b851ef55`. The same signature-verified
+base, fresh overlay, read-only CIDATA, 1 GiB/2 vCPU and no network,
+GPU or host shares were independently reviewed. Only observations ran;
+no broker, cgroup mutation or worker. Existing listener identities were
+unchanged and the owned process exited. Sampled host maxima 10,884.48 MiB
+RAM and 721 MiB VRAM (external), duration 163.046 s.
+
+Actual observations resolve three mismatched predicates and one
+configuration issue:
+
+* cloud-init reports cloud_name=unknown, platform=nocloud, and
+  subplatform=config-disk (/dev/vdb), with the exact fixture instance.
+  The guard now requires exact platform/subplatform as well as pinned
+  instance, hostname and read-only CIDATA; unknown alone still fails.
+* Root mount is ext4 device 253:1, sysfs vda1 under vda. The guard now
+  checks one root mount by resolved kernel device, rather than a source
+  string alias. Missing, foreign, malformed and ambiguous roots fail.
+* The only additional filesystem type is binfmt_misc, the kernel-local
+  pseudo-filesystem. It is included explicitly; shared/unknown types
+  remain rejected.
+* Legacy sr0 and fd0 report nonzero sizes (2097151 and 8 sectors).
+  They are NOT waived. Exact vda/vdb disk inventory remains required.
+  For a future separately approved run, request explicit QEMU
+  `-nodefaults` with the same explicit virtio drives, serial and
+  no-NIC/no-GPU boundary; verify actual disk inventory before workload.
+  The new launch configuration has NOT been executed.
+
+Evidence in ignored state `governor-linux-fixture/diagnostic-4d41bf6/`.
+Serial SHA-256
+`6b38c830c3115f8444f560bb18d72a7b7b59e878b6711e3345b5c54d3e2ba124`;
+VM receipt SHA-256
+`a8ec83906a5338d09dd16cf193045edb3d91ff74ee5ef1b2bd223d8538227b9e`.
+Deterministic tests cover exact metadata, root aliases and rejection
+cases, local mount type and rejection of the observed extra disks.
+The corrected guard and changed launch must be verified in a newly
+authorized guest. Diagnostic success is NOT tracked lifecycle PASS,
+host-wide inventory evidence, admission or release authorization.
+PIR: verify.command, verify.sandbox, host.ram, host.vram. Readiness
+38/100; release HOLD; approval AWAITING_HUMAN.

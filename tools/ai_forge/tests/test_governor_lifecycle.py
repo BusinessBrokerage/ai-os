@@ -35,7 +35,7 @@ _LOCAL_FILESYSTEMS = frozenset({
     "ext4", "vfat", "tmpfs", "devtmpfs", "proc", "sysfs", "cgroup2",
     "securityfs", "pstore", "efivarfs", "bpf", "debugfs", "tracefs",
     "mqueue", "hugetlbfs", "configfs", "fusectl", "autofs", "ramfs",
-    "squashfs", "devpts",
+    "squashfs", "devpts", "binfmt_misc",
 })
 
 
@@ -46,7 +46,9 @@ def _check_guest(facts, expected_instance):
         "QEMU identity": facts.get("vendor") == "QEMU"
         and str(facts.get("product", "")).startswith("Standard PC"),
         "fixture identity": facts.get("hostname") == "governor-fixture"
-        and facts.get("cloud_name") == "nocloud"
+        and facts.get("cloud_name") in ("nocloud", "unknown")
+        and facts.get("cloud_platform") == "nocloud"
+        and facts.get("cloud_subplatform") == "config-disk (/dev/vdb)"
         and facts.get("instance") == expected_instance,
         "CPU limit": facts.get("cpu_count") == 2,
         "RAM limit": type(facts.get("ram_kib")) is int
@@ -63,6 +65,27 @@ def _check_guest(facts, expected_instance):
             raise RuntimeError("lifecycle fixture guard failed: " + name)
 
 
+def _local_mounts(mounts):
+    return bool(mounts) and all(f in _LOCAL_FILESYSTEMS for _, f, _ in mounts)
+
+
+def _root_on_vda(mounts, resolve):
+    """Match the kernel root device, not its mount source alias."""
+    roots = [(fs, dev) for mount, fs, dev in mounts if mount == "/"]
+    if len(roots) != 1:
+        return False
+    fs, dev = roots[0]
+    if fs != "ext4" or not re.fullmatch(r"[0-9]+:[0-9]+", dev):
+        return False
+    try:
+        root_device = resolve(Path("/sys/dev/block") / dev)
+        vda = resolve(Path("/sys/block/vda"))
+        return (vda.name == "vda" and root_device.parent == vda
+                and re.fullmatch(r"vda[1-9][0-9]*", root_device.name) is not None)
+    except (OSError, RuntimeError):
+        return False
+
+
 def _observe_guest():
     def read(path):
         return Path(path).read_text().strip()
@@ -73,7 +96,7 @@ def _observe_guest():
     for line in read("/proc/self/mountinfo").splitlines():
         left, right = line.split(" - ", 1)
         fields, fs = left.split(), right.split()
-        mounts.append((fields[4], fs[0], fs[1]))
+        mounts.append((fields[4], fs[0], fields[2]))
     pci_classes = [p.read_text().strip() for p in Path("/sys/bus/pci/devices").glob("*/class")]
     if not pci_classes or not all(re.fullmatch(r"0x[0-9a-fA-F]{6}", c) for c in pci_classes):
         raise RuntimeError("PCI observation unavailable")
@@ -89,7 +112,9 @@ def _observe_guest():
         "vendor": read("/sys/class/dmi/id/sys_vendor"),
         "product": read("/sys/class/dmi/id/product_name"),
         "hostname": socket.gethostname(),
-        "cloud_name": str(metadata["cloud_name"]).lower(),
+        "cloud_name": metadata.get("cloud_name"),
+        "cloud_platform": metadata.get("platform"),
+        "cloud_subplatform": metadata.get("subplatform"),
         "instance": metadata["instance_id"],
         "cpu_count": os.cpu_count(),
         "ram_kib": int(mem_total.group(1)) if mem_total else None,
@@ -97,10 +122,9 @@ def _observe_guest():
         "gpu_absent": not Path("/dev/dri").exists()
         and not list(Path("/dev").glob("nvidia*"))
         and not any(c.lower().startswith("0x03") for c in pci_classes),
-        "local_mounts": bool(mounts) and all(f in _LOCAL_FILESYSTEMS for _, f, _ in mounts),
+        "local_mounts": _local_mounts(mounts),
         "disks": disks,
-        "root_on_vda": any(m == "/" and re.fullmatch(r"/dev/vda[0-9]*", src)
-                           for m, _, src in mounts),
+        "root_on_vda": _root_on_vda(mounts, lambda path: path.resolve(strict=True)),
         "seed_readonly": seed_readonly,
     }
 
@@ -304,6 +328,7 @@ class LifecycleGuardTests(unittest.TestCase):
         self.facts = {
             "vendor": "QEMU", "product": "Standard PC (fixture)",
             "hostname": "governor-fixture", "cloud_name": "nocloud",
+            "cloud_platform": "nocloud", "cloud_subplatform": "config-disk (/dev/vdb)",
             "instance": self.instance, "cpu_count": 2, "ram_kib": 980000,
             "network": {"lo"}, "gpu_absent": True, "local_mounts": True,
             "disks": {"vda", "vdb"}, "root_on_vda": True, "seed_readonly": True,
@@ -311,6 +336,47 @@ class LifecycleGuardTests(unittest.TestCase):
 
     def test_exact_fixture_facts_accepted(self):
         _check_guest(self.facts, self.instance)
+
+    def test_observed_nocloud_metadata_requires_exact_platform_and_seed(self):
+        facts = {**self.facts, "cloud_name": "unknown"}
+        _check_guest(facts, self.instance)
+        for changes in ({"cloud_platform": "unknown"},
+                        {"cloud_subplatform": "config-disk (/dev/vdc)"},
+                        {"cloud_subplatform": "seed-dir (/var/lib/cloud/seed/nocloud)"},
+                        {"seed_readonly": False}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(RuntimeError):
+                    _check_guest({**facts, **changes}, self.instance)
+
+    def test_kernel_root_device_identity(self):
+        vda = Path("/sys/devices/fixture/block/vda")
+        links = {Path("/sys/dev/block/253:1"): vda / "vda1",
+                 Path("/sys/block/vda"): vda}
+        def resolve(path):
+            if path not in links:
+                raise FileNotFoundError(path)
+            return links[path]
+        self.assertTrue(_root_on_vda([("/", "ext4", "253:1")], resolve))
+        for mounts in ([("/", "ext4", "253:17")], [("/", "ext4", "../vda1")],
+                       [("/", "xfs", "253:1")],
+                       [("/", "ext4", "253:1"), ("/", "ext4", "253:1")], []):
+            with self.subTest(mounts=mounts):
+                self.assertFalse(_root_on_vda(mounts, resolve))
+        for other in (vda.parent / "vdb" / "vda1", vda, vda / "unrelated"):
+            links[Path("/sys/dev/block/253:1")] = other
+            self.assertFalse(_root_on_vda([("/", "ext4", "253:1")], resolve))
+
+    def test_binfmt_misc_local_but_shared_mounts_denied(self):
+        mounts = [("/", "ext4", "253:1"), ("/proc/sys/fs/binfmt_misc", "binfmt_misc", "0:42")]
+        self.assertTrue(_local_mounts(mounts))
+        for fs in ("9p", "virtiofs", "nfs", "cifs", "fuse.sshfs", "unknown"):
+            self.assertFalse(_local_mounts(mounts + [("/shared", fs, "0:43")]))
+        self.assertFalse(_local_mounts([]))
+
+    def test_observed_legacy_devices_still_denied(self):
+        for extra in ("sr0", "fd0"):
+            with self.assertRaises(RuntimeError):
+                _check_guest({**self.facts, "disks": {"vda", "vdb", extra}}, self.instance)
 
     def test_each_missing_or_wrong_fact_fails(self):
         for key in self.facts:
