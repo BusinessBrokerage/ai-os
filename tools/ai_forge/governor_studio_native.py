@@ -67,13 +67,14 @@ class StudioChannel:
         self._generation = generation
         self._seen.add(challenge)
         self._check_workers()
+        issued = time.time()
         request = _json({"generation": generation, "challenge": challenge,
                          "process": asdict(self.pin.process), "key": self.pin.key.hex(),
                          "bindings": [{"job_id": j.job_id, "worker": asdict(j.worker), "gpu": j.gpu}
-                                      for j in self._bindings]})
+                                      for j in self._bindings],
+                         "not_before": issued})
         if len(request) >= 4096 or time.monotonic() >= deadline:
             raise ValueError("invalid Studio request")
-        issued = time.time()
         self._child.stdin.write(request + b"\n")
         self._child.stdin.flush()
         frame = base64.b64decode(_line(self._child.stdout, deadline), validate=True)

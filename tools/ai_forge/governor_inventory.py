@@ -9,6 +9,9 @@ from .governor_jobs import ProcessIdentity
 from .governor_managed import ShadowManagedStore, _valid_owner
 
 SOURCES = ("forge", "studio", "cline", "opencode", "lm-studio", "ollama")
+# Local collectors may truncate wall time to whole milliseconds in another
+# process. Allow only a tiny future-side offset; staleness limits stay exact.
+CLOCK_SKEW_SECONDS = 0.05
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,8 @@ def _compare(rows, reports, scan, snap, generation, started, now, source_pins):
         return "invalid broker generation"
 
     def fresh(stamp):
-        return _number(stamp) and started <= stamp <= now and now - stamp <= 5
+        return (_number(stamp) and started <= stamp <= now + CLOCK_SKEW_SECONDS
+                and now - stamp <= 5)
 
     if (type(snap) is not Snapshot or not fresh(snap.captured_at)
             or snap.active_jobs_known is not True or type(snap.display) is not str

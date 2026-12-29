@@ -888,3 +888,70 @@ rejection, exit and retained budget. Five other sources, resource samples
 and the host scan are fixtures. No production service, exclusive gateway
 or live admission is verified. `host.ram`, `host.vram` peaks and IPC latency
 unmeasured.
+
+### Collector receipt clock synchronization (isolated Windows test)
+
+Node and Python wall clocks in separate processes can differ by a few
+milliseconds even on one host: `Date.now()` has whole-millisecond resolution
+and was observed both ahead of and behind Python `time.time()`. Waiting for
+one Node clock tick alone was insufficient, so a fresh signed report could be
+rejected as pre-issuance or sub-millisecond future-dated. The native Studio
+channel now carries the broker's `not_before` issuance timestamp in the
+private request. Before sampling, Node waits until its own `Date.now()` is
+strictly beyond both receipt and that issuance bound. The payload still
+records the child's own capture time.
+
+`CLOCK_SKEW_SECONDS = 0.05` allows only a bounded future-side offset in
+`_decode`, `CollectorBroker.observe` and inventory freshness checks. The
+post-issuance lower bound and five-second staleness window remain enforced.
+Deterministic tests accept +10 ms and reject +100 ms, +1 s, +60 s and -1 ms;
+80 consecutive isolated managed-dashboard idle, active-worker and
+stop rounds plus 10 repeated targeted suites passed on Windows. Existing
+Studio port 3000 was untouched. This is clock reconciliation for the fixture
+protocol, not a durable service clock or admission authority. PIR
+`verify.command`, `verify.sandbox`; `host.ram`, `host.vram` peaks and IPC
+latency unmeasured; no inference calls. Release HOLD, readiness 38/100,
+approval AWAITING_HUMAN.
+
+### Native Forge reporting on Windows
+
+`python -B -m tools.ai_forge.governor_forge_native` starts a separate Forge
+web server on a temporary root and ephemeral IPv4 loopback port. It requires
+a non-elevated controller, Python and the repository's Forge dependencies.
+The controller pins the child user, PID, creation FILETIME and listener and
+provisions a fresh 32-byte key over inherited stdin. The child signs its
+observations in memory using `aios.collector.v1`; no key is placed in
+arguments, environment or a file. Closing stdin ends the isolated instance;
+the running Forge dashboard/service is not restarted or attested.
+
+Completeness covers only this isolated Forge instance: active executions
+must be zero, the scheduler disabled and no sprint running. Any running job
+must have exactly one broker-supplied worker binding whose PID and creation
+FILETIME match the real `JobManager` subprocess and differ from the owner.
+Missing or surplus bindings, unknown statuses, changed worker or channel
+identities, generation changes and replayed challenges fail closed.
+`JobManager.start_job` accepts an optional strict `job_id` so a fixture
+reservation can deterministically bind that job; invalid or duplicate IDs
+are rejected and this does not authorize dispatch.
+
+After an authenticated idle report, only the private channel can start one
+fixed disposable Python subprocess. It performs no model or file work, has
+a bounded lifetime, and is checked for ordinary-user token and Windows
+identity. Stopping waits for job exit and verifies the worker process is
+gone. Replay rejection or channel exit cancels and reaps the probe. Its
+shadow reservation remains UNCERTAIN after exit and blocks later requests;
+there is no automatic release. `observe_native()` always returns
+`decision: "HOLD"`, `inventory_verified: false`, `authorizes_dispatch: false`
+and `releases_resources: false`, with only source-authentication,
+completeness and report-acceptance booleans plus job count. Hosted Forge
+jobs, other applications, Cline, OpenCode, LM Studio and Ollama remain
+uncovered by this collector.
+
+PIR `verify.command`, `verify.sandbox`: run
+`python -B -m unittest -v tools.ai_forge.tests.test_governor_collectors tools.ai_forge.tests.test_build_runner`.
+Windows checks cover isolated idle and active signed reports, a real
+disposable worker binding, broker and child replay rejection, exit reaping
+and retained UNCERTAIN budget. Five other sources, resource samples and the
+host scan are fixtures. No production service, protected key provisioning,
+exclusive gateway or live admission is verified. `host.ram`, `host.vram`
+peaks and IPC latency unmeasured; zero model calls.

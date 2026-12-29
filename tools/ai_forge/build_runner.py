@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -200,13 +201,18 @@ class JobManager:
         recipe: str,
         profile: str = "default",
         custom_cmd: list[str] | None = None,
+        job_id: str | None = None,
     ) -> BuildJob:
         if custom_cmd is None and recipe not in self.RECIPES:
             raise ValueError(f"unknown recipe: {recipe!r}")
         with self._lock:
             if self._active_id is not None:
                 raise RuntimeError(f"another build job is already running: {self._active_id}")
-            job_id = uuid.uuid4().hex[:10]
+            if job_id is None:
+                job_id = uuid.uuid4().hex[:10]
+            elif (not isinstance(job_id, str) or not re.fullmatch(r"[\w.-]{1,64}", job_id)
+                  or job_id in self._jobs):
+                raise ValueError(f"invalid or duplicate job id: {job_id!r}")
             job = BuildJob(id=job_id, recipe=recipe, profile=profile)
             self._jobs[job_id] = job
             self._order.append(job_id)

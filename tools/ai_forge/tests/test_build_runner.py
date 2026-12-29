@@ -27,6 +27,15 @@ class TestBuildRunner(unittest.TestCase):
             self.assertTrue(any("line1" in l for l in lines))
             self.assertTrue(any("line2" in l for l in lines))
             self.assertEqual(jm.get_job(job.id).status, "passed")
+            explicit = jm.start_job(
+                "custom-id",
+                custom_cmd=[sys.executable, "-c", "print('explicit')"],
+                job_id="stable-job",
+            )
+            list(jm.subscribe(explicit.id))
+            self.assertEqual(explicit.id, "stable-job")
+            with self.assertRaises(ValueError):
+                jm.start_job("custom-id", custom_cmd=[sys.executable, "-c", "pass"], job_id="stable-job")
 
     def test_export_bundle_writes_containerfile_and_lockfile(self) -> None:
         real_pm = ProfileManager(pathlib.Path(__file__).resolve().parents[3])

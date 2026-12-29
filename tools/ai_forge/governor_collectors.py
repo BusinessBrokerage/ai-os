@@ -7,7 +7,9 @@ import threading
 import time
 
 from .governor import _number
-from .governor_inventory import Job, Report, SOURCES, _identity, reconcile_inventory
+from .governor_inventory import (
+    CLOCK_SKEW_SECONDS, Job, Report, SOURCES, _identity, reconcile_inventory,
+)
 from .governor_ipc import MAX_FRAME, _object_no_duplicates
 from .governor_jobs import ProcessIdentity
 
@@ -45,7 +47,8 @@ def _decode(frame, pin, source, generation, challenge, issued):
     if (type(data) is not dict or set(data) != {"source", "generation", "complete", "captured_at", "jobs"}
             or data["source"] != source or data["generation"] != generation
             or data["complete"] is not True or type(data["jobs"]) is not list
-            or not _number(data["captured_at"]) or not issued <= data["captured_at"] <= time.time()):
+            or not _number(data["captured_at"])
+            or not issued <= data["captured_at"] <= time.time() + CLOCK_SKEW_SECONDS):
         raise ValueError("invalid collector observation")
     jobs = []
     for row in data["jobs"]:
@@ -114,7 +117,8 @@ class CollectorBroker:
             for source in SOURCES:
                 _check_peer(channels[source], self._pins[source], deadline)
             now = time.time()
-            if any(not 0 <= now - sample.captured_at <= 5 for sample in (*reports, snapshot, scan)):
+            if any(not -CLOCK_SKEW_SECONDS <= now - sample.captured_at <= 5
+                   for sample in (*reports, snapshot, scan)):
                 raise ValueError("expired collector round")
             return {**result, "mode": "shadow_collectors"}
         except Exception:

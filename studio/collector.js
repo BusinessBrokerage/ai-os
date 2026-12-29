@@ -13,6 +13,16 @@ function identity(value) {
   return { birth: value.birth, epoch: value.epoch, pid: value.pid, platform: value.platform };
 }
 
+async function waitForSampleClock(request) {
+  const issued = request?.not_before;
+  const issuedMs = typeof issued === 'number' && Number.isFinite(issued) ? Math.ceil(issued * 1000) : NaN;
+  if (!Number.isSafeInteger(issuedMs) || issuedMs <= 0) throw new Error('Invalid receipt clock');
+  // Date.now truncates to milliseconds and can lag the broker's clock.
+  // Observe strictly after both receipt and broker issuance.
+  const target = Math.max(Date.now(), issuedMs) + 1;
+  while (Date.now() < target) await new Promise((resolve) => setTimeout(resolve, 1));
+}
+
 function attributedJobs(state, owner, bindings) {
   if (!(state.jobs instanceof Map) || !Array.isArray(bindings) || bindings.length > 12
       || state.executions !== 0 || state.sprint !== false || state.scheduled !== false
@@ -74,10 +84,7 @@ export function serveCollector(server, snapshot) {
     try {
       const request = JSON.parse(input.toString('utf8'));
       input.fill(0);
-      // Date.now truncates to milliseconds. Observe after the receipt tick
-      // so a sub-millisecond broker issuance never appears newer than our sample.
-      const received = Date.now();
-      while (Date.now() <= received) await new Promise((resolve) => setTimeout(resolve, 2));
+      await waitForSampleClock(request);
       const frame = studioFrame(request, snapshot());
       process.stdout.write(`${frame.toString('base64')}\n`);
     } catch {
@@ -142,8 +149,7 @@ export function serveDashboardCollector(server, snapshot) {
         if ((session && session !== current) || seen.has(challenge) || seen.size >= 128) return reject();
         session = current;
         seen.add(challenge);
-        const received = Date.now();
-        while (Date.now() <= received) await new Promise((resolve) => setTimeout(resolve, 2));
+        await waitForSampleClock(request);
         const state = snapshot();
         if (child) {
           if (child.exitCode !== null || child.signalCode !== null || state.untracked !== 1) return reject();
