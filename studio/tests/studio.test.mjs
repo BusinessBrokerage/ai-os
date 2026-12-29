@@ -1359,3 +1359,89 @@ test('governor historical lifecycle projection rejects unpinned and unsafe recei
     assert.equal(readEaaEvidence(tmp).governor.status, 'UNAVAILABLE_OR_INVALID');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+
+test('matched CPU pilot registry preserves both outcomes and rejects incomplete or unpinned evidence', async () => {
+  const { projectCpuPilots, readEaaEvidence } = await import('../eaa-evidence.js');
+  const { performanceRegistry, performanceNavigation } = await import('../performance-registry.js');
+  const os = await import('node:os');
+  const names = ['pir-governor-offline-cpu-34f2de1.json', 'pir-governor-offline-qwen-fc94e80.json'];
+  // Synthetic shape fixtures, explicitly not the pinned receipt bytes.
+  const fixture = i => ({ schema_version: 1,
+    scope: `one manually authorized ${i ? 'matched ' : ''}isolated offline CPU-model synthetic code candidate; not Studio dispatch`,
+    source_revision: ['34f2de1765f730523fb6ba7e541abcd42487f389', 'fc94e80bfc286cc6efc6f65714928e95fa2ce76a'][i],
+    comparison_receipt: names[0], authorizes_dispatch: false, release_authorized: false,
+    readiness: 38, decision: 'HOLD', approval: 'AWAITING_HUMAN',
+    model: { id: ['LiquidAI/LFM3-1.7B-GGUF', 'Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF'][i],
+      sha256: ['3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4',
+        'cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046'][i],
+      quantization: 'Q4_K_M', runtime: 'llama.cpp b11960',
+      runtime_sha256: '31cc3a6bc638ac6c48dc4b1b74888f1eaadf3d14227c1e5f67daf9a49541d97a',
+      context_tokens: 512, cpu_threads: 2, max_generated_tokens: 24 },
+    observations: { inference_invocations: 1, runtime_exit: 0, guest_guard_pass: true, guest_exit: 1-i,
+      qemu_exit: 0, owned_qemu_exit_confirmed: true, host_listener_pids_unchanged: true,
+      hosted_inference_calls: 0, hosted_inference_cost: 0, service_elapsed_seconds: 2,
+      reported_model_load_ms: 200, reported_eval_ms: 400, reported_eval_tokens_per_second: 20+i,
+      reported_prompt_eval_tokens: 20, reported_eval_runs: 8, reported_total_eval_tokens: 28,
+      exact_generated_token_count: null, display: 'external', host_ram_sampled_peak_mib: 12000,
+      host_vram_sampled_peak_mib: 600, host_samples: 300, vm_wall_seconds: 170 },
+    quality: { first_pass: i, verified_pass: i, recovered_pass: 0, failure_tag: i ? null : 'wrong_expression' },
+    private_raw_text: 'PRIVATE RAW TEXT',
+  });
+  const lfm = fixture(0), qwen = fixture(1);
+  const pair = projectCpuPilots(lfm, qwen);
+  assert.equal(pair.status, 'HISTORICAL_LOCAL_OBSERVATION');
+  assert.deepEqual(pair.rows.map(row => row.verified_pass), [0, 1]);
+  assert.equal(pair.model_quality, null);
+  assert.equal(pair.dispatch_authorized, false);
+  assert.ok(!JSON.stringify(pair).includes('PRIVATE RAW TEXT'));
+  const reg = performanceRegistry({ cpu_pilots: pair });
+  assert.deepEqual(reg.coverage, { registered: 40, historical: 6, live: 0, unmeasured: 34 });
+  const obs = id => reg.operations.find(o => o.id === id).observation;
+  assert.deepEqual(obs('model.throughput').cpu_pilot_measurements.map(row => row.observed), [20, 21]);
+  assert.equal(obs('model.throughput').observed, null);
+  assert.equal(obs('model.throughput').baseline, null);
+  assert.equal(obs('model.tokens').cpu_pilot_measurements[1].exact_generated_tokens, null);
+  for (const id of ['verify.sandbox', 'verify.command', 'model.cost', 'model.ttft']) assert.equal(obs(id), null);
+  for (const op of reg.operations) assert.ok(Buffer.byteLength(JSON.stringify(performanceNavigation(reg, op.id))) <= 2048);
+  assert.ok(Buffer.byteLength(JSON.stringify(performanceNavigation(reg))) <= 2048);
+  for (const patch of [ { authorizes_dispatch: true }, { release_authorized: true }, { decision: 'PROMOTE' },
+    { source_revision: lfm.source_revision }, { model: { ...qwen.model, cpu_threads: 4 } },
+    { quality: { ...qwen.quality, first_pass: 0 } },
+    { observations: { ...qwen.observations, host_ram_sampled_peak_mib: 13501 } },
+    { observations: { ...qwen.observations, host_vram_sampled_peak_mib: 4801 } },
+    { observations: { ...qwen.observations, exact_generated_token_count: 8 } },
+    { observations: { ...qwen.observations, reported_eval_ms: Infinity } },
+    { observations: { ...qwen.observations, guest_exit: 1 } },
+  ]) assert.equal(projectCpuPilots(lfm, { ...qwen, ...patch }).status, 'UNAVAILABLE_OR_INVALID');
+  assert.equal(projectCpuPilots(lfm, null).status, 'UNAVAILABLE_OR_INVALID');
+  assert.equal(performanceRegistry({ cpu_pilots: { ...pair, dispatch_authorized: true } }).coverage.historical, 0);
+  for (const patch of [{ source: 'PRIVATE PATH' }, { model: 'x'.repeat(3000) },
+    { revision: 'b'.repeat(40) }, { model_sha256: 'a'.repeat(64) }, { receipt_sha256: 'a'.repeat(64) },
+    { reported_eval_runs: 25 }, { host_samples: 10001 }, { sample_window_s: '170' },
+    { sample_window_s: 0.1 }, { decode_ms: 0 }, { prompt_eval_tokens: 0.1 },
+    { sampled_peak_ram_mib: 13501 }, { sampled_peak_vram_mib: 4801 }]) {
+    assert.equal(performanceRegistry({ cpu_pilots: { ...pair, rows: [pair.rows[0], { ...pair.rows[1], ...patch }] } }).coverage.historical, 0);
+  }
+  const governor = { status: 'HISTORICAL_LOCAL_OBSERVATION', workload_scope: 'ISOLATED_LINUX_SYNTHETIC_CPU',
+    revision: 'f0e7dfe59346c8607d4c9a229315f04455c81aa1', source: 'pir-governor-corrected-linux-c9a6b15.json',
+    evidence_commit: 'c9a6b15b0c390b82203f2053b8a89d44546014e8', native_execution_verified: false,
+    gpu_execution_verified: false, active_jobs_known: false, dispatch_authorized: false, release_evidence: false,
+    reservation_state: 'UNCERTAIN', actual_model_invocations: 0, guest_tests: 12, guest_passed: 12,
+    guest_test_seconds: 0.3, vm_wall_seconds: 170, host_sample_count: 155, host_display: 'external',
+    sampled_peak_ram_mib: 10400, sampled_peak_vram_mib: 670 };
+  const combined = performanceRegistry({ governor, cpu_pilots: pair });
+  assert.equal(combined.coverage.historical, 7);
+  assert.equal(combined.operations.find(o => o.id === 'host.ram').observation.observed, 10400);
+  assert.equal(combined.operations.find(o => o.id === 'host.ram').observation.cpu_pilot_measurements.length, 2);
+  for (const op of combined.operations) assert.ok(Buffer.byteLength(JSON.stringify(performanceNavigation(combined, op.id))) <= 2048);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eaa-cpu-pilots-'));
+  try {
+    const dir = path.join(tmp, 'tools', 'ai_forge', 'state');
+    fs.mkdirSync(dir, { recursive: true });
+    assert.equal(readEaaEvidence(tmp).cpu_pilots.status, 'UNAVAILABLE_OR_INVALID');
+    for (const [i, name] of names.entries()) fs.writeFileSync(path.join(dir, name), JSON.stringify(fixture(i)));
+    assert.equal(readEaaEvidence(tmp).cpu_pilots.status, 'UNAVAILABLE_OR_INVALID');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

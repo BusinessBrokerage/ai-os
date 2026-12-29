@@ -220,3 +220,39 @@ host inventory; the reservation remains UNCERTAIN. Existing API/registry
 outputs stay read-only, with dispatch and release authority false.
 New receipt families require their own reviewed scope/validator; do not
 silently replace this pin with a newer revision or a directory scan.
+
+
+### PIR-05: matched offline CPU-model pilot projection
+
+The EAA adapter reads only the two exact local receipt files (both required):
+
+- `pir-governor-offline-cpu-34f2de1.json`, SHA-256
+  `8667b738f97d6f80629b63fa190f20c19ff5f7363a22f339050a53eea35fbce4`.
+- `pir-governor-offline-qwen-fc94e80.json`, SHA-256
+  `715801b2fbf5f8a1458e965be5e5f38b657553e81eaae4f92a954e255fa5a74e`.
+
+Shape validation requires the exact source revisions, model file hashes,
+CPU-only configuration, fixed quality outcomes, no dispatch/release authority,
+resource limits and clean owned exits. Missing, modified, oversized or
+contradictory inputs suppress the pair, not an individual failed attempt.
+The local pins establish continuity, not an independent attestation.
+`cpu_pilots` on the existing EAA read path and its panel reports both attempts
+with exact model identification, runtime/configuration and separate verified
+outcomes. LFM3 failed and Qwen passed the same constrained AST-only test.
+One sample per model does not establish a general quality or performance rank.
+
+The existing exact-ID PIR operations now include discrete
+`cpu_pilot_measurements` for `model.load`, `model.generation` (runtime-reported
+decode duration, wrapper duration separately), `model.throughput`,
+`model.tokens` (prompt evaluation only, exact generated count null),
+`host.ram` and `host.vram`. Existing lifecycle host observations remain intact;
+no aggregate, baseline, percentile or speedup is manufactured. Sensor samples
+are not multiple independent trials. No hosted inference was used; total
+cost/currency and separately timed TTFT, verification and sandbox duration
+remain unmeasured. Local receipt trust is unchanged, and the 2 KiB exact-ID
+MCP navigation budget is retained. The currently running Studio is not
+restarted by this change; loading updated code is a later operational step.
+
+Validation: exact pins, missing/tampered receipts, invalid model/quality/
+resource values, unknown generated tokens, and bounded read-only navigation.
+No routing, admission, promotion, release, or runtime authority is changed.

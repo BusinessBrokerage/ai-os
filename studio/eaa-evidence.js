@@ -129,6 +129,96 @@ export function projectGovernorLifecycle(r) {
     dispatch_authorized: false, release_evidence: false };
 }
 
+// Exactly one matched pair; never scan for or accept arbitrary model receipts.
+const CPU_PILOTS = [
+  { source: 'pir-governor-offline-cpu-34f2de1.json', digest: '8667b738f97d6f80629b63fa190f20c19ff5f7363a22f339050a53eea35fbce4',
+    revision: '34f2de1765f730523fb6ba7e541abcd42487f389', model: 'LiquidAI/LFM3-1.7B-GGUF',
+    modelHash: '3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4', pass: 0 },
+  { source: 'pir-governor-offline-qwen-fc94e80.json', digest: '715801b2fbf5f8a1458e965be5e5f38b657553e81eaae4f92a954e255fa5a74e',
+    revision: 'fc94e80bfc286cc6efc6f65714928e95fa2ce76a', model: 'Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF',
+    modelHash: 'cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046', pass: 1 },
+];
+
+// Pure shape projection for regression fixtures. The filesystem path must
+// additionally verify both byte pins; neither path attests model quality.
+function cpuPilot(r, pin) {
+  const m = r?.model, o = r?.observations, q = r?.quality;
+  const scope = `one manually authorized ${pin.pass ? 'matched ' : ''}isolated offline CPU-model synthetic code candidate; not Studio dispatch`;
+  if (r?.schema_version !== 1 || r.scope !== scope || r.source_revision !== pin.revision
+      || (pin.pass === 1 && r.comparison_receipt !== CPU_PILOTS[0].source)
+      || r.authorizes_dispatch !== false || r.release_authorized !== false
+      || r.readiness !== 38 || r.decision !== 'HOLD' || r.approval !== 'AWAITING_HUMAN'
+      || m?.id !== pin.model || m.sha256 !== pin.modelHash || m.quantization !== 'Q4_K_M'
+      || m.runtime !== 'llama.cpp b11960' || m.runtime_sha256 !== '31cc3a6bc638ac6c48dc4b1b74888f1eaadf3d14227c1e5f67daf9a49541d97a'
+      || m.context_tokens !== 512 || m.cpu_threads !== 2 || m.max_generated_tokens !== 24
+      || o?.inference_invocations !== 1 || o.runtime_exit !== 0 || o.guest_guard_pass !== true
+      || o.guest_exit !== 1 - pin.pass || o.qemu_exit !== 0 || o.owned_qemu_exit_confirmed !== true
+      || o.host_listener_pids_unchanged !== true || o.hosted_inference_calls !== 0 || o.hosted_inference_cost !== 0
+      || q?.first_pass !== pin.pass || q.verified_pass !== pin.pass || q.recovered_pass !== 0
+      || q.failure_tag !== (pin.pass ? null : 'wrong_expression')
+      || !positive(o.service_elapsed_seconds) || !bounded(o.service_elapsed_seconds, 105)
+      || !positive(o.reported_model_load_ms) || !bounded(o.reported_model_load_ms, 105000)
+      || !positive(o.reported_eval_ms) || !bounded(o.reported_eval_ms, o.service_elapsed_seconds * 1000)
+      || !positive(o.reported_eval_tokens_per_second) || !bounded(o.reported_eval_tokens_per_second, 100000)
+      || !count(o.reported_prompt_eval_tokens) || o.reported_prompt_eval_tokens < 1 || o.reported_prompt_eval_tokens > 512
+      || !count(o.reported_eval_runs) || o.reported_eval_runs < 1 || o.reported_eval_runs > 24
+      || o.reported_total_eval_tokens !== o.reported_prompt_eval_tokens + o.reported_eval_runs
+      || o.exact_generated_token_count !== null || o.display !== 'external'
+      || !bounded(o.host_ram_sampled_peak_mib, 13500) || !bounded(o.host_vram_sampled_peak_mib, 4800)
+      || !count(o.host_samples) || o.host_samples < 1 || o.host_samples > 10000
+      || !positive(o.vm_wall_seconds) || !bounded(o.vm_wall_seconds, 340)
+      || o.vm_wall_seconds < o.service_elapsed_seconds) return null;
+  return { source: pin.source, revision: pin.revision, model: pin.model, quantization: 'Q4_K_M',
+    model_sha256: pin.modelHash, receipt_sha256: pin.digest,
+    samples: 1, first_pass: pin.pass, verified_pass: pin.pass, runtime_exit: 0,
+    load_ms: o.reported_model_load_ms, wrapper_ms: o.service_elapsed_seconds * 1000,
+    decode_ms: o.reported_eval_ms, decode_tokens_per_second: o.reported_eval_tokens_per_second,
+    prompt_eval_tokens: o.reported_prompt_eval_tokens, reported_eval_runs: o.reported_eval_runs,
+    exact_generated_tokens: null, hosted_inference_calls: 0, hosted_inference_cost: 0,
+    sampled_peak_ram_mib: o.host_ram_sampled_peak_mib, sampled_peak_vram_mib: o.host_vram_sampled_peak_mib,
+    host_samples: o.host_samples, sample_window_s: o.vm_wall_seconds, host_display: 'external' };
+}
+
+// Defensive boundary for the registry's pure projection API. Keep the
+// exact identity pins in one module, and bound every field it may echo.
+export function validCpuPilotProjection(pair) {
+  return pair?.status === 'HISTORICAL_LOCAL_OBSERVATION'
+    && pair.workload_scope === 'ONE_MATCHED_SYNTHETIC_CPU_PAIR'
+    && pair.runtime === 'llama.cpp b11960' && pair.context_tokens === 512 && pair.cpu_threads === 2
+    && pair.dispatch_authorized === false && pair.release_evidence === false
+    && pair.active_jobs_known === false && pair.model_quality === null
+    && pair.optimization_rank === null && pair.native_execution_verified === false
+    && pair.gpu_execution_verified === false && Array.isArray(pair.rows) && pair.rows.length === 2
+    && pair.rows.every((row, i) => {
+      const pin = CPU_PILOTS[i];
+      return row?.source === pin.source && row.revision === pin.revision && row.model === pin.model
+        && row.model_sha256 === pin.modelHash && row.receipt_sha256 === pin.digest && row.quantization === 'Q4_K_M'
+        && row.samples === 1 && row.first_pass === pin.pass && row.verified_pass === pin.pass && row.runtime_exit === 0
+        && row.exact_generated_tokens === null && row.hosted_inference_calls === 0
+        && row.hosted_inference_cost === 0 && row.host_display === 'external'
+        && positive(row.load_ms) && bounded(row.load_ms, 105000)
+        && positive(row.wrapper_ms) && bounded(row.wrapper_ms, 105000)
+        && positive(row.decode_ms) && bounded(row.decode_ms, row.wrapper_ms)
+        && positive(row.decode_tokens_per_second) && bounded(row.decode_tokens_per_second, 100000)
+        && count(row.prompt_eval_tokens) && row.prompt_eval_tokens >= 1 && row.prompt_eval_tokens <= 512
+        && count(row.reported_eval_runs) && row.reported_eval_runs >= 1 && row.reported_eval_runs <= 24
+        && count(row.host_samples) && row.host_samples >= 1 && row.host_samples <= 10000
+        && positive(row.sample_window_s) && bounded(row.sample_window_s, 340)
+        && row.sample_window_s >= row.wrapper_ms / 1000
+        && bounded(row.sampled_peak_ram_mib, 13500) && bounded(row.sampled_peak_vram_mib, 4800);
+    });
+}
+
+export function projectCpuPilots(lfm, qwen) {
+  const rows = [cpuPilot(lfm, CPU_PILOTS[0]), cpuPilot(qwen, CPU_PILOTS[1])];
+  if (rows.some(row => row === null)) return unavailable();
+  return { status: 'HISTORICAL_LOCAL_OBSERVATION', workload_scope: 'ONE_MATCHED_SYNTHETIC_CPU_PAIR',
+    runtime: 'llama.cpp b11960', context_tokens: 512, cpu_threads: 2, rows,
+    model_quality: null, optimization_rank: null, active_jobs_known: false,
+    native_execution_verified: false, gpu_execution_verified: false,
+    dispatch_authorized: false, release_evidence: false };
+}
+
 export function readEaaEvidence(root) {
   const read = (name, validate, digest = null) => {
     try { return validate(readReceipt(root, name, digest)); } catch { return unavailable(); }
@@ -140,5 +230,10 @@ export function readEaaEvidence(root) {
     profile: read('eaa03-profile-3b0c371.json', profile),
     replay: read('eaa10-replay-readiness.json', replay),
     governor: read(GOVERNOR_RECEIPT, projectGovernorLifecycle, GOVERNOR_DIGEST),
+    cpu_pilots: (() => {
+      try {
+        return projectCpuPilots(...CPU_PILOTS.map(pin => readReceipt(root, pin.source, pin.digest)));
+      } catch { return unavailable(); }
+    })(),
   };
 }

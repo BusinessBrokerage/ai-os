@@ -1781,9 +1781,14 @@
       if (b?.status === 'HISTORICAL_LOCAL_OBSERVATION') {
         lines.push(`R4 snapshot: ${b.planner_status}, ${b.reason_code}; ${b.eligible_episodes ?? 'unknown'}/20 eligible episodes; ${b.actual_runs} benchmark runs; revision ${b.revision.slice(0, 7)}${b.source_worktree_clean ? '' : ' (working tree modified)'}.`);
       } else lines.push('R4 readiness receipt unavailable or invalid.');
+      const pilots = data.cpu_pilots;
+      if (pilots?.status === 'HISTORICAL_LOCAL_OBSERVATION' && pilots.rows?.length === 2) {
+        lines.push('Matched offline CPU pilot (one run each): ' + pilots.rows.map(row =>
+          `${row.model} ${row.verified_pass === 1 ? 'PASS' : 'FAIL'}, ${row.decode_tokens_per_second.toFixed(2)} tok/s, ${(row.wrapper_ms / 1000).toFixed(2)} s wrapper`).join('; ') + '. No hosted inference; no general ranking.');
+      } else lines.push('Matched CPU pilot receipts unavailable or invalid.');
       const coverage = data.performance_registry?.coverage;
       if (coverage) lines.push(`Performance registry: ${coverage.registered} registered operations; ${coverage.historical} historical, ${coverage.live} live, ${coverage.unmeasured} unmeasured.`);
-      lines.push('No model quality, live authorization or release evidence.');
+      lines.push('No general model-quality score, live authorization or release evidence.');
       el.textContent = lines.join(' ');
     } catch { el.textContent = 'Offline evidence unavailable. Live routing: HOLD.'; }
   }

@@ -1,5 +1,6 @@
 // Performance registry v1: a fixed catalog and historical receipt projection.
 // This module does not collect, persist, dispatch, or authorize anything.
+import { validCpuPilotProjection } from './eaa-evidence.js';
 const catalog = [
   ['ui.startup', 'ui', 'ms', 'browser navigation and first usable render'],
   ['ui.render', 'ui', 'ms', 'browser panel rendering'],
@@ -94,6 +95,31 @@ export function performanceRegistry(eaa) {
       sensor_samples: g.host_sample_count, sample_window_s: g.vm_wall_seconds, host_display: g.host_display };
     observations.set('host.ram', { ...host, observed: g.sampled_peak_ram_mib });
     observations.set('host.vram', { ...host, observed: g.sampled_peak_vram_mib });
+  }
+  const pair = eaa?.cpu_pilots;
+  // Preserve the lifecycle host observation; attach two disjoint model-run
+  // observations rather than replacing it or inventing an aggregate/baseline.
+  if (validCpuPilotProjection(pair)) {
+    const fields = [
+      ['model.load', 'load_ms', 'runtime_reported_load_ms'],
+      ['model.generation', 'decode_ms', 'runtime_reported_decode_ms'],
+      ['model.throughput', 'decode_tokens_per_second', 'runtime_reported_decode_rate'],
+      ['model.tokens', 'prompt_eval_tokens', 'runtime_reported_prompt_eval_tokens_only'],
+      ['host.ram', 'sampled_peak_ram_mib', 'sampled_host_maximum'],
+      ['host.vram', 'sampled_peak_vram_mib', 'sampled_host_maximum'],
+    ];
+    for (const [id, field, statistic] of fields) {
+      const measurements = pair.rows.map(row => ({ source: row.source, revision: row.revision,
+        model: row.model, quantization: row.quantization, model_sha256: row.model_sha256, samples: 1, statistic,
+        observed: row[field], first_pass: row.first_pass, verified_pass: row.verified_pass,
+        ...(id.startsWith('host.') ? { sensor_samples: row.host_samples, sample_window_s: row.sample_window_s, host_display: row.host_display } : {}),
+        ...(id === 'model.generation' ? { wrapper_ms: row.wrapper_ms } : {}),
+        ...(id === 'model.tokens' ? { exact_generated_tokens: null, reported_eval_runs: row.reported_eval_runs } : {}) }));
+      const existing = observations.get(id);
+      observations.set(id, { ...(existing ?? { baseline: null, observed: null, samples: null,
+        statistic: 'disjoint_single_run_observations' }), cpu_pilot_measurements: measurements,
+        cpu_pilot_scope: pair.workload_scope });
+    }
   }
   const operations = catalog.map(([id, domain, unit, scope]) => {
     const observation = observations.get(id);
