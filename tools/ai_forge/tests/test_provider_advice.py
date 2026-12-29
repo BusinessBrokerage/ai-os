@@ -517,6 +517,45 @@ class WireFixtureTests(unittest.TestCase):
         self.assertFalse({"models","tools","plugins","user","reasoning"}.intersection(b))
         self.assertTrue(self.inspect()["fixture_pass"])
 
+    def test_two_wire_fixtures_share_quota_without_dispatch(self):
+        for axis in (0, 1):
+            for remaining in (0, 1, 2):
+                windows = tuple(replace(w, remaining=remaining) if i == axis else w
+                                for i, w in enumerate(self.windows))
+                previews = self.wire.prepare_two_fixtures(
+                    self.catalog, catalog_at=NOW, now=NOW, endpoint=self.endpoint,
+                    contract=self.contract, windows=windows)
+                self.assertEqual(len(previews), 2)
+                self.assertEqual(sum(p.body is not None for p in previews), remaining)
+                self.assertTrue(all(p.status == "HOLD" and not p.dispatch_allowed for p in previews))
+                if remaining == 1:
+                    # Individual previews would otherwise both see the same unit.
+                    self.assertIsNotNone(self.prepare(windows=windows).body)
+                    self.assertEqual(previews[1].reason, "batch_quota_or_identity_unproven")
+
+    def test_two_wire_fixtures_keep_response_failures_independent(self):
+        previews = self.wire.prepare_two_fixtures(
+            self.catalog, catalog_at=NOW, now=NOW, endpoint=self.endpoint,
+            contract=self.contract, windows=self.windows)
+        def result(preview, status, data, response_url=None):
+            return self.wire.inspect_fixture_response(
+                preview, request_url=self.wire.URL, request_body=preview.body,
+                status=status, response_url=response_url or self.wire.URL,
+                raw=json.dumps(data).encode())
+        first = result(previews[0], 200, self.good())
+        self.assertTrue(first["fixture_pass"])
+        for status, data, url, reason in (
+                (429, self.good(), None, "rate_limited"),
+                (402, self.good(), None, "payment_required"),
+                (302, self.good(), "https://example.invalid", "redirect_or_endpoint_mismatch"),
+                (200, dict(self.good(), model="another:model"), None, "response_identity_mismatch"),
+                (200, dict(self.good(), usage=dict(self.good()["usage"], cost=1)), None, "nonzero_cost")):
+            second = result(previews[1], status, data, url)
+            self.assertFalse(second["fixture_pass"])
+            self.assertFalse(second["dispatch_allowed"])
+            self.assertEqual(second["reason"], reason)
+        self.assertFalse(first["dispatch_allowed"])
+
     def test_price_and_endpoint_unknown_holds(self):
         for bad in (replace(self.endpoint, price_axes={"prompt":"0","completion":"0"}),
                     replace(self.endpoint, price_axes={**self.endpoint.price_axes,"request":"1"}),

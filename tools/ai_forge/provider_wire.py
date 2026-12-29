@@ -14,7 +14,7 @@ import math
 
 from .provider_advice import (
     FreeRouteContract, QuotaWindow, RequestRequirements,
-    advise_catalog_request, advise_multi_quota, _fresh, _utc,
+    advise_catalog_request, advise_multi_quota, plan_free_first, _fresh, _utc,
     _unique_pairs, _reject_constant,
 )
 
@@ -111,6 +111,29 @@ def validate_fixture_request(preview: WirePreview, *, method: str, url: str, bod
             and preview.status == "HOLD" and preview.dispatch_allowed is False
             and type(body) is bytes and body == preview.body == _body()
             and method == "POST" and url == URL)
+
+
+def prepare_two_fixtures(catalog: bytes, *, catalog_at: datetime, now: datetime,
+                         endpoint: EndpointFixture, contract: FreeRouteContract,
+                         windows: tuple[QuotaWindow, ...]) -> tuple[WirePreview, WirePreview]:
+    """Closed two-request quota simulation. No HTTP, reservation or dispatch.
+
+    The identical synthetic bodies have no worker identity or task association.
+    Never prepare two independent previews against the same available quota.
+    """
+    single = prepare_fixture(catalog, catalog_at=catalog_at, now=now,
+                             endpoint=endpoint, contract=contract, windows=windows)
+    if single.body is None:
+        return single, single
+    requirement = RequestRequirements(INPUT_BOUND, MAX_OUTPUT)
+    proposals = plan_free_first(catalog, observed_at=catalog_at, now=now,
+                                free=(contract,), local=(), windows=windows,
+                                requests=(requirement, requirement))
+    if len(proposals) != 2:
+        return (WirePreview("invalid_batch_proposal"),) * 2
+    result = tuple(single if (row.kind, row.provider, row.model) == ("free", "openrouter", MODEL)
+                   else WirePreview("batch_quota_or_identity_unproven") for row in proposals)
+    return result[0], result[1]
 
 
 def _count(v: object) -> bool:

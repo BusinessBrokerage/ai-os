@@ -774,3 +774,34 @@ commits. This tests Git patch scope, not process or credential isolation.
 Run `python -B -m unittest scripts.test_eaa_lane_review scripts.test_eaa_lanes
 scripts.test_eaa_edit`. PIR: verify.command, retrieval.context, task.route.
 Actual model delivery and trusted worktree ownership evidence remain absent.
+
+### BLD-03c: paired parallel fixed-edit measurement and shared wire quota
+
+`python -B -m scripts.test_eaa_parallel` measures three alternating paired
+serial/parallel trials with two fixed synthetic edits in disposable Git
+worktrees. Both proposals pass the existing scope reviewer and an independent
+AST literal assertion; no generated source or ticket verifier is executed.
+Median pair wall time: serial 2.155 s, parallel 2.020 s (1.067x, 6.3% lower).
+All six pairs passed both assertions; observed worker interval overlap was
+176-191 ms in all three parallel trials. Setup/cleanup and model inference
+are excluded; this is a small fixture result, not production throughput or
+host/process/credential isolation. Receipt: `tools/ai_forge/state/model-comparison/bld03c-parallel-fixture-20261229.json`.
+
+`provider_wire.prepare_two_fixtures` first checks the existing closed synthetic
+request, then debits all required quota dimensions once in the existing
+batch simulator. Two independently prepared requests must not reuse one unit
+of remaining quota. With 0/1/2 remaining in either request window, precisely
+0/1/2 fixture bodies are produced. Responses independently reject 429/402,
+redirects, wrong models and nonzero cost. Identical OK challenge bodies do
+not establish worker identity or task association. All results remain HOLD;
+no HTTP, authorization, fallback or real quota reservation.
+
+Independent review: OpenRouter's previous account receipt lacks fresh
+minute reset and provider-attested scope, Pollinations lacks verified free
+entitlement, and endpoint price/add-on/data-policy evidence is incomplete.
+For host isolation, plan an independently authorized, offline two-worker
+fixture with distinct OS identities, private roots and cgroups, synthetic
+credential markers, negative cross-lane access tests, independent cleanup
+and fail-closed crash reconciliation. Git scope is not an OS sandbox.
+PIR: task.route, verify.command. Actual provider usage, live dispatch,
+inference time, host isolation and verified model coding remain unmeasured.
