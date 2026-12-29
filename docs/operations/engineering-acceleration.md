@@ -759,3 +759,18 @@ resource reservations, and one independent integration review. A Git
 worktree alone is not a security sandbox. No production dispatch.
 PIR: task.route, retrieval.context, verify.command. Actual overhead, agent
 runtime, token/cost and verified delivery quality remain unmeasured.
+
+### BLD-03b: disposable Git candidate boundaries
+
+`scripts/eaa_lane_review.py` checks at most two exact candidate commits with
+one parent equal to the current pinned manifest revision. Require exactly one
+owned regular file modified with unchanged file type/mode, independent declared
+function-body scope, exact bytes outside that body, unchanged AST signature
+and surrounding definitions, bounded edit envelope and syntax validation.
+No patch apply, merge, verifier invocation or authority. Real disposable
+Git worktrees in tests produce fixed synthetic commits and reject edits to
+other files, symbols, signature, policy, oversized edit and stale/duplicate
+commits. This tests Git patch scope, not process or credential isolation.
+Run `python -B -m unittest scripts.test_eaa_lane_review scripts.test_eaa_lanes
+scripts.test_eaa_edit`. PIR: verify.command, retrieval.context, task.route.
+Actual model delivery and trusted worktree ownership evidence remain absent.
