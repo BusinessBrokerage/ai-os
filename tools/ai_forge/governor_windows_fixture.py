@@ -525,8 +525,15 @@ if sys.stdin.buffer.read(1) == b'g':
 
 
 @contextmanager
-def disposable_job_tree(child):
-    """Contain only a controller-owned child blocked on private stdin."""
+def disposable_job_tree(child, *, commit_limit_mib=None):
+    """Contain a blocked owned child; optionally enforce a bounded commit cap.
+
+    This is job committed memory, not total physical host usage or GPU memory.
+    It does not isolate filesystem or network access.
+    """
+    if commit_limit_mib is not None and (type(commit_limit_mib) is not int
+                                        or not 1 <= commit_limit_mib <= 512):
+        raise ValueError("invalid disposable job commit limit")
     api = _Api()
     handle = api.CreateJobObjectW(None, None)
     api.check(handle)
@@ -559,7 +566,16 @@ def disposable_job_tree(child):
             raise PermissionError("job handle not empty and private")
         limits = ExtendedLimit()
         limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if commit_limit_mib is not None:
+            limits.basic.flags |= 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
+            limits.job_memory = commit_limit_mib * 1024 * 1024
         api.check(set_info(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
+        observed, returned = ExtendedLimit(), w.DWORD()
+        api.check(api.QueryInformationJobObject(handle, 9, ctypes.byref(observed),
+                                                ctypes.sizeof(observed), ctypes.byref(returned)))
+        if (returned.value != ctypes.sizeof(observed) or observed.basic.flags != limits.basic.flags
+                or observed.job_memory != limits.job_memory):
+            raise PermissionError("disposable job limits unverified")
         api.check(api.AssignProcessToJobObject(handle, int(child._handle)))
         assigned = True
         owner = windows_identity(child.pid)

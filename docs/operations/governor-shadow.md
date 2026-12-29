@@ -1091,3 +1091,28 @@ Three independent read-only reviews provided these next-step candidates:
 PIR `verify.command`, `verify.sandbox`: fixture ownership regression only.
 No local model calls, no native runtime inference or measured speedup. Host
 inventory and protected admission remain unverified; real dispatch HOLD.
+
+### Bounded runtime diagnostic preparation
+
+The controller-owned Windows Job Object now optionally accepts a bounded
+1–512 MiB committed-memory ceiling, rejects invalid values before any OS
+call, and reads back the kernel limit flags and byte ceiling before assigning
+its blocked child. A native 64-bit fixture independently read back a 512 MiB
+limit and kill-on-close flag, then released and reaped a fixed Python child.
+This is committed-memory accounting for that disposable tree, not host-wide
+RAM or VRAM control, network isolation, or permission to launch inference.
+Existing callers retain their prior cap behavior.
+
+The follow-up read-only Ollama source review found an additional hard blocker:
+[`server/routes.go` at the pinned revision](https://github.com/ollama/ollama/blob/e26e8ad74e547a85e3c723c7410cee2ffe87cedf/server/routes.go)
+starts GPU discovery unconditionally after the listener log, before HTTP
+serving. [The pinned discovery runner](https://github.com/ollama/ollama/blob/e26e8ad74e547a85e3c723c7410cee2ffe87cedf/discover/runner.go)
+can run up to 90 seconds on Windows; [its llama-server helper](https://github.com/ollama/ollama/blob/e26e8ad74e547a85e3c723c7410cee2ffe87cedf/discover/llama_server.go)
+uses another randomized loopback port. CPU visibility flags and NO_CLOUD
+cannot prove that native discovery opens no other ports or GPU devices. HTTP
+proxy settings and the Job Object cannot enforce network isolation. Do not
+repeat native host startup until independent isolation is proven. This does
+not establish the cause of the earlier timeout. No Ollama runtime was launched.
+
+PIR `verify.command`, `verify.sandbox`: bounded native Windows fixture and
+regressions; host peak memory and performance not measured. Dispatch HOLD.

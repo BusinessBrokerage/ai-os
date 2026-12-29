@@ -524,6 +524,39 @@ print(json.dumps(fixture_preview_client(name, ProcessIdentity('windows', int(pid
             self.assertEqual(store.begin_fixture(job_id="blocked", ram_mib=1500, vram_mib=0,
                                                  gpu=False, sample=good)["decision"], "HOLD")
 
+    def test_disposable_commit_limit_rejects_bad_bounds_before_os_access(self):
+        from tools.ai_forge.governor_windows_fixture import disposable_job_tree
+        for value in (True, 0, -1, 513, 512.0, "512"):
+            with self.subTest(value=value), patch("tools.ai_forge.governor_windows_fixture._Api") as api:
+                with self.assertRaises(ValueError), disposable_job_tree(None, commit_limit_mib=value):
+                    self.fail("invalid cap accepted")
+                api.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_disposable_commit_limit_is_kernel_verified_before_release(self):
+        from tools.ai_forge.governor_windows_fixture import disposable_job_tree, fixture_job_members
+        if ctypes.sizeof(ctypes.c_void_p) != 8:
+            self.skipTest("raw structure assertion requires 64-bit Windows")
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c", "import sys; sys.stdin.buffer.read(1)"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as child:
+            try:
+                with disposable_job_tree(child, commit_limit_mib=512) as handle:
+                    self.assertEqual(fixture_job_members(handle), (windows_identity(child.pid),))
+                    real = _Api().QueryInformationJobObject
+                    # Inspect the actual kernel-provided structure via a separate call.
+                    buf, returned = ctypes.create_string_buffer(144), w.DWORD()
+                    self.assertTrue(real(handle, 9, buf, len(buf), ctypes.byref(returned)))
+                    self.assertEqual(returned.value, 144)
+                    self.assertEqual(w.DWORD.from_buffer(buf, 16).value, 0x2200)
+                    self.assertEqual(ctypes.c_size_t.from_buffer(buf, 120).value, 512 * 1024 * 1024)
+                    child.communicate(input=b"q", timeout=5)
+                    self.assertEqual(child.returncode, 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_disposable_job_tree_scoped_inventory(self):
         from tools.ai_forge.governor import live_snapshot
