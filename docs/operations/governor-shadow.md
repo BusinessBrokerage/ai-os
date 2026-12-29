@@ -1733,3 +1733,53 @@ authorized actual coding trial must run control before generation,
 use bounded output and record actual model candidate outcome.
 PIR-06A remains HOLD; readiness 38/100, release HOLD,
 approval AWAITING_HUMAN.
+
+
+### Authorized instruction-formatted CPU coding retry rejected (PIR-06A)
+
+At clean source `b9df965a4c312a9afadee4a5286d0d6fdc3974fc`, one independently
+reviewed offline VM retried the same helper with pinned Qwen Coder,
+llama.cpp, Node and libatomic. The known-good control ran **before**
+generation and passed 21/21. Manually composed instruction delimiters
+based on the [publisher tokenizer configuration](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct/commit/71754d9e15bcc0c2223ad2854682b4ea58fd6f66),
+1,024 context, 512 maximum generated tokens, two CPU threads, no
+embedded template evaluation. Compared with prior raw-completion
+attempt, both prompt formatting and output cap changed; no isolated
+speed/quality improvement attribution. Same isolated 2,304 MiB guest
+and unchanged fixed cooperative verifier; no host generated-code
+execution, real dispatch, patch adoption or hosted inference.
+
+**Runtime PASS, candidate FAIL (12/21 fixed cases).** Generated a
+complete fenced function, but treated zero values as missing, checked
+ID-set sizes rather than equality, sorted input arrays in place, used
+coercing numeric checks and overflow-prone midpoint arithmetic.
+Failed cases: zero, odd/reordered, even, missing, string ms, null row, case sensitive, not boolean, huge finite.
+First pass 0, recovered 0, verified 0; no further same-ticket model
+attempt authorized. This is a task-specific result, not a general model
+ranking. Previously interrupted/unverified runs remain separate.
+Cooperative tests and JSON-observable mutation checks do not prove
+adversarial containment or universal correctness.
+
+Wrapper 19.267 s, load 1489.41 ms, prompt evaluation 165
+tokens in 1488.28 ms, decode 374 runs in 16626.69 ms (22.49 tok/s),
+539 reported evaluation tokens; exact generated tokens unknown.
+Candidate verification wrapper 0.116 s, exit 1; control
+reported 60 ms service, candidate reported 95 ms service. Guest
+sampled cgroup peak 943038464 bytes differs
+from systemd 1.7M summary; retain separate observations. Guest exit 1,
+QEMU exit 0, owned exit confirmed. Host listeners and input hashes
+unchanged; 349 samples, RAM peak 12410.13
+MiB, VRAM 695 MiB external, VM duration
+199.172 s including offline boot. Durable journal and
+receipt retained; no supervisor-crash containment claim.
+
+Ignored receipt `pir-governor-coding-retry-b9df965.json` SHA-256 `30db0095f6619279b4767dff5a5cfdfb72cf4d204fd0e30adec2dfeb1dcdb35c`;
+raw evidence under `governor-linux-fixture/coding-b9df965/`;
+journal SHA-256 `d44f16525da92a7b27641abe920ec3d5219e6acd079c465cb5747d6b0b6e7cb6`, VM receipt
+SHA-256 `083f8c222e9781f2442460fd433c2f43c5eb116eaacba73a6d1dcd4c0027796e`.
+PIR model.load/generation/throughput/tokens, verify.sandbox/command,
+host.ram/host.vram. Next: keep 1.5B CPU as bounded scout/simple
+completion candidate; do not promote complex builder route on this
+result. Escalate this task for review or split future distinct tasks,
+not another same-ticket generation. PIR-06A HOLD; readiness 38/100,
+release HOLD, approval AWAITING_HUMAN.
