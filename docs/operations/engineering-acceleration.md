@@ -1003,3 +1003,31 @@ sole-membership, cleanup, isolation and resource checks stay unchanged.
 Neither session/new nor a model/provider request was attempted. Re-run only
 with specific authorization; no live dispatch or release evidence.
 PIR: verify.sandbox, verify.command, host.ram, host.vram; no model performance.
+
+### BLD-03j: bounded native two-process initialization fixture
+
+At e1e4884 the authorized retry captured OpenCode 2.6.7 ACP v1 again.
+The direct worker PID 646 and child PID 653 had verified same UID/GID;
+child birth ticks 16133, parent PID 646, executable basename `opencode`,
+no-new-privileges 1, device 64769, inode 16238. This is observational
+provenance, not proof of executable equality or a complete lifecycle.
+The sole-process guard still rejected the run (guest exit 1), no OOM or
+PID-limit events; guest peak 174964736 bytes, guest test 2.181 s, host
+165.875 s, 160 samples, RAM 11455.29 MiB/VRAM 95 MiB external. Base/seed
+unchanged, owned VM exit confirmed. Local receipt SHA256
+`8da86d03ca6646f622db3f510603c4b44bd18ce2d464a6399879cfe5c97d46f8`.
+
+The fixture now requires exactly the observed direct two-member shape,
+with the root and child matching the device/inode of the pre-hashed
+root-owned executable, restricted credentials, no-new-privileges,
+correct parentage and stable identities across two observations. Pin
+both observed processes using Linux pidfds, retain the original
+cgroup placement/kill, empty inventory and removal checks, and require
+exit notifications from both pidfds before a success receipt. Unknown
+or extra processes still fail closed. PID-limit and memory-limit events
+must be zero, including final counters and peak checked after cgroup
+emptying and before removal. This applies only to the disposable offline initialize
+fixture; snapshots are not full continuous process-tree attestation.
+No session creation, model/provider request, authorization or release.
+PIR: verify.sandbox, verify.command, host.ram, host.vram; fresh Linux
+run required for runtime evidence.

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import select
 import shutil
 import stat
 import subprocess
@@ -185,6 +186,57 @@ def _member_observation(pid):
             'device': info.st_dev, 'inode': info.st_ino}
 
 
+
+def _native_tree_snapshot(cg, child, identity, runtime_key):
+    """Verify only the two-process shape observed for this pinned fixture."""
+    members = _members(cg)
+    if len(members) != 2 or child.pid not in members:
+        raise RuntimeError('unexpected native process count')
+    observations = {pid: _member_observation(pid) for pid in sorted(members)}
+    if (_members(cg) != members or _identity(child.pid) != identity
+            or child.poll() is not None):
+        raise RuntimeError('native tree changed during observation')
+    for pid, row in observations.items():
+        expected_parent = os.getpid() if pid == child.pid else child.pid
+        if (row['pid'] != pid or row['parent_pid'] != expected_parent
+                or row['no_new_privs'] != 1 or row['executable'] != 'opencode'
+                or (row['device'], row['inode']) != runtime_key):
+            raise RuntimeError('native process provenance mismatch')
+    if observations[child.pid]['birth'] != identity.birth:
+        raise RuntimeError('native root birth mismatch')
+    return observations
+
+
+def _pin_native_tree(cg, child, identity, runtime_key):
+    """Pidfds bind the observed identities across teardown; no PID-based kill."""
+    first = _native_tree_snapshot(cg, child, identity, runtime_key)
+    handles = []
+    try:
+        for pid in first:
+            handles.append(os.pidfd_open(pid, 0))
+        if _native_tree_snapshot(cg, child, identity, runtime_key) != first:
+            raise RuntimeError('native process identities changed during pinning')
+        if any(_pidfd_exited(fd, 0) for fd in handles):
+            raise RuntimeError('native process exited during pinning')
+        return first, handles
+    except BaseException:
+        for fd in handles:
+            os.close(fd)
+        raise
+
+
+def _pidfd_exited(fd, timeout_ms):
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    events = poller.poll(timeout_ms)
+    if not events:
+        return False
+    if any(key != fd or flags & (select.POLLERR | select.POLLNVAL)
+           for key, flags in events):
+        raise RuntimeError('pidfd exit observation failed')
+    return any(flags & select.POLLIN for _, flags in events)
+
+
 def _post_capture_status(child, cg, identity, output):
     # Evaluate separately: a single compound guard concealed the failing axis.
     # This is diagnostic only; unknown/extra members never authorize a pass.
@@ -229,7 +281,23 @@ def _validate_initialize(stdout):
         raise ValueError('unexpected native runtime identity')
 
 
-def _reap(cg, child):
+
+def _check_resource_evidence(peak, events, pid_events):
+    if (type(peak) is not int or not 0<peak<=CAP or events is None
+            or any(events.get(k)!='0' for k in ('oom','oom_kill','max'))
+            or pid_events is None or pid_events.get('max')!='0'):
+        raise RuntimeError('resource ceiling or OOM evidence failed')
+
+
+def _final_resources(cg):
+    peak = int((cg/'memory.peak').read_text())
+    events = dict(line.split() for line in (cg/'memory.events').read_text().splitlines())
+    pid_events = dict(line.split() for line in (cg/'pids.events').read_text().splitlines())
+    _check_resource_evidence(peak, events, pid_events)
+    return peak
+
+
+def _reap(cg, child, verify_resources=False):
     # No communicate() here: untrusted pipe output must never accumulate during
     # cleanup. cgroup.kill plus exact owned direct-child fallback are independent.
     try:
@@ -249,7 +317,10 @@ def _reap(cg, child):
     wait_for(lambda: 'populated 0' in (cg/'cgroup.events').read_text())
     if _members(cg):
         raise RuntimeError('cgroup still populated')
-    cg.rmdir()
+    try:
+        return _final_resources(cg) if verify_resources else None
+    finally:
+        cg.rmdir()
 
 
 def run_native_initialize():
@@ -262,10 +333,13 @@ def run_native_initialize():
     root.mkdir(mode=0o700)
     try:
         runtime,work,env=_prepare(root)
+        info=runtime.stat()  # _prepare already hashed the root-owned immutable file
+        runtime_key=(info.st_dev,info.st_ino)
         cg=base/root.name
         cg.mkdir()
         child=None
         read_fd=write_fd=None
+        handles=[]
         try:
             for field,value in [('memory.max',CAP), ('memory.swap.max',0), ('pids.max',PIDS)]:
                 (cg/field).write_text(str(value))
@@ -296,16 +370,21 @@ def run_native_initialize():
             output=_capture(child,start+DEADLINE_S)
             diagnostic = _post_capture_status(child, cg, identity, output)
             if (diagnostic['identity_matched'] is not True
-                    or diagnostic['pre_cleanup_returncode'] is not None
-                    or diagnostic['members'] != [child.pid]):
+                    or diagnostic['pre_cleanup_returncode'] is not None):
                 print('EAA_NATIVE_DIAGNOSTIC='+json.dumps(diagnostic), flush=True)
                 raise RuntimeError('native worker identity or cgroup membership lost')
+            try:
+                tree,handles=_pin_native_tree(cg,child,identity,runtime_key)
+            except (OSError, RuntimeError, ValueError, KeyError, AttributeError):
+                print('EAA_NATIVE_DIAGNOSTIC='+json.dumps(diagnostic), flush=True)
+                raise
             peak=diagnostic['peak_cgroup_bytes']
             events=diagnostic['memory_events']
-            if (type(peak) is not int or not 0<peak<=CAP or events is None
-                    or events.get('oom')!='0' or events.get('oom_kill')!='0'):
+            try:
+                _check_resource_evidence(peak,events,diagnostic['pids_events'])
+            except RuntimeError:
                 print('EAA_NATIVE_DIAGNOSTIC='+json.dumps(diagnostic), flush=True)
-                raise RuntimeError('resource ceiling or OOM evidence failed')
+                raise
             matched=True
             try:
                 _validate_initialize(output['stdout'])
@@ -316,12 +395,19 @@ def run_native_initialize():
             for fd in (read_fd,write_fd):
                 if fd is not None:
                     os.close(fd)
-            _reap(cg,child)
+            try:
+                final_peak=_reap(cg,child,verify_resources=bool(handles))
+                if handles and not all(_pidfd_exited(fd, 3000) for fd in handles):
+                    raise RuntimeError('native pidfd exit not verified')
+            finally:
+                for fd in handles:
+                    os.close(fd)
         return {'scope':'native_offline_initialize_only','decision':'HOLD',
                 'initialize_identity_matched':matched,'session_created':False,
                 'dispatch_allowed':False,'release_evidence':False,
                 'provider_requests_verified':False,'request_count':1,'elapsed_s':elapsed,
-                'peak_cgroup_bytes':peak,'runtime_sha256':RUNTIME_SHA256,'owned_cleanup':True,
+                'peak_cgroup_bytes':final_peak,'runtime_sha256':RUNTIME_SHA256,'owned_cleanup':True,
+                'process_tree':tree,'pidfd_exit_verified':True,
                 'stdout_b64':base64.b64encode(output['stdout']).decode('ascii'),
                 'stderr_b64':base64.b64encode(output['stderr']).decode('ascii')}
     finally:
@@ -392,6 +478,59 @@ class NativeControllerTests(unittest.TestCase):
                 patch.object(Path,'stat',return_value=SimpleNamespace(st_dev=1,st_ino=2)):
             with self.assertRaises(RuntimeError):
                 _member_observation(43)
+
+    def test_final_resources_reject_late_oom_limit_or_missing_counters(self):
+        for memory,pids,ok in [('oom 0\noom_kill 0\nmax 0','max 0',True),
+                               ('oom 1\noom_kill 0\nmax 0','max 0',False),
+                               ('oom 0\noom_kill 0\nmax 1','max 0',False),
+                               ('oom 0\noom_kill 0\nmax 0','max 1',False),
+                               ('oom 0\noom_kill 0','max 0',False)]:
+            with patch.object(Path,'read_text',side_effect=['1024',memory,pids]):
+                if ok:
+                    self.assertEqual(_final_resources(Path('fixture')),1024)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        _final_resources(Path('fixture'))
+
+    def test_native_tree_requires_exact_pinned_parent_and_child(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        root=Mock(pid=42)
+        root.poll.return_value=None
+        identity=SimpleNamespace(birth='123')
+        rows={42:{'pid':42,'birth':'123','parent_pid':os.getpid(),
+                  'no_new_privs':1,'executable':'opencode','device':1,'inode':2},
+              43:{'pid':43,'birth':'124','parent_pid':42,
+                  'no_new_privs':1,'executable':'opencode','device':1,'inode':2}}
+        with patch(__name__+'._members', return_value={42,43}), \
+                patch(__name__+'._identity',return_value=identity), \
+                patch(__name__+'._member_observation',side_effect=rows.__getitem__):
+            self.assertEqual(_native_tree_snapshot(Path('fixture'),root,identity,(1,2)),rows)
+            for field,bad in [('parent_pid',99),('no_new_privs',0),('inode',3),('device',3),('executable','other')]:
+                with self.subTest(field=field):
+                    saved=rows[43][field]
+                    rows[43][field]=bad
+                    with self.assertRaises(RuntimeError):
+                        _native_tree_snapshot(Path('fixture'),root,identity,(1,2))
+                    rows[43][field]=saved
+        for members in ({42},{42,43,44},{43,44}):
+            with patch(__name__+'._members',return_value=members), self.assertRaises(RuntimeError):
+                _native_tree_snapshot(Path('fixture'),root,identity,(1,2))
+
+    def test_native_tree_pin_requires_same_snapshot_and_unexited_pidfds(self):
+        first={42:{'birth':'123'},43:{'birth':'124'}}
+        for second,exited in [(first,False),({42:{'birth':'123'},43:{'birth':'125'}},False),(first,True)]:
+            with patch(__name__+'._native_tree_snapshot',side_effect=[first,second]), \
+                    patch.object(os,'pidfd_open',side_effect=[10,11],create=True), \
+                    patch(__name__+'._pidfd_exited',return_value=exited), \
+                    patch.object(os,'close') as close:
+                if second==first and not exited:
+                    self.assertEqual(_pin_native_tree(None,None,None,None),(first,[10,11]))
+                    close.assert_not_called()
+                else:
+                    with self.assertRaises(RuntimeError):
+                        _pin_native_tree(None,None,None,None)
+                    self.assertEqual([x.args for x in close.call_args_list],[(10,),(11,)])
 
     def test_initialize_alone_and_exact_runtime_identity(self):
         response={'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'agentInfo':{'name':AGENT_NAME,'version':VERSION}}}
