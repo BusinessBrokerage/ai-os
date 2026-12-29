@@ -5,7 +5,8 @@ import unittest
 import json
 
 from tools.ai_forge.provider_advice import (PoolObservation, RouteObservation, advise, project_snapshot,
-    project_catalog, advise_catalog_request, RequestRequirements)
+    project_catalog, advise_catalog_request, RequestRequirements, QuotaKey, QuotaWindow,
+    FreeRouteContract, LocalRouteHint, advise_multi_quota, plan_free_first)
 
 NOW = datetime(2026, 12, 29, 16, tzinfo=timezone.utc)
 POOL = PoolObservation("example", "shared", "requests", 50, 50, NOW,
@@ -245,6 +246,117 @@ class CatalogContractTests(unittest.TestCase):
         for raw in (b" " * (2 * 1024 * 1024 + 1), b'{"data":[],"data":[]}', b"not-json"):
             self.assertEqual(self.advice(raw=raw).reason, "invalid_catalog")
 
+
+
+
+class MultiQuotaTests(unittest.TestCase):
+    def setUp(self):
+        self.route = replace(ROUTE, provider="openrouter", model="vendor/model:free")
+        self.rpm = QuotaKey("openrouter", "shared", "rpm")
+        self.tpm = QuotaKey("openrouter", "shared", "tpm")
+        self.rpd = QuotaKey("openrouter", "account", "rpd")
+        self.keys = (self.rpm, self.tpm, self.rpd)
+        self.contract = FreeRouteContract(self.route, self.keys, True, True)
+        self.windows = (QuotaWindow(self.rpm, 2, 2, NOW, NOW + timedelta(seconds=30)),
+                        QuotaWindow(self.tpm, 1000, 1000, NOW, NOW + timedelta(seconds=30)),
+                        QuotaWindow(self.rpd, 10, 10, NOW, NOW + timedelta(hours=4)))
+        self.requirements = RequestRequirements(300, 100)
+        self.local = LocalRouteHint("lmstudio", "local/model", NOW, True, True, True, True)
+        row = CatalogContractTests().row()
+        rows = [row, dict(row, id="vendor/second:free"),
+                dict(row, providerID="lmstudio", id="local/model",
+                     package="@opencode/ai/providers/openai-compatible")]
+        self.raw = json.dumps({"data": rows}).encode()
+
+    def check(self, reason, contract=None, windows=None, requirements=None, now=NOW):
+        result = advise_multi_quota(contract if contract is not None else self.contract,
+                                    self.windows if windows is None else windows, now=now,
+                                    requirements=requirements if requirements is not None else self.requirements)
+        self.assertEqual(result.reason, reason)
+        self.assertIs(result.dispatch_allowed, False)
+        self.assertEqual(result.candidate, reason == "multi_quota_candidate_only")
+
+    def test_all_windows_are_required_not_added(self):
+        self.check("multi_quota_candidate_only")
+        for i in range(len(self.windows)):
+            windows = list(self.windows)
+            windows[i] = replace(windows[i], remaining=0)
+            self.check("quota_insufficient", windows=tuple(windows))
+        self.check("missing_quota_window", windows=self.windows[:2])
+        self.check("invalid_quota_inventory", windows=self.windows + self.windows[:1])
+        self.check("quota_coverage_not_proven", contract=replace(self.contract, required_windows=(self.rpm, self.rpd)))
+
+    def test_coverage_and_policy_are_explicit(self):
+        for bad in (False, None, 1):
+            self.check("quota_coverage_not_proven", contract=replace(self.contract, coverage_complete=bad))
+            self.check("tier_policy_not_proven", contract=replace(self.contract, policy_eligible=bad))
+        self.check("quota_coverage_not_proven", contract=replace(self.contract, required_windows=(self.rpm, self.rpm)))
+        foreign = QuotaKey("other", "shared", "rpm")
+        self.check("quota_coverage_not_proven", contract=replace(self.contract, required_windows=(foreign,)))
+        unsupported = QuotaKey("openrouter", "shared", "neurons/day")
+        self.check("quota_coverage_not_proven", contract=replace(self.contract, required_windows=(unsupported,)))
+        self.check("cost_not_proven", contract=replace(self.contract, route=replace(self.route, paid_fallback_disabled=False)))
+        self.check("data_scope_not_proven", contract=replace(self.contract, route=replace(self.route, data_scope_allowed=False)))
+        self.check("route_not_ready", contract=replace(self.contract, route=replace(self.route, availability="degraded")))
+
+    def test_short_windows_have_short_freshness_and_no_assumed_reset(self):
+        self.check("stale_quota_window", windows=(replace(self.windows[0], observed_at=NOW-timedelta(seconds=16)),) + self.windows[1:])
+        self.check("stale_quota_window", windows=(replace(self.windows[0], observed_at=NOW+timedelta(seconds=1)),) + self.windows[1:])
+        for deadline in (None, NOW, NOW+timedelta(seconds=61)):
+            self.check("unknown_or_expired_window", windows=(replace(self.windows[0], reset_at=deadline),) + self.windows[1:])
+        self.check("stale_quota_window", windows=self.windows[:2] + (replace(self.windows[2], observed_at=NOW-timedelta(minutes=6)),))
+        for value in (None, True, -1, 3):
+            self.check("unknown_or_invalid_quota", windows=(replace(self.windows[0], remaining=value),) + self.windows[1:])
+        self.check("unknown_token_bound", requirements=RequestRequirements(None, 100))
+        self.check("quota_insufficient", requirements=RequestRequirements(950, 100))
+
+    def plan(self, free=None, local=None, windows=None, requests=None, raw=None):
+        result = plan_free_first(self.raw if raw is None else raw, observed_at=NOW, now=NOW,
+                                 free=(self.contract,) if free is None else free,
+                                 local=(self.local,) if local is None else local,
+                                 windows=self.windows if windows is None else windows,
+                                 requests=(self.requirements,) if requests is None else requests)
+        self.assertTrue(all(x.dispatch_allowed is False for x in result))
+        return result
+
+    def test_serial_batch_shares_quota_across_models_and_accounts(self):
+        second = replace(self.contract, route=replace(self.route, model="vendor/second:free"))
+        # The second model has the same account quota. Do not sum two model entries.
+        result = self.plan(free=(self.contract, second), requests=(self.requirements,)*3)
+        self.assertEqual([x.kind for x in result], ["free", "free", "local"])
+        self.assertEqual(self.windows[0].remaining, 2)  # pure simulation
+        # Exhaust daily shared account even when the two minute pools have room.
+        daily_one = replace(self.windows[2], remaining=1)
+        result = self.plan(free=(self.contract, second), windows=self.windows[:2]+(daily_one,),
+                           requests=(self.requirements,)*2)
+        self.assertEqual([x.kind for x in result], ["free", "local"])
+
+    def test_independent_minute_pools_still_share_daily_account(self):
+        alt = QuotaKey("openrouter", "other-model", "rpm")
+        other = replace(self.contract, route=replace(self.route, pool_id="other-model", model="vendor/second:free"),
+                        required_windows=(alt, self.rpd))
+        windows = (replace(self.windows[0], remaining=1), self.windows[1],
+                   replace(self.windows[2], remaining=2), replace(self.windows[0], key=alt, remaining=1))
+        result = self.plan(free=(self.contract, other), windows=windows, requests=(self.requirements,)*3)
+        self.assertEqual([(x.kind,x.model) for x in result], [("free",self.route.model),
+                         ("free",other.route.model),("local",self.local.model)])
+
+    def test_failed_candidate_does_not_consume_quota(self):
+        unavailable_model = replace(self.contract, route=replace(self.route, model="vendor/missing:free"))
+        result = self.plan(free=(unavailable_model,self.contract),
+                           windows=(replace(self.windows[0], remaining=1),)+self.windows[1:])
+        self.assertEqual(result[0].model, self.route.model)
+
+    def test_never_select_paid_or_unproven_local(self):
+        for bad in (replace(self.local, resident_ready=False), replace(self.local, resource_preview_fits=False),
+                    replace(self.local, policy_eligible=False), replace(self.local, provider="openrouter")):
+            result = self.plan(free=(), local=(bad,))
+            self.assertEqual(result[0].kind, "hold")
+            self.assertIn("paid_review_required", result[0].reason)
+        self.assertEqual(self.plan(free=(), raw=b"invalid")[0].kind, "hold")
+        self.assertEqual(self.plan(free=(), requests=(RequestRequirements(300,100,structured_output=True),))[0].kind, "hold")
+        self.assertEqual(self.plan(windows=self.windows+self.windows[:1])[0].reason, "invalid_quota_inventory")
+        self.assertEqual(self.plan(requests=(self.requirements,)*65)[0].reason, "invalid_plan")
 
 
 if __name__ == "__main__":

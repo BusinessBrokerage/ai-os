@@ -59,19 +59,7 @@ def _count(value: object) -> bool:
     return type(value) is int and value >= 0
 
 
-def advise(
-    route: RouteObservation,
-    pools: tuple[PoolObservation, ...],
-    *,
-    now: datetime,
-    request_tokens_upper_bound: int | None,
-) -> Advice:
-    """Return bounded, non-authorizing advice for a single proposed request.
-
-    Token bounds must include all input/output/reasoning overhead. Unknown
-    reset, quota, availability or cost is HOLD. No synthetic evidence can
-    be converted into live dispatch authority here.
-    """
+def _free_eligibility(route: RouteObservation, now: datetime) -> Advice | None:
     if not _utc(now):
         return Advice("invalid_clock")
     if not route.provider or not route.model or not route.pool_id:
@@ -92,6 +80,25 @@ def advise(
         return Advice("cost_not_proven")
     if route.data_scope_allowed is not True:
         return Advice("data_scope_not_proven")
+    return None
+
+
+def advise(
+    route: RouteObservation,
+    pools: tuple[PoolObservation, ...],
+    *,
+    now: datetime,
+    request_tokens_upper_bound: int | None,
+) -> Advice:
+    """Return bounded, non-authorizing advice for a single proposed request.
+
+    Token bounds must include all input/output/reasoning overhead. Unknown
+    reset, quota, availability or cost is HOLD. No synthetic evidence can
+    be converted into live dispatch authority here.
+    """
+    eligibility = _free_eligibility(route, now)
+    if eligibility is not None:
+        return eligibility
     matches = [
         pool for pool in pools
         if (pool.provider, pool.pool_id) == (route.provider, route.pool_id)
@@ -382,15 +389,19 @@ def advise_catalog_request(raw: bytes, *, observed_at: datetime, now: datetime,
                            provider: str, model: str, requirements: RequestRequirements) -> Advice:
     """Evaluate exact native catalog identity and capability hints, not wire or quota authority."""
     view = project_catalog(raw, observed_at=observed_at, now=now)
+    return _catalog_advice(view, {(row["provider"], row["model"]): row for row in view["models"]},
+                           provider, model, requirements)
+
+
+def _catalog_advice(view: dict, index: dict, provider: str, model: str,
+                    requirements: RequestRequirements) -> Advice:
     if not view["catalog_valid"]:
         return Advice("invalid_catalog")
     if not view["catalog_fresh"]:
         return Advice("stale_catalog")
-    matches = [row for row in view["models"]
-               if row["provider"] == provider and row["model"] == model]
-    if len(matches) != 1:
+    row = index.get((provider, model))
+    if row is None:
         return Advice("unknown_model")
-    row = matches[0]
     if not (row["active"] and row["chat"] and row["adapter"]
             and row["text_input"] and row["text_output"]):
         return Advice("unsupported_or_inactive_model")
@@ -411,6 +422,194 @@ def advise_catalog_request(raw: bytes, *, observed_at: datetime, now: datetime,
     # Same non-authorizing Advice contract; callers must separately check quota,
     # cost, privacy, local admission and actual protocol/inference verification.
     return Advice("catalog_candidate_only", candidate=True)
+
+
+
+# Distinct windows are conjunctive limits, not additive capacity. Pool IDs are
+# opaque scope identifiers mapped by the provider contract, not model aliases.
+_QUOTA_AXES = frozenset({"rpm", "rpd", "requests_month", "tpm", "tpd", "tokens_month",
+                         "requests_rolling", "tokens_rolling"})
+_REQUEST_AXES = frozenset({"rpm", "rpd", "requests_month", "requests_rolling"})
+_MINUTE_AXES = frozenset({"rpm", "tpm"})
+
+
+@dataclass(frozen=True)
+class QuotaKey:
+    provider: str
+    pool_id: str
+    axis: str
+
+
+@dataclass(frozen=True)
+class QuotaWindow:
+    key: QuotaKey
+    limit: int | None
+    remaining: int | None
+    observed_at: datetime
+    reset_at: datetime | None
+
+
+@dataclass(frozen=True)
+class FreeRouteContract:
+    route: RouteObservation
+    required_windows: tuple[QuotaKey, ...]
+    coverage_complete: bool  # caller assertion, not an authenticated entitlement
+    policy_eligible: bool  # existing Forge tier/data rules must be evaluated first
+
+
+@dataclass(frozen=True)
+class LocalRouteHint:
+    provider: str
+    model: str
+    observed_at: datetime
+    policy_eligible: bool
+    data_scope_allowed: bool
+    resident_ready: bool
+    resource_preview_fits: bool
+
+
+@dataclass(frozen=True)
+class Proposal:
+    kind: Literal["free", "local", "hold"]
+    provider: str | None
+    model: str | None
+    reason: str
+    # Every proposal remains advisory, including a simulated free debit.
+    dispatch_allowed: Literal[False] = False
+
+
+def _valid_key(key: object) -> bool:
+    return (isinstance(key, QuotaKey) and _catalog_id(key.provider)
+            and _catalog_id(key.pool_id) and isinstance(key.axis, str)
+            and key.axis in _QUOTA_AXES)
+
+
+def _quota_window_index(windows: tuple[QuotaWindow, ...]) -> dict | None:
+    if not isinstance(windows, tuple) or len(windows) > 1024:
+        return None
+    index = {}
+    for window in windows:
+        if (not isinstance(window, QuotaWindow) or not _valid_key(window.key)
+                or window.key in index):
+            return None
+        index[window.key] = window
+    return index
+
+
+def _multi_quota(contract: FreeRouteContract, index: dict, consumed: dict,
+                 now: datetime, requirements: RequestRequirements) -> tuple[Advice, dict]:
+    if contract.policy_eligible is not True:
+        return Advice("tier_policy_not_proven"), {}
+    route = contract.route
+    if (not isinstance(route, RouteObservation)
+            or not all(_catalog_id(v) for v in (route.provider, route.model, route.pool_id))
+            or route.provider in ("lmstudio", "ollama")):
+        return Advice("invalid_free_identity"), {}
+    failed = _free_eligibility(route, now)
+    if failed is not None:
+        return failed, {}
+    keys = contract.required_windows
+    if (contract.coverage_complete is not True or not isinstance(keys, tuple)
+            or not 1 <= len(keys) <= 16 or not all(_valid_key(key) for key in keys)
+            or len(set(keys)) != len(keys)
+            or any(key.provider != route.provider for key in keys)
+            or not any(key.pool_id == route.pool_id for key in keys)):
+        return Advice("quota_coverage_not_proven"), {}
+    bound_scopes = {(key.provider, key.pool_id) for key in keys}
+    if any((key.provider, key.pool_id) in bound_scopes and key not in keys for key in index):
+        return Advice("quota_coverage_not_proven"), {}
+    # Never infer a provider's applicable quota axes from another provider.
+    # Unsupported units (e.g. neurons or variable billing credits) HOLD until
+    # an independently validated unit-specific consumption contract exists.
+    if not (_positive_count(requirements.input_tokens) and _positive_count(requirements.output_tokens)):
+        return Advice("unknown_token_bound"), {}
+    token_bound = requirements.input_tokens + requirements.output_tokens
+    debits = {}
+    for key in keys:
+        window = index.get(key)
+        if window is None:
+            return Advice("missing_quota_window"), {}
+        age_limit = timedelta(seconds=15) if key.axis in _MINUTE_AXES else MAX_AGE
+        if not _utc(window.observed_at) or not timedelta(0) <= now - window.observed_at <= age_limit:
+            return Advice("stale_quota_window"), {}
+        if (not _utc(window.reset_at) or window.reset_at <= now
+                or (key.axis in _MINUTE_AXES and window.reset_at - window.observed_at > timedelta(minutes=1))):
+            return Advice("unknown_or_expired_window"), {}
+        if (not _count(window.limit) or not _count(window.remaining)
+                or window.remaining > window.limit):
+            return Advice("unknown_or_invalid_quota"), {}
+        required = 1 if key.axis in _REQUEST_AXES else token_bound
+        if window.remaining - consumed.get(key, 0) < required:
+            return Advice("quota_insufficient"), {}
+        debits[key] = required
+    return Advice("multi_quota_candidate_only", candidate=True), debits
+
+
+def advise_multi_quota(contract: FreeRouteContract, windows: tuple[QuotaWindow, ...], *,
+                       now: datetime, requirements: RequestRequirements) -> Advice:
+    """Independent multi-window check; no reservation or network request."""
+    if not isinstance(contract, FreeRouteContract) or not isinstance(requirements, RequestRequirements):
+        return Advice("invalid_requirements")
+    index = _quota_window_index(windows)
+    if index is None:
+        return Advice("invalid_quota_inventory")
+    return _multi_quota(contract, index, {}, now, requirements)[0]
+
+
+def plan_free_first(raw: bytes, *, observed_at: datetime, now: datetime,
+                    free: tuple[FreeRouteContract, ...], local: tuple[LocalRouteHint, ...],
+                    windows: tuple[QuotaWindow, ...], requests: tuple[RequestRequirements, ...]) -> tuple[Proposal, ...]:
+    """Simulate a bounded ordered batch; shared quota is debited once per choice.
+
+    Serial scenario only; caller order within a tier is preserved. Existing Forge policy comes first.
+    No actual account is debited, no local resource is reserved, and paid routes
+    always require separate review. Proposals are not safe for live dispatch.
+    """
+    if (not isinstance(requests, tuple) or not 1 <= len(requests) <= 64
+            or not isinstance(free, tuple) or len(free) > 128
+            or not isinstance(local, tuple) or len(local) > 32
+            or not all(isinstance(req, RequestRequirements) for req in requests)
+            or not all(isinstance(c, FreeRouteContract) for c in free)
+            or not all(isinstance(c, LocalRouteHint) for c in local)):
+        return (Proposal("hold", None, None, "invalid_plan"),)
+    def hold(reason: str) -> tuple[Proposal, ...]:
+        return tuple(Proposal("hold", None, None, reason) for _ in requests)
+    if not _utc(now):
+        return hold("invalid_clock")
+    index = _quota_window_index(windows)
+    if index is None:
+        return hold("invalid_quota_inventory")
+    view = project_catalog(raw, observed_at=observed_at, now=now)
+    catalog = {(row["provider"], row["model"]): row for row in view["models"]}
+    consumed = {}
+    result = []
+    for req in requests:
+        chosen = None
+        for contract in free:
+            route = contract.route
+            quota, debits = _multi_quota(contract, index, consumed, now, req)
+            if not quota.candidate:
+                continue
+            if not _catalog_advice(view, catalog, route.provider, route.model, req).candidate:
+                continue
+            for key, debit in debits.items():
+                consumed[key] = consumed.get(key, 0) + debit
+            chosen = Proposal("free", route.provider, route.model, "simulated_quota_candidate_only")
+            break
+        if chosen is None:
+            for hint in local:
+                # Local hints must refer to exact native local model metadata;
+                # a preview is advisory and never a trusted reservation.
+                if (hint.provider not in ("lmstudio", "ollama") or not _catalog_id(hint.model)
+                        or not _fresh(hint.observed_at, now)
+                        or not all(v is True for v in (hint.policy_eligible, hint.data_scope_allowed,
+                                                       hint.resident_ready, hint.resource_preview_fits))):
+                    continue
+                if _catalog_advice(view, catalog, hint.provider, hint.model, req).candidate:
+                    chosen = Proposal("local", hint.provider, hint.model, "resource_preview_only")
+                    break
+        result.append(chosen or Proposal("hold", None, None, "no_free_or_local_candidate_paid_review_required"))
+    return tuple(result)
 
 
 def main() -> int:

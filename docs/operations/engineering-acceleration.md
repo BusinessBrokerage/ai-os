@@ -304,3 +304,39 @@ Sources: [OpenCode models](https://opencode.ai/docs/models/),
 [Models.dev](https://models.dev/). Next: model-specific request adapters and
 multi-axis quota evidence (RPM, TPM, daily and shared account limits) before
 considering any bounded synthetic wire probes.
+
+### Shared quota accounting and free-first advisory ordering
+
+`advise_multi_quota` evaluates **all** required quota windows, keyed by exact
+(provider, opaque account/project/model pool, axis). RPM, TPM, daily, monthly,
+and explicitly observed rolling request/token windows are independent limits;
+none may be added together. The model-to-pool binding and completeness must be
+supplied explicitly, and all observed windows for each bound scope must be
+included. Unknown units (such as compute credits/neurons) need their own
+validated consumption contract and remain HOLD. Requests consume one request
+unit and the conservative input plus output (including overhead) token bound.
+Minute windows require observations at most 15 seconds old and a reset within
+the observed minute; other windows retain the five-minute freshness bound.
+Expired windows are not replenished without a new observation.
+
+`plan_free_first` projects the exact native catalog once per bounded serial
+simulation (up to 64 proposed requests), tries eligible zero-cost hosted models
+in caller order, then explicitly healthy/resident local candidates with a
+resource preview. Existing Forge tier, privacy, and egress policy remain
+independent prerequisites; this is not a change to the tier ladder. All windows
+must fit before simulated debits are applied; shared account limits remain
+shared when successive requests choose different model IDs. Local choices do
+not reserve RAM/VRAM, and paid routes are never selected automatically. No
+eligible free/local candidate means HOLD for separate paid-budget review.
+
+This is pure in-memory advisory logic, not production admission, a live quota
+poller or a durable transactional ledger. False or stale provider receipts
+cannot grant authority. The historical account snapshot still lacks the
+per-window timestamps, reset evidence and verified complete scope mappings
+needed for real free capacity. No model or API request was executed. Fixture
+coverage: simultaneous request/token/day limits, malformed/missing/duplicate
+windows, shared account depletion, stale/reset rejection, policy and cost
+checks, local-only fallback and paid review HOLD. PIR task.route/verify.command;
+no live latency, token, throughput or savings claim. Next: read-only per-provider
+quota collectors and contract mappings, then independently authorized synthetic
+wire probes; no dispatch until trusted admission and request controls exist.
