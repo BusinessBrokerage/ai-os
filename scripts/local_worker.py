@@ -46,14 +46,14 @@ DEFAULT_LESSONS_PATH = pathlib.Path(__file__).resolve().parents[1] / "knowledge"
 
 
 def estimate_tokens(text: str) -> int:
-    """Conservative token estimate (~3 chars/token) so prompt + output stay under 4,096."""
+    """Heuristic token estimate (~3 chars/token); not an exact tokenizer or context guarantee."""
     if not text:
         return 0
     return max(1, (len(text) + 2) // 3)
 
 
 def chunk_with_line_ranges(text: str, max_tokens: int = MAX_INPUT_TOKENS_DEFAULT) -> list[dict[str, Any]]:
-    """Split text into chunks strictly <= max_tokens while preserving 1-based line ranges."""
+    """Split text by estimated token budget while preserving 1-based line ranges."""
     if max_tokens < 16:
         raise ValueError(f"max_tokens too small: {max_tokens}")
     max_chars = max_tokens * 3
@@ -298,14 +298,20 @@ def run_worker(
     escalation_out: pathlib.Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
     chunks = chunk_with_line_ranges(prompt, max_tokens=max_input_tokens)
-    first_chunk = chunks[0]
+    if len(chunks) != 1:
+        # A partial prompt is not a successful execution of the whole task.
+        return 1, {
+            "status": "needs_escalation",
+            "reason": "input_requires_decomposition",
+            "chunks": len(chunks),
+            "attempts": 0,
+        }
     errors: list[str] = []
     matched: list[dict[str, Any]] = []
 
-    for attempt in range(1, 3):
-        user_content = first_chunk["text"]
-        if len(chunks) > 1:
-            user_content = f"[chunk 1/{len(chunks)} lines {first_chunk['start_line']}-{first_chunk['end_line']}]\n{user_content}"
+    max_attempts = 1 if role == "scout" else 2
+    for attempt in range(1, max_attempts + 1):
+        user_content = prompt
         if attempt == 2 and matched:
             hints = "; ".join(f"{m.get('id')}: {m.get('verified_fix')}" for m in matched)
             user_content += f"\n\n[Prior verified fixes from lessons.jsonl: {hints}]"
@@ -328,16 +334,26 @@ def run_worker(
         }
         try:
             raw = _http_post_json(endpoint["chat_url"], payload)
-            content = raw["choices"][0]["message"]["content"]
+            if raw.get("model") != endpoint["model"]:
+                raise ValueError("missing or mismatched response model identity")
+            choice = raw["choices"][0]
+            if choice.get("finish_reason") != "stop":
+                raise ValueError("response did not finish normally")
+            content = choice["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("missing response content")
             parsed = json.loads(content)
             ok, reason = validate_worker_payload(parsed)
             if ok:
-                return 0, {"result": parsed, "chunks": len(chunks), "attempts": attempt}
+                # A well-formed abstention/error is not a successful candidate.
+                return (0 if parsed["status"] == "ok" else 1), {
+                    "result": parsed, "chunks": len(chunks), "attempts": attempt,
+                }
             errors.append(f"attempt {attempt}: schema invalid: {reason}")
         except Exception as exc:  # noqa: BLE001
             errors.append(f"attempt {attempt}: {exc}")
 
-        if attempt == 1:
+        if attempt == 1 and max_attempts > 1:
             matched = match_lessons(f"{prompt}\n{errors[-1]}", lessons_path=lessons_path)
 
     capsule = build_escalation_capsule(role, endpoint["model"], prompt, errors, matched)
@@ -383,10 +399,10 @@ def run_self_test() -> int:
             req_body = json.loads(self.rfile.read(length).decode("utf-8"))
             state["calls"] += 1
             state["last_prompt"] = req_body["messages"][-1]["content"]
-            if state["mode"] == "good":
+            if state["mode"] != "bad":
                 inner = json.dumps(
                     {
-                        "status": "ok",
+                        "status": "needs_escalation" if state["mode"] == "abstain" else "ok",
                         "summary": "mock scout pass",
                         "edits": [],
                         "citations": ["scripts/local_worker.py:1"],
@@ -395,7 +411,15 @@ def run_self_test() -> int:
                 )
             else:
                 inner = "{not-valid-json"
-            resp = json.dumps({"choices": [{"message": {"content": inner}}]}).encode("utf-8")
+            response = {
+                "choices": [{
+                    "message": {"content": "" if state["mode"] == "empty" else inner},
+                    "finish_reason": "length" if state["mode"] == "length" else "stop",
+                }],
+            }
+            if state["mode"] != "missing_model":
+                response["model"] = "wrong-model" if state["mode"] == "wrong_model" else req_body["model"]
+            resp = json.dumps(response).encode("utf-8")
             self._send_json(200, resp)
 
         def _send_json(self, code: int, body: bytes) -> None:
@@ -427,23 +451,35 @@ def run_self_test() -> int:
         case.assertFalse(state["v1_models_hit"], "must never probe /v1/models on GameDevAI")
         case.assertFalse(state["origin_seen"], "must never send Origin header")
 
-        # 1. Oversized input chunking + valid schema pass
+        # 1. Oversized input is rejected without sending any partial request.
         big = "\n".join(f"line {i}: {'x' * 60}" for i in range(400))
         chunks = chunk_with_line_ranges(big, max_tokens=3500)
         case.assertGreaterEqual(len(chunks), 2)
         for ch in chunks:
             case.assertLessEqual(estimate_tokens(ch["text"]), 3500)
         rc, out = run_worker("scout", big, endpoint=ep)
-        case.assertEqual((rc, out["attempts"], out["chunks"]), (0, 1, len(chunks)))
+        case.assertEqual((rc, out["attempts"], out["chunks"]), (1, 0, len(chunks)))
+        case.assertEqual(out["reason"], "input_requires_decomposition")
+        case.assertEqual(state["calls"], 0)
+
+        rc, out = run_worker("scout", "complete prompt", endpoint=ep)
+        case.assertEqual((rc, out["attempts"], out["chunks"]), (0, 1, 1))
+        case.assertEqual(state["last_prompt"], "complete prompt")
+        for mode in ("wrong_model", "missing_model", "length", "empty", "bad", "abstain"):
+            state["mode"] = mode
+            before = state["calls"]
+            rc, out = run_worker("scout", "complete prompt", endpoint=ep)
+            case.assertEqual(rc, 1, mode)
+            case.assertEqual(state["calls"] - before, 1, mode)
 
         # 2. Two bad attempts -> lessons.jsonl lookup on retry #2 -> <= 1,500-token capsule
         state["mode"] = "bad"
         with tempfile.TemporaryDirectory() as td:
             cap_path = pathlib.Path(td) / "capsule.json"
             rc2, out2 = run_worker(
-                "scout",
+                "builder",
                 "bindgen --diff unexpected argument",
-                endpoint=ep,
+                endpoint={**ep, "model": ROLE_MODELS["builder"]},
                 escalation_out=cap_path,
             )
             case.assertEqual((rc2, out2["status"]), (1, "escalated"))

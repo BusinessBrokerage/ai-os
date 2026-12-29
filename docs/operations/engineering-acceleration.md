@@ -214,3 +214,62 @@ actual model selection accuracy, token usage, latency and resource peaks
 remain unmeasured; no model or VM was launched. Any isolated run needs separate
 explicit authorization plus trusted admission and telemetry. Readiness
 38/100, release HOLD, approval AWAITING_HUMAN.
+
+## Provider and tool contract audit (2026-12-29)
+
+Architecture decision: deterministic tools first, scoped local scout/builder
+when independently admitted, and eligible zero-cost hosted architecture review
+when permitted. Paid fallback requires a separate spend policy. MCP tool servers
+are not model providers. Discovery/authentication, readiness, quota, protocol
+compatibility, transport success, candidate validation and verified task success
+are distinct states. A model list or HTTP 200 is not evidence of a usable route.
+
+| Surface | Audit finding | Next safe increment |
+|---|---|---|
+| Provider catalog | User-side registry contains 20 contracts; the saved inventory (14 providers, 448 models) predates the later catalog observation (19 authenticated providers, 626 models). Neither proves live inference availability or free entitlement. | Read-only refresh with source/account scope and timestamp; join exact provider, model, protocol and shared quota pool, not display name. |
+| Provider advice | Existing five-minute freshness and cost/privacy policy are advisory and fail closed; historical quota receipts do not grant dispatch. | Preserve explicit stale/unknown status, reset times, units and shared pools. Identify free eligibility separately from authentication. |
+| Local worker | First-chunk-only success and unchecked completion metadata were possible. | Fixed: multi-chunk tasks return non-success before POST; exact response model, normal finish and nonempty content required; one scout attempt, two builder attempts. Character estimates are not exact token counts. |
+| Forge backend | Transport success, requested model identity and token estimation are not sufficient verified outcome evidence. | Normalize observed versus requested identity, finish, usage (null when absent), schema and deterministic verification independently. |
+| Hosted Studio worker | Current Groq/Azure/BYOK adapter supports a narrow request shape; tools, structured output and streaming are not general pass-through. | Maintain an explicit capability matrix; reject unsupported options instead of silently dropping them. Respect provider retry/cooldown and never retry authorization or payment failures as another paid route. |
+| MCP and agent harnesses | Tool connection status and model capability are separate. | Discover tool schema/version and permissions; expose only task-relevant tools, lint arguments, verify results. Do not send secrets or context from unrelated tools. |
+
+The existing user-side 20-provider contract inventory groups as follows
+(metadata inventory, not a live certification):
+
+| Adapter family | Providers | Request/usage requirements |
+|---|---|---|
+| OpenAI-compatible chat | Requesty, Kilo, NVIDIA, Z.ai, Cloudflare, OpenRouter, AIHubMix, Groq, Kimi direct, Cerebras | Exact model and endpoint; per-model accepted sampling, reasoning, token limits, tool and JSON formats; record observed usage and finish reason. Cloudflare native and AIHubMix non-chat APIs require separate adapters. |
+| Gateway/native agent | OpenCode/Go, Vercel, Kimi Code plan, GitHub Copilot | Resolve protocol and auth from the selected model/account; distinguish plan/API entitlements and shared quotas. Do not equate browser login with API authorization. |
+| Distinct native APIs | Google, OpenAI Responses, Anthropic Messages | Map native role/content, output-token and finish semantics independently; observe usage fields (including cached/reasoning where available), not fabricated equivalents. |
+| Local runtime | LM Studio, Ollama | Exact loaded instance/identity and context limit, resident state and endpoint policy; native stats when available; trusted shared resource admission still required. |
+
+The provider registry already carries source URLs and per-provider limit fields;
+do not duplicate live balances or hard-code them into requests. Other connected
+tool services use their own documented API/MCP schemas, independent of chat
+completion parameters. Unrecognized provider/model/tool contracts HOLD.
+
+Provider-specific reference anchors (official documentation; verify account/model
+limits at use time): [LM Studio model listing](https://lmstudio.ai/docs/developer/openai-compat/models),
+[LM Studio tool calling](https://lmstudio.ai/docs/developer/openai-compat/tools),
+[LM Studio REST chat](https://lmstudio.ai/docs/developer/rest/chat),
+[OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection),
+[OpenRouter limits](https://openrouter.ai/docs/api_reference/limits),
+[NVIDIA NIM LLM APIs](https://docs.api.nvidia.com/nim/reference/llm-apis).
+Model-specific structured output, tool calling, reasoning and token-limit
+semantics must be pinned rather than inferred from "OpenAI compatible".
+For free-only OpenRouter probes, use explicit free ID, zero max price including
+request, no paid fallback/add-ons; don't assume an automatic alias is free.
+The local external OpenCode/Cline setup is distinct from governed Studio:
+the direct 1234 endpoint remains forbidden by Studio policy; neither an Ollama
+listing nor an LM Studio model listing grants resource admission.
+
+Implementation sequence: (1) exact request/response validation and bounded
+context, (2) offline capability/quota projection with a fresh inventory and
+independent per-tool contract, (3) bounded public/synthetic probes using only
+verified zero-cost options, (4) matched local held-out trials when trusted
+admission is available. Register task.route, model.generation, model.tokens and verify.command
+evidence in the existing PIR/attribution flow, separating queue, TTFT, wall
+time, token counts, cost, attempts and verified success; no performance gain
+claimed from mock tests. Current live free capacity and end-to-end speed are
+unverified. No provider request, model launch, reservation, egress enablement,
+routing promotion, release or change to hardware limits in this change.
