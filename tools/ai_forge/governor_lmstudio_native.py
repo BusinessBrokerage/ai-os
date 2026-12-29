@@ -23,7 +23,7 @@ from .governor_inventory import Job, Report
 from .governor_jobs import ProcessIdentity, windows_identity
 from .governor_studio_collector import _check_target
 from .governor_studio_native import _line
-from .governor_windows_fixture import _Api
+from .governor_windows_fixture import _Api, disposable_job_tree, fixture_job_members
 from .governor_windows_harness import _check_process, _ordinary_user
 
 _SOURCE = "lm-studio"
@@ -34,6 +34,11 @@ _BIRTH_RE = re.compile(r"^[1-9]\d{0,19}$")
 _LISTEN_MARKER = "listening on http://127.0.0.1:"
 _START_TIMEOUT_SECONDS = 8.0
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_RESERVED_PORTS = {1234, 3000, 8080, 8081, 8795, 11434, 12349}
+
+
+def _isolated_port(port):
+    return type(port) is int and 0 < port <= 65535 and port not in _RESERVED_PORTS
 
 
 def _valid_identity(value):
@@ -67,6 +72,8 @@ def _runtime_env(worker_dir):
 
 
 def _verify_empty_models(port):
+    if not _isolated_port(port):
+        raise ValueError("reserved runtime port")
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
         conn.request("GET", "/v1/models", headers={"Cache-Control": "no-store"})
@@ -113,7 +120,7 @@ def _wait_port(proc, deadline):
         port = result.get(timeout=max(0.0, deadline - time.monotonic()))
     except queue.Empty as exc:
         raise ValueError("runtime did not listen") from exc
-    if type(port) is not int or not 0 < port <= 65535:
+    if not _isolated_port(port):
         raise ValueError("runtime did not report a valid port")
     return port
 
@@ -286,9 +293,10 @@ def _child(root):
 
 class LmStudioChannel:
     """Only a controller-launched supervisor and its pinned CPU runtime qualify."""
-    def __init__(self, child, pin, bindings):
+    def __init__(self, child, pin, bindings, job_handle):
         self._child, self.pin = child, pin
         self._bindings = bindings
+        self._job_handle = job_handle
         self._port = None
         self._generation = None
         self._seen = set()
@@ -300,6 +308,10 @@ class LmStudioChannel:
         return windows_identity(self._child.pid)
 
     def _check_workers(self):
+        members = fixture_job_members(self._job_handle)
+        expected = {self.pin.process, *(job.worker for job in self._bindings)}
+        if members is None or set(members) != expected:
+            raise PermissionError("unexpected disposable runtime tree")
         for job in self._bindings:
             if (type(job.worker) is not ProcessIdentity
                     or windows_identity(job.worker.pid) != job.worker
@@ -307,7 +319,7 @@ class LmStudioChannel:
                     or job.job_id != _PROBE_ID or job.worker.pid == job.owner.pid):
                 raise PermissionError("invalid LM Studio worker pin")
         if self._bindings:
-            if type(self._port) is not int or not 0 < self._port <= 65535:
+            if not _isolated_port(self._port):
                 raise PermissionError("invalid LM Studio worker listener")
             _check_target(self._bindings[0].worker, port_number=self._port)
         elif self._port is not None:
@@ -349,6 +361,7 @@ class LmStudioChannel:
         if self._bindings or not self._idle_confirmed:
             raise PermissionError("authenticated idle exchange required")
         self._idle_confirmed = False
+        self._check_workers()
         if self.peer() != self.pin.process:
             raise PermissionError("LM Studio collector identity changed")
         self._send(_json("start-probe"))
@@ -359,8 +372,7 @@ class LmStudioChannel:
             raise PermissionError("invalid LM Studio worker response") from exc
         if (type(data) is not dict or set(data) != {"job_id", "pid", "port"}
                 or data["job_id"] != _PROBE_ID or type(data["pid"]) is not int
-                or not 0 < data["pid"] <= 0xffffffff or type(data["port"]) is not int
-                or not 0 < data["port"] <= 65535):
+                or not 0 < data["pid"] <= 0xffffffff or not _isolated_port(data["port"])):
             raise PermissionError("invalid LM Studio worker response")
         worker = windows_identity(data["pid"])
         if worker is None or worker.pid == self.pin.process.pid:
@@ -372,6 +384,7 @@ class LmStudioChannel:
             raise PermissionError("LM Studio collector identity changed")
         self._port = data["port"]
         self._bindings = (Job(_PROBE_ID, self.pin.process, worker, False),)
+        self._check_workers()
         return self._bindings[0]
 
     def stop_probe(self):
@@ -390,6 +403,7 @@ class LmStudioChannel:
             time.sleep(0.01)
         self._bindings = ()
         self._port = None
+        self._check_workers()
 
 
 @contextmanager
@@ -409,26 +423,30 @@ def launch_lmstudio(*, bindings_for=lambda owner: ()):
                 cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL) as child:
             try:
-                owner = windows_identity(child.pid)
-                _check_process(api, owner, sid)
-                if _line(child.stdout, time.monotonic() + 5) != b"ready":
-                    raise ValueError("LM Studio collector unavailable")
-                bindings = bindings_for(owner)
-                if (type(bindings) is not tuple or len(bindings) > 12
-                        or any(type(j) is not Job for j in bindings)):
-                    raise ValueError("invalid broker bindings")
-                yield LmStudioChannel(child, Pin(owner, secrets.token_bytes(32)), bindings)
+                with disposable_job_tree(child) as job_handle:
+                    owner = windows_identity(child.pid)
+                    _check_process(api, owner, sid)
+                    if _line(child.stdout, time.monotonic() + 5) != b"ready":
+                        raise ValueError("LM Studio collector unavailable")
+                    bindings = bindings_for(owner)
+                    if (type(bindings) is not tuple or len(bindings) > 12
+                            or any(type(j) is not Job for j in bindings)):
+                        raise ValueError("invalid broker bindings")
+                    try:
+                        yield LmStudioChannel(child, Pin(owner, secrets.token_bytes(32)), bindings,
+                                              job_handle)
+                    finally:
+                        child.stdin.close()
+                        try:
+                            child.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            pass  # The job context reaps the entire owned tree.
             finally:
-                try:
+                if not child.stdin.closed:
                     child.stdin.close()
-                except OSError:
-                    pass
-                try:
-                    child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    if child.poll() is None:
-                        child.kill()
-                        child.wait(timeout=2)
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
 
 
 def observe_native():

@@ -605,3 +605,31 @@ with win.fixture_client(name, ProcessIdentity("windows", int(pid), epoch, birth)
             with self.assertRaises(ValueError):
                 _decode(frame, channel.pin, "lm-studio", generation, challenge, issued)
             self.assertIs(json.loads(frame[32:].decode("ascii"))["complete"], False)
+
+
+    def test_lmstudio_isolated_port_rejects_all_reserved_endpoints_before_http(self):
+        from tools.ai_forge import governor_lmstudio_native as lms
+        with patch.object(lms.http.client, "HTTPConnection") as connect:
+            for port in (1234, 3000, 8080, 8081, 8795, 11434, 12349, 0, 65536, True):
+                with self.subTest(port=port), self.assertRaises(ValueError):
+                    lms._verify_empty_models(port)
+            connect.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows LM Studio job tree")
+    def test_lmstudio_owner_crash_reaps_only_contained_probe(self):
+        from tools.ai_forge.governor_lmstudio_native import launch_lmstudio
+        from tools.ai_forge.governor_windows_fixture import fixture_job_members
+        self.require_lmstudio()
+        with launch_lmstudio() as channel:
+            generation = secrets.token_hex(16)
+            channel.exchange(generation, secrets.token_hex(16), time.monotonic() + 5)
+            job = channel.start_probe()
+            self.assertEqual(set(fixture_job_members(channel._job_handle)), {job.owner, job.worker})
+            # Kill only our disposable supervisor; the controller owns the job.
+            channel._child.kill()
+            channel._child.wait(timeout=3)
+            with self.assertRaises(PermissionError):
+                channel.exchange(generation, secrets.token_hex(16), time.monotonic() + 5)
+        self.assertNotEqual(windows_identity(job.worker.pid), job.worker)
+        self.assertNotEqual(windows_identity(job.owner.pid), job.owner)
+        self.assertIsNotNone(windows_identity(os.getpid()))

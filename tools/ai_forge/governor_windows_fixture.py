@@ -522,3 +522,68 @@ if sys.stdin.buffer.read(1) == b'g':
             if child.stdin is not None:
                 child.stdin.close()
         api.CloseHandle(job)
+
+
+@contextmanager
+def disposable_job_tree(child):
+    """Contain only a controller-owned child blocked on private stdin."""
+    api = _Api()
+    handle = api.CreateJobObjectW(None, None)
+    api.check(handle)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    set_info = kernel.SetInformationJobObject
+    set_info.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    set_info.restype = w.BOOL
+    terminate = kernel.TerminateJobObject
+    terminate.argtypes = [w.HANDLE, w.UINT]
+    terminate.restype = w.BOOL
+
+    class BasicLimit(ctypes.Structure):
+        _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64),
+                    ("flags", w.DWORD), ("min_ws", ctypes.c_size_t),
+                    ("max_ws", ctypes.c_size_t), ("active_limit", w.DWORD),
+                    ("affinity", ctypes.c_size_t), ("priority", w.DWORD),
+                    ("scheduling", w.DWORD)]
+
+    class ExtendedLimit(ctypes.Structure):
+        _fields_ = [("basic", BasicLimit), ("io", ctypes.c_uint64 * 6),
+                    ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+                    ("peak_process_memory", ctypes.c_size_t),
+                    ("peak_job_memory", ctypes.c_size_t)]
+
+    assigned = False
+    try:
+        flags = w.DWORD()
+        api.check(api.GetHandleInformation(handle, ctypes.byref(flags)))
+        if flags.value & 1 or fixture_job_members(handle) != ():
+            raise PermissionError("job handle not empty and private")
+        limits = ExtendedLimit()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        api.check(set_info(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
+        api.check(api.AssignProcessToJobObject(handle, int(child._handle)))
+        assigned = True
+        owner = windows_identity(child.pid)
+        if owner is None or fixture_job_members(handle) != (owner,):
+            raise PermissionError("disposable tree membership unverified")
+        yield handle
+    finally:
+        try:
+            if assigned:
+                pids = _job_pids(api, handle, 64)
+                if pids != ():
+                    # Windows can remove a terminating process from the job list
+                    # before its process handle is signaled. Track the observed
+                    # identities as well; never act on an identity after exit.
+                    members = tuple(identity for pid in (pids or ())
+                                    if (identity := windows_identity(pid)) is not None)
+                    api.check(terminate(handle, 1))
+                    deadline = time.monotonic() + 5
+                    while (_job_pids(api, handle, 64) != ()
+                           or any(windows_identity(m.pid) == m for m in members)):
+                        if time.monotonic() >= deadline:
+                            raise PermissionError("disposable tree reaping unconfirmed")
+                        time.sleep(0.02)
+                    if pids is None:
+                        raise PermissionError("pre-termination tree inventory unavailable")
+        finally:
+            api.CloseHandle(handle)

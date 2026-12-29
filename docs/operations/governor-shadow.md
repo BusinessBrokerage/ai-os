@@ -1007,3 +1007,51 @@ port 1234 and gateway port 12349 were unchanged after the run and no
 provisioning, exclusive gateway, real model load or live admission is
 verified. `host.ram`, `host.vram` peaks and IPC latency unmeasured; zero model
 calls.
+
+
+### Isolated runtime containment and Ollama blocker
+
+The LM Studio supervisor is now assigned to an unnamed, noninheritable
+Windows Job Object before any private request starts its worker. The
+controller compares the exact job-member identities with the pinned supervisor
+and worker both before and after reports; unknown or surplus members are
+rejected. Normal exit is attempted first; on abnormal exit the controller
+terminates only that disposable job and waits for the member list to be empty
+and observed member identities to exit: the first crash test showed that an
+empty Windows job member list can precede process-handle signaling.
+Closing the last job handle also requests termination. Reserved live service
+ports (1234, 3000, 8080, 8081, 8795, 11434, 12349) are rejected before HTTP.
+This containment is not a security sandbox, host inventory or dispatch gate.
+
+A separate Ollama feasibility experiment on the installed Windows runtime
+(D:/Ollama/ollama.exe) did not pass. Attempt 1: the restricted supervisor
+reported missing VRAM telemetry despite host telemetry being available.
+Attempt 2: moving the read-only headroom check to the controller allowed a
+disposable CPU-only, cloud-disabled, empty-store process to start, but the
+bounded ephemeral loopback listener was not observed within eight seconds.
+The start failed closed; a temporary directory was briefly locked during
+cleanup. No inference was requested. The owned tree was reaped, its exact
+temporary path removed, and the original Studio, LM Studio and gateway
+listeners were unchanged. The experimental code was withdrawn rather than
+accepting a simulated success. The uncommitted prototype and diff are
+retained as non-executable text in ignored local state for future review.
+Ollama remains unverified; the timeout cause is unknown. A future scoped
+investigation must isolate startup logging and explicitly verify child profile,
+empty store, local-only settings, listener ownership, and process-tree
+cleanup; do not retry an identical startup or relax memory limits.
+
+OpenCode 2.6.6 and Cline 3.0.77 installed package metadata were inspected.
+OpenCode's documented automatic local-provider discovery is incompatible
+with contacting no existing LM Studio server on port 1234 unless explicitly
+disabled and verified. Cline one-shot defaults can auto-approve, and Zen
+uses a background hub; neither is an allowed idle observation path. See
+[OpenCode model discovery](https://opencode.ai/docs/models/) and
+[Cline config](https://docs.cline.bot/getting-started/config); installed
+version behavior must be independently tested. These are prerequisites, not
+native collector completion.
+
+PIR `verify.command`, `verify.sandbox`, `host.ram`, `host.vram`: targeted
+collector regressions exercise real Windows supervisor termination, contained
+worker cleanup and port rejection. No inference or measured speed improvement;
+live peaks and IPC latency remain unmeasured. Real dispatch, release and
+automatic recovery remain HOLD.
