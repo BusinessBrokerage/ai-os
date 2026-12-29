@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 from contextlib import contextmanager
 from ctypes import wintypes as w
 
@@ -47,6 +48,7 @@ class _Api:
         dword_ptr = ctypes.POINTER(w.DWORD)
         handle_ptr = ctypes.POINTER(w.HANDLE)
         bind(kernel, "CloseHandle", [w.HANDLE], w.BOOL)
+        bind(kernel, "CreateDirectoryW", [w.LPCWSTR, ctypes.POINTER(_SecurityAttributes)], w.BOOL)
         bind(kernel, "CreateJobObjectW", [ptr, w.LPCWSTR], w.HANDLE)
         bind(kernel, "AssignProcessToJobObject", [w.HANDLE, w.HANDLE], w.BOOL)
         bind(kernel, "QueryInformationJobObject", [w.HANDLE, ctypes.c_int, ptr, w.DWORD, dword_ptr], w.BOOL)
@@ -130,6 +132,25 @@ def fixture_private(handle) -> bool:
             api.LocalFree(text)
     finally:
         api.LocalFree(descriptor)
+
+
+def create_private_fixture_store(parent: Path) -> ShadowManagedStore:
+    """Fresh disposable directory with a protected, inheritable user-only ACL.
+
+    The caller owns cleanup. Same-user processes remain in the trust boundary.
+    """
+    api = _Api()
+    directory = parent / ("governor-" + uuid.uuid4().hex)
+    sid = api.user_sid()
+    descriptor = ctypes.c_void_p()
+    api.check(api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        f"O:{sid}D:P(A;OICI;FA;;;{sid})", 1, ctypes.byref(descriptor), None))
+    try:
+        attrs = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+        api.check(api.CreateDirectoryW(str(directory), ctypes.byref(attrs)))
+    finally:
+        api.LocalFree(descriptor)
+    return ShadowManagedStore.create_fixture(directory / "managed.sqlite")
 
 
 def fixture_name() -> str:
@@ -332,6 +353,7 @@ def _preview_result(result: dict) -> None:
             or result["authorizes_dispatch"] is not False or result["releases_resources"] is not False
             or (result["decision"], result["reason"]) not in (
                 ("WOULD_FIT", ""), ("HOLD", "telemetry unavailable or stale"),
+                ("HOLD", "unresolved job"),
                 ("HOLD", "insufficient budget or GPU slot"))):
         raise ValueError("unrecognized fixture preview result")
 

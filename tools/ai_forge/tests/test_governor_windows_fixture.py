@@ -2,6 +2,8 @@ import ctypes
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 import time
 import unittest
 from dataclasses import replace
@@ -12,13 +14,13 @@ from unittest.mock import patch
 from tools.ai_forge.governor_jobs import windows_identity
 from tools.ai_forge.governor_windows_principal import observe_service_sid
 from tools.ai_forge.governor_windows_fixture import (
-    fixture_client, fixture_connected, fixture_name, fixture_peer, fixture_server,
+    create_private_fixture_store, fixture_client, fixture_connected, fixture_name, fixture_peer, fixture_server,
     fixture_status_client, fixture_status_server, _Api, _read_message,
     _write_message, _REQUEST, _MAX_MESSAGE, _INVALID, _validate_name,
 )
 
 
-def _restricted_token_probe(name):
+def _restricted_token_probe(name, store=None):
     """Disposable child only: reduce its own thread rights, never modify accounts."""
     _validate_name(name)
     api = _Api()
@@ -82,6 +84,8 @@ def _restricted_token_probe(name):
                         raise AssertionError("restricted token opened protected pipe")
                     if error != 5:  # ERROR_ACCESS_DENIED, not absent/busy pipe.
                         raise ctypes.WinError(error)
+                    if store:
+                        _probe_store_access(api, store, denied=True)
                 finally:
                     if not revert():
                         # Never run further Python code with uncertain impersonation.
@@ -104,10 +108,70 @@ def _restricted_token_probe(name):
     if allowed == _INVALID:
         raise ctypes.WinError(ctypes.get_last_error())
     api.CloseHandle(allowed)
+    if store:
+        _probe_store_access(api, store, denied=False)
     print("restricted_access_denied; unrestricted_control_opened")
 
 
+def _probe_store_access(api, store, *, denied):
+    # OPEN_EXISTING only. Check data read, write, delete, and directory
+    # child creation/deletion independently; never modify the objects.
+    for path, rights, flags in ((store, (1, 2, 0x10000), 0),
+                                (os.path.dirname(store), (2, 0x40), 0x02000000)):
+        for right in rights:
+            handle = api.CreateFileW(path, right, 7, None, 3, flags, None)
+            error = ctypes.get_last_error()
+            if handle != _INVALID:
+                api.CloseHandle(handle)
+                if denied:
+                    raise AssertionError(f"restricted token obtained access {right}")
+            elif not denied or error != 5:
+                raise ctypes.WinError(error)
+
+
 class WindowsPipeFixtureTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_private_sqlite_denies_restricted_token_and_holds_after_owner_crash(self):
+        from tools.ai_forge.governor_managed import ShadowManagedStore
+        from tools.ai_forge.tests.test_governor_managed import snapshot
+        with tempfile.TemporaryDirectory() as root:
+            store = create_private_fixture_store(Path(root))
+            pin = store.store_id
+            name = fixture_name()
+            script = """
+import os, sys
+from pathlib import Path
+from tools.ai_forge.tests.test_governor_windows_fixture import _restricted_token_probe
+from tools.ai_forge.tests.test_governor_managed import snapshot
+from tools.ai_forge.governor_managed import ShadowManagedStore
+from tools.ai_forge.governor_jobs import windows_identity
+name, path, pin = sys.argv[1:]
+_restricted_token_probe(name, path)
+store = ShadowManagedStore(Path(path), expected_store_id=pin)
+def owner():
+    return windows_identity(os.getpid())
+identity = owner()
+if identity is None:
+    raise RuntimeError("owner identity unavailable")
+result = store.begin_fixture(job_id="owned", ram_mib=1500, vram_mib=0, gpu=False,
+                             sample=snapshot, owner=identity, verify_owner=owner)
+if result["decision"] != "SHADOW_RESERVED" or result["authorizes_dispatch"]:
+    raise RuntimeError("shadow reservation failed")
+os._exit(73)
+"""
+            with fixture_server(name):
+                result = subprocess.run([sys.executable, "-B", "-c", script, name,
+                                         str(store.path), pin], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 73, result.stderr.decode(errors="replace"))
+            reopened = ShadowManagedStore(store.path, expected_store_id=pin)
+            self.assertEqual(reopened.reconcile_fixture(), [{
+                "job_id": "owned", "state": "UNCERTAIN",
+                "authorizes_dispatch": False, "releases_resources": False,
+            }])
+            again = ShadowManagedStore(store.path, expected_store_id=pin)
+            self.assertEqual(again.begin_fixture(job_id="next", ram_mib=1, vram_mib=0,
+                                                gpu=False, sample=snapshot)["decision"], "HOLD")
+
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_restricted_token_denied_and_unrestricted_control(self):
         name = fixture_name()

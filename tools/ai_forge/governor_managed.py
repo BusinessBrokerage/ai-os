@@ -54,6 +54,10 @@ def _created_reason(owner: ProcessIdentity | None) -> str:
     return "owned_created:" + hashlib.sha256(identity).hexdigest()
 
 
+def _has_uncertain_job(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM managed_jobs WHERE state='UNCERTAIN' LIMIT 1").fetchone() is not None
+
+
 def _validate_journal(db: sqlite3.Connection) -> None:
     """Check semantic consistency inside the caller's existing transaction.
 
@@ -230,6 +234,9 @@ class ShadowManagedStore:
             db.execute("BEGIN")
             self._check_store(db)
             _validate_journal(db)
+            if _has_uncertain_job(db):
+                return {"mode": "shadow_preview", "decision": "HOLD", "reason": "unresolved job",
+                        "authorizes_dispatch": False, "releases_resources": False}
             old_ram, old_vram, old_gpu = db.execute(
                 "SELECT COALESCE(SUM(ram_mib),0),COALESCE(SUM(vram_mib),0),COALESCE(SUM(gpu),0) FROM managed_jobs"
             ).fetchone()
@@ -266,6 +273,9 @@ class ShadowManagedStore:
                 db.execute("BEGIN IMMEDIATE")
                 self._check_store(db)
                 _validate_journal(db)
+                if _has_uncertain_job(db):
+                    db.rollback()
+                    return {"decision": "HOLD", "reason": "unresolved job", "authorizes_dispatch": False}
                 if db.execute("SELECT 1 FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone():
                     db.rollback()
                     return {"decision": "HOLD", "reason": "duplicate job", "authorizes_dispatch": False}

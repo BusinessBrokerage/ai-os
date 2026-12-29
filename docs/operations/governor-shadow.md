@@ -649,3 +649,22 @@ Do not treat a preview or a reachable gateway as a grant.
 Verification: Studio tests cover HOLD, invalid requests, simulated completion
 and broker errors. A local browser submission returned HOLD. PIR `api.request`
 and `model.generation` latency remain unmeasured; zero live inference calls.
+
+### Windows SQLite owner crash fixture
+
+`create_private_fixture_store` creates a disposable directory with a protected,
+inheritable current-user DACL at creation. A restricted same-account thread
+received access denied for database read, write and delete and directory
+child creation and deletion. The same opens succeeded after reverting.
+The child committed a shadow reservation with its native process identity,
+then exited abruptly. Reopening with the retained store UUID and reconciling
+marked the job UNCERTAIN. Even a 1 MiB request now returns HOLD after another
+reopen. Any UNCERTAIN row blocks managed preview and reservation before
+sampling, with no automatic release or reset.
+
+PIR `verify.command`: 128 governor tests in 7.161 s on Windows, 5 skipped.
+`host.ram` and `host.vram` peaks unmeasured. Synthetic resource samples only.
+This fixture does not isolate unrestricted same-user processes, verify a
+service-owned database or SQLite sidecars under a dedicated SID, or establish
+complete workload coverage. Native Linux retest and independent review remain
+outstanding. No model invocation or change to Studio admission.

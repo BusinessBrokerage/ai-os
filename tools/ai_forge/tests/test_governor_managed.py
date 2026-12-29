@@ -80,6 +80,22 @@ class ManagedStoreTests(unittest.TestCase):
             self.begin("other", sample=sample)
         sample.assert_not_called()
 
+    def test_uncertain_job_blocks_even_tiny_requests_after_reopen(self):
+        from unittest.mock import Mock
+        self.begin(ram_mib=1)
+        self.assertEqual(self.store.reconcile_fixture()[0]["state"], "UNCERTAIN")
+        before = self.rows()
+        store = ShadowManagedStore(self.path, expected_store_id=self.store.store_id)
+        sample = Mock(side_effect=snapshot)
+        for gpu in (False, True):
+            args = dict(ram_mib=1, vram_mib=0, gpu=gpu, sample=sample)
+            for result in (store.preview_fixture(**args), store.begin_fixture(job_id="tiny", **args)):
+                self.assertEqual(result["decision"], "HOLD")
+                self.assertEqual(result["reason"], "unresolved job")
+                self.assertFalse(result["authorizes_dispatch"])
+        sample.assert_not_called()
+        self.assertEqual(self.rows(), before)
+
     def test_six_clients_one_combined_reservation(self):
         with ProcessPoolExecutor(max_workers=6) as pool:
             results = list(pool.map(competing_client, [str(self.path)] * 6,
