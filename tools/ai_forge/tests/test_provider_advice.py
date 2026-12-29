@@ -3,6 +3,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import unittest
 import json
+from unittest.mock import patch, Mock
+from tools.ai_forge.provider_quota import collect_account, project_account, project_groq_headers, _get_account
 
 from tools.ai_forge.provider_advice import (PoolObservation, RouteObservation, advise, project_snapshot,
     project_catalog, advise_catalog_request, RequestRequirements, QuotaKey, QuotaWindow,
@@ -357,6 +359,107 @@ class MultiQuotaTests(unittest.TestCase):
         self.assertEqual(self.plan(free=(), requests=(RequestRequirements(300,100,structured_output=True),))[0].kind, "hold")
         self.assertEqual(self.plan(windows=self.windows+self.windows[:1])[0].reason, "invalid_quota_inventory")
         self.assertEqual(self.plan(requests=(self.requirements,)*65)[0].reason, "invalid_plan")
+
+
+
+class ProviderQuotaReceiptTests(unittest.TestCase):
+    def project(self, provider, payload, now=NOW):
+        result = project_account(provider, json.dumps(payload).encode(), observed_at=NOW, now=now)
+        self.assertIs(result["dispatch_allowed"], False)
+        self.assertIs(result["coverage_complete"], False)
+        self.assertEqual(result["status"], "HOLD")
+        return result
+
+    def router_payload(self):
+        return {"data": {"free_model_daily_requests": {"limit": 50, "remaining": 38, "used": 12},
+                         "rate_limit": {"requests": 1000}, "limit": 100, "limit_remaining": 74.5,
+                         "usage": 25.5, "label": "SECRET_NOT_FOR_OUTPUT"}}
+
+    def test_openrouter_counter_is_not_rpm_or_credit_balance(self):
+        view = self.project("openrouter", self.router_payload())
+        self.assertTrue(view["receipt_valid"])
+        self.assertEqual(view["windows"], [{"axis": "rpd", "scope": "free_tier_policy_unresolved_account",
+            "limit": 50, "remaining": 38, "used": 12, "reset_at": None}])
+        self.assertEqual(view["metrics"]["key_limit_remaining_usd"], "74.5")
+        self.assertNotIn("SECRET_NOT_FOR_OUTPUT", json.dumps(view))
+        self.assertEqual(self.project("openrouter", self.router_payload(), now=NOW+timedelta(minutes=6))["reason"], "stale_observation")
+        payload = self.router_payload(); del payload["data"]["free_model_daily_requests"]
+        self.assertEqual(self.project("openrouter",payload)["windows"], [])
+
+    def test_inconsistent_counts_and_bad_money_are_rejected(self):
+        for bad in (None, True, -1, 39, 51):
+            x = self.router_payload(); x["data"]["free_model_daily_requests"]["remaining"] = bad
+            self.assertFalse(self.project("openrouter", x)["receipt_valid"])
+        for bad in (True, "4.2", -1, float("nan"), 10**20):
+            x = self.router_payload(); x["data"]["usage"] = bad
+            self.assertFalse(self.project("openrouter", x)["receipt_valid"])
+        for raw in (b'{"data":{},"data":{}}', b" " * 65537, b"not JSON"):
+            self.assertFalse(project_account("openrouter", raw, observed_at=NOW,now=NOW)["receipt_valid"])
+
+    def test_pollinations_separates_visible_balance_from_quest_and_paid(self):
+        view = self.project("pollinations-free", {"balance": 2.5, "accountBalance": {"total": 8, "tier": 3, "paid": 5}})
+        self.assertTrue(view["receipt_valid"])
+        self.assertEqual(view["metrics"]["visible_balance_usd"], "2.5")
+        self.assertEqual(view["metrics"]["account_quest_usd"], "3")
+        self.assertEqual(view["metrics"]["account_paid_usd"], "5")
+        self.assertEqual(view["windows"], [])
+        self.assertIsNone(self.project("pollinations-free", {"balance": 1})["metrics"]["account_paid_usd"])
+        self.assertFalse(self.project("pollinations-free", {"balance": 1, "accountBalance": {"total": 1}})["receipt_valid"])
+
+    def groq(self, headers=None, status=200, now=NOW):
+        sample = (("X-RateLimit-Limit-Requests", "14400"), ("x-ratelimit-remaining-requests", "14370"),
+                  ("x-ratelimit-reset-requests", "2m59.56s"), ("x-ratelimit-limit-tokens", "18000"),
+                  ("x-ratelimit-remaining-tokens", "17997"), ("x-ratelimit-reset-tokens", "7.66s"),
+                  ("authorization", "SECRET_NOT_FOR_OUTPUT"))
+        r = project_groq_headers(sample if headers is None else headers,status=status,observed_at=NOW,now=now)
+        self.assertFalse(r["dispatch_allowed"])
+        self.assertFalse(r["coverage_complete"])
+        self.assertNotIn("SECRET_NOT_FOR_OUTPUT", json.dumps(r))
+        return r
+
+    def test_groq_rpd_tpm_and_reset_are_not_swapped(self):
+        r = self.groq()
+        self.assertTrue(r["receipt_valid"])
+        self.assertEqual([(x["axis"],x["remaining"]) for x in r["windows"]], [("rpd",14370),("tpm",17997)])
+        self.assertEqual(r["windows"][1]["reset_at"], (NOW+timedelta(seconds=7.66)).isoformat())
+        self.assertEqual(self.groq(status=429)["reason"],"rate_limited")
+        self.assertEqual(self.groq(now=NOW+timedelta(seconds=8))["reason"],"stale_observation")
+        self.assertFalse(self.groq(status=401)["receipt_valid"])
+        self.assertFalse(self.groq(headers=(("x-ratelimit-limit-tokens","1"),("X-Ratelimit-Limit-Tokens","1")))["receipt_valid"])
+        self.assertFalse(self.groq(headers=(("x-ratelimit-limit-tokens","1"),("x-ratelimit-remaining-tokens","1"),("x-ratelimit-reset-tokens","1h")))["receipt_valid"])
+
+    def test_live_collector_requires_explicit_opt_in_and_fixed_path(self):
+        transport = Mock(return_value=(200,json.dumps(self.router_payload()).encode()))
+        with patch.dict("os.environ", {"OPENROUTER_API_KEY":"fixture-only-key"}, clear=True):
+            self.assertEqual(collect_account("openrouter",transport=transport)["reason"], "manual_read_only_opt_in_required")
+            transport.assert_not_called()
+            view = collect_account("openrouter",allow_read_only=True,transport=transport)
+            self.assertTrue(view["receipt_valid"])
+            transport.assert_called_once_with("openrouter.ai","/api/v1/key","fixture-only-key")
+            self.assertNotIn("fixture-only-key", json.dumps(view))
+            self.assertEqual(collect_account("https://other.invalid",allow_read_only=True,transport=transport)["provider"],"unknown")
+        with patch.dict("os.environ", {},clear=True):
+            self.assertEqual(collect_account("openrouter",allow_read_only=True,transport=transport)["reason"],"credential_missing_or_invalid")
+
+    def test_rejections_do_not_follow_redirect_or_expose_errors(self):
+        with patch.dict("os.environ", {"OPENROUTER_API_KEY":"fixture-only-key"},clear=True):
+            for status in (302,401,403,429,500):
+                transport=Mock(return_value=(status,b"SECRET_NOT_FOR_OUTPUT"))
+                r=collect_account("openrouter",allow_read_only=True,transport=transport)
+                self.assertEqual(r["http_status"],status)
+                self.assertFalse(r["receipt_valid"])
+                self.assertNotIn("SECRET_NOT_FOR_OUTPUT",json.dumps(r))
+                transport.assert_called_once()
+            r=collect_account("openrouter",allow_read_only=True,transport=Mock(side_effect=OSError("SECRET_NOT_FOR_OUTPUT")))
+            self.assertEqual(r["reason"],"transport_unavailable")
+            self.assertNotIn("SECRET_NOT_FOR_OUTPUT",json.dumps(r))
+        with patch("tools.ai_forge.provider_quota.http.client.HTTPSConnection") as tls:
+            response=tls.return_value.getresponse.return_value.__enter__.return_value
+            response.status=302
+            self.assertEqual(_get_account("openrouter.ai","/api/v1/key","fixture-only-key"),(302,b""))
+            tls.return_value.request.assert_called_once()
+            response.read1.assert_not_called()
+            tls.return_value.close.assert_called_once()
 
 
 if __name__ == "__main__":

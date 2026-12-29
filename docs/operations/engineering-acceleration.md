@@ -340,3 +340,69 @@ checks, local-only fallback and paid review HOLD. PIR task.route/verify.command;
 no live latency, token, throughput or savings claim. Next: read-only per-provider
 quota collectors and contract mappings, then independently authorized synthetic
 wire probes; no dispatch until trusted admission and request controls exist.
+
+### Read-only account quota evidence
+
+The manual collector `tools.ai_forge.provider_quota` permits exactly one
+allowlisted account GET per invocation, with an existing environment secret.
+No redirects, inference, retries, model loading, quota debits or dispatch.
+Invoke only with explicit read-only consent:
+
+```powershell
+python -B -m tools.ai_forge.provider_quota openrouter --allow-read-only
+python -B -m tools.ai_forge.provider_quota pollinations-free --allow-read-only
+```
+
+OpenRouter's current-key API exposes daily free requests and key spending
+metrics, not complete live RPM, reset times or authoritative shared pool
+bindings. Its deprecated rate limit is not an RPM observation; key spending
+headroom is not available free inference capacity. Pollinations' balance may
+be key-scoped or account-scoped and is expressed in Pollen; it is not a token
+quota. Its optional tier/paid breakdown must remain separate. Groq header
+projection consumes previously observed response headers (requests/day and
+tokens/minute), never sends a generation request, and cannot infer omitted
+axes or scope. All projections are observational, coverage incomplete, HOLD,
+and dispatch disabled. Credentials, raw payloads and private account identifiers
+must never be persisted. No scheduled polling or permission escalation.
+
+One read-only OpenRouter GET returned HTTP 200 on 2026-12-29 UTC (0.407 s);
+the daily counter is recorded in the ignored normalized receipt
+`tools/ai_forge/state/model-comparison/provider-account-observations.json`.
+Pollinations lacked an environment credential in the observing process; Groq
+was fixture-only. This is metadata timing, not inference performance. All
+observations expire; no provider dispatch or free-capacity promotion occurred.
+
+Official contracts: [OpenRouter current key](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key),
+[OpenRouter limits](https://openrouter.ai/docs/api_reference/limits),
+[Pollinations account](https://gen.pollinations.ai/docs/tag/account),
+[Groq limits](https://console.groq.com/docs/rate-limits).
+
+### Next bounded milestone: offline request-wire contract
+
+Build and exercise an offline adapter for a single exact catalog model ID,
+not auto or a mutable alias. Validate the provider's documented price cap and
+fallback controls against the current request schema (all applicable cost
+dimensions including add-ons must be known zero); reject unsupported controls,
+unknown quota, tools/plugins/web, non-synthetic or private prompt data, and
+any paid or unlisted fallback. Pin the HTTPS origin and request path; mock
+redirects, malformed response objects, model mismatch, missing usage, and
+402/403/429 separately, with no silent retry or credential logging. Record
+request/response identity, finish reason, usage (unknown stays NULL), timing,
+and explicit outcome without retaining raw prompts or responses. A passing
+fixture is not evidence of provider enforcement.
+
+Only after independent verification of request controls, complete fresh account
+quota, privacy/egress, and applicable resource/dispatch admission, request
+separate authorization for one bounded synthetic probe. Do not send live
+inference while any prerequisite is unknown; do not activate Studio routing.
+
+For OpenRouter specifically, the documented text request controls include
+`provider.allow_fallbacks=false`, an explicit endpoint/provider order,
+`provider.require_parameters=true`, and `provider.max_price` per price
+dimension. No `models` fallback array or account-driven auto selection.
+A missing per-request fee is treated by the provider as zero, not evidence
+of zero token, cache, or other charges. Verify endpoint-level pricing and
+conditional prices, not merely the catalog model price. See
+[provider routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+and [model pricing metadata](https://openrouter.ai/docs/guides/overview/models).
+These controls are candidate fixture requirements, not a proof of zero cost.
