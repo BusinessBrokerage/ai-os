@@ -806,3 +806,31 @@ under fixed wall time, process replacement and payload tampering. No live
 application collectors, durable key provisioning, dedicated service isolation
 or host-wide coverage are established. IPC latency and `host.ram`/`host.vram`
 peaks are unmeasured. No model invocation.
+
+### Running Studio: external Windows observer
+
+`python -B -m tools.ai_forge.governor_studio_collector --pid PID --birth FILETIME`
+requires an independently retained Studio process pin from the controller.
+For the local rehearsal the operator observed the existing listener and pinned
+its Node process creation time before starting the observer. This is weaker
+than a broker retaining a handle from launch. Never adopt a replacement PID.
+
+The ordinary-user controller pins the child adapter separately and provisions
+a fresh 32-byte key over inherited stdin. It verifies the named-pipe peer
+around a one-use challenge. The adapter checks the loopback listener and
+server side of the exact established TCP connection against the Studio pin
+before and after each GET of `/api/jobs` and `/api/sprint/live`. Responses
+are bounded, with no redirects. Only aggregate job and sprint state is
+returned. No credentials, job details or key material are persisted.
+
+The adapter authenticates its own summary under `studio.http-observation.v1`.
+Studio itself has no key and its two HTTP responses are neither signed nor
+atomic. No job owner, worker or GPU attribution can be established. The
+summary is always incomplete, rejected by the normal collector decoder,
+and never fills the Studio slot. Unknown states, changed peers or invalid
+frames suppress the counts. No broker installation, restart or live admission.
+
+PIR `verify.command`: Windows live sample for PID 21060 authenticated the
+adapter and observed zero running jobs and an idle sprint. An intentionally
+different creation FILETIME returned no counts. Both returned HOLD. Five
+adapter tests passed. `host.ram`, `host.vram` peaks and IPC latency unmeasured.
