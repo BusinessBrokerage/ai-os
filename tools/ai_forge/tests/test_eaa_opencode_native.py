@@ -108,6 +108,50 @@ def validate_transcript(frames):
             'scope': 'synthetic_acp_transcript', 'session_id': sid}
 
 
+def validate_native_session(init_raw, session_raw):
+    """Pinned session/new reply plus at most one documented command notice.
+
+    This proves selection only, not tool-policy enforcement. No notification
+    can authorize a third request, and the caller never invokes commands.
+    """
+    if (type(session_raw) is not bytes or not 1 <= len(session_raw) <= MAX_FRAME
+            or not session_raw.endswith(b'\n')):
+        raise ValueError('invalid native session capture')
+    frames = tuple(line+b'\n' for line in session_raw[:-1].split(b'\n'))
+    if len(frames) not in (1, 2):
+        raise ValueError('unexpected native session frame count')
+    responses = []
+    notices = []
+    for frame in frames:
+        obj = _frame(frame)
+        if 'id' in obj:
+            responses.append(frame)
+        else:
+            notices.append(obj)
+    if len(responses) != 1:
+        raise ValueError('unexpected native session response count')
+    receipt = validate_transcript((init_raw, responses[0]))
+    for notice in notices:
+        if set(notice) != {'jsonrpc', 'method', 'params'} or notice['method'] != 'session/update':
+            raise ValueError('unexpected native session notification')
+        params = notice['params']
+        if (type(params) is not dict or set(params) != {'sessionId', 'update'}
+                or params['sessionId'] != receipt['session_id']):
+            raise ValueError('notification session mismatch')
+        update = params['update']
+        if (type(update) is not dict or set(update) != {'sessionUpdate', 'availableCommands'}
+                or update['sessionUpdate'] != 'available_commands_update'):
+            raise ValueError('unexpected native update')
+        commands = update['availableCommands']
+        if (type(commands) is not list or len(commands) != 1
+                or type(commands[0]) is not dict
+                or set(commands[0]) != {'name', 'description'}
+                or commands[0]['name'] != 'compact'
+                or type(commands[0]['description']) is not str
+                or not 1 <= len(commands[0]['description']) <= 256):
+            raise ValueError('unexpected native slash command')
+    return receipt
+
 def _wire(obj):
     return json.dumps(obj).encode('utf-8') + b'\n'
 
@@ -158,6 +202,23 @@ class AcpContractTests(unittest.TestCase):
                        (init, _wire({'jsonrpc':'2.0','id':2,'error':{'code':-1}}))):
             with self.subTest(length=len(frames)), self.assertRaises(ValueError):
                 validate_transcript(frames)
+
+    def test_native_session_allows_only_documented_inert_notice(self):
+        init, session = map(_wire, _fixture_frames())
+        notice = {'jsonrpc':'2.0','method':'session/update','params':{
+            'sessionId':'ses_fixture','update':{'sessionUpdate':'available_commands_update',
+                'availableCommands':[{'name':'compact','description':'Compact the session'}]}}}
+        for output in (session, session+_wire(notice), _wire(notice)+session):
+            self.assertEqual(validate_native_session(init, output)['session_id'], 'ses_fixture')
+        for bad in (session+session, session+_wire(notice)*2, session+_wire(notice)[:-1],
+                    session+_wire({**notice, 'id':3}),
+                    session+_wire({**notice, 'method':'session/request_permission'}),
+                    session+_wire({**notice,'params':{**notice['params'],'sessionId':'other'}}),
+                    session+_wire({**notice,'params':{**notice['params'],'update':{
+                        'sessionUpdate':'available_commands_update','availableCommands':[
+                            {'name':'shell','description':'bad'}]}}})):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_native_session(init, bad)
 
     def test_identity_and_hidden_fallback_fail_closed(self):
         def change_init(i, key, value):

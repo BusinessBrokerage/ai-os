@@ -1031,3 +1031,42 @@ fixture; snapshots are not full continuous process-tree attestation.
 No session creation, model/provider request, authorization or release.
 PIR: verify.sandbox, verify.command, host.ram, host.vram; fresh Linux
 run required for runtime evidence.
+
+### BLD-03k: offline native session setup candidate (parallel preparation)
+
+The separately authorized 933230f initialize VM passed the pinned two-member
+process-tree/exit checks. Guest ACP initialization 1.085 s, guest test 2.120 s;
+host 166.047 s, sampled peak RAM 11275.60 MiB / VRAM 95 MiB external;
+guest cgroup peak 175783936 bytes. The host receipt parser initially failed on
+a verbosity prefix; replay of the retained evidence with the corrected exact
+prefix passed without another guest. This is initialize only, not a session or
+permission enforcement receipt.
+
+The next candidate uses a distinct, mutually exclusive session opt-in, an
+empty disposable directory, native V2 provider/agent/policy configuration,
+and one fixed initialize followed by one fixed session/new only after exact
+initial identity and pinned process/resource verification. Only the single
+fixture model and primary agent may appear; at most one documented compact
+command notification is accepted and never invoked. No prompt, user credentials,
+production configuration, MCP, or hosted requests. The same 25-second guest
+deadline, cgroup limits and final cleanup remain. Private HOME/XDG directories
+are not kernel-enforced filesystem write confinement; the disposable offline
+VM is the isolation boundary for this no-prompt setup fixture. No arbitrary
+filesystem or permission enforcement claim.
+
+Independent parallel review (no execution): a future mock-wire permission
+fixture needs a positive allowed canary and an equivalent denied canary,
+with tools actually exposed (steps >= 2); missing tools alone prove only
+filtering. No prompt is authorized here. The next distinct CPU pilot may
+use F11 in scripts/eaa_fim.py (four exact typed vectors, AST-only independent
+verifier), fixed pinned 1.5B Instruct GGUF, raw expression completion,
+512 context / 24 generated tokens / two CPU threads, no GPU/network.
+Fresh resource admission and separate authorization are required; prior
+failed FIFO/statistics tasks remain closed. No route promotion.
+
+Contract references: https://agentclientprotocol.com/protocol/v1/session-setup,
+https://agentclientprotocol.com/protocol/v1/slash-commands,
+https://opencode.ai/docs/cli/acp/, https://opencode.ai/docs/providers/,
+https://opencode.ai/docs/policies/, https://opencode.ai/docs/agents/.
+PIR: verify.sandbox, verify.command, host.ram, host.vram; session, permission,
+model latency, tokens and throughput remain unmeasured pending new tests.

@@ -1,4 +1,4 @@
-"""One separately authorized offline native ACP initialize; never a model dispatcher."""
+"""Separate offline native ACP initialize/session fixtures; never a model dispatcher."""
 import base64
 import hashlib
 import json
@@ -19,11 +19,14 @@ from unittest.mock import patch
 from tools.ai_forge.governor_jobs import process_identity
 from tools.ai_forge.tests.test_governor_lifecycle import wait_for
 from tools.ai_forge.tests.test_eaa_opencode_native import (
-    AGENT_NAME, MAX_FRAME, VERSION, _frame, _result, _wire, require_guest, staged_requests,
+    AGENT_NAME, MAX_FRAME, VERSION, MODEL, ROLE, _frame, _result, _wire, require_guest, staged_requests,
+    validate_native_session,
 )
 
 NATIVE_OPT_IN = 'AIOS_EAA_NATIVE_INIT'
 NATIVE_MARKER = 'ONE_OFFLINE_NATIVE_INITIALIZE'
+SESSION_OPT_IN = 'AIOS_EAA_NATIVE_SESSION'
+SESSION_MARKER = 'ONE_OFFLINE_NATIVE_SESSION_NO_PROMPT'
 RUNTIME = Path('/root/eaa-acp-runtime/opencode')
 RUNTIME_SHA256 = 'e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f'
 RUNTIME_SIZE = 271288496
@@ -47,8 +50,11 @@ os.execve(sys.argv[2],[sys.argv[2],'acp'],os.environ)
 '''
 
 
-def require_native_guest():
-    if os.environ.get(NATIVE_OPT_IN) != NATIVE_MARKER:
+def require_native_guest(create_session=False):
+    if create_session:
+        if os.environ.get(SESSION_OPT_IN) != SESSION_MARKER or os.environ.get(NATIVE_OPT_IN):
+            raise RuntimeError('separate native session authorization required')
+    elif os.environ.get(NATIVE_OPT_IN) != NATIVE_MARKER or os.environ.get(SESSION_OPT_IN):
         raise RuntimeError('separate native initialize authorization required')
     require_guest()
 
@@ -90,7 +96,28 @@ def _config():
             'permissions':[{'action':'*','resource':'*','effect':'deny'}]}
 
 
-def _prepare(root):
+def _session_config():
+    # Native V2 schema: explicit policy, no reachable provider or credentials.
+    # This is configuration intent until independently exercised by a later
+    # mock-wire permission test; the guest has no external network.
+    deny = [{'action':'*','resource':'*','effect':'deny'}]
+    agents = {name:{'disabled':True} for name in
+              ('build','plan','general','explore','compaction','title','summary')}
+    agents[ROLE] = {'mode':'primary','model':MODEL,'steps':1,'permissions':deny}
+    return {'update':'disable','warming':False,'snapshots':False,
+            'compaction':{'auto':False,'background':False}, 'model':MODEL,
+            'default_agent':ROLE, 'agents':agents, 'permissions':deny,
+            'providers':{'fixture-local':{'name':'Offline fixture',
+                'package':'@opencode/ai/providers/openai-compatible',
+                'settings':{'baseURL':'http://127.0.0.1:1/v1','apiKey':'FIXTURE_ONLY'},
+                'models':{'fixture-model':{'name':'Offline fixture'}}}},
+            'policies':[{'action':'provider.use','resource':'*','effect':'deny'},
+                        {'action':'provider.use','resource':'fixture-local','effect':'allow'}]
+                       + [{'action':action,'resource':'*','effect':'deny'} for action in
+                          ('tool.use','mcp.use','skill.use','plugin.use','websearch.use')]}
+
+
+def _prepare(root, create_session=False):
     root.chmod(0o711)
     runtime = root/'opencode'
     with RUNTIME.open('rb') as src, runtime.open('xb') as dst:
@@ -100,7 +127,7 @@ def _prepare(root):
     config_dir = root/'config'
     config_dir.mkdir(mode=0o755)
     config = config_dir/'opencode.json'
-    config.write_text(json.dumps(_config()), encoding='utf-8')
+    config.write_text(json.dumps(_session_config() if create_session else _config()), encoding='utf-8')
     config.chmod(0o444)
     env = {'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'TERM':'dumb',
            'OPENCODE_CONFIG':str(config), 'OPENCODE_CONFIG_DIR':str(config_dir),
@@ -108,7 +135,8 @@ def _prepare(root):
            'OPENCODE_DISABLE_DEFAULT_PLUGINS':'true'}
     for key, name in [('HOME','home'), ('XDG_CONFIG_HOME','xdg-config'),
                       ('XDG_DATA_HOME','xdg-data'), ('XDG_CACHE_HOME','xdg-cache'),
-                      ('XDG_STATE_HOME','xdg-state'), ('TMPDIR','tmp')]:
+                      ('XDG_STATE_HOME','xdg-state'), ('TMPDIR','tmp'),
+                      ('XDG_RUNTIME_DIR','xdg-runtime')]:
         folder = root/name
         folder.mkdir(mode=0o700)
         os.chown(folder, UID, UID)
@@ -140,7 +168,7 @@ def _identity(pid):
     return identity
 
 
-def _capture(child, deadline):
+def _capture(child, deadline, response_id=1, output_limit=MAX_OUTPUT):
     """Drain bounded stdout/stderr without blocking on fragmented responses."""
     streams = {'stdout': bytearray(), 'stderr': bytearray()}
     with selectors.DefaultSelector() as selector:
@@ -151,10 +179,12 @@ def _capture(child, deadline):
         while selector.get_map():
             remaining = deadline-time.monotonic()
             if remaining <= 0:
-                raise TimeoutError('ACP initialization deadline')
+                raise TimeoutError('ACP response deadline')
             # After a complete line, allow a bounded quiet window for additional
             # frames; no requests are sent in response to any received frame.
-            complete = b'\n' in streams['stdout']
+            complete = any(type(obj.get('id')) is int and obj['id']==response_id
+                           for obj in (_frame(bytes(line)+b'\n') for line in
+                                       streams['stdout'].split(b'\n')[:-1]))
             ready = selector.select(min(remaining, 0.25) if complete else remaining)
             if not ready and complete:
                 break
@@ -164,7 +194,7 @@ def _capture(child, deadline):
                     selector.unregister(key.fileobj)
                     continue
                 stream = streams[key.data]
-                if len(stream)+len(data)>MAX_OUTPUT:
+                if len(stream)+len(data)>output_limit:
                     raise RuntimeError('bounded ACP output exceeded')
                 stream.extend(data)
     return {k:bytes(v) for k,v in streams.items()}
@@ -323,8 +353,47 @@ def _reap(cg, child, verify_resources=False):
         cg.rmdir()
 
 
+def _exchange_session(child,cg,identity,runtime_key,tree,handles,output,work,deadline):
+    # Revalidate init even if the caller believes it matched. The only possible
+    # second request is derived from the validated private workspace.
+    _validate_initialize(output['stdout'])
+    if output['stderr']:
+        raise RuntimeError('verified initialization required before session')
+
+    def check_tree():
+        if (_native_tree_snapshot(cg,child,identity,runtime_key)!=tree
+                or any(_pidfd_exited(fd,0) for fd in handles)):
+            raise RuntimeError('native tree changed during session exchange')
+        _final_resources(cg)
+
+    check_tree()
+    wire=_wire(staged_requests(str(work))[1])
+    if time.monotonic()>=deadline or child.stdin.write(wire)!=len(wire):
+        raise RuntimeError('session request failed or deadline exceeded')
+    captured=_capture(child,deadline,2,
+        MAX_OUTPUT-max(len(output['stdout']),len(output['stderr'])))
+    try:
+        if captured['stderr']:
+            raise ValueError('unexpected native session stderr')
+        sid=validate_native_session(output['stdout'],captured['stdout'])['session_id']
+        check_tree()
+    except (ValueError,TypeError,KeyError,RecursionError,RuntimeError,OSError):
+        print('EAA_NATIVE_SESSION_DIAGNOSTIC='+json.dumps(
+            _post_capture_status(child,cg,identity,captured)),flush=True)
+        raise
+    return sid,captured
+
+
 def run_native_initialize():
-    require_native_guest()  # before filesystem, cgroup, or child mutation
+    return _run_native(False)
+
+
+def run_native_session():
+    return _run_native(True)
+
+
+def _run_native(create_session):
+    require_native_guest(create_session)  # before filesystem, cgroup, or child mutation
     _check_private_runtime()
     base=Path('/sys/fs/cgroup')
     if not {'memory','pids'} <= set((base/'cgroup.subtree_control').read_text().split()):
@@ -332,7 +401,7 @@ def run_native_initialize():
     root=Path('/tmp')/('eaa-acp-'+uuid.uuid4().hex[:16])
     root.mkdir(mode=0o700)
     try:
-        runtime,work,env=_prepare(root)
+        runtime,work,env=_prepare(root,create_session)
         info=runtime.stat()  # _prepare already hashed the root-owned immutable file
         runtime_key=(info.st_dev,info.st_ino)
         cg=base/root.name
@@ -359,7 +428,8 @@ def run_native_initialize():
             (cg/'cgroup.procs').write_text(str(child.pid))
             if _members(cg)!={child.pid} or _identity(child.pid)!=identity or child.poll() is not None:
                 raise RuntimeError('cgroup placement not verified')
-            request=staged_requests(str(work))[0]  # initialize ONLY, never session/new
+            requests=staged_requests(str(work))
+            request=requests[0]  # initialize first; never prompt
             wire=_wire(request)
             if child.stdin.write(wire)!=len(wire):
                 raise RuntimeError('partial initialize request')
@@ -390,6 +460,13 @@ def run_native_initialize():
                 _validate_initialize(output['stdout'])
             except (ValueError,TypeError,KeyError,RecursionError):
                 matched=False
+            session_output=None
+            session_id=None
+            if create_session:
+                if not matched or output['stderr']:
+                    raise RuntimeError('verified initialization required before session')
+                session_id,session_output=_exchange_session(
+                    child,cg,identity,runtime_key,tree,handles,output,work,start+DEADLINE_S)
             elapsed=time.monotonic()-start
         finally:
             for fd in (read_fd,write_fd):
@@ -402,10 +479,14 @@ def run_native_initialize():
             finally:
                 for fd in handles:
                     os.close(fd)
-        return {'scope':'native_offline_initialize_only','decision':'HOLD',
-                'initialize_identity_matched':matched,'session_created':False,
+        return {'scope':'native_offline_session_only' if create_session else 'native_offline_initialize_only',
+                'decision':'HOLD','initialize_identity_matched':matched,
+                'session_created':bool(session_id) if create_session else False,
+                'session_id':session_id,'tool_permissions_verified':False,
+                'prompt_sent':False,
+                'session_stdout_b64':base64.b64encode(session_output['stdout']).decode('ascii') if session_output else None,
                 'dispatch_allowed':False,'release_evidence':False,
-                'provider_requests_verified':False,'request_count':1,'elapsed_s':elapsed,
+                'provider_requests_verified':False,'request_count':2 if create_session else 1,'elapsed_s':elapsed,
                 'peak_cgroup_bytes':final_peak,'runtime_sha256':RUNTIME_SHA256,'owned_cleanup':True,
                 'process_tree':tree,'pidfd_exit_verified':True,
                 'stdout_b64':base64.b64encode(output['stdout']).decode('ascii'),
@@ -422,6 +503,67 @@ class NativeControllerTests(unittest.TestCase):
                 run_native_initialize()
             guard.assert_not_called()
             runtime.assert_not_called()
+
+    def test_session_requires_separate_exclusive_opt_in(self):
+        for env in ({NATIVE_OPT_IN:NATIVE_MARKER,SESSION_OPT_IN:''},
+                    {NATIVE_OPT_IN:NATIVE_MARKER,SESSION_OPT_IN:SESSION_MARKER},
+                    {NATIVE_OPT_IN:'',SESSION_OPT_IN:'wrong'}):
+            with patch.dict(os.environ,env), patch(__name__+'.require_guest') as guard:
+                with self.assertRaises(RuntimeError):
+                    run_native_session()
+                guard.assert_not_called()
+        with patch.dict(os.environ,{NATIVE_OPT_IN:'',SESSION_OPT_IN:SESSION_MARKER}), \
+                patch(__name__+'.require_guest',side_effect=RuntimeError('guard')) as guard:
+            with self.assertRaisesRegex(RuntimeError,'guard'):
+                run_native_session()
+            guard.assert_called_once_with()
+
+    def test_native_session_configuration_is_closed_and_single_choice(self):
+        cfg=_session_config()
+        self.assertEqual(cfg['model'],MODEL)
+        self.assertEqual(cfg['default_agent'],ROLE)
+        self.assertEqual(set(cfg['providers']),{'fixture-local'})
+        self.assertEqual(set(cfg['providers']['fixture-local']['models']),{'fixture-model'})
+        self.assertEqual(cfg['providers']['fixture-local']['settings']['baseURL'],'http://127.0.0.1:1/v1')
+        self.assertEqual(cfg['permissions'],[{'action':'*','resource':'*','effect':'deny'}])
+        self.assertEqual({name for name,agent in cfg['agents'].items() if not agent.get('disabled')},{ROLE})
+        self.assertIn({'action':'tool.use','resource':'*','effect':'deny'},cfg['policies'])
+        self.assertIn({'action':'mcp.use','resource':'*','effect':'deny'},cfg['policies'])
+        self.assertEqual(cfg['update'],'disable')
+        self.assertFalse(cfg['warming'])
+        self.assertFalse(cfg['compaction']['auto'])
+
+    def test_session_exchange_checks_prior_response_and_tree_before_write(self):
+        from unittest.mock import Mock
+        from tools.ai_forge.tests.test_eaa_opencode_native import _fixture_frames
+        init,session=map(_wire,_fixture_frames())
+        child=Mock()
+        wire=_wire(staged_requests('/tmp/eaa-acp-0123456789abcdef/work')[1])
+        tree={42:{}}
+        output={'stdout':init,'stderr':b''}
+        args=(child,None,None,None,tree,[10],output,
+              '/tmp/eaa-acp-0123456789abcdef/work',time.monotonic()+10)
+        child.stdin.write.return_value=len(wire)
+        with patch(__name__+'._native_tree_snapshot',return_value=tree), \
+                patch(__name__+'._pidfd_exited',return_value=False), \
+                patch(__name__+'._final_resources'), \
+                patch(__name__+'._capture',return_value={'stdout':session,'stderr':b''}) as capture:
+            self.assertEqual(_exchange_session(*args)[0],'ses_fixture')
+            child.stdin.write.assert_called_once_with(wire)
+            self.assertEqual(capture.call_args.args[2],2)
+        for before in ({'stdout':b'bad','stderr':b''},{'stdout':init,'stderr':b'error'}):
+            child.reset_mock()
+            with self.assertRaises((ValueError,RuntimeError)):
+                _exchange_session(*args[:6],before,*args[7:])
+            child.stdin.write.assert_not_called()
+        child.reset_mock()
+        with patch(__name__+'._native_tree_snapshot',return_value={43:{}}), self.assertRaises(RuntimeError):
+            _exchange_session(*args)
+        child.stdin.write.assert_not_called()
+        with patch(__name__+'._native_tree_snapshot',return_value=tree), \
+                patch(__name__+'._pidfd_exited',return_value=True), self.assertRaises(RuntimeError):
+            _exchange_session(*args)
+        child.stdin.write.assert_not_called()
 
     def test_wrong_guest_stops_before_runtime_or_worker(self):
         with patch.dict(os.environ,{NATIVE_OPT_IN:NATIVE_MARKER}), patch(__name__+'.require_guest',side_effect=RuntimeError('guard')), patch(__name__+'._check_private_runtime') as runtime, patch.object(subprocess,'Popen') as launch:
@@ -550,3 +692,15 @@ class NativeInitializeFixture(unittest.TestCase):
         receipt=run_native_initialize()
         print('EAA_NATIVE_INITIALIZE='+json.dumps(receipt),flush=True)
         self.assertTrue(receipt['initialize_identity_matched'])
+
+
+@unittest.skipUnless(os.environ.get(SESSION_OPT_IN)==SESSION_MARKER,
+                     'requires separately authorized offline native session')
+class NativeSessionFixture(unittest.TestCase):
+    def test_native_session_no_prompt(self):
+        receipt=run_native_session()
+        print('\nEAA_NATIVE_SESSION='+json.dumps(receipt),flush=True)
+        self.assertTrue(receipt['session_created'])
+        self.assertFalse(receipt['prompt_sent'])
+        self.assertFalse(receipt['tool_permissions_verified'])
+        self.assertEqual(receipt['request_count'],2)
