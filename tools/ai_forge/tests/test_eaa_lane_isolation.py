@@ -10,16 +10,25 @@ import select
 import socket
 import subprocess
 import sys
+import time
+import stat
+from contextlib import contextmanager, nullcontext
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from tools.ai_forge.governor_jobs import process_identity
-from tools.ai_forge.tests.test_governor_lifecycle import _require_isolated_guest, wait_for
+from tools.ai_forge.governor import Snapshot
+from tools.ai_forge.governor_broker import ShadowBroker
+from tools.ai_forge.governor_jobs import ProcessIdentity, process_identity
+from tools.ai_forge.governor_managed import ShadowManagedStore
+from tools.ai_forge.tests.test_governor_lifecycle import (
+    _BROKER_CODE, _require_isolated_guest, getrows, ipc, wait_for,
+)
 
 
 OPT_IN = 'AIOS_EAA_TWO_LANE_FIXTURE'
 MARKER = 'DISPOSABLE_TWO_FIXED_WORKERS'
+CRASH_MARKER = 'DISPOSABLE_TWO_FIXED_WORKERS_CRASH'
 CAP = 64 * 1024 * 1024
 PIDS = 4
 WORKER = '''import json, os, socket, sys, time
@@ -55,8 +64,8 @@ time.sleep(30)
 '''
 
 
-def require_guest():
-    if os.environ.get(OPT_IN) != MARKER:
+def require_guest(recovery=False):
+    if os.environ.get(OPT_IN) != (CRASH_MARKER if recovery else MARKER):
         raise RuntimeError('separate two-lane fixture opt-in required')
     _require_isolated_guest()
 
@@ -97,8 +106,95 @@ def _reap(cg, child):
     cg.rmdir()
 
 
-def run_fixed_pair():
-    require_guest()  # before creating files, processes or cgroups
+def _capacity():
+    # Synthetic fixture capacity only, never real telemetry/admission.
+    return Snapshot(time.time(), 1000, 128, 128, 0, 'internal', True)
+
+
+def _stop_owner(broker):
+    if broker.poll() is None:
+        broker.kill()
+    broker.communicate(timeout=6)
+    assert broker.returncode < 0 and process_identity(broker.pid) is None
+
+
+@contextmanager
+def _shared_recovery():
+    # /tmp and the worker-traversable roots intentionally cannot host the broker.
+    with tempfile.TemporaryDirectory(dir='/root', prefix='eaa-recovery-') as name:
+        private = Path(name)
+        db, sock, ready = (private / n for n in ('jobs.sqlite', 'broker.sock', 'ready'))
+        store = ShadowManagedStore.create_fixture(db)
+        db.chmod(0o600)
+        broker = subprocess.Popen([sys.executable, '-B', '-c', _BROKER_CODE,
+            str(db), str(sock), str(ready), store.store_id], stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, cwd=Path(__file__).resolve().parents[3])
+        try:
+            wait_for(lambda: ready.exists() and broker.poll() is None)
+            owner = process_identity(broker.pid)
+            assert owner is not None
+            assert stat.S_IMODE(sock.stat().st_mode) == 0o600
+            reply = ipc(sock)
+            assert reply['decision'] == 'HOLD' and not reply['authorizes_dispatch']
+            verify_owner = lambda: process_identity(broker.pid)
+            tokens = []
+            for i in range(2):
+                result = store.begin_fixture(job_id=str(i), ram_mib=64, vram_mib=0,
+                    gpu=False, sample=_capacity, owner=owner, verify_owner=verify_owner)
+                assert result['decision'] == 'SHADOW_RESERVED' and not result['authorizes_dispatch']
+                assert not result['releases_resources']
+                tokens.append(result['token'])
+            assert len(set(tokens)) == 2
+            extra = store.begin_fixture(job_id='third', ram_mib=1, vram_mib=0,
+                gpu=False, sample=_capacity, owner=owner, verify_owner=verify_owner)
+            assert extra['decision'] == 'HOLD' and extra['reason'] == 'insufficient budget or GPU slot'
+            yield store, db, sock, broker, owner, verify_owner, tokens
+        finally:
+            _stop_owner(broker)
+
+
+def _recover_shared(shared, children, identities):
+    store, db, sock, broker, owner, _, tokens = shared
+    def rows():
+        return getrows(db, 'SELECT job_id,state,ram_mib,token,platform,pid,epoch,birth,owner_platform,owner_pid,owner_epoch,owner_birth FROM managed_jobs ORDER BY job_id')
+    def row(i,state):
+        worker=identities[i]
+        return (str(i),state,64,tokens[i],worker.platform,worker.pid,worker.epoch,worker.birth,owner.platform,owner.pid,owner.epoch,owner.birth)
+    assert rows() == [row(i,'OBSERVED') for i in range(2)]
+    _stop_owner(broker)
+    assert all(c.poll() is None and process_identity(c.pid) == identity for c, identity in zip(children, identities))
+    before = db.read_bytes()
+    try:
+        unexpected = ShadowBroker.open(socket_path=sock, database_path=db, expected_store_id=store.store_id)
+    except OSError:
+        pass
+    else:
+        unexpected.close()
+        raise AssertionError('stale endpoint accepted')
+    assert db.read_bytes() == before and stat.S_ISSOCK(sock.lstat().st_mode)
+    sock.unlink()  # only this disposable fixture's known stale endpoint
+    restarted = ShadowBroker.open(socket_path=sock, database_path=db, expected_store_id=store.store_id)
+    try:
+        expected = [row(i,'UNCERTAIN') for i in range(2)]
+        assert rows() == expected
+        assert getrows(db,'SELECT job_id,state FROM events ORDER BY job_id,id') == [
+            (str(i),state) for i in range(2) for state in ('PENDING','OBSERVED','UNCERTAIN')]
+        for result in (store.preview_fixture(ram_mib=1,vram_mib=0,gpu=False,sample=_capacity),
+                       store.begin_fixture(job_id='after',ram_mib=1,vram_mib=0,gpu=False,sample=_capacity)):
+            assert result['decision'] == 'HOLD' and result['reason'] == 'unresolved job'
+            assert not result['authorizes_dispatch'] and not result.get('releases_resources',False)
+        assert all(c.poll() is None and process_identity(c.pid) == identity for c, identity in zip(children, identities))
+    finally:
+        restarted.close()
+    def retained():
+        result = store.reconcile_fixture()
+        assert all(r['state']=='UNCERTAIN' and not r['authorizes_dispatch'] and not r['releases_resources'] for r in result)
+        assert rows() == expected
+    return retained
+
+
+def run_fixed_pair(recovery=False):
+    require_guest(recovery)  # before creating files, processes or cgroups
     base = Path('/sys/fs/cgroup')
     assert {'memory', 'pids'} <= set((base/'cgroup.subtree_control').read_text().split())
     with tempfile.TemporaryDirectory(dir='/tmp', prefix='eaa-lanes-') as name:
@@ -109,7 +205,7 @@ def run_fixed_pair():
         (protected/'controller').write_bytes(b'fixed controller')
         lanes = [_lane(root, label, uid) for label, uid in [('a', 65531), ('b', 65532)]]
         groups, children, identities = [], [], []
-        with socket.socket(socket.AF_UNIX) as server:
+        with (_shared_recovery() if recovery else nullcontext()) as shared, socket.socket(socket.AF_UNIX) as server:
             server.bind(str(protected/'socket'))
             server.listen(1)
             try:
@@ -132,6 +228,10 @@ def run_fixed_pair():
                     identities.append(identity)
                     (cg/'cgroup.procs').write_text(str(child.pid))
                     assert _members(cg) == {child.pid}
+                    if shared:
+                        bound = shared[0].bind_fixture(str(i), child.pid, verify_owner=shared[5])
+                        assert bound['state'] == 'OBSERVED' and not bound['authorizes_dispatch']
+                        assert not bound['releases_resources']
                 for child in children:
                     child.stdin.write(b'GO\n')
                     child.stdin.flush()
@@ -147,11 +247,16 @@ def run_fixed_pair():
                     assert (lanes[i]/'input').read_bytes() == b'fixed input'
                     receipts.append(data)
                 assert (protected/'controller').read_bytes() == b'fixed controller'
+                retained = _recover_shared(shared, children, identities) if shared else None
                 _reap(groups[0], children[0])
                 groups[0] = None
                 assert children[1].poll() is None and process_identity(children[1].pid) == identities[1]
+                if retained:
+                    retained()
                 _reap(groups[1], children[1])
                 groups[1] = None
+                if retained:
+                    retained()
             finally:
                 # Only fixture-owned groups/children; no host process discovery.
                 cleanup_errors = []
@@ -164,10 +269,35 @@ def run_fixed_pair():
                 if cleanup_errors:
                     raise RuntimeError('fixture cleanup incomplete') from cleanup_errors[0]
     print('EAA_TWO_LANE_FIXTURE=' + json.dumps({'workers':receipts, 'independent_cleanup':True,
+          'shared_crash_reconciled':recovery, 'retained_ram_mib':128 if recovery else None,
           'dispatch_allowed':False,'release_evidence':False}), flush=True)
 
 
 class TwoLaneGuardTests(unittest.TestCase):
+    def test_two_reservations_fail_closed_after_owner_loss(self):
+        owner = ProcessIdentity('linux',101,'boot','100')
+        workers = [ProcessIdentity('linux',pid,'boot',str(pid)) for pid in (102,103)]
+        with tempfile.TemporaryDirectory() as name:
+            db = Path(name)/'pair.sqlite'
+            store = ShadowManagedStore.create_fixture(db)
+            tokens=[]
+            for i,worker in enumerate(workers):
+                result=store.begin_fixture(job_id=str(i),ram_mib=64,vram_mib=0,gpu=False,
+                    sample=_capacity,owner=owner,verify_owner=lambda:owner)
+                self.assertEqual(result['decision'],'SHADOW_RESERVED')
+                tokens.append(result['token'])
+                bound=store.bind_fixture(str(i),worker.pid,probe=lambda _:worker,verify_owner=lambda:owner)
+                self.assertEqual(bound['state'],'OBSERVED')
+            store=ShadowManagedStore(db,expected_store_id=store.store_id)
+            alive={w.pid:w for w in workers}
+            for phase in (None,workers[0].pid,workers[1].pid):
+                if phase is not None:
+                    del alive[phase]
+                result=store.reconcile_fixture(probe=alive.get)
+                self.assertEqual([r['state'] for r in result],['UNCERTAIN','UNCERTAIN'])
+                self.assertEqual(getrows(db,'SELECT token,ram_mib FROM managed_jobs ORDER BY job_id'),[(t,64) for t in tokens])
+                self.assertEqual(store.preview_fixture(ram_mib=1,vram_mib=0,gpu=False,sample=_capacity)['reason'],'unresolved job')
+
     def test_reap_attempts_owned_child_even_if_cgroup_kill_fails(self):
         cg, child = MagicMock(), MagicMock()
         cg.__truediv__.return_value.write_text.side_effect = OSError('kill failed')
@@ -187,6 +317,13 @@ class TwoLaneGuardTests(unittest.TestCase):
             guard.assert_not_called()
             launch.assert_not_called()
 
+    def test_old_approval_cannot_enable_crash_variant(self):
+        with patch.dict(os.environ, {OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest') as guard, patch.object(subprocess,'Popen') as launch:
+            with self.assertRaises(RuntimeError):
+                run_fixed_pair(recovery=True)
+            guard.assert_not_called()
+            launch.assert_not_called()
+
     def test_wrong_guest_stops_before_files_or_workers(self):
         with patch.dict(os.environ, {OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest', side_effect=RuntimeError('guard')), patch.object(tempfile,'TemporaryDirectory') as mkdir, patch.object(subprocess,'Popen') as launch:
             with self.assertRaises(RuntimeError):
@@ -199,3 +336,9 @@ class TwoLaneGuardTests(unittest.TestCase):
 class NativeTwoLaneTests(unittest.TestCase):
     def test_two_fixed_workers(self):
         run_fixed_pair()
+
+
+@unittest.skipUnless(os.environ.get(OPT_IN) == CRASH_MARKER, 'separate authorized crash fixture required')
+class NativeSharedRecoveryTests(unittest.TestCase):
+    def test_shared_crash_reconciliation(self):
+        run_fixed_pair(recovery=True)

@@ -841,3 +841,44 @@ model identity, egress and trusted admission are established. No paid
 fallback, production dispatch, promotion or OS build. PIR: task.route,
 verify.sandbox, verify.command. Actual agent model speed, token use and
 quality not measured.
+
+### BLD-03e: two-worker isolation evidence and shared crash candidate
+
+The separately authorized native Linux run pinned to `b0a1061` passed
+4/4 tests: distinct UID/GID and cgroups, eight denied protected accesses
+per worker, simultaneous independent results and independent cleanup.
+QEMU exited 0, base and seed hashes unchanged; guest test 0.058 s,
+VM 164.391 s including offline boot, 157 host samples, peak RAM
+8795.15625 MiB and VRAM 323 MiB (external). Local evidence receipt
+`pir-eaa-two-lane-b0a1061.json`, SHA-256
+`bbbca9c0153897ea7d0b7540ebccd55308e62cabec44ce3914e5f973b8981a88`.
+Fixed synthetic Python processes only; not native OpenCode or model evidence.
+
+The next separate-opt-in fixture extends this with two owner-bound 64 MiB
+synthetic reservations in an existing private managed-job store. It tests
+third-request HOLD, exact identities/tokens, abrupt broker death with both
+workers alive, stale socket refusal, restart to UNCERTAIN, new requests
+HOLD, and retention after independent reap of each worker. The broker has
+its own root-only directory. The old two-worker opt-in cannot invoke the
+crash variant. Windows unit tests exercise the guard and simulated store
+reconciliation; native crash execution remains pending separate approval.
+No production changes to the store or controller, and no dispatch authority.
+
+Review results: [OpenRouter limits](https://openrouter.ai/docs/api_reference/limits)
+do not provide live free-tier RPM before dispatch; repeat key GET cannot
+establish full entitlement. [Groq limits](https://console.groq.com/docs/rate-limits)
+and [billing](https://console.groq.com/docs/billing-faqs) suggest checking the
+actual account tier, project/organization scope and model-specific remaining
+and reset values, not inferring from a catalog. Gemini [rate limits](https://aistudio.google.com/docs/rate-limits)
+are project scoped, with daily reset at Pacific midnight; account free status
+and live remaining/reset values remain unproven. No authenticated inference.
+
+Native OpenCode assurance is a separate test: fully offline actual ACP
+runtime, deterministic local synthetic endpoint, exact model/request caps
+at the wire, verified native child IDs/depth and rejected forbidden tools,
+no external network or hidden fallback. Native child sessions alone do
+not create separate OS identities; use separately contained processes when
+actual isolation is required. ACP parent usage excludes child sessions;
+count all calls in the independent wire ledger ([ACP](https://opencode.ai/docs/cli/acp/)).
+Keep live routes disabled. PIR verify.sandbox, verify.command, task.route;
+model speed, quality and real quota capacity remain unmeasured.
