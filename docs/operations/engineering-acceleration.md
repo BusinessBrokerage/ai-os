@@ -698,3 +698,37 @@ No new install, compiled performance, real native worker build or Linux OS
 evidence. Consider pinned CMake/Ninja incremental build pilot after task
 manifest; keep Linux-specific enforcement and boot testing isolated.
 [Microsoft build-tools documentation](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line).
+
+## BLD-02: explicit pinned task manifest (offline, 2026-12-29)
+
+Use `python -B -m scripts.eaa_task_manifest <manifest.json>`. Schema 1:
+`revision` is the exact current commit; `tasks` contains 1-8 entries with
+`ticket_id`, `required_symbols`, `depends_on`, and `evidence_ids`. Read
+the existing task and verifier from the pinned queue, never accept replacements
+from a manifest. Reject duplicate IDs/JSON keys, missing or cyclic dependencies,
+unsafe/protected targets, overlapping file ownership, missing symbols and stale
+revision. Explicit `--historical` permits historical analysis only. Exact
+policy and verifier remain in the hashed capsule. Evidence IDs are references,
+not verified evidence; all decisions remain HOLD, including estimated fits.
+No provider credentials, network dispatch, or changes to the execution path.
+
+At revision `5223a34c420c25435f5518302ed66ff864c27c18`, all six predeclared
+manual reference selections were recovered exactly. Full input budget estimate
+5632 (8192 context less 2048 completion and 512 harness). Measurements:
+
+| Ticket | Estimated compact tokens | Estimate | Next scoped action |
+|---|---:|---|---|
+| L-15 | 7018 | Over | Single oversized function; design a smaller objective and verifier |
+| L-109 | 4901 | Fits | Offline candidate only; independent dependency review |
+| L-112 | 5887 | Over | Individual symbol estimates 4159-5297; independently scope subtasks |
+| L-114 | 6867 | Over | Individual estimates 4188-5449; security-sensitive tasks stay gated |
+| L-124 | 9626 | Over | Single oversized main; design bounded helper-level tasks |
+| L-129 | 5903 | Over | RouterExpert alone 5832; scope methods separately; gateway helper 3885 |
+
+These are character-based token estimates, not measured tokenizer counts or
+coding success. Split diagnostics retain all declared scope and never silently
+trim the prompt or declare an independent task. Smaller synthetic tasks on
+different files verify manifest ordering and estimated fit; no evidence of
+real model quality. Receipt: `tools/ai_forge/state/model-comparison/bld02-explicit-manifest-20261229.json`.
+PIR: retrieval.context, retrieval.query, verify.command. Actual tokenizer usage,
+model quality, independent dependency completeness and delivery time unmeasured.
