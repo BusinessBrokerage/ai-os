@@ -183,7 +183,7 @@ class ServiceFixtureCompileTests(unittest.TestCase):
         host = folder / "windows_service_stage_host.cs"
         self.assertIn(hashlib.sha256(stage.read_bytes()).hexdigest(), host.read_text(encoding="utf-8"))
         sources = [folder / f"windows_service_{name}.cs" for name in
-                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac", "positive_observer", "exchange", "stage_host")]
+                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac", "positive_observer", "exchange", "stage_host", "host_guard", "host_watchdog", "recovery_root", "evidence_archive")]
         with tempfile.TemporaryDirectory(prefix="aios-controller-stage-") as temp:
             output = Path(temp) / "controller.dll"
             result = subprocess.run([str(compiler), "/nologo", "/target:library", "/platform:x64", "/warnaserror+",
@@ -192,6 +192,86 @@ class ServiceFixtureCompileTests(unittest.TestCase):
                                     cwd=temp, capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(output.is_file())
+
+    def test_dual_role_controller_builds_with_fixed_fixture_pin(self):
+        """Compile both executables and exercise pure manifest/argument guards only."""
+        system = Path(os.environ["SystemRoot"])
+        compiler = system / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        gac = system / "Microsoft.NET" / "assembly" / "GAC_MSIL"
+        names = ("System.Management.Automation", "Microsoft.PowerShell.Commands.Management",
+                 "Microsoft.PowerShell.Security", "Microsoft.PowerShell.Commands.Utility")
+        assemblies = [gac / name / "v4.0_3.0.0.0__31bf3856ad364e35" / (name + ".dll") for name in names]
+        if not compiler.is_file() or not all(path.is_file() for path in assemblies):
+            self.skipTest("Inbox Windows PowerShell Framework compiler/dependencies unavailable")
+        folder = Path(__file__).resolve().parents[1] / "fixtures"
+        stage = folder / "windows_service_staging.ps1"
+        sources = [folder / f"windows_service_{name}.cs" for name in
+                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac",
+                    "positive_observer", "exchange", "stage_host", "host_guard", "host_watchdog",
+                    "recovery_root", "evidence_archive", "outer", "main")]
+        with tempfile.TemporaryDirectory(prefix="aios-controller-pins-") as temp:
+            tmp = Path(temp)
+            fixture = tmp / "fixture.exe"
+            args = [str(compiler), "/nologo", "/target:exe", "/platform:x64", "/warnaserror+"]
+            built = subprocess.run([*args, f"/out:{fixture}", "/reference:System.ServiceProcess.dll",
+                                    str(folder / "windows_service_boundary.cs")], cwd=temp,
+                                   capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+            pin = tmp / "FixtureBuildPin.cs"
+            pin.write_text('internal static class FixtureBuildPin { internal const string ExpectedFixtureSha256="' + digest + '"; }', encoding="utf-8")
+            output = tmp / "controller.exe"
+            common = [*args, f"/resource:{stage},Aios.Governor.Stage.ps1", *[f"/reference:{path}" for path in assemblies], *map(str, sources), str(pin)]
+            built = subprocess.run([common[0], f"/out:{output}", "/main:FixtureMain", *common[1:]], cwd=temp,
+                                   capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            # Wrong arity/name returns before manifest lookup, UAC, or mutation.
+            for invalid in ([], ["parent"], ["controller"], ["unknown", "0" * 64]):
+                rejected = subprocess.run([str(output), *invalid], cwd=temp,
+                                          capture_output=True, text=True, timeout=5, check=False)
+                self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+            pure = tmp / "ManifestCheck.cs"
+            pure.write_text(r'''using System; using System.Text;
+class ManifestCheck {
+    static bool Reject(string text,string pin){try{FixtureApprovedManifest.ParsePins(Encoding.ASCII.GetBytes(text),pin);return false;}catch(InvalidOperationException){return true;}}
+    public static int Main(){
+      string r=new string('a',32),s=new string('b',32),c=new string('c',64),h=FixtureBuildPin.ExpectedFixtureSha256;
+      string text="AIOS_GOVERNOR_DISPOSABLE_SERVICE_V1\nrun "+r+"\nstore "+s+"\ncontroller_sha256 "+c+"\nfixture_sha256 "+h+"\n";
+      var parsed=FixtureApprovedManifest.ParsePins(Encoding.ASCII.GetBytes(text),h);
+      if(parsed.Length!=4||parsed[0]!=r||parsed[1]!=s||parsed[2]!=c||parsed[3]!=h)return 1;
+      if(!Reject(text.Replace(s,r),h)||!Reject(text,new string('d',64))||!Reject(text.Replace("\n","\r\n"),h)||!Reject(text+"extra\n",h)||!Reject(text.Replace(c,h),h))return 2;
+      var good=new ServiceFixtureWatchdog.Report(true,true,null,4,12500,4000,800,1024,1200,100);
+      string final=ServiceEvidenceArchiveDraft.FinalRecord(r,h,c,good);
+      if(!final.Contains("\"samples\":4")||!final.Contains("\"sampled_peak_ram_mib\":12500")||!final.Contains("\"authorizes_dispatch\":false"))return 3;
+      var stale=new ServiceFixtureWatchdog.Report(true,true,null,4,12500,4000,800,1024,1200,5000);
+      try{ServiceEvidenceArchiveDraft.FinalRecord(r,h,c,stale);return 4;}catch(InvalidOperationException){}
+      try{ServiceEvidenceArchiveDraft.StoreRecord(r,null);return 5;}catch(InvalidOperationException){}
+      if(!final.Contains("\"account_manifest_sha256\":\""+c+"\""))return 6;
+      try{ServiceEvidenceArchiveDraft.FinalRecord(r,h,null,good);return 7;}catch(InvalidOperationException){}
+      string root=@"C:\ProgramData\AIOSGovernorFixture-"+r;
+      if(ServiceEvidenceArchiveDraft.AbsenceTarget(@"C:\ProgramData",r,false)!=root+@"\protected"||ServiceEvidenceArchiveDraft.AbsenceTarget(@"C:\ProgramData",r,true)!=root)return 8;
+      if(!ServiceEvidenceArchiveDraft.IsExactAbsence(UInt32.MaxValue,2)||ServiceEvidenceArchiveDraft.IsExactAbsence(UInt32.MaxValue,3)||ServiceEvidenceArchiveDraft.IsExactAbsence(0,2))return 9;
+      string sid="S-1-5-21-1-2-3-1001",image=System.Reflection.Assembly.GetExecutingAssembly().Location;
+      var parent=new FixtureElevationBridge.Pin(123,456,sid,image,c,false);
+      var controller=new FixtureElevationBridge.Pin(124,457,sid,image,c,true);
+      string mh;using(var sha=System.Security.Cryptography.SHA256.Create())mh=BitConverter.ToString(sha.ComputeHash(Encoding.ASCII.GetBytes(text))).Replace("-","").ToLowerInvariant();
+      string provenance=ServiceEvidenceArchiveDraft.LaunchRecord(r,s,mh,h,parent,controller);
+      if(!provenance.Contains("\"approved_manifest_sha256\":\""+mh+"\"")||!provenance.Contains("\"controller_pid\":124"))return 10;
+      try{ServiceEvidenceArchiveDraft.LaunchRecord(r,s,c,h,parent,controller);return 11;}catch(InvalidOperationException){}
+      if(!FixtureApprovedManifest.IsProtectedLaunchAcl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)"))return 12;
+      if(!FixtureApprovedManifest.IsProtectedLaunchAcl("O:SYD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;AU)"))return 13;
+      if(FixtureApprovedManifest.IsProtectedLaunchAcl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")||FixtureApprovedManifest.IsProtectedLaunchAcl("O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)")||FixtureApprovedManifest.IsProtectedLaunchAcl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)(A;;FR;;;WD)"))return 14;
+      if(!RecoveryRootDraft.VerifiedAccountArchive.MatchesPins(r,sid,124,457,125,458,r,sid,124,457,125,458))return 15;
+      if(RecoveryRootDraft.VerifiedAccountArchive.MatchesPins(r,sid,124,457,125,458,s,sid,124,457,125,458)||RecoveryRootDraft.VerifiedAccountArchive.MatchesPins(r,sid,124,457,125,458,r,sid,124,457,125,459))return 16;
+      return 0;
+    }
+}''', encoding="utf-8")
+            check = tmp / "manifest-check.exe"
+            built = subprocess.run([common[0], f"/out:{check}", "/main:ManifestCheck", *common[1:], str(pure)], cwd=temp,
+                                   capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            result = subprocess.run([str(check)], cwd=temp, capture_output=True, text=True, timeout=5, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_controller_exact_receipts_without_native_execution(self):
         """Exercise only pure C# format checks; never open a pipe or create a service."""
@@ -246,6 +326,12 @@ class ExactChecks {
         if(DisposableDeniedAccount.ValidReceiptTransition("process-cleaned",client,103,10003,"account-remove-intent","S-1-5-21-1-2-3-1002",103,10003))return 16;
         if(!DisposableDeniedAccount.ValidReceiptTransition("process-cleaned",client,103,10003,"account-remove-intent",client,103,10003))return 17;
         if(!DisposableDeniedAccount.ValidReceiptTransition("account-remove-intent",client,103,10003,"account-removed",client,103,10003))return 18;
+        if(!ServiceHostGuard.FitsSetupCeilings(12732,768,768,4800))return 19;
+        if(ServiceHostGuard.FitsSetupCeilings(12733,768,768,4800))return 20;
+        if(ServiceHostGuard.FitsSetupCeilings(12732,767,768,4800))return 21;
+        if(ServiceHostGuard.FitsSetupCeilings(12732,768,767,4800))return 22;
+        if(ServiceHostGuard.FitsSetupCeilings(12732,768,768,4801))return 23;
+        if(ServiceHostGuard.FitsSetupCeilings(ulong.MaxValue,768,768,4800))return 24;
         return 0;
     }
 }'''
@@ -255,7 +341,8 @@ class ExactChecks {
             output = Path(temp) / "ExactChecks.exe"
             compiled = subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64", "/warnaserror+",
                                        f"/out:{output}", str(test), str(folder / "windows_service_receipts.cs"),
-                                       str(folder / "windows_service_bridge.cs"), str(folder / "windows_service_account.cs")], cwd=temp,
+                                       str(folder / "windows_service_bridge.cs"), str(folder / "windows_service_account.cs"),
+                                       str(folder / "windows_service_host_guard.cs")], cwd=temp,
                                       capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             checked = subprocess.run([str(output)], cwd=temp, capture_output=True, text=True, timeout=5, check=False)

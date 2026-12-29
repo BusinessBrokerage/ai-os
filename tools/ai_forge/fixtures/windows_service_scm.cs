@@ -82,7 +82,7 @@ internal sealed class OwnedFixtureService : IDisposable {
     readonly FileStream binaryLease; readonly ScmHandle manager;
     ScmHandle service; IntPtr process;
     uint pid; ulong birth;
-    bool started,pinned,deleted,disposed;
+    bool started,pinned,stopAttempted,deleted,disposed;
     static void Check(bool condition,string message){if(!condition)throw new InvalidOperationException(message);}
     static void Native(bool condition){if(!condition)throw new Win32Exception(Marshal.GetLastWin32Error());}
     static string CanonicalSid(string text,bool service) {
@@ -266,29 +266,68 @@ internal sealed class OwnedFixtureService : IDisposable {
         VerifyConfig();Status status=ReadStatus();
         Check(status.state==Stopped && status.pid==0,"owned service not proven stopped");
     }
-    public void StopAndDeleteOwned(){
-        VerifyConfig();
-        Status s=ReadStatus();
-        if(s.state!=Stopped && pinned && s.state==Running){
-            // Only a fully verified, retained live process may receive STOP.
-            // If start failed before verification, never stop/kill its PID.
-            VerifyProcess();
-            BasicStatus ignored;Native(ControlService(service,1,out ignored));
-        }
-        Stopwatch clock=Stopwatch.StartNew();
-        while(s.state!=Stopped && clock.ElapsedMilliseconds<15000){
-            if(pinned)Check(s.pid==pid || s.pid==0,"service process changed during stop");
-            Thread.Sleep(50);
-            s=ReadStatus();
-        }
-        Check(s.state==Stopped && s.pid==0,"service did not self-stop or acknowledge STOP; cleanup HOLD");
-        if(pinned){
-            Check(WaitForSingleObject(process,5000)==0 && ObserveBirth(process,pid,false)==birth,"owned process exit not proven");
+    // Configuration is independently re-read during status-only reconciliation.
+    // Never use a fresh PID as a replacement for the retained verified process.
+    Status ReobserveStopState(){
+        VerifyConfig();Status status=ReadStatus();
+        if(status.state==Stopped)Check(status.pid==0,"SCM STOPPED still reports a PID");
+        else if(pinned){
+            Check((status.state==Running||status.state==3)&&status.pid==pid,"owned service stop identity/state changed");
         }else{
-            // A failed startup without a pin does not automatically strand a
-            // safely stopped service. Require repeated independent image
-            // absence and exact SCM STOPPED/PID0/config observations. No
-            // process termination or permission widening to manufacture proof.
+            // The start may have failed before a process pin was established.
+            // Any viable start/running/stop-pending state is observation-only:
+            // never send STOP or target a PID without a verified retained pin.
+            Check(started&&(status.state==2||status.state==Running||status.state==3),"unexpected unpinned service lifecycle");
+        }
+        return status;
+    }
+    public void StopAndDeleteOwned(){
+        Status status=ReobserveStopState();
+        bool awaitSelfStop=!pinned&&status.state!=Stopped;
+        if(pinned&&status.state==Running&&!stopAttempted){
+            // Observe the exact live service once immediately before sending
+            // STOP. It may self-stop between the observations. If so, inspect
+            // exact SCM state and retained process exit, never issue a retry.
+            bool ready=false;
+            try{VerifyProcess();ready=true;}
+            catch(InvalidOperationException){
+                status=ReobserveStopState();
+                if(status.state==Running)throw;
+            }
+            catch(Win32Exception){
+                status=ReobserveStopState();
+                if(status.state==Running)throw;
+            }
+            if(ready){
+                stopAttempted=true;
+                BasicStatus ignored;
+                bool stopped=ControlService(service,1,out ignored);
+                int error=Marshal.GetLastWin32Error();
+                if(!stopped){
+                    // ERROR_SERVICE_CANNOT_ACCEPT_CTRL / ERROR_SERVICE_NOT_ACTIVE
+                    // can race the fixed worker's self-stop. No additional STOP,
+                    // no process termination, and no success from errno alone.
+                    if(error!=1061&&error!=1062)throw new Win32Exception(error);
+                    status=ReobserveStopState();awaitSelfStop=status.state!=Stopped;
+                }else{status=ReobserveStopState();}
+            }
+        }
+        // The fixture's own worker has a 120s lifetime. Allow one finite
+        // status-only reconciliation interval after an unpinned start or
+        // rejected STOP (including SCM scheduling/stop margin). No service
+        // restart or forced termination. Normal acknowledged STOP stays 15s.
+        int maximumWait=awaitSelfStop?135000:15000;
+        Stopwatch clock=Stopwatch.StartNew();
+        while(status.state!=Stopped&&clock.ElapsedMilliseconds<maximumWait){
+            Thread.Sleep(100);status=ReobserveStopState();
+        }
+        Check(status.state==Stopped&&status.pid==0,"service did not self-stop or acknowledge STOP; cleanup HOLD");
+        if(pinned){
+            Check(WaitForSingleObject(process,5000)==0&&ObserveBirth(process,pid,false)==birth,"owned process exit not proven");
+        }else{
+            // Failed startup without a pin does not automatically strand a
+            // confirmed stopped service. Require repeated independent image
+            // absence and exact SCM STOPPED/PID0/config observations.
             RequireStopped();RequireNoFixtureImage();
             RequireStopped();RequireNoFixtureImage();
         }

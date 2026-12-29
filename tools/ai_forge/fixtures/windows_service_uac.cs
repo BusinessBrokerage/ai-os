@@ -179,7 +179,7 @@ internal sealed class FixtureUacLaunch : IDisposable {
         Same(controller,Observe(elevated?GetCurrentProcess():otherProcess,image,controllerHash,true,parent.Sid));
     }
     internal uint WaitControllerExit(uint milliseconds){
-        Check(!disposed&&!elevated&&attempted&&controller!=null&&otherProcess!=IntPtr.Zero&&milliseconds>0&&milliseconds<=180000,"bounded authoritative controller wait required");
+        Check(!disposed&&!elevated&&attempted&&controller!=null&&otherProcess!=IntPtr.Zero&&milliseconds>0&&milliseconds<=300000,"bounded authoritative controller wait required");
         Check(WaitForSingleObject(otherProcess,milliseconds)==0&&ProcessBirth(otherProcess,controller.Pid,false)==controller.Birth,"controller exit not independently verified");
         uint code;Native(GetExitCodeProcess(otherProcess,out code));return code;
     }

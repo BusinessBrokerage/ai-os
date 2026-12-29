@@ -283,6 +283,30 @@ public sealed class AiosGovernorServiceControl : IDisposable {
             Check(evidence.TryGetValue(Path.GetFileName(path),out item)&&item.path==path);
         }
     }
+    // Before archiving, re-open the exact three fixed directories and verify
+    // retained identities and ACLs. Unknown receipts or missing parent => HOLD.
+    public void VerifyArchiveInventory() {
+        Active();Check(directories.Count==3);
+        string root=Path.GetDirectoryName(control);
+        string[] paths={root,control,observation};
+        string[] acl={Admin+"(A;;0x001200ad;;;"+broker+")(A;;0x001000a0;;;"+client+")(A;;0x001000a0;;;"+denied+")",
+            "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;"+broker+")(A;;0x001000a0;;;"+client+")",
+            "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x001200ab;;;"+broker+")(A;OIIO;0x001301bf;;;"+broker+")"};
+        for(int n=0;n<paths.Length;n++) {
+            FI retained=Inspect(directories[n],true);
+            ExactSecurity(directories[n].DangerousGetHandle(),1,acl[n]);
+            using(SafeFileHandle h=OpenFile(paths[n],ReadAttributes|ReadControl,3,IntPtr.Zero,OpenExisting,Direct|DirectoryFlag,IntPtr.Zero)) {
+                FI named=Inspect(h,true);ExactSecurity(h.DangerousGetHandle(),1,acl[n]);
+                Check(retained.volume==named.volume&&retained.indexHigh==named.indexHigh&&retained.indexLow==named.indexLow&&
+                    retained.created.dwHighDateTime==named.created.dwHighDateTime&&retained.created.dwLowDateTime==named.created.dwLowDateTime);
+            }
+        }
+        Inventory(control);Inventory(observation);
+        foreach(Evidence item in evidence.Values) {
+            FI actual=Inspect(item.handle,false);Check(SameFile(item.identity,actual));
+            ExactSecurity(item.handle.DangerousGetHandle(),1,item.sddl);Check(Hash(ReadBytes(item.handle,actual))==item.hash);
+        }
+    }
     // Caller has independently verified service/children exited and retained
     // exact archived receipt/pin/handoff content and hashes outside the fixture.
     // Hash equality alone does not prove that independent verification happened.

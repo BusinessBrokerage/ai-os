@@ -2057,3 +2057,51 @@ native performance/cleanup claims unverified. PIR `verify.command` only.
 References: [USER_INFO_23](https://learn.microsoft.com/windows/win32/api/lmaccess/ns-lmaccess-user_info_23),
 [NetUserGetInfo](https://learn.microsoft.com/windows/win32/api/lmaccess/nf-lmaccess-netusergetinfo),
 [Named pipe impersonation](https://learn.microsoft.com/windows/win32/ipc/impersonating-a-named-pipe-client).
+
+### Bounded service cleanup and protected evidence (candidate)
+
+The independently observed positive child handle survives exchange exceptions;
+closing the owned bridge permits parent-owned Job cleanup and a bounded exact
+child exit observation. A missing child pin after a possible launch remains
+HOLD. The SCM path sends at most one STOP to a verified retained process;
+1061/1062 and unpinned startup failures use bounded status-only reconciliation,
+never a second STOP or a guessed PID. Service/account receipts are copied to
+exclusive admin-only archive roots and reverified before direct-handle source
+cleanup. Absent child paths must report file-not-found, not missing ancestors.
+Partial or unknown evidence stays HOLD; no automatic recovery on a crash.
+
+A native host sampling guard uses the fixed lower VRAM ceiling (4800 MiB for
+either display state), 13500 MiB RAM ceiling with 768 MiB fixture headroom, and
+fresh native physical/commit observations. The bounded watchdog treats missed
+or stale samples as sticky HOLD and only requests no further forward work;
+owned cleanup is independent. It is not kernel containment or an authoritative
+job inventory. The fixed staging declaration-only runspace was loaded and
+closed successfully in a normal-user isolated compile probe; no staging function,
+account or service operation was invoked. Archive, cross-elevation and cleanup
+behavior remain unverified until the single authorized native experiment.
+PIR `verify.command` only; no model/dispatch/promotion evidence.
+
+The dual-role controller binds a fixed sibling manifest and compiled fixture
+SHA-256, with independently pinned normal/elevated identities and interactive
+UAC. The archive retains all three independently observed metadata records;
+a write-once final seal binds the manifest hash and observed watchdog counters
+only after exact service/account/staging cleanup and healthy watchdog exit.
+The final seal does not authorize dispatch. Compilation and pure argument/
+manifest checks do not prove native exchange or cleanup.
+
+Review correction: the pre-archive absence probe reads the protected child of
+the still-retained stage; after stage removal the final seal reads the exact
+stage root itself. Both require error 2 (not error 3). The final record also
+binds the account archive manifest hash, and the service archive records the
+manifest digest and independently retained parent/controller process pins.
+These are candidate source changes, not observed native results.
+
+Before a real run, a trusted administrator must independently stage exactly
+controller.exe, fixture.exe and approved-run.txt into a unique protected
+Program Files launch directory. All three files and the directory require
+Administrator or SYSTEM ownership and exact protected ACL (BA/SYSTEM full,
+BU or AU read/execute only); no sidecars, links or reparse ancestors. The
+normal parent retains all artifact read leases across genuine interactive UAC.
+The final seal rechecks the account archive with the same run, denied SID,
+controller and denied PID/birth pins. User-owned staging is not adequate for
+pre-Main CLR loader trust. Do not start elevation from a writable build folder.

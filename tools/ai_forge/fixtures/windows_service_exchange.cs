@@ -38,6 +38,8 @@ internal static class FixtureLiveExchange {
             Check(bridge.ProtocolComplete,"parent transport incomplete");
         }
         // Outer normal parent disposes bridge then waits for exact UAC child.
+        // On any failure the using block closes the owned Job before unwind;
+        // controller must close its transport and independently observe exit.
     }
     // Caller has authenticated READY/HELLO, established resource admission,
     // created one owned journal/account/stage/control/service, and owns cleanup
@@ -46,8 +48,10 @@ internal static class FixtureLiveExchange {
     public static Result RunController(FixtureElevationBridge bridge,OwnedFixtureService service,
         DisposableDeniedAccount account,AiosGovernorServiceControl control,
         string run,string storeId,string brokerSid,string clientSid,string fixtureHash,
-        uint parentPid,ulong parentBirth,Action requireFreshResources){
+        uint parentPid,ulong parentBirth,Action requireFreshResources,
+        ref ObservedPositiveChild retainedChild,ref bool positiveLaunchMayExist){
         Check(requireFreshResources!=null,"resource guard required");
+        Check(retainedChild==null&&!positiveLaunchMayExist,"positive lifetime state already in use");
         requireFreshResources();
         service.StartAndPin();
         uint brokerPid=service.PinnedPid;ulong brokerBirth=service.PinnedBirth;
@@ -60,10 +64,19 @@ internal static class FixtureLiveExchange {
         uint deniedPid=account.Pid;ulong deniedBirth=account.Birth;string deniedSid=account.Sid;
         Check(deniedPid!=brokerPid&&deniedPid!=parentPid&&deniedBirth!=0&&deniedSid!=clientSid,"denied process pin conflicts");
         control.WritePositiveHandoff(brokerPid,brokerBirth,fixtureHash);
+        // The fixed request can reach the normal parent even if a subsequent
+        // transport check fails. Until exact independent exit evidence exists,
+        // a null observer is unresolved, not proof no positive child launched.
+        positiveLaunchMayExist=true;
         bridge.ControllerPositiveRequest();
         var candidate=bridge.ControllerWaitPositive();
         Check(candidate.Pid!=brokerPid&&candidate.Pid!=deniedPid,"positive process pin conflicts");
-        using(ObservedPositiveChild child=ObservedPositiveChild.OpenPinned(run,parentPid,parentBirth,clientSid,candidate.Pid,candidate.Birth,fixtureHash)){
+        // Transfer the independently verified live handle immediately to the
+        // outer controller. It must survive any exception until abort exit is
+        // verified; do not dispose this observer in the inner exchange.
+        retainedChild=ObservedPositiveChild.OpenPinned(run,parentPid,parentBirth,clientSid,candidate.Pid,candidate.Birth,fixtureHash);
+        ObservedPositiveChild child=retainedChild;
+        {
             requireFreshResources();VerifyBroker(service,brokerPid,brokerBirth);child.VerifyLive();
             control.WritePin("before",candidate.Pid,candidate.Birth);
             control.Signal("before");bridge.ControllerBefore();
@@ -85,7 +98,7 @@ internal static class FixtureLiveExchange {
             FixtureNativeReceipts.ExchangesComplete(control.ReadReceiptWhenReady("service-exchanges-complete.json",5000),run);
             requireFreshResources();child.BeforeControllerAck();
             control.Signal("ack");bridge.ControllerAck();
-            child.VerifyExitAfterAck();bridge.ControllerWaitExited();
+            child.VerifyExitAfterAck();positiveLaunchMayExist=false;bridge.ControllerWaitExited();
             Check(child.ExitVerified,"positive exit not independently verified");
             bridge.ControllerComplete();bridge.ControllerWaitDisconnect();
             Check(bridge.ProtocolComplete,"controller transport incomplete");

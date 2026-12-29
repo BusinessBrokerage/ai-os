@@ -42,7 +42,7 @@ internal sealed class ObservedPositiveChild : IDisposable {
     [DllImport("advapi32.dll",SetLastError=true)]static extern bool GetTokenInformation(IntPtr token,uint kind,IntPtr data,uint size,out uint needed);
     readonly uint parentPid,pid;readonly ulong parentBirth,birth;readonly string sid,image;
     readonly FileStream imageLease;IntPtr parent,child;
-    bool disposed,ack,exitVerified;int phases;
+    bool disposed,ack,exitVerified,abortExitVerified;int phases;
     static void Check(bool condition,string error){if(!condition)throw new InvalidOperationException(error);}
     static void Native(bool condition){if(!condition)throw new Win32Exception(Marshal.GetLastWin32Error());}
     static string UserSid(string candidate){
@@ -172,6 +172,20 @@ internal sealed class ObservedPositiveChild : IDisposable {
         exitVerified=true;
     }
     public bool ExitVerified {get{return exitVerified;}}
+    public bool AbortExitVerified {get{return abortExitVerified;}}
+    public uint VerifyAbortExitAfterClosingBridge(FixtureElevationBridge bridge){
+        // Closing the owned controller transport lets the normal parent fail
+        // its pending fixed read and close its own kill-on-close Job. Never
+        // terminate a process or assume the parent Job action succeeded.
+        Check(!disposed&&!abortExitVerified&&child!=IntPtr.Zero&&parent!=IntPtr.Zero&&bridge!=null,"positive abort observation unavailable");
+        NoThreadToken();bridge.Dispose();
+        Check(WaitForSingleObject(child,15000)==0&&Birth(child,pid,false)==birth,"positive abort exit not independently verified");
+        uint code;Native(GetExitCodeProcess(child,out code));
+        Check(Birth(child,pid,false)==birth,"positive abort identity changed");
+        // Any actual exit code is an abort observation only, never a successful
+        // exchange or proof of job cleanup. Retained handle excludes PID reuse.
+        abortExitVerified=true;return code;
+    }
     public void Dispose(){
         if(disposed)return;disposed=true;
         if(child!=IntPtr.Zero){CloseHandle(child);child=IntPtr.Zero;}
