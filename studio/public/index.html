@@ -74,6 +74,21 @@
           </div>
         </div>
 
+        <form class="surface mb-sm" id="local-assistance" autocomplete="off">
+          <div class="row-between">
+            <label for="local-question"><strong>Local AI · Ask about AI-OS</strong></label>
+            <span class="pill warn" id="local-state">HOLD</span>
+          </div>
+          <p class="hint">Read-only, one question at a time. Only the text you enter is included. Leave out secrets.</p>
+          <textarea id="local-question" rows="3" maxlength="2000" required
+            placeholder="What should I verify before testing a Bazzite rollback?"></textarea>
+          <div class="inline-group mt-xs">
+            <button type="submit" class="btn-primary">Check admission &amp; ask</button>
+            <button type="reset" class="btn-soft">Clear</button>
+          </div>
+          <p id="local-answer" role="status">No verified broker is connected. Model requests are blocked.</p>
+        </form>
+
         <!-- Studio Self-Check Results Panel (hidden until triggered) -->
         <section class="surface hidden mb-sm" id="self-check-panel" aria-label="Studio Self-Check Results" aria-live="polite">
           <div class="row-between">

@@ -631,3 +631,21 @@ separately approved isolation are still required before installation or
 dispatch. Release HOLD; readiness 38/100; approval AWAITING_HUMAN.
 References: [TOKEN_GROUPS](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-token_groups),
 [SID_AND_ATTRIBUTES](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-sid_and_attributes).
+
+### Studio local assistance
+
+Studio listens on `127.0.0.1:3000` by default. Overview submits a single
+question to `POST /api/local-assistance`. The shipped handler has no broker
+adapter and returns HTTP 503 HOLD for valid requests. It does not queue
+questions, read project files, or call any model. The successful reply path
+uses an injected simulation exclusively in the Studio test suite.
+
+Before connecting an adapter, independently verify protected IPC and storage,
+client and model identity, complete inventory, fresh telemetry, atomic
+reservation and restart reconciliation. The broker must own admission and
+execution together. Browser origin checks cannot authenticate a broker client.
+Do not treat a preview or a reachable gateway as a grant.
+
+Verification: Studio tests cover HOLD, invalid requests, simulated completion
+and broker errors. A local browser submission returned HOLD. PIR `api.request`
+and `model.generation` latency remain unmeasured; zero live inference calls.

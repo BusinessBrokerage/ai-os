@@ -18,6 +18,7 @@ import {
   fetchHuggingFaceModels,
 } from './cloud-edge.js';
 import { createStudioRagAdapter } from './rag-lancedb.js';
+import { localAssistanceHandler } from './local-assistance.js';
 import {
   createBridgeEngine,
   routeTicketTier,
@@ -34,7 +35,7 @@ const ROOT = __dirname;
 const REPO_ROOT = path.resolve(ROOT, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
-const HOST = '0.0.0.0';
+const HOST = '127.0.0.1';
 const SAFE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const INCOMPATIBLE_KERNEL_TOKENS = ['cache_ext', 'gpu_ext'];
 const ALLOWED_RECIPES = new Set(['local-ci', 'export-bundle', 'compile-rust', 'repo-sync', 'recompile-rust', 'bootc-build']);
@@ -2386,6 +2387,8 @@ app.post('/api/edge/telemetry', async (req, res) => {
   }
   return res.json(result);
 });
+
+app.post('/api/local-assistance', mutationRateLimiter, localAssistanceHandler());
 
 app.get('/api/rag/status', async (_req, res) => {
   res.json(await studioRag.status());

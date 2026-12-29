@@ -333,6 +333,8 @@ input:focus, select:focus, textarea:focus {
   outline-offset: var(--focus-ring-offset);
 }
 textarea { resize: vertical; }
+#local-question { width: 100%; }
+#local-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .inline-check {
   display: inline-flex;

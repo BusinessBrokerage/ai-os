@@ -1532,6 +1532,40 @@
     term.scrollTop = term.scrollHeight;
   });
 
+  const assistance = document.getElementById('local-assistance');
+  assistance.addEventListener('reset', () => {
+    document.getElementById('local-answer').textContent = '';
+  });
+  assistance.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const state = document.getElementById('local-state');
+    const answer = document.getElementById('local-answer');
+    const input = document.getElementById('local-question');
+    const controls = assistance.querySelectorAll('button, textarea');
+    if (input.disabled) return;
+    controls.forEach((element) => { element.disabled = true; });
+    state.textContent = 'Checking';
+    answer.textContent = '';
+    try {
+      // Avoid the dashboard's response cache and request deduplication.
+      const response = await fetch('/api/local-assistance', {
+        method: 'POST', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: input.value }),
+        signal: AbortSignal.timeout(60000),
+      });
+      const data = await response.json();
+      const completed = response.ok && data.ok === true && typeof data.answer === 'string';
+      state.textContent = completed ? 'Answered' : 'HOLD';
+      answer.textContent = completed ? data.answer : data.error || 'No verified response.';
+    } catch {
+      state.textContent = 'HOLD';
+      answer.textContent = 'Studio could not confirm a response. No automatic retry.';
+    } finally {
+      controls.forEach((element) => { element.disabled = false; });
+    }
+  });
+
   /* --- Step 4: Learning & Planning Engine + Pro Developer Task Queue --- */
   function renderPlanView(plan) {
     const box = document.getElementById('learning-plan-view');

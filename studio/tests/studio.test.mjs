@@ -8,6 +8,67 @@ import express from 'express';
 import { once } from 'node:events';
 import { registerGithubOAuthRoutes, createOAuthState, consumeOAuthState } from '../github-oauth.js';
 import { createGithubControl } from '../github-control.js';
+import { localAssistanceHandler } from '../local-assistance.js';
+
+async function withChat(app, check) {
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    await check((body, source = origin) => fetch(`${origin}/api/local-assistance`, {
+      method: 'POST', headers: { origin: source, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }));
+  } finally {
+    server.close();
+  }
+}
+
+test('Studio chat holds without a broker and refuses browser-supplied admission', async () => {
+  const { app } = await import('../server.js');
+  await withChat(app, async (ask) => {
+    const response = await ask({ question: 'Explain rollback' });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const result = await response.json();
+    assert.equal(result.decision, 'HOLD');
+    assert.equal(result.authorizes_dispatch, false);
+    assert.equal(result.answer, undefined);
+    assert.equal((await ask({ question: 'hello' }, 'https://other.invalid')).status, 403);
+    for (const body of [{ question: ' ' }, { question: 'x'.repeat(2001) },
+      { question: 'hello', authorizes_dispatch: true }, { question: 'hi', endpoint: 'other' }]) {
+      assert.equal((await ask(body)).status, 400);
+    }
+  });
+});
+
+test('isolated chat adapter returns simulated text only for completed turns', async () => {
+  const app = express();
+  const turns = [];
+  app.use(express.json());
+  app.post('/api/local-assistance', localAssistanceHandler(async (turn) => {
+    turns.push(turn);
+    if (turns.length === 1) return { status: 'WOULD_FIT', answer: 'invalid' };
+    if (turns.length === 2) throw new Error('private details');
+    return { status: 'completed', answer: 'Simulated reply', token: 'private' };
+  }));
+  await withChat(app, async (ask) => {
+    for (let i = 0; i < 2; i++) {
+      const response = await ask({ question: ' Example ' });
+      assert.equal(response.status, 503);
+      assert.doesNotMatch(await response.text(), /private|invalid/);
+    }
+    const response = await ask({ question: ' Example ' });
+    assert.deepEqual(await response.json(), {
+      ok: true, answer: 'Simulated reply', authorizes_dispatch: false,
+    });
+    assert.equal(turns.length, 3);
+    assert.deepEqual(turns[0], {
+      operation: 'studio.read_only_chat', question: 'Example',
+      context_tokens: 4096, max_output_tokens: 512,
+    });
+  });
+});
 
 test('OAuth state is single use and status polling is rate limited', async () => {
   const nonce = 'test-browser';
