@@ -447,3 +447,55 @@ could change routing, and the actual quota scope/reset evidence. Unknown
 controls remain HOLD; no live probe until all prerequisites and separate
 authorization are satisfied. PIR task.route/verify.command; no inference
 performance or savings claim.
+
+### Public endpoint evidence and registry integration
+
+On 2026-12-29 UTC, one unauthenticated, fixed-path metadata GET returned
+HTTP 200 in 0.219 s. The exact free model from the native catalog has one
+listed endpoint tagged `google-ai-studio`, named Google AI Studio. This
+supersedes the previous synthetic provider binding. The fixture uses the
+public endpoint tag, but its actual generation response identity is still
+unverified. Listed prompt/completion prices are both zero; the API does not
+list every other price axis. Reported context is 262144; completion limit
+32768; independent input limit is null. It advertises `max_tokens`. These
+are reported metadata, not measured speed, account eligibility, privacy,
+or zero-total-cost enforcement.
+
+The normalized observation is ignored under
+`tools/ai_forge/state/model-comparison/provider-endpoint-observation.json`.
+`project_endpoint_metadata` rejects malformed or ambiguous identity, stale
+observations, nonzero or unmapped prices; omitted dimensions remain null.
+It cannot prove conditional price coverage, account add-ons, BYOK, strict
+ZDR, or quota. No raw metadata response, credentials, inference, or dispatch.
+See [endpoint API](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model)
+and [actual endpoint metadata](https://openrouter.ai/api/v1/models/google/gemma-4-31b-it:free/endpoints).
+
+### Technology adoption decisions (one control plane)
+
+| Technology | Adopt now | Boundary |
+|---|---|---|
+| [Models.dev](https://models.dev/) | Catalog discovery and capability metadata, cached with source/version/timestamp | Static price and features do not prove an account entitlement or provider wire support |
+| [OpenCode Console models](https://opencode.ai/docs/console/api/models/) | Optional workspace catalog source; distinguish from existing native local OpenCode model scan | Console needs workspace authentication; neither guarantees ready inference; no credential duplication |
+| [Vercel AI SDK](https://ai-sdk.dev/docs/ai-sdk-core/overview) | Later optional TypeScript adapter for compatible provider/model contracts | Do not rewrite the Python Forge core or hide request, retry, usage, or cost evidence; pin/fixture-test adapter versions |
+| [LiteLLM routing](https://docs.litellm.ai/docs/router/learn/reliability) | Reference patterns for cooldowns, deadlines, differentiated failures and shared quotas | No second active router, automatic paid fallback, or deployment; evaluate separately if it demonstrably reduces duplication |
+| [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) | Tool identity and input/output schema discovery, versioned registry | Schema validates shape, not authorization or trust; allowlist and approval policies remain external to discovery |
+
+Architecture: source adapters -> normalized evidence registry -> Forge
+policy/advisory selection -> exact request/tool adapter -> independent
+verification -> measured learning. Only the authoritative dispatch boundary
+may consume shared reservations or quotas, and it is not enabled by these
+fixtures. Reuse evidence across OpenCode, Studio, local workers and CTO;
+refresh only changed/stale relevant records. No new dependency/service needed
+for the current milestone. Cache no secrets and distinguish measured runtime
+from catalog/fixture evidence. PIR task.route/verify.command, metadata GET
+timing only; no claimed generation acceleration.
+
+Next: validate account-side guards without modifying them. In particular,
+OpenRouter [plugins](https://openrouter.ai/docs/guides/features/plugins) can be
+enabled by account defaults and [ZDR](https://openrouter.ai/docs/guides/features/zdr)
+can include Safety Retention depending on settings; a request's ZDR flag
+does not by itself establish strict no-storage or plugin privacy. Confirm the
+actual endpoint/model identity, price coverage, no paid BYOK/fallback/default
+plugins and exact quota scope/reset evidence. Do not equate an omitted fee
+or model suffix with total cost. No live probe until all gates and separately
+authorized isolated execution.

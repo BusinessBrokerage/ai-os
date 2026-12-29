@@ -594,5 +594,60 @@ class WireFixtureTests(unittest.TestCase):
         self.assertIsNone(self.inspect(latency_s=float("inf"))["latency_s"])
 
 
+class EndpointMetadataTests(unittest.TestCase):
+    def setUp(self):
+        from tools.ai_forge import provider_wire as wire
+        self.wire = wire
+
+    def payload(self):
+        return {"data":{"id":self.wire.MODEL,"endpoints":[{
+            "tag":self.wire.ENDPOINT_SLUG,"model_id":self.wire.MODEL,
+            "provider_name":self.wire.RESPONSE_PROVIDER,
+            "pricing":{"prompt":"0","completion":"0","discount":0},
+            "context_length":262144,"max_prompt_tokens":None,"max_completion_tokens":32768,
+            "supported_parameters":["max_tokens"],"private":"PRIVATE_NOT_FOR_OUTPUT"}]}}
+
+    def project(self,d=None,**kw):
+        raw=kw.get("raw",json.dumps(self.payload() if d is None else d).encode())
+        r=self.wire.project_endpoint_metadata(raw,observed_at=kw.get("stamp",NOW),now=NOW)
+        self.assertFalse(r["dispatch_allowed"])
+        self.assertEqual(r["status"],"HOLD")
+        self.assertNotIn("PRIVATE_NOT_FOR_OUTPUT",json.dumps(r))
+        return r
+
+    def test_public_zero_prices_not_proof(self):
+        r=self.project()
+        self.assertTrue(r["receipt_valid"])
+        self.assertTrue(r["listed_prices_all_zero"])
+        self.assertTrue(r["max_tokens_supported"])
+        self.assertIsNone(r["reported_prices"]["request"])
+        self.assertIsNone(r["reported_prices"]["internal_reasoning"])
+        self.assertIsNone(r["max_prompt_tokens"])
+        self.assertFalse(r["quota_coverage_complete"])
+        self.assertIsNone(r["account_zdr_only"])
+
+    def test_wrong_and_duplicate_bindings_hold(self):
+        d=self.payload();d["data"]["id"]="other"
+        self.assertEqual(self.project(d)["reason"],"metadata_model_mismatch")
+        d=self.payload();d["data"]["endpoints"]*=2
+        self.assertEqual(self.project(d)["reason"],"endpoint_binding_missing_or_ambiguous")
+        d=self.payload();d["data"]["endpoints"][0]["provider_name"]="other"
+        self.assertFalse(self.project(d)["receipt_valid"])
+
+    def test_nonzero_unmapped_and_missing_prices(self):
+        d=self.payload();d["data"]["endpoints"][0]["pricing"]["request"]="0.01"
+        self.assertEqual(self.project(d)["reason"],"nonzero_listed_price")
+        d=self.payload();d["data"]["endpoints"][0]["pricing"]["future_charge"]="0"
+        self.assertEqual(self.project(d)["reason"],"unmapped_price_dimensions")
+        self.assertIsNone(self.project(d)["listed_prices_all_zero"])
+        d=self.payload();del d["data"]["endpoints"][0]["pricing"]["prompt"]
+        self.assertFalse(self.project(d)["receipt_valid"])
+
+    def test_stale_malformed_and_oversized(self):
+        self.assertEqual(self.project(stamp=NOW-timedelta(minutes=6))["reason"],"stale_endpoint_metadata")
+        for raw in (b"[]",b"not json",b'{"data":{},"data":{}}',b" "*(self.wire.MAX_BODY+1)):
+            self.assertFalse(self.project(raw=raw)["receipt_valid"])
+
+
 if __name__ == "__main__":
     unittest.main()

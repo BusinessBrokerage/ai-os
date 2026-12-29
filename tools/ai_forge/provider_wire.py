@@ -19,8 +19,8 @@ from .provider_advice import (
 )
 
 MODEL = "google/gemma-4-31b-it:free"
-ENDPOINT_SLUG = "google"  # fixture pin, not observed live endpoint
-RESPONSE_PROVIDER = "Google"
+ENDPOINT_SLUG = "google-ai-studio"  # public metadata tag; not a live inference receipt
+RESPONSE_PROVIDER = "Google AI Studio"  # candidate display name; response identity still unverified
 URL = "https://openrouter.ai/api/v1/chat/completions"
 PROMPT = "Reply with exactly OK."
 MAX_OUTPUT = 8
@@ -208,6 +208,89 @@ def inspect_fixture_response(preview: WirePreview, *, request_url: str,
                 result["reason"] = usage_failure
             else:
                 result.update(fixture_pass=True, reason="fixture_response_valid")
+    except (ValueError, TypeError, ArithmeticError, RecursionError, OverflowError):
+        pass
+    return result
+
+
+ENDPOINT_METADATA_URL = "https://openrouter.ai/api/v1/models/" + MODEL + "/endpoints"
+
+
+def project_endpoint_metadata(raw: bytes, *, observed_at: datetime, now: datetime) -> dict:
+    """Project exact public endpoint metadata without granting any authority.
+
+    Unlisted pricing dimensions stay null. Public metadata cannot establish
+    workspace plugins, BYOK, conditional price coverage, ZDR or quota.
+    """
+    result = {
+        "trust": "OBSERVATIONAL_ONLY", "status": "HOLD", "dispatch_allowed": False,
+        "source_url": ENDPOINT_METADATA_URL, "model": MODEL, "endpoint_slug": ENDPOINT_SLUG,
+        "receipt_valid": False, "fresh": False, "observed_at": None,
+        "reason": "malformed_endpoint_metadata", "endpoint_count": None,
+        "reported_prices": {key: None for key in sorted(_PRICE_AXES)},
+        "unknown_price_dimensions": None, "listed_prices_all_zero": None,
+        "context_length": None, "max_prompt_tokens": None, "max_completion_tokens": None,
+        "max_tokens_supported": None, "conditional_pricing_absent": None,
+        "account_addons_disabled": None, "account_zdr_only": None,
+        "quota_coverage_complete": False, "inference_response_identity_verified": False,
+    }
+    try:
+        if not _utc(now) or not _utc(observed_at) or type(raw) is not bytes or len(raw)>MAX_BODY:
+            return result
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs,
+                          parse_constant=_reject_constant, parse_float=Decimal)
+        root = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(root, dict) or root.get("id") != MODEL:
+            result["reason"] = "metadata_model_mismatch"
+            return result
+        rows = root.get("endpoints")
+        if not isinstance(rows, list) or len(rows) > 128 or not all(isinstance(row, dict) for row in rows):
+            return result
+        result["endpoint_count"] = len(rows)
+        matches = [row for row in rows if row.get("tag") == ENDPOINT_SLUG]
+        if len(matches) != 1 or matches[0].get("model_id") != MODEL or matches[0].get("provider_name") != RESPONSE_PROVIDER:
+            result["reason"] = "endpoint_binding_missing_or_ambiguous"
+            return result
+        row = matches[0]
+        pricing = row.get("pricing")
+        if not isinstance(pricing, dict) or not {"prompt","completion"}.issubset(pricing):
+            return result
+        prices = {}
+        for key in _PRICE_AXES:
+            value = pricing.get(key)
+            if value is None:
+                prices[key] = None
+                continue
+            if type(value) is not str or len(value) > 64:
+                return result
+            number = Decimal(value)
+            if not number.is_finite() or not 0 <= number <= 10**9:
+                return result
+            prices[key] = value
+        params = row.get("supported_parameters")
+        if params is not None and (not isinstance(params,list) or len(params)>128
+                                   or not all(type(v) is str and len(v)<=128 for v in params)):
+            return result
+        limits = {}
+        for key in ("context_length","max_prompt_tokens","max_completion_tokens"):
+            value = row.get(key)
+            if value is not None and (not _count(value) or value==0):
+                return result
+            limits[key] = value
+        unknown = set(pricing) - _PRICE_AXES - {"discount"}
+        listed_zero = all(Decimal(v)==0 for v in prices.values() if v is not None)
+        fresh = _fresh(observed_at, now)
+        reason = "incomplete_endpoint_and_account_evidence"
+        if not fresh:
+            reason = "stale_endpoint_metadata"
+        elif not listed_zero:
+            reason = "nonzero_listed_price"
+        elif unknown:
+            reason = "unmapped_price_dimensions"
+        result.update(limits, receipt_valid=True, fresh=fresh, reason=reason,
+                      observed_at=observed_at.isoformat(), reported_prices=prices,
+                      unknown_price_dimensions=len(unknown), listed_prices_all_zero=listed_zero if not unknown else None,
+                      max_tokens_supported=("max_tokens" in params) if params is not None else None)
     except (ValueError, TypeError, ArithmeticError, RecursionError, OverflowError):
         pass
     return result
