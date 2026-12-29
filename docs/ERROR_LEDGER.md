@@ -129,3 +129,5 @@
 | P2 | Gateway socket-name hints cannot establish active source coverage | Process birth and source-specific missing evidence were not correlated | Bracket passive TCP sample with bounded candidate census and enumerate six missing source proofs; HOLD even on match | `python -B -m unittest tools.ai_forge.tests.test_governor_gateway` |
 
 | P2 | Primary process SID does not establish effective named-pipe client identity | Thread impersonation can differ from process token | Disposable identification-only child queries effective TokenUser, verifies immediate revert and no remaining thread token before fixed HOLD reply; bounds SID buffers | `python -B -m unittest tools.ai_forge.tests.test_governor_windows_fixture` |
+
+| P2 | Exact pipe peer TokenUser does not establish SCM service assignment | A pinned PID and account may not correspond to the registered service lifecycle | Query-only SCM matches exact fixture name, running own-process demand-start account and PID before/after retained process identity; no authority | `python -B -m unittest tools.ai_forge.tests.test_governor_windows_principal` |

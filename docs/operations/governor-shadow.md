@@ -1893,3 +1893,31 @@ above; IPC round-trip latency and host high-water usage remain unmeasured.
 No model invocation. Next: independently pinned separate-principal service and
 store access tests, then authenticated source coverage. Release HOLD, readiness
 38/100, approval AWAITING_HUMAN remain unchanged.
+
+### Query-only SCM fixture identity prerequisite (Windows)
+
+`observe_fixture_service` binds a disposable fixture name (only
+`AIOSGovernorFixture-<32 lowercase hexadecimal characters>`) to controller-pinned
+service TokenUser SID and creation identity. It opens the local SCM and service
+with query-only rights, requires an own-process demand-start service, RUNNING
+state, non-system process, exact `NT SERVICE\<fixture-name>` account and the
+pinned PID. The retained process handle supplies repeated TokenUser and birth
+checks, bracketed by repeated SCM status and configuration observations. Any
+missing or changed observation cannot grant authority. The config parser bounds
+its account pointer and terminator; no binary path or credentials are returned.
+The helper cannot provision, start, stop, delete or configure a service.
+Even an exact observation stays OBSERVED_UNVERIFIED, HOLD.
+
+Six additional tests passed, including a real unprivileged query for an absent
+random fixture name and malformed configuration pointer controls. A running
+virtual-account service has not been tested. Windows 11 Home was observed;
+Windows Sandbox executable and Hyper-V VM management service were not available,
+and the shell was not elevated. This does not establish that no other isolated
+Windows environment exists. No service/account creation or elevation attempted.
+A separate approved, disposable native service fixture must establish exact
+SCM/binary/peer identities, a protected store and positive/negative access
+controls, and verified cleanup. It must not be a persistent installation or
+live dispatch. References: [QueryServiceStatusEx](https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-queryservicestatusex),
+[QUERY_SERVICE_CONFIGW](https://learn.microsoft.com/windows/win32/api/winsvc/ns-winsvc-query_service_configw).
+PIR `verify.command`: 14 principal tests in 0.011 s; service IPC latency and
+resource peaks unmeasured. No model invocation, inventory trust or release change.

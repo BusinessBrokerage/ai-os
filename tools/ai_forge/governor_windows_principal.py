@@ -279,3 +279,134 @@ def observe_service_peer(handle, expected_sid, expected_identity, *, server_end=
     except (AttributeError, OSError, ValueError, OverflowError, RuntimeError):
         pass
     return result
+
+
+# This exact namespace is reserved for disposable, independently provisioned
+# fixtures. Never query arbitrary installed services or create/start/stop one.
+_FIXTURE_SERVICE = re.compile(r"AIOSGovernorFixture-[0-9a-f]{32}\Z")
+
+
+class _ServiceStatus(ctypes.Structure):
+    _fields_ = [(name, w.DWORD) for name in (
+        "service_type", "state", "controls", "win32_error", "service_error",
+        "checkpoint", "wait_hint", "pid", "flags")]
+
+
+class _ServiceConfig(ctypes.Structure):
+    _fields_ = [("service_type", w.DWORD), ("start_type", w.DWORD),
+                ("error_control", w.DWORD), ("binary", ctypes.c_void_p),
+                ("group", ctypes.c_void_p), ("tag", w.DWORD),
+                ("dependencies", ctypes.c_void_p), ("account", ctypes.c_void_p),
+                ("display", ctypes.c_void_p)]
+
+
+class _FixtureScmApi(_PrincipalApi):
+    """Query-only SCM and process handles; no service mutation APIs bound."""
+    def __init__(self):
+        super().__init__()
+        dll = ctypes.WinDLL("advapi32", use_last_error=True)
+        ptr = ctypes.c_void_p
+        dword_ptr = ctypes.POINTER(w.DWORD)
+        for name, args, restype in (
+            ("OpenSCManagerW", [w.LPCWSTR, w.LPCWSTR, w.DWORD], w.HANDLE),
+            ("OpenServiceW", [w.HANDLE, w.LPCWSTR, w.DWORD], w.HANDLE),
+            ("CloseServiceHandle", [w.HANDLE], w.BOOL),
+            ("QueryServiceStatusEx", [w.HANDLE, w.DWORD, ptr, w.DWORD, dword_ptr], w.BOOL),
+            ("QueryServiceConfigW", [w.HANDLE, ptr, w.DWORD, dword_ptr], w.BOOL),
+        ):
+            fn = getattr(dll, name)
+            fn.argtypes, fn.restype = args, restype
+            setattr(self, name, fn)
+
+    def open_manager(self):
+        handle = self.OpenSCManagerW(None, None, 0x1)  # SC_MANAGER_CONNECT
+        if not handle:
+            raise PermissionError("SCM query unavailable")
+        return handle
+
+    def open_service(self, manager, name):
+        handle = self.OpenServiceW(manager, name, 0x1 | 0x4)  # QUERY_CONFIG | QUERY_STATUS
+        if not handle:
+            if ctypes.get_last_error() == 1060:  # ERROR_SERVICE_DOES_NOT_EXIST
+                return None
+            raise PermissionError("fixture service query unavailable")
+        return handle
+
+    def status(self, service):
+        value, needed = _ServiceStatus(), w.DWORD()
+        if not self.QueryServiceStatusEx(service, 0, ctypes.byref(value),
+                                         ctypes.sizeof(value), ctypes.byref(needed)):
+            raise PermissionError("service status unavailable")
+        return (value.service_type, value.state, value.pid, value.flags)
+
+    def config(self, service):
+        needed = w.DWORD()
+        header = ctypes.sizeof(_ServiceConfig)
+        if (self.QueryServiceConfigW(service, None, 0, ctypes.byref(needed))
+                or ctypes.get_last_error() != 122
+                or not header + 2 <= needed.value <= 8192):
+            raise PermissionError("service configuration size unavailable")
+        size = needed.value
+        data = ctypes.create_string_buffer(size)
+        if not self.QueryServiceConfigW(service, data, size, ctypes.byref(needed)):
+            raise PermissionError("service configuration unavailable")
+        item = _ServiceConfig.from_buffer(data)
+        base, pointer = ctypes.addressof(data), item.account
+        if (not pointer or not base + header <= pointer <= base + size - 2
+                or pointer % ctypes.sizeof(ctypes.c_wchar)):
+            raise PermissionError("service account pointer invalid")
+        # Bounded wide read; no binary path, arguments or other data exposed.
+        count = min(128, (base + size - pointer) // ctypes.sizeof(ctypes.c_wchar))
+        raw = ctypes.wstring_at(pointer, count)
+        end = raw.find("\0")
+        if end < 1:
+            raise PermissionError("service account name unterminated")
+        return (item.service_type, item.start_type, raw[:end])
+
+
+def _scm_fixture_observation(api, name, expected_sid, expected_identity):
+    manager = api.open_manager()
+    try:
+        service = api.open_service(manager, name)
+        if service is None:
+            return "NOT_OBSERVED"
+        try:
+            # Exact own-process, running, non-system process; demand-start only.
+            expected_status = (0x10, 4, expected_identity.pid, 0)
+            expected_config = (0x10, 3, "NT SERVICE\\" + name)
+            if api.status(service) != expected_status or api.config(service) != expected_config:
+                return "NOT_OBSERVED"
+            process = api.open_process(expected_identity.pid)
+            try:
+                sid = _handle_principal(api, process, expected_identity)
+                if (api.config(service) != expected_config or api.status(service) != expected_status
+                        or api.identity(process) != expected_identity):
+                    raise PermissionError("fixture service changed during observation")
+                return "OBSERVED_UNVERIFIED" if sid == expected_sid else "NOT_OBSERVED"
+            finally:
+                api.CloseHandle(process)
+        finally:
+            api.CloseServiceHandle(service)
+    finally:
+        api.CloseServiceHandle(manager)
+
+
+def observe_fixture_service(name, expected_sid, expected_identity):
+    """Correlate an independently pinned fixture SCM service and TokenUser.
+
+    No service creation, start, stop, deletion, account mutation or authority.
+    No binary identity, protected store, peer exchange, denial or cleanup proof.
+    """
+    result = {"status": "UNKNOWN", "trusted_principal": False,
+              "dedicated_service_verified": False, "authorizes_dispatch": False,
+              "decision": "HOLD"}
+    if (type(name) is not str or not _FIXTURE_SERVICE.fullmatch(name)
+            or not _service_sid(expected_sid) or expected_sid == "S-1-5-80-0-0-0-0-0"
+            or not _pinned_windows_identity(expected_identity)):
+        return result
+    try:
+        result["status"] = _scm_fixture_observation(_FixtureScmApi(), name, expected_sid,
+                                                    expected_identity)
+    except (AttributeError, OSError, ValueError, OverflowError, RuntimeError):
+        pass
+    return result
