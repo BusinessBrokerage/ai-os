@@ -607,3 +607,27 @@ Do not enable inference routing from this test. Release HOLD, readiness
 38/100, approval AWAITING_HUMAN, no model measurement.
 References: [LocalService Account](https://learn.microsoft.com/windows/win32/services/localservice-account),
 [New-ScheduledTaskPrincipal](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtaskprincipal).
+
+### Windows service-SID observation prerequisite
+
+`governor_windows_principal.py` is an unconnected, read-only diagnostic for
+the current process token. It observes whether one exact service-shaped SID is
+present and enabled, rejecting disabled or deny-only matches and reporting
+unknown on token errors or thread impersonation. It never outputs the token
+group list and does not install an account, service, pipe or protected store.
+Every result explicitly sets `trusted_principal: false` and
+`authorizes_dispatch: false`, including an observed match. A SID supplied to
+this diagnostic is not independently pinned or trusted; token group membership
+alone does not establish a service identity, protected ownership, a permitted
+client, complete job inventory or real admission. The diagnostic is not wired
+into the broker or dispatcher.
+
+The current-process token and a disposable same-account restricted-thread
+fixture are tested on Windows; no actual dedicated service SID, protected
+production store or cross-principal positive broker request was verified.
+PIR operations: `verify.command`; per-operation timing and host peak telemetry
+are **unmeasured**, and no model was invoked. Independent security review and
+separately approved isolation are still required before installation or
+dispatch. Release HOLD; readiness 38/100; approval AWAITING_HUMAN.
+References: [TOKEN_GROUPS](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-token_groups),
+[SID_AND_ATTRIBUTES](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-sid_and_attributes).

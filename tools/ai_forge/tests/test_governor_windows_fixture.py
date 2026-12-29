@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from tools.ai_forge.governor_jobs import windows_identity
+from tools.ai_forge.governor_windows_principal import observe_service_sid
 from tools.ai_forge.governor_windows_fixture import (
     fixture_client, fixture_connected, fixture_name, fixture_peer, fixture_server,
     fixture_status_client, fixture_status_server, _Api, _read_message,
@@ -69,6 +70,10 @@ def _restricted_token_probe(name):
                             raise AssertionError("effective thread token is unrestricted")
                     finally:
                         api.CloseHandle(effective)
+                    observation = observe_service_sid("S-1-5-80-111-222-333-444-555")
+                    if observation != {"status": "UNKNOWN", "authorizes_dispatch": False,
+                                       "trusted_principal": False}:
+                        raise AssertionError("impersonated thread must not report a service identity")
                     denied = api.CreateFileW(name, 0x00100183, 0, None, 3,
                                              0x00110000, None)
                     error = ctypes.get_last_error()
