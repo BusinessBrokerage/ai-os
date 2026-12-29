@@ -2,8 +2,9 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import unittest
+import json
 
-from tools.ai_forge.provider_advice import PoolObservation, RouteObservation, advise
+from tools.ai_forge.provider_advice import PoolObservation, RouteObservation, advise, project_snapshot
 
 NOW = datetime(2026, 12, 29, 16, tzinfo=timezone.utc)
 POOL = PoolObservation("example", "shared", "requests", 50, 50, NOW,
@@ -66,6 +67,85 @@ class ProviderAdviceTests(unittest.TestCase):
 
     def test_unknown_unit(self):
         self.check("unknown_quota_unit", pools=(replace(POOL, unit="dollars"),))
+
+
+
+
+class SnapshotTests(unittest.TestCase):
+    def snapshot(self):
+        return {
+            "schema_version": 1, "observed_at": NOW.isoformat(),
+            "providers": [{
+                "id": "openrouter", "unit": "requests/day", "limit": 50,
+                "remaining": 50, "dispatch_allowed": False,
+                "credential": "SECRET_NOT_FOR_OUTPUT",
+            }],
+            "attempts": [{"provider": "openrouter", "outcome": "http_429",
+                          "model": "SECRET_NOT_FOR_OUTPUT"}],
+        }
+
+    def project(self, payload):
+        return project_snapshot(json.dumps(payload).encode(), now=NOW)
+
+    def test_quota_available_but_degraded_no_authority(self):
+        view = self.project(self.snapshot())
+        self.assertTrue(view["receipt_valid"])
+        row = view["providers"][0]
+        self.assertEqual(row["reported_remaining"], 50)
+        self.assertEqual(row["reported_availability"], "degraded")
+        self.assertEqual(row["failed_attempts"], 1)
+        self.assertIsNone(row["provider_observed_at"])
+        self.assertIsNone(row["reset_at"])
+        self.assertEqual(row["status"], "HOLD")
+        self.assertFalse(row["dispatch_allowed"])
+        self.assertNotIn("SECRET_NOT_FOR_OUTPUT", json.dumps(view))
+
+    def test_unknown_counts_are_null(self):
+        payload = self.snapshot()
+        payload["providers"][0].update(limit=None, remaining=None, reset="midnight")
+        row = self.project(payload)["providers"][0]
+        self.assertIsNone(row["reported_remaining"])
+        self.assertIsNone(row["reset_at"])
+
+    def test_invalid_quota_and_attempts(self):
+        for bad in (-1, True, 51, float("nan")):
+            payload = self.snapshot()
+            payload["providers"][0]["remaining"] = bad
+            self.assertFalse(self.project(payload)["receipt_valid"])
+        payload = self.snapshot()
+        payload["attempts"][0]["provider"] = "unknown"
+        self.assertFalse(self.project(payload)["receipt_valid"])
+
+    def test_duplicate_provider_and_duplicate_json_keys(self):
+        payload = self.snapshot()
+        payload["providers"].append(payload["providers"][0])
+        self.assertFalse(self.project(payload)["receipt_valid"])
+        self.assertFalse(project_snapshot(
+            b'{"schema_version":1,"schema_version":1}', now=NOW)["receipt_valid"])
+
+    def test_stale_and_future_snapshot(self):
+        payload = self.snapshot()
+        payload["observed_at"] = (NOW - timedelta(minutes=6)).isoformat()
+        view = self.project(payload)
+        self.assertTrue(view["receipt_valid"])
+        self.assertFalse(view["snapshot_fresh"])
+        self.assertEqual(view["providers"][0]["reason"], "historical_snapshot")
+        payload["observed_at"] = (NOW + timedelta(seconds=1)).isoformat()
+        self.assertFalse(self.project(payload)["receipt_valid"])
+
+    def test_invalid_schema_or_authority(self):
+        payload = self.snapshot()
+        payload["providers"][0]["dispatch_allowed"] = True
+        self.assertFalse(self.project(payload)["receipt_valid"])
+        payload = self.snapshot()
+        payload["schema_version"] = True
+        self.assertFalse(self.project(payload)["receipt_valid"])
+
+    def test_bound_and_bom(self):
+        self.assertFalse(project_snapshot(b" " * 65537, now=NOW)["receipt_valid"])
+        self.assertTrue(project_snapshot(
+            json.dumps(self.snapshot()).encode("utf-8-sig"), now=NOW)["receipt_valid"])
+        self.assertFalse(project_snapshot(b"\xff", now=NOW)["receipt_valid"])
 
 
 if __name__ == "__main__":
