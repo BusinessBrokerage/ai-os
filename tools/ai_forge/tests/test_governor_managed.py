@@ -187,6 +187,34 @@ os._exit(23 if result['decision']=='SHADOW_RESERVED' else 24)
         self.assertEqual(self.begin("first", ram_mib=10)["reason"], "duplicate job")
         self.assertEqual(self.begin("second", ram_mib=10, vram_mib=10, gpu=True)["decision"], "HOLD")
 
+    def test_shared_budget_checks_hold_consistently_with_retained_reservations(self):
+        self.assertEqual(self.begin("existing", ram_mib=1000, vram_mib=0)["decision"], "SHADOW_RESERVED")
+        before = self.rows()
+        for used, available, commit, vram, display, known, age, reason in (
+            (11000.1, 3000, 3000, 1000, "internal", True, 0, "insufficient budget or GPU slot"),
+            (11000, 2499.9, 3000, 1000, "internal", True, 0, "insufficient budget or GPU slot"),
+            (11000, 3000, 2499.9, 1000, "internal", True, 0, "insufficient budget or GPU slot"),
+            (11000, 3000, 3000, 4800.1, "external", True, 0, "insufficient budget or GPU slot"),
+            (11000, 3000, 3000, 1000, [], True, 0, "telemetry unavailable or stale"),
+            (11000, 3000, None, 1000, "internal", True, 0, "telemetry unavailable or stale"),
+            (11000, 3000, 3000, 1000, "internal", False, 0, "telemetry unavailable or stale"),
+            (11000, 3000, 3000, 1000, "internal", True, 6, "telemetry unavailable or stale"),
+        ):
+            with self.subTest(display=display, reason=reason, age=age, used=used, available=available, commit=commit):
+                def sample():
+                    return Snapshot(time.time() - age, used, available, commit, vram, display, known)
+                args = dict(ram_mib=1500, vram_mib=0, gpu=False, sample=sample)
+                for result in (self.store.preview_fixture(**args), self.begin("candidate", **args)):
+                    self.assertEqual((result["decision"], result["reason"]), ("HOLD", reason))
+                    self.assertFalse(result["authorizes_dispatch"])
+                self.assertEqual(self.rows(), before)
+        args = dict(ram_mib=1500, vram_mib=0, gpu=False, sample=snapshot)
+        self.assertEqual(self.store.preview_fixture(**args)["decision"], "WOULD_FIT")
+        self.assertEqual(self.rows(), before)
+        result = self.begin("candidate", **args)
+        self.assertEqual(result["decision"], "SHADOW_RESERVED")
+        self.assertFalse(result["authorizes_dispatch"])
+
     def test_invalid_journal_rejected_without_sampling_or_mutation(self):
         mutations = (
             "DELETE FROM events",

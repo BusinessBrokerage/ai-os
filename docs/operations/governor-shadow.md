@@ -68,7 +68,10 @@ before accepting connections. It is not wired into the standalone journal
 or the old reservation store. Test callers can supply
 telemetry; the listener always uses its server-owned sampler, which currently
 holds because job completeness is unknown. The old stores are not migrated
-or consolidated.
+or consolidated. The combined fixture preview and reservation now use the same
+observational budget arithmetic as the shadow preflight, with all retained
+reservations counted. Unknown inventory or telemetry still holds, and one GPU
+slot remains a separate requirement. No live authority is added.
 
 Linux identity uses PID, kernel boot UUID and `/proc/<pid>/stat` start ticks;
 the Ubuntu guest fixture below exercised a real child identity and its exit.

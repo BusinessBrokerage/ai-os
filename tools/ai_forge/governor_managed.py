@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Callable
 
-from .governor import RAM_CAP_MIB, VRAM_CAPS_MIB, Snapshot, _number
+from .governor import RAM_CAP_MIB, VRAM_CAPS_MIB, Snapshot, _number, observed_resource_shortfalls
 from .governor_jobs import ProcessIdentity, process_identity
 
 _APP_ID = 0x41494F53
@@ -56,6 +56,17 @@ def _created_reason(owner: ProcessIdentity | None) -> str:
 
 def _has_uncertain_job(db: sqlite3.Connection) -> bool:
     return db.execute("SELECT 1 FROM managed_jobs WHERE state='UNCERTAIN' LIMIT 1").fetchone() is not None
+
+
+def _budget_hold_reason(snap: Snapshot, *, ram: int, vram: int,
+                        gpu: bool, reserved_gpu: int, now: float) -> str:
+    """Use shared observational arithmetic; fixture inventory is still required."""
+    observation = observed_resource_shortfalls(snap, ram_mib=ram, vram_mib=vram, now=now)
+    if observation["observed_budget_fit"] is None or not observation["active_jobs_known"]:
+        return "telemetry unavailable or stale"
+    if not observation["observed_budget_fit"] or (gpu and reserved_gpu):
+        return "insufficient budget or GPU slot"
+    return ""
 
 
 def _validate_journal(db: sqlite3.Connection) -> None:
@@ -261,18 +272,8 @@ class ShadowManagedStore:
             ).fetchone()
             snap = sample()
             now = time.time()
-            values = (snap.captured_at, snap.ram_used_mib, snap.ram_available_mib,
-                      snap.commit_headroom_mib, snap.vram_used_mib)
-            reason = ""
-            if (any(not _number(x) for x in values) or not 0 <= now - snap.captured_at <= 5
-                    or snap.display not in VRAM_CAPS_MIB or snap.active_jobs_known is not True):
-                reason = "telemetry unavailable or stale"
-            elif (snap.ram_used_mib + old_ram + ram > RAM_CAP_MIB
-                  or old_ram + ram > snap.ram_available_mib
-                  or old_ram + ram > snap.commit_headroom_mib
-                  or snap.vram_used_mib + old_vram + vram > VRAM_CAPS_MIB[snap.display]
-                  or (gpu and old_gpu)):
-                reason = "insufficient budget or GPU slot"
+            reason = _budget_hold_reason(snap, ram=old_ram + ram, vram=old_vram + vram,
+                                         gpu=gpu, reserved_gpu=old_gpu, now=now)
             self._check_store(db)
             return {"mode": "shadow_preview", "decision": "HOLD" if reason else "WOULD_FIT",
                     "reason": reason, "authorizes_dispatch": False, "releases_resources": False}
@@ -301,22 +302,14 @@ class ShadowManagedStore:
                 _check_owner(owner, verify_owner)
                 snap = sample()
                 now = time.time()
-                values = (snap.captured_at, snap.ram_used_mib, snap.ram_available_mib,
-                          snap.commit_headroom_mib, snap.vram_used_mib)
-                if (any(not _number(x) for x in values) or not 0 <= now - snap.captured_at <= 5
-                        or snap.display not in VRAM_CAPS_MIB or snap.active_jobs_known is not True):
-                    db.rollback()
-                    return {"decision": "HOLD", "reason": "telemetry unavailable or stale", "authorizes_dispatch": False}
                 old_ram, old_vram, old_gpu = db.execute(
                     "SELECT COALESCE(SUM(ram_mib),0),COALESCE(SUM(vram_mib),0),COALESCE(SUM(gpu),0) FROM managed_jobs"
                 ).fetchone()
-                total_ram, total_vram = old_ram + ram, old_vram + vram
-                if (snap.ram_used_mib + total_ram > RAM_CAP_MIB
-                        or total_ram > snap.ram_available_mib or total_ram > snap.commit_headroom_mib
-                        or snap.vram_used_mib + total_vram > VRAM_CAPS_MIB[snap.display]
-                        or (gpu and old_gpu)):
+                reason = _budget_hold_reason(snap, ram=old_ram + ram, vram=old_vram + vram,
+                                             gpu=gpu, reserved_gpu=old_gpu, now=now)
+                if reason:
                     db.rollback()
-                    return {"decision": "HOLD", "reason": "insufficient budget or GPU slot", "authorizes_dispatch": False}
+                    return {"decision": "HOLD", "reason": reason, "authorizes_dispatch": False}
                 token = uuid.uuid4().hex
                 owner_values = (owner.platform, owner.pid, owner.epoch, owner.birth) if owner else (None,) * 4
                 _insert_job(db, (job_id, token, ram, vram, int(gpu), now, now, *owner_values))
