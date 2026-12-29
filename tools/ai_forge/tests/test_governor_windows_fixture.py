@@ -349,6 +349,65 @@ print(json.dumps(fixture_preview_client(name, ProcessIdentity('windows', int(pid
                 future.result(timeout=2)
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_disposable_job_member_can_be_observed_without_releasing_budget(self):
+        import tempfile
+        from pathlib import Path
+        from tools.ai_forge.governor import Snapshot
+        from tools.ai_forge.governor_managed import ShadowManagedStore
+        from tools.ai_forge.governor_windows_fixture import fixture_job_tree, fixture_job_members
+        owner = windows_identity(os.getpid())
+        verify_owner = lambda: windows_identity(os.getpid())
+        good = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+        with tempfile.TemporaryDirectory() as td, fixture_job_tree() as (job, child):
+            store = ShadowManagedStore.create_fixture(Path(td) / "fixture.db")
+            result = store.begin_fixture(job_id="observed", ram_mib=1500, vram_mib=0, gpu=False,
+                                         sample=good, owner=owner, verify_owner=verify_owner)
+            self.assertEqual(result["decision"], "SHADOW_RESERVED")
+            def probe(pid):
+                members = fixture_job_members(job)
+                return next((member for member in members if member.pid == pid), None) if members is not None else None
+            observed = store.bind_fixture("observed", child.pid, probe=probe, verify_owner=verify_owner)
+            self.assertEqual(observed["state"], "OBSERVED")
+            self.assertFalse(observed["authorizes_dispatch"])
+            child.communicate(input=b"q", timeout=5)
+            self.assertIsNone(windows_identity(child.pid))
+            self.assertEqual(store.reconcile_fixture()[0]["state"], "UNCERTAIN")
+            self.assertEqual(store.begin_fixture(job_id="blocked", ram_mib=1500, vram_mib=0,
+                                                 gpu=False, sample=good)["decision"], "HOLD")
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_disposable_job_tree_scoped_inventory(self):
+        from tools.ai_forge.governor import live_snapshot
+        from tools.ai_forge.governor_windows_fixture import fixture_job_tree, fixture_job_members
+        with fixture_job_tree() as (job, child):
+            flags = w.DWORD()
+            _Api.check(_Api().GetHandleInformation(job, ctypes.byref(flags)))
+            self.assertFalse(flags.value & 1)
+            observed = fixture_job_members(job)
+            self.assertEqual(observed, (windows_identity(child.pid),))
+            child.stdin.write(b"g")
+            child.stdin.flush()
+            deadline = time.monotonic() + 5
+            while True:
+                observed = fixture_job_members(job)
+                if observed is not None and len(observed) == 2:
+                    break
+                if child.poll() is not None or time.monotonic() >= deadline:
+                    self.fail("disposable grandchild not observed in job")
+                time.sleep(0.02)
+            self.assertIn(windows_identity(child.pid), observed)
+            self.assertTrue(all(windows_identity(member.pid) == member for member in observed))
+            self.assertIsNone(fixture_job_members(job, max_members=1))
+            self.assertFalse(live_snapshot().active_jobs_known)
+            child.communicate(input=b"q", timeout=5)
+            self.assertEqual(child.returncode, 0)
+            deadline = time.monotonic() + 5
+            while fixture_job_members(job) != ():
+                if time.monotonic() >= deadline:
+                    self.fail("job member list did not empty")
+                time.sleep(0.02)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_fixture_reserve_requires_opt_in_and_complete_inventory(self):
         import hashlib
         import json

@@ -538,3 +538,27 @@ client exits. This is not a real service or worker dispatch, a protected
 principal, independent review, host-wide inventory or actual resource release.
 PIR verify.command, verify.sandbox, host.ram, host.vram; no model measurements.
 Release HOLD, readiness 38/100, approval AWAITING_HUMAN.
+
+### Windows disposable Job Object inventory fixture
+
+Use an unnamed noninheritable Windows Job Object, a fixed disposable Python
+child blocked on stdin, and the actual retained child process handle for
+assignment. Only after verifying membership does the test let that child spawn
+one disposable grandchild. The bounded kernel process-ID list must have equal
+assigned/listed counts, complete response size, unique valid PIDs and matching
+repeat observations of creation FILETIME; incomplete or changing observations
+return unknown, not an empty inventory. Native tests observe both members,
+reject a too-small list bound, observe the empty job after graceful test exit,
+and bind the actual contained child observation to a synthetic owner-bound
+reservation without releasing its budget on exit. No arbitrary PID assignment,
+application closure, model launch, job termination policy or installed service.
+
+This verifies only the fixture's own process tree. It cannot prove the absence
+of independent LM Studio, Cline, OpenCode or other host workloads, and a live
+host sample continues to report active_jobs_known=false. The fixture does not
+establish a protected service principal or authorize resource dispatch.
+References: [Job Objects](https://learn.microsoft.com/windows/win32/procthread/job-objects),
+[AssignProcessToJobObject](https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject),
+[JOBOBJECT_BASIC_PROCESS_ID_LIST](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list).
+PIR verify.command, host.ram, host.vram; no model measurements. Release HOLD,
+readiness 38/100, approval AWAITING_HUMAN.

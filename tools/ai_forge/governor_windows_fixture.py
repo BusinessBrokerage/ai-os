@@ -5,6 +5,8 @@ import ctypes
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 import uuid
 from contextlib import contextmanager
@@ -45,6 +47,9 @@ class _Api:
         dword_ptr = ctypes.POINTER(w.DWORD)
         handle_ptr = ctypes.POINTER(w.HANDLE)
         bind(kernel, "CloseHandle", [w.HANDLE], w.BOOL)
+        bind(kernel, "CreateJobObjectW", [ptr, w.LPCWSTR], w.HANDLE)
+        bind(kernel, "AssignProcessToJobObject", [w.HANDLE, w.HANDLE], w.BOOL)
+        bind(kernel, "QueryInformationJobObject", [w.HANDLE, ctypes.c_int, ptr, w.DWORD, dword_ptr], w.BOOL)
         bind(kernel, "LocalFree", [ptr], ptr)
         bind(kernel, "GetCurrentProcess", [], w.HANDLE)
         bind(advapi, "OpenProcessToken", [w.HANDLE, w.DWORD, handle_ptr], w.BOOL)
@@ -406,3 +411,90 @@ def fixture_reserve_server(handle, expected_client: ProcessIdentity, *, store: S
     result["releases_resources"] = False
     verify_owner()
     _write_message(api, handle, _preview_frame(result), deadline)
+
+
+
+def _job_pids(api: _Api, handle, max_members: int) -> tuple[int, ...] | None:
+    class ProcessList(ctypes.Structure):
+        _fields_ = [("assigned", w.DWORD), ("listed", w.DWORD),
+                    ("pids", ctypes.c_size_t * max_members)]
+
+    info, returned = ProcessList(), w.DWORD()
+    # JobObjectBasicProcessIdList = 3. No truncation or partial structure is success.
+    if not api.QueryInformationJobObject(handle, 3, ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(returned)):
+        return None
+    if info.assigned != info.listed or info.listed > max_members:
+        return None
+    if returned.value < ProcessList.pids.offset + info.listed * ctypes.sizeof(ctypes.c_size_t):
+        return None
+    pids = tuple(sorted(info.pids[:info.listed]))
+    if len(set(pids)) != len(pids) or any(pid <= 0 or pid > 0xffffffff for pid in pids):
+        return None
+    return pids
+
+
+def fixture_job_members(handle, *, max_members: int = 16) -> tuple[ProcessIdentity, ...] | None:
+    """Bounded repeat observation of just this job; NOT a host job inventory."""
+    if type(max_members) is not int or not 1 <= max_members <= 64:
+        raise ValueError("invalid fixture member bound")
+    api = _Api()
+    pids = _job_pids(api, handle, max_members)
+    if pids is None:
+        return None
+    first = tuple(windows_identity(pid) for pid in pids)
+    if any(member is None for member in first) or _job_pids(api, handle, max_members) != pids:
+        return None
+    if first != tuple(windows_identity(pid) for pid in pids) or _job_pids(api, handle, max_members) != pids:
+        return None
+    return first
+
+
+@contextmanager
+def fixture_job_tree():
+    """Own one unnamed job and fixed disposable Python process tree, never arbitrary PIDs."""
+    api = _Api()
+    job = api.CreateJobObjectW(None, None)
+    api.check(job)
+    child = None
+    try:
+        flags = w.DWORD()
+        api.check(api.GetHandleInformation(job, ctypes.byref(flags)))
+        if flags.value & 1 or fixture_job_members(job) != ():
+            raise PermissionError("fixture job was not empty and noninheritable")
+        # The child blocks on stdin before starting its one grandchild. Only
+        # after assignment and verification can the test send the first byte.
+        script = """import subprocess, sys
+if sys.stdin.buffer.read(1) == b'g':
+    grandchild = subprocess.Popen([sys.executable, '-I', '-B', '-c', 'import sys; sys.stdin.buffer.read(1)'], stdin=subprocess.PIPE)
+    try:
+        sys.stdin.buffer.read(1)
+        grandchild.communicate(input=b'q', timeout=5)
+        assert grandchild.returncode == 0
+    finally:
+        if grandchild.poll() is None:
+            grandchild.kill()
+            grandchild.wait(timeout=5)
+"""
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", script], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        # Use the actual process handle retained by our Popen, not OpenProcess
+        # on a caller-supplied PID. The fixture never assigns other processes.
+        api.check(api.AssignProcessToJobObject(job, int(child._handle)))
+        identity = windows_identity(child.pid)
+        if identity is None or fixture_job_members(job) != (identity,):
+            raise PermissionError("fixture child membership unverified")
+        yield job, child
+    finally:
+        if child is not None:
+            if child.poll() is None:
+                try:
+                    child.communicate(input=b"q", timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()  # only this disposable fixture child
+                    child.communicate(timeout=5)
+            elif child.stderr is not None:
+                child.stderr.close()
+            if child.stdin is not None:
+                child.stdin.close()
+        api.CloseHandle(job)
