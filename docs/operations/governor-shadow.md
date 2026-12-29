@@ -2217,3 +2217,50 @@ Normal-user observations on the target laptop: single paired sample 69 ms,
 RAM 9,870 MiB, VRAM 489 MiB; four watchdog samples in 4,083 ms with sampled
 peak RAM 9,905 MiB, peak VRAM 489 MiB, minimum available RAM 6,117 MiB,
 minimum commit 16,510 MiB, watchdog exit verified. No elevated test was run.
+
+
+#### W2/W3 parallel preparation (checkpoint 127)
+
+W2 is prepared as a source-only component, not a launchable administrator
+program. `windows_service_elevated_telemetry.cs` contains query-only current
+primary token observation: x64 interactive session, no impersonation, exact
+same-account high split token (elevation 1, type 2, integrity 12288), enabled
+Administrators group with no restricting SID, and an exact local account SID.
+The expected SID is a future independently authenticated medium-parent fact,
+not an arbitrary caller-supplied authorization. No code launches UAC. The
+component reuses the unchanged pinned host guard and watchdog. Its acceptance
+requires at least three successful samples, fresh bounded timing, observed
+watchdog exit, existing 12732/768/4800 setup thresholds, and no authority or
+inventory claim. Synthetic tests exercise identity, malformed integrity
+buffers and missing/stale/over-cap evidence; no elevated sample is taken.
+
+Before W2 can run, separately review and authorize a distinct fixed
+telemetry-only dual-role executable, unique protected launch package,
+exact manifest and hash, owner/DACL/no-reparse/single-link and retained image
+handles. Parent must independently verify its live same-account medium token
+and exact high child via retained process handle, birth and image; child must
+verify live parent before sampling. The parent must observe child exit and
+identity rather than trust stdout or the UAC prompt. An exit-only acceptance
+can prove only the bounded control, not numeric host observations; a reliable
+numeric receipt additionally needs a fixed authenticated evidence channel.
+Do not link account, stage, service, exchange, model or dispatch code. Never
+launch a mutable build artifact as administrator. No blanket permission to
+elevate, change security, retry the service, or reset the circuit breaker.
+
+W3 preparation runs independently of W2 development, but native execution
+remains sequential after W2 passes and separate human authorization. Use a
+fresh unique run/store per component, verify exact pins, resource headroom,
+absence and protected launch before any mutation; preserve partial recovery
+journals and fail on the first fault. The minimal proposed controls:
+
+| Gate | Native operations (future only) | Independent acceptance |
+| --- | --- | --- |
+| W3-A | Recovery root, disposable account create/remove; no account process | Exact SAM SID, Users-only/no profile, process pins zero, six exact journal transitions ending account-removed, account absent (2221), journal/source removed and fixture/SCM absent |
+| W3-B | Fresh account and fixed stage, optionally unsignaled control events; no client or service | Four exact staged objects, ACL/hash/root identity journal; events exact and absent after disposal; account/archive/stage cleanup and service absence |
+| W3-C | Fresh account, stage, register demand-start own-process fixture only; never start it | Exact SCM command/config/virtual SID, STOPPED and PID 0; delete owned stopped service and observe 1060, no image process, release lease and verify all roots/account absent |
+| W4 | Integrated native lifecycle | Separate explicit human reset after preceding controls; original protected IPC and lifecycle evidence, never inferred from W3 |
+
+Component archives with zero denied-process pins are not valid integrated W4
+receipts. Current normal-only controls reuse the existing receipt, token,
+controller primitive and stage-adapter compilation tests; W3 native evidence
+is unmeasured, not PASS. No architecture, dispatch or resource policy changes.

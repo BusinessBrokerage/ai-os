@@ -489,6 +489,74 @@ class ExactChecks {
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout + result.stderr, "")
 
+    def test_elevated_telemetry_contract_rejects_bad_identity_and_evidence(self):
+        # Synthetic facts only: no elevation, native telemetry, service or account.
+        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
+        folder = Path(__file__).resolve().parents[1] / "fixtures"
+        source = r'''using System;
+using System.Runtime.InteropServices;
+class W2Checks {
+    const string SID="S-1-5-21-1-2-3-1001";
+    static void Reject(Action a){try{a();}catch(InvalidOperationException){return;}throw new Exception("accepted invalid W2");}
+    static void Identity(int ptr=8,int session=1,bool thread=true,uint elev=1,uint type=2,
+        uint il=12288,bool admin=true,string sid=SID,string expected=SID){
+        FixtureElevatedTelemetry.RequireHighFacts(ptr,session,thread,elev,type,il,admin,sid,expected);
+    }
+    static void Report(bool ok=true,bool exited=true,string failure=null,int count=3,
+        ulong ram=12732,ulong vram=4800,ulong available=768,ulong commit=768,long elapsed=4000,long age=4999){
+        FixtureElevatedTelemetry.RequireReport(new ServiceFixtureWatchdog.Report(ok,exited,failure,count,
+            ram,vram,available,commit,elapsed,age));
+    }
+    static int Main(){
+        Identity();
+        Reject(()=>Identity(ptr:4));Reject(()=>Identity(session:0));Reject(()=>Identity(thread:false));
+        Reject(()=>Identity(elev:0));Reject(()=>Identity(type:1));Reject(()=>Identity(type:3));
+        Reject(()=>Identity(il:8192));Reject(()=>Identity(il:16384));Reject(()=>Identity(admin:false));
+        Reject(()=>Identity(sid:"S-1-5-18"));Reject(()=>Identity(expected:"S-1-5-21-1-2-3-1002"));
+        Reject(()=>Identity(sid:null));Reject(()=>Identity(expected:null));
+        Reject(()=>Identity(sid:"S-1-5-21-99999999999999-2-3-1001"));
+        Report(age:3999);Report(count:4,elapsed:4083,age:800);
+        Reject(()=>Report()); // age cannot exceed elapsed
+        Reject(()=>Report(ok:false,age:1));Reject(()=>Report(exited:false,age:1));Reject(()=>Report(failure:"sample_stale",age:1));
+        Reject(()=>Report(count:2,age:1));Reject(()=>Report(count:242,age:1));
+        Reject(()=>Report(ram:12733,age:1));Reject(()=>Report(vram:4801,age:1));
+        Reject(()=>Report(available:767,age:1));Reject(()=>Report(commit:767,age:1));
+        Reject(()=>Report(elapsed:3999,age:1));Reject(()=>Report(elapsed:240000,age:1));
+        Reject(()=>Report(elapsed:5001,age:5000));Reject(()=>Report(age:-1));
+        Reject(()=>FixtureElevatedTelemetry.RequireReport(null));
+        IntPtr data=Marshal.AllocHGlobal(64);
+        try{
+            for(int i=0;i<64;i++)Marshal.WriteByte(data,i,0);
+            IntPtr sid=IntPtr.Add(data,16);Marshal.WriteIntPtr(data,sid);
+            Marshal.WriteByte(sid,0,1);Marshal.WriteByte(sid,1,1);Marshal.WriteByte(sid,7,16);
+            Marshal.WriteInt32(sid,8,12288);
+            if(FixtureElevatedTelemetry.ParseIntegrity(data,28)!=12288)return 2;
+            Reject(()=>FixtureElevatedTelemetry.ParseIntegrity(data,27));
+            Marshal.WriteByte(sid,7,15);Reject(()=>FixtureElevatedTelemetry.ParseIntegrity(data,28));
+            Marshal.WriteByte(sid,7,16);Marshal.WriteByte(sid,1,2);
+            Reject(()=>FixtureElevatedTelemetry.ParseIntegrity(data,28));
+            Marshal.WriteIntPtr(data,IntPtr.Add(data,4));Reject(()=>FixtureElevatedTelemetry.ParseIntegrity(data,28));
+            Marshal.WriteIntPtr(data,IntPtr.Add(data,64));Reject(()=>FixtureElevatedTelemetry.ParseIntegrity(data,28));
+        }finally{Marshal.FreeHGlobal(data);}
+        return 0;
+    }
+}'''
+        with tempfile.TemporaryDirectory(prefix="aios-w2-contract-") as temp:
+            test = Path(temp) / "W2Checks.cs"
+            test.write_text(source, encoding="utf-8")
+            output = Path(temp) / "W2Checks.exe"
+            built = subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64",
+                                    "/warnaserror+", f"/out:{output}", str(test),
+                                    *[str(folder / f"windows_service_{name}.cs")
+                                      for name in ("host_guard", "host_watchdog", "token_groups", "elevated_telemetry")]],
+                                   cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            # Only the synthetic test Main is invoked; the W2 source has no Main.
+            result = subprocess.run([str(output)], cwd=temp, capture_output=True, text=True, timeout=5, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_fixed_service_source_compiles_without_provisioning(self):
         """Compile the candidate only; never start a service or create an account in CI."""
         framework = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
