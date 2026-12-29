@@ -343,6 +343,52 @@ class MultiQuotaTests(unittest.TestCase):
         self.assertEqual([(x.kind,x.model) for x in result], [("free",self.route.model),
                          ("free",other.route.model),("local",self.local.model)])
 
+    def groq_fixture(self, model="openai/gpt-oss-20b"):
+        route = replace(self.route, provider="groq", model=model, pool_id="org")
+        keys = tuple(QuotaKey("groq", "org", axis) for axis in ("rpm", "rpd", "tpm", "tpd"))
+        windows = tuple(QuotaWindow(key, limit, limit, NOW, NOW + delay)
+                        for key, limit, delay in zip(keys, (10, 100, 8000, 200000),
+                            (timedelta(seconds=30), timedelta(hours=4),
+                             timedelta(seconds=30), timedelta(hours=4))))
+        row = dict(CatalogContractTests().row(), providerID="groq", id=model,
+                   package="@opencode/ai/providers/groq")
+        return FreeRouteContract(route, keys, True, True), windows, json.dumps({"data": [row]}).encode()
+
+    def test_groq_requires_exact_reviewed_text_model_and_four_axes(self):
+        for model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+            contract, windows, raw = self.groq_fixture(model)
+            with self.subTest(model=model):
+                self.check("multi_quota_candidate_only", contract=contract, windows=windows)
+                self.assertEqual([x.kind for x in self.plan(free=(contract,), local=(), windows=windows,
+                    requests=(self.requirements,) * 2, raw=raw)], ["free", "free"])
+                # Groq response headers only supply RPD + TPM, not RPM + TPD.
+                header_only = (windows[1], windows[2])
+                partial = replace(contract, required_windows=tuple(w.key for w in header_only))
+                self.check("quota_coverage_not_proven", contract=partial, windows=header_only)
+                self.assertEqual([x.kind for x in self.plan(free=(partial,), local=(), windows=header_only,
+                    requests=(self.requirements,) * 2, raw=raw)], ["hold", "hold"])
+                for missing in range(4):
+                    incomplete = tuple(w for i,w in enumerate(windows) if i != missing)
+                    self.check("quota_coverage_not_proven", contract=replace(contract,
+                        required_windows=tuple(w.key for w in incomplete)), windows=incomplete)
+        contract, windows, raw = self.groq_fixture("vendor/unknown-text-model")
+        self.check("quota_coverage_not_proven", contract=contract, windows=windows)
+        self.assertEqual(self.plan(free=(contract,), local=(), windows=windows, raw=raw)[0].kind, "hold")
+
+    def test_groq_split_windows_unknown_and_shared_daily_exhaustion(self):
+        contract, windows, raw = self.groq_fixture()
+        for axis in ("itpm", "otpm"):
+            split = replace(windows[2], key=QuotaKey("groq", "org", axis))
+            self.check("invalid_quota_inventory", contract=contract, windows=windows+(split,))
+            self.check("quota_coverage_not_proven", contract=replace(contract,
+                required_windows=contract.required_windows+(split.key,)), windows=windows)
+        for idx, rem in ((1, 1), (3, 400)):
+            exhausted = tuple(replace(w, remaining=rem) if i == idx else w
+                              for i,w in enumerate(windows))
+            self.assertEqual([x.kind for x in self.plan(free=(contract,), local=(), windows=exhausted,
+                requests=(self.requirements,) * 2, raw=raw)], ["free", "hold"])
+            self.assertEqual(exhausted[idx].remaining, rem)  # pure simulation
+
     def test_failed_candidate_does_not_consume_quota(self):
         unavailable_model = replace(self.contract, route=replace(self.route, model="vendor/missing:free"))
         result = self.plan(free=(unavailable_model,self.contract),

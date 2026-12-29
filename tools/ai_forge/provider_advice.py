@@ -431,6 +431,12 @@ _QUOTA_AXES = frozenset({"rpm", "rpd", "requests_month", "tpm", "tpd", "tokens_m
                          "requests_rolling", "tokens_rolling"})
 _REQUEST_AXES = frozenset({"rpm", "rpd", "requests_month", "requests_rolling"})
 _MINUTE_AXES = frozenset({"rpm", "tpm"})
+# Reviewed Groq text-model contracts expose four base quota axes. These are
+# a minimum coverage gate for only the specific observed model IDs, not quota
+# values, current entitlements, or evidence of which scope owns a window. Extra
+# split input/output quotas use unsupported units and must remain HOLD.
+_GROQ_TEXT_MODELS = frozenset({"openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"})
+_GROQ_TEXT_MIN_AXES = frozenset({"rpm", "rpd", "tpm", "tpd"})
 
 
 @dataclass(frozen=True)
@@ -514,6 +520,12 @@ def _multi_quota(contract: FreeRouteContract, index: dict, consumed: dict,
             or len(set(keys)) != len(keys)
             or any(key.provider != route.provider for key in keys)
             or not any(key.pool_id == route.pool_id for key in keys)):
+        return Advice("quota_coverage_not_proven"), {}
+    # Groq's normal headers cover only RPD and TPM. A claimed complete
+    # contract built from only those observations cannot qualify two lanes.
+    if route.provider == "groq" and (
+            route.model not in _GROQ_TEXT_MODELS
+            or not _GROQ_TEXT_MIN_AXES.issubset({key.axis for key in keys})):
         return Advice("quota_coverage_not_proven"), {}
     bound_scopes = {(key.provider, key.pool_id) for key in keys}
     if any((key.provider, key.pool_id) in bound_scopes and key not in keys for key in index):

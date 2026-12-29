@@ -920,3 +920,44 @@ No paid fallback or automatic retry; retain HOLD. Primary sources:
 https://console.groq.com/docs/models and https://console.groq.com/docs/rate-limits.
 PIR: verify.command, verify.sandbox, task.route; latency/quality of native
 OpenCode and live models not measured.
+
+### BLD-03g: parallel fixture preparation, quota gate and paired measurements
+
+Independent tracks staged: pinned official OpenCode Linux x64 baseline
+2.6.7 archive (129175642 bytes, SHA-512 matches registry integrity; extracted
+ELF member independently hashed from archive, 271288496 bytes, SHA-256
+`e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f`).
+No signature or publisher runtime attestation. `scripts/eaa_opencode_seed.py`
+streams bounded FAT16 CIDATA with three fixed files, verifies exact package
+and executable, never runs installation or native code. Native mount/boot
+requires separate authorization and evidence.
+
+The separate guest-only controller in `tools/ai_forge/tests/test_eaa_opencode_guest.py`
+uses the existing disposable Linux guard and a third opt-in for one pinned
+non-root ACP initialize request, bounded cgroup and pipe capture. No session
+creation, prompt, credentials, hosted request, real agent or model dispatch.
+A native capture can refute the staged protocol assumptions; incomplete
+identity or cleanup remains HOLD. No production trust claim.
+
+Groq: replacement stored in OpenCode; catalog GET returns 403 Cloudflare
+access block, no inference. Three observed free text-model IDs now require
+explicit RPM, RPD, TPM and TPD bindings; known headers alone cannot count as
+complete coverage. Unsupported split quota and unknown models HOLD. No free
+cloud route has proven current complete quota/entitlement, so hybrid planning
+remains on HOLD. No paid fallback.
+
+`tools/ai_forge/bench_parallel.py` compares supplied matched sequential and
+parallel run receipts with exact task/input/verifier hashes, successful
+verification, monotonic interval overlap, token and cost counts, and sampled
+whole-host telemetry within unchanged ceilings. Missing or unmatched evidence
+HOLD; supplied data is not authenticated and comparability is not promotion.
+No observed native agent speedup yet.
+
+Next: one separately approved native initialization-only guest; then review
+actual protocol frames before session/new and deterministic mock-wire tests.
+Separately prepare a held-out local Qwen choice or scoped expression FIM
+probe, not a retry of rejected coding tasks. Pairing requires an untrusted
+planner proposal reconciled to pinned task manifest and independently authored
+verifier; no live planner call before quota/egress/admission.
+PIR: verify.sandbox, verify.command, task.route, task.execution, model.tokens,
+host.ram/host.vram. Real agent speed, tokens, quality, and cost UNMEASURED.

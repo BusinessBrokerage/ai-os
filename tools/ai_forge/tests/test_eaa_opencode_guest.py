@@ -1,0 +1,321 @@
+"""One separately authorized offline native ACP initialize; never a model dispatcher."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+
+from tools.ai_forge.governor_jobs import process_identity
+from tools.ai_forge.tests.test_governor_lifecycle import wait_for
+from tools.ai_forge.tests.test_eaa_opencode_native import (
+    MAX_FRAME, VERSION, _frame, _result, _wire, require_guest, staged_requests,
+)
+
+NATIVE_OPT_IN = 'AIOS_EAA_NATIVE_INIT'
+NATIVE_MARKER = 'ONE_OFFLINE_NATIVE_INITIALIZE'
+RUNTIME = Path('/root/eaa-acp-runtime/opencode')
+RUNTIME_SHA256 = 'e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f'
+RUNTIME_SIZE = 271288496
+CAP = 384 * 1024 * 1024
+PIDS = 32
+UID = 65530
+DEADLINE_S = 25
+MAX_OUTPUT = MAX_FRAME
+
+# Trusted fixed wrapper blocks before native exec; the controller owns the only
+# GO writer. No shell, ambient credential environment, or untrusted arguments.
+WRAPPER = '''import ctypes, os, resource, sys
+fd=int(sys.argv[1])
+assert os.getuid()==65530 and os.getgid()==65530 and os.getgroups()==[]
+assert os.read(fd,1)==b'G'
+os.close(fd)
+assert ctypes.CDLL(None,use_errno=True).prctl(38,1,0,0,0)==0
+resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+resource.setrlimit(resource.RLIMIT_FSIZE,(16*1024*1024,16*1024*1024))
+os.execve(sys.argv[2],[sys.argv[2],'acp'],os.environ)
+'''
+
+
+def require_native_guest():
+    if os.environ.get(NATIVE_OPT_IN) != NATIVE_MARKER:
+        raise RuntimeError('separate native initialize authorization required')
+    require_guest()
+
+
+def _check_runtime(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o555 or info.st_size != RUNTIME_SIZE):
+        raise RuntimeError('unsafe runtime metadata')
+    with path.open('rb') as binary:
+        head = binary.read(20)
+        if head[:7] != b'\x7fELF\x02\x01\x01' or head[18:20] != b'\x3e\x00':
+            raise RuntimeError('not pinned Linux x64 ELF')
+        binary.seek(0)
+        if hashlib.file_digest(binary, 'sha256').hexdigest() != RUNTIME_SHA256:
+            raise RuntimeError('runtime digest mismatch')
+
+
+def _check_private_runtime():
+    # The runtime location is fixed, root-controlled and not user supplied.
+    for directory in (RUNTIME.parent, RUNTIME.parent.parent):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o077):
+            raise RuntimeError('runtime source parent is not private root directory')
+    _check_runtime(RUNTIME)
+
+
+def _config():
+    # An empty synthetic provider, no real credentials or reachable model server.
+    # This is configuration intent only; the offline VM is the egress boundary.
+    return {'autoupdate': False, 'share': 'disabled', 'model': 'fixture-local/fixture-model',
+            'default_agent': 'aios-eaa-coordinator', 'enabled_providers': ['fixture-local'],
+            'provider': {'fixture-local': {'npm': '@ai-sdk/openai-compatible',
+                'name': 'Offline fixture', 'options': {'baseURL': 'http://127.0.0.1:1/v1'},
+                'models': {'fixture-model': {'name':'Offline fixture'}}}},
+            'agents': {'aios-eaa-coordinator': {'mode':'primary','steps':1,
+                'permissions':[{'action':'*','resource':'*','effect':'deny'}]}},
+            'permissions':[{'action':'*','resource':'*','effect':'deny'}]}
+
+
+def _prepare(root):
+    root.chmod(0o711)
+    runtime = root/'opencode'
+    with RUNTIME.open('rb') as src, runtime.open('xb') as dst:
+        shutil.copyfileobj(src, dst, 1024*1024)
+    runtime.chmod(0o555)
+    _check_runtime(runtime)
+    config_dir = root/'config'
+    config_dir.mkdir(mode=0o755)
+    config = config_dir/'opencode.json'
+    config.write_text(json.dumps(_config()), encoding='utf-8')
+    config.chmod(0o444)
+    env = {'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'TERM':'dumb',
+           'OPENCODE_CONFIG':str(config), 'OPENCODE_CONFIG_DIR':str(config_dir),
+           'OPENCODE_DISABLE_AUTOUPDATE':'true', 'OPENCODE_DISABLE_LSP':'true',
+           'OPENCODE_DISABLE_DEFAULT_PLUGINS':'true'}
+    for key, name in [('HOME','home'), ('XDG_CONFIG_HOME','xdg-config'),
+                      ('XDG_DATA_HOME','xdg-data'), ('XDG_CACHE_HOME','xdg-cache'),
+                      ('XDG_STATE_HOME','xdg-state'), ('TMPDIR','tmp')]:
+        folder = root/name
+        folder.mkdir(mode=0o700)
+        os.chown(folder, UID, UID)
+        env[key] = str(folder)
+    work=root/'work'
+    work.mkdir(mode=0o700)
+    os.chown(work, UID, UID)
+    return runtime, work, env
+
+
+def _require_headroom():
+    text=Path('/proc/meminfo').read_text()
+    fields=re.findall(r'^MemAvailable:\s+(\d+) kB$',text,re.M)
+    if len(fields)!=1 or int(fields[0])*1024 < CAP+256*1024*1024:
+        raise RuntimeError('required guest memory headroom unavailable')
+
+
+def _members(cg):
+    return set(map(int,(cg/'cgroup.procs').read_text().split()))
+
+
+def _identity(pid):
+    identity = process_identity(pid)
+    fields = dict(line.split(':',1) for line in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in line)
+    if (identity is None or fields.get('Uid','').split()!=[str(UID)]*4
+            or fields.get('Gid','').split()!=[str(UID)]*4
+            or fields.get('Groups','').split()):
+        raise RuntimeError('worker identity unavailable or wrong credentials')
+    return identity
+
+
+def _capture(child, deadline):
+    """Drain bounded stdout/stderr without blocking on fragmented responses."""
+    streams = {'stdout': bytearray(), 'stderr': bytearray()}
+    with selectors.DefaultSelector() as selector:
+        for name in streams:
+            pipe = getattr(child, name)
+            os.set_blocking(pipe.fileno(), False)
+            selector.register(pipe, selectors.EVENT_READ, name)
+        while selector.get_map():
+            remaining = deadline-time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('ACP initialization deadline')
+            # After a complete line, allow a bounded quiet window for additional
+            # frames; no requests are sent in response to any received frame.
+            complete = b'\n' in streams['stdout']
+            ready = selector.select(min(remaining, 0.25) if complete else remaining)
+            if not ready and complete:
+                break
+            for key, _ in ready:
+                data = os.read(key.fileobj.fileno(), 4096)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                stream = streams[key.data]
+                if len(stream)+len(data)>MAX_OUTPUT:
+                    raise RuntimeError('bounded ACP output exceeded')
+                stream.extend(data)
+    return {k:bytes(v) for k,v in streams.items()}
+
+
+def _validate_initialize(stdout):
+    init = _result(_frame(stdout), 1)
+    info = init.get('agentInfo')
+    if (type(init.get('protocolVersion')) is not int or init['protocolVersion'] != 1
+            or type(info) is not dict or info.get('name') != 'opencode'
+            or info.get('version') != VERSION):
+        raise ValueError('unexpected native runtime identity')
+
+
+def _reap(cg, child):
+    # No communicate() here: untrusted pipe output must never accumulate during
+    # cleanup. cgroup.kill plus exact owned direct-child fallback are independent.
+    try:
+        (cg/'cgroup.kill').write_text('1')
+    finally:
+        if child is not None:
+            try:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=6)
+                if process_identity(child.pid) is not None:
+                    raise RuntimeError('owned child still observed')
+            finally:
+                for stream in (child.stdin,child.stdout,child.stderr):
+                    if stream is not None:
+                        stream.close()
+    wait_for(lambda: 'populated 0' in (cg/'cgroup.events').read_text())
+    if _members(cg):
+        raise RuntimeError('cgroup still populated')
+    cg.rmdir()
+
+
+def run_native_initialize():
+    require_native_guest()  # before filesystem, cgroup, or child mutation
+    _check_private_runtime()
+    base=Path('/sys/fs/cgroup')
+    if not {'memory','pids'} <= set((base/'cgroup.subtree_control').read_text().split()):
+        raise RuntimeError('required controllers unavailable')
+    root=Path('/tmp')/('eaa-acp-'+uuid.uuid4().hex[:16])
+    root.mkdir(mode=0o700)
+    try:
+        runtime,work,env=_prepare(root)
+        cg=base/root.name
+        cg.mkdir()
+        child=None
+        read_fd=write_fd=None
+        try:
+            for field,value in [('memory.max',CAP), ('memory.swap.max',0), ('pids.max',PIDS)]:
+                (cg/field).write_text(str(value))
+                if int((cg/field).read_text())!=value:
+                    raise RuntimeError('cgroup limit not verified')
+            if not (cg/'cgroup.kill').exists() or not (cg/'memory.peak').exists():
+                raise RuntimeError('required cgroup observations unavailable')
+            read_fd,write_fd=os.pipe()
+            _require_headroom()  # remeasure immediately before launching the blocked child
+            start=time.monotonic()
+            child=subprocess.Popen([sys.executable,'-I','-B','-c',WRAPPER,str(read_fd),str(runtime)],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0,
+                pass_fds=(read_fd,),user=UID,group=UID,extra_groups=[],cwd=work,env=env)
+            os.close(read_fd)
+            read_fd=None
+            identity=_identity(child.pid)
+            (cg/'cgroup.procs').write_text(str(child.pid))
+            if _members(cg)!={child.pid} or _identity(child.pid)!=identity or child.poll() is not None:
+                raise RuntimeError('cgroup placement not verified')
+            request=staged_requests(str(work))[0]  # initialize ONLY, never session/new
+            wire=_wire(request)
+            if child.stdin.write(wire)!=len(wire):
+                raise RuntimeError('partial initialize request')
+            if os.write(write_fd,b'G')!=1:
+                raise RuntimeError('startup gate failed')
+            os.close(write_fd)
+            write_fd=None
+            output=_capture(child,start+DEADLINE_S)
+            if (_identity(child.pid)!=identity or child.poll() is not None
+                    or _members(cg)!={child.pid}):
+                raise RuntimeError('native worker identity or cgroup membership lost')
+            peak=int((cg/'memory.peak').read_text())
+            events=dict(line.split() for line in (cg/'memory.events').read_text().splitlines())
+            if not 0<peak<=CAP or events.get('oom')!='0' or events.get('oom_kill')!='0':
+                raise RuntimeError('resource ceiling or OOM evidence failed')
+            matched=True
+            try:
+                _validate_initialize(output['stdout'])
+            except (ValueError,TypeError,KeyError,RecursionError):
+                matched=False
+            elapsed=time.monotonic()-start
+        finally:
+            for fd in (read_fd,write_fd):
+                if fd is not None:
+                    os.close(fd)
+            _reap(cg,child)
+        return {'scope':'native_offline_initialize_only','decision':'HOLD',
+                'initialize_identity_matched':matched,'session_created':False,
+                'dispatch_allowed':False,'release_evidence':False,
+                'provider_requests_verified':False,'request_count':1,'elapsed_s':elapsed,
+                'peak_cgroup_bytes':peak,'runtime_sha256':RUNTIME_SHA256,'owned_cleanup':True,
+                'stdout_b64':base64.b64encode(output['stdout']).decode('ascii'),
+                'stderr_b64':base64.b64encode(output['stderr']).decode('ascii')}
+    finally:
+        # Only the randomly named, controller-created disposable guest tree.
+        shutil.rmtree(root)
+
+
+class NativeControllerTests(unittest.TestCase):
+    def test_missing_native_opt_in_stops_before_guest_or_runtime(self):
+        with patch.dict(os.environ,{NATIVE_OPT_IN:''}), patch(__name__+'.require_guest') as guard, patch(__name__+'._check_private_runtime') as runtime:
+            with self.assertRaises(RuntimeError):
+                run_native_initialize()
+            guard.assert_not_called()
+            runtime.assert_not_called()
+
+    def test_wrong_guest_stops_before_runtime_or_worker(self):
+        with patch.dict(os.environ,{NATIVE_OPT_IN:NATIVE_MARKER}), patch(__name__+'.require_guest',side_effect=RuntimeError('guard')), patch(__name__+'._check_private_runtime') as runtime, patch.object(subprocess,'Popen') as launch:
+            with self.assertRaises(RuntimeError):
+                run_native_initialize()
+            runtime.assert_not_called()
+            launch.assert_not_called()
+
+    def test_bad_runtime_stops_before_worker_or_cgroup(self):
+        with patch(__name__+'.require_native_guest'), patch(__name__+'._check_private_runtime',side_effect=RuntimeError('runtime')), patch.object(subprocess,'Popen') as launch, patch.object(Path,'mkdir') as mkdir:
+            with self.assertRaises(RuntimeError):
+                run_native_initialize()
+            launch.assert_not_called()
+            mkdir.assert_not_called()
+
+    def test_guest_headroom_missing_duplicate_and_low_block(self):
+        with patch.object(Path,'read_text',return_value='MemAvailable: 655360 kB'+chr(10)):
+            _require_headroom()
+        for bad in ('', 'MemAvailable: 655359 kB', 'MemAvailable: 655360 kB'+chr(10)+'MemAvailable: 655360 kB'):
+            with patch.object(Path,'read_text',return_value=bad), self.assertRaises(RuntimeError):
+                _require_headroom()
+
+    def test_initialize_alone_and_exact_runtime_identity(self):
+        response={'jsonrpc':'2.0','id':1,'result':{'protocolVersion':1,'agentInfo':{'name':'opencode','version':VERSION}}}
+        _validate_initialize(_wire(response))
+        for bad in (b'', _wire(response)+_wire(response), _wire({**response,'id':2}),
+                    _wire({**response,'result':{**response['result'],'protocolVersion':True}}),
+                    _wire({**response,'result':{**response['result'],'agentInfo':{'name':'opencode','version':'other'}}})):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                _validate_initialize(bad)
+
+
+@unittest.skipUnless(os.environ.get(NATIVE_OPT_IN)==NATIVE_MARKER,
+                     'requires separately authorized offline native initialization')
+class NativeInitializeFixture(unittest.TestCase):
+    def test_native_initialize_only(self):
+        receipt=run_native_initialize()
+        print('EAA_NATIVE_INITIALIZE='+json.dumps(receipt),flush=True)
+        self.assertTrue(receipt['initialize_identity_matched'])
