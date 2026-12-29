@@ -1428,7 +1428,7 @@ configuration issue:
   For a future separately approved run, request explicit QEMU
   `-nodefaults` with the same explicit virtio drives, serial and
   no-NIC/no-GPU boundary; verify actual disk inventory before workload.
-  The new launch configuration has NOT been executed.
+  The new launch configuration was subsequently verified as described below.
 
 Evidence in ignored state `governor-linux-fixture/diagnostic-4d41bf6/`.
 Serial SHA-256
@@ -1437,8 +1437,65 @@ VM receipt SHA-256
 `a8ec83906a5338d09dd16cf193045edb3d91ff74ee5ef1b2bd223d8538227b9e`.
 Deterministic tests cover exact metadata, root aliases and rejection
 cases, local mount type and rejection of the observed extra disks.
-The corrected guard and changed launch must be verified in a newly
-authorized guest. Diagnostic success is NOT tracked lifecycle PASS,
+The corrected guard and changed launch were subsequently verified in a newly
+authorized guest below. Diagnostic success is NOT tracked lifecycle PASS,
 host-wide inventory evidence, admission or release authorization.
 PIR: verify.command, verify.sandbox, host.ram, host.vram. Readiness
 38/100; release HOLD; approval AWAITING_HUMAN.
+
+
+### Corrected exact tracked Linux lifecycle PASS (checkpoint 72 input)
+
+One separately human-authorized run used exact Git source
+`f0e7dfe59346c8607d4c9a229315f04455c81aa1` and the corrected guard.
+The independently reviewed host invocation retained the same verified
+Ubuntu 24.04 image and explicit two virtio drives, read-only CIDATA,
+serial, 1 GiB RAM/2 vCPU and no network, GPU or host shares, and
+added `-nodefaults`. Archive and test SHA-256 checks passed inside the
+guest. The strict guest guard passed without changing the exact disk
+set, confirming that the corrected observations and launch resolved
+the prior compatibility rejection.
+
+**12/12 tracked tests passed on actual Linux 6.8.0-155-generic** (0.288 s
+test suite; not inclusive of VM boot). This includes eleven guard tests
+and one complete separately authorized synthetic lifecycle:
+
+- Observed live guest snapshot had unknown VRAM/display and
+  `active_jobs_known=false`; it was not treated as trusted production
+  capacity. Actual broker IPC refused reservation, and competing broker
+  ownership was denied.
+- With artificial 100 MiB free RAM in the fixture store, two concurrent
+  requests produced one HOLD and one 64 MiB SHADOW_RESERVED row. Neither
+  authorized dispatch.
+- Real Linux cgroup caps read back 64 MiB RAM, four tasks and zero swap.
+  Fixed CPU worker and descendant used two tasks, 12,709,888 bytes
+  current and 12,845,056 bytes peak; deterministic checksum matched, zero
+  OOM/kill events, process identities matched kernel observations.
+- Abrupt broker exit, stale socket rejection, restart against pinned
+  store and worker still alive changed OBSERVED to UNCERTAIN. Original
+  64 MiB reservation retained; no dispatch or release. Owned cgroup
+  cleanup reaped both observed identities, populated=0, reservation
+  remained UNCERTAIN.
+
+Guest and QEMU exit **0**, owned process exited, base and seed hashes
+unchanged; live host listener PIDs unchanged. Host sampled RAM maximum
+10,454.03 MiB and VRAM 672 MiB (external), wall time 162.859 s including
+the offline network-wait timeout. The expected failed network-wait
+service was visible in the boot log; no NIC, no external contact.
+This is isolated Linux synthetic lifecycle evidence, not proof of
+Bazzite boot/rollback, native Windows agent containment, live GPU
+control, authoritative host-wide inventory or actual application
+dispatch. The previous one-off and diagnostic runs remain distinct.
+
+Evidence in ignored state `governor-linux-fixture/corrected-f0e7dfe/`.
+Exact archive SHA-256
+`b363b4fdc599171ca872920daa13616e9f33fce767b85f68e01ccbc8837cdbaf`;
+test SHA-256
+`24134d3dbd1af35fe23a7cd46d1cc097cddb3a1af3c62cc7850bac9634db7cf2`;
+serial SHA-256
+`5e193126f94530c44668c381fef75ab87c54efe705a7cdee4d568b64115f46a1`;
+VM receipt SHA-256
+`5cd9cb0f544168cdbba512b64faade5113f7cc01151eb30e8e5230a326c9f8b8`.
+PIR: verify.command, verify.sandbox, host.ram, host.vram. No speedup
+claimed. No change to release or dispatch authority; readiness 38/100,
+release HOLD, approval AWAITING_HUMAN.
