@@ -1134,3 +1134,18 @@ control is zero-inference: demonstrate retained systemd unit/cgroup final
 resource counters and owned cleanup using fixed `/usr/bin/sleep` before a
 bounded model run. Missing final evidence remains HOLD. No real execution
 permissions change. PIR: verify.sandbox, verify.command, host.ram, host.vram.
+
+### BLD-03m / F11 retention control: native HOLD
+
+At 3e9f2cb (checkpoint 114), the fixed sleep control in a 1-GiB,
+2-vCPU offline guest ran for 3.182 s but failed its composite final retained
+unit-state check. Exact failing property was not captured. The guest exited
+1; the host launcher rejected the missing success receipt. Owned VM exit
+confirmed, base/seed unchanged; 164.781 s, 159 samples, peak RAM 10930.89
+MiB and VRAM 95 MiB external. No model or external provider calls. Do not
+assume RemainAfterExit proves counter retention. A separate controlled
+child-reap handshake is staged to observe counters after the fixed sleep
+child is reaped, before acknowledging the still-running wrapper. This does
+not measure counters after the entire unit exits; missing data remains HOLD. The mock offer-only fixture is staged
+separately, without verified native protocol or permission enforcement.
+PIR: verify.sandbox, verify.command, host.ram, host.vram.

@@ -1182,6 +1182,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_eaa_opencode_guest.py",
                 "tests/test_eaa_opencode_mock_wire.py",
                 "tests/test_eaa_opencode_native.py",
+                "tests/test_eaa_opencode_offer_guest.py",
                 "tests/test_egress.py",
                 "tests/test_governor.py",
                 "tests/test_governor_broker.py",

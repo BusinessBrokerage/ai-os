@@ -20,6 +20,19 @@ UID = 65534
 PIDS = 16
 DEADLINE_S = 15
 SLEEP = Path('/usr/bin/sleep')
+PYTHON = Path('/usr/bin/python3')
+MAX_FRAME = 128
+ACK = b'A\n'
+# Fixed source comes from the reviewed Git blob; no command or code is supplied
+# through the pipe. Wrapper waits after reaping only its own fixed child.
+WRAPPER = '''import os, subprocess, sys
+assert os.getuid()==65534 and os.getgid()==65534
+child=subprocess.Popen(['/usr/bin/sleep','3'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+os.write(1,('READY %d %d\\n'%(os.getpid(),child.pid)).encode('ascii'))
+rc=child.wait(timeout=8)
+os.write(1,('DONE %d\\n'%rc).encode('ascii'))
+assert rc==0 and sys.stdin.buffer.read(3)==b'A\\n'
+'''
 FIELDS = ('LoadState', 'ActiveState', 'SubState', 'ControlGroup', 'MainPID',
           'ExecMainCode', 'ExecMainStatus', 'Result')
 
@@ -43,7 +56,7 @@ def command(unit):
             'invalid fixed unit')
     return ['systemd-run', '--unit='+unit, '--wait', '--pipe',
             '--property=User=nobody', '--property=Group=nogroup',
-            '--property=RemainAfterExit=yes', '--property=KillMode=control-group',
+            '--property=RemainAfterExit=no', '--property=KillMode=control-group',
             '--property=MemoryMax=1800M', '--property=MemorySwapMax=0',
             '--property=MemoryAccounting=yes', '--property=TasksMax=16',
             '--property=CPUQuota=200%', '--property=RuntimeMaxSec=90',
@@ -51,7 +64,7 @@ def command(unit):
             '--property=ProtectSystem=strict', '--property=ProtectHome=yes',
             '--property=NoNewPrivileges=yes', '--property=CapabilityBoundingSet=',
             '--property=RestrictSUIDSGID=yes', '--property=LimitFSIZE=1048576',
-            '--property=WorkingDirectory=/tmp', '--', '/usr/bin/sleep', '3']
+            '--property=WorkingDirectory=/tmp', '--', '/usr/bin/python3', '-I', '-B', '-c', WRAPPER]
 
 
 def read_bounded(path, limit=8192):
@@ -107,14 +120,21 @@ def members(cg):
     return set(map(int, value.splitlines()))
 
 
-def final_observation(cg, state, expected_group):
-    require(state['ActiveState']=='active' and state['SubState']=='exited'
-            and state['MainPID']=='0' and state['ControlGroup']==expected_group
-            and state['ExecMainCode']=='1' and state['ExecMainStatus']=='0'
-            and state['Result']=='success', 'retained successful unit not established')
+def running_state(state, expected_group, pid):
+    require(state['ActiveState']=='active' and state['SubState']=='running'
+            and state['MainPID']==str(pid) and state['ControlGroup']==expected_group,
+            'active wrapper unit identity not established')
+
+
+def final_observation(cg, state, expected_group, wrapper_pid):
+    # The fixed supervisor keeps the unit alive until the controller acknowledges.
+    # Counters are final for the reaped fixed child, including wrapper overhead;
+    # they are NOT sampled after the wrapper's own exit.
+    running_state(state, expected_group, wrapper_pid)
     require(cg.is_dir(), 'retained cgroup disappeared')
-    require(not members(cg) and counters(read_bounded(cg/'cgroup.events')).get('populated')==0,
-            'cgroup not empty after worker exit')
+    require(members(cg)=={wrapper_pid}
+            and counters(read_bounded(cg/'cgroup.events')).get('populated')==1,
+            'unexpected remaining processes after fixed child exit')
     check_caps(cg)
     peak = int(read_bounded(cg/'memory.peak'))
     memory = counters(read_bounded(cg/'memory.events'))
@@ -122,6 +142,47 @@ def final_observation(cg, state, expected_group):
     check_events(memory, pids)
     require(0 < peak <= CAP, 'invalid final memory peak')
     return {'memory_peak_bytes': peak, 'memory_events': memory, 'pids_events': pids}
+
+
+def parse_ready(frame):
+    require(type(frame) is bytes and len(frame)<=MAX_FRAME, 'invalid READY bound')
+    match=re.fullmatch(rb'READY ([0-9]{1,10}) ([0-9]{1,10})\n',frame)
+    require(match is not None, 'invalid READY frame')
+    wrapper_pid, worker_pid=map(int,match.groups())
+    require(1<wrapper_pid<2**31 and 1<worker_pid<2**31 and wrapper_pid!=worker_pid,
+            'invalid READY PID identities')
+    return wrapper_pid, worker_pid
+
+
+def read_frame(stream, deadline):
+    fd=stream.fileno(); poll=select.poll(); poll.register(fd,select.POLLIN)
+    output=bytearray()
+    while len(output)<MAX_FRAME:
+        left=deadline-time.monotonic()
+        require(left>0,'wrapper protocol deadline')
+        events=poll.poll(max(1,int(left*1000)))
+        require(events and not any(mask & (select.POLLERR|select.POLLNVAL) for _,mask in events),
+                'wrapper pipe unavailable')
+        byte=os.read(fd,1)
+        require(bool(byte),'wrapper frame EOF')
+        output.extend(byte)
+        if byte==b'\n': return bytes(output)
+    raise RuntimeError('wrapper frame exceeds bound')
+
+
+def require_pipe_eof(stream,deadline):
+    fd=stream.fileno(); poll=select.poll(); poll.register(fd,select.POLLIN)
+    left=deadline-time.monotonic(); require(left>0,'wrapper EOF deadline')
+    events=poll.poll(max(1,int(left*1000)))
+    require(events and not any(mask & (select.POLLERR|select.POLLNVAL) for _,mask in events),
+            'wrapper EOF unavailable')
+    require(os.read(fd,1)==b'','unexpected trailing wrapper bytes')
+
+
+def acknowledge(stream):
+    require(stream.write(ACK)==len(ACK),'partial wrapper acknowledgment')
+    stream.flush()
+    stream.close()  # wrapper accepts exactly ACK+EOF, no trailing bytes
 
 
 def pidfd_exited(fd):
@@ -133,8 +194,8 @@ def pidfd_exited(fd):
     return any(mask & select.POLLIN for _, mask in events)
 
 
-def check_worker(pid, cg, image):
-    require(pid > 1 and members(cg)=={pid}, 'unexpected worker membership')
+def check_worker(pid, image, parent=None):
+    require(pid > 1, 'invalid worker PID')
     proc = Path('/proc')/str(pid)
     info = (proc/'exe').stat()
     require((info.st_dev, info.st_ino)==image, 'worker executable identity')
@@ -143,6 +204,8 @@ def check_worker(pid, cg, image):
             and status.get('Gid', '').split()==[str(UID)]*4
             and status.get('NoNewPrivs', '').strip()=='1'
             and int(status.get('CapEff', '1').strip(), 16)==0, 'worker privilege identity')
+    if parent is not None:
+        require(status.get('PPid','').strip()==str(parent),'fixed worker parent identity')
 
 
 def run_control():
@@ -153,79 +216,83 @@ def run_control():
     initial = unit_state(unit)
     require(initial['LoadState']=='not-found' and initial['MainPID']=='0'
             and not initial['ControlGroup'] and not cg.exists(), 'unit already exists')
-    info = SLEEP.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_mode & 0o022 == 0,
-            'unsafe fixed control executable')
-    image = (info.st_dev, info.st_ino)
-    child = None
-    pidfd = None
-    observed_pid = None
-    final = None
-    start = time.monotonic()
+    def image_identity(path):
+        info=path.resolve(strict=True).stat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_mode & 0o022 == 0,
+                'unsafe fixed control executable')
+        return info.st_dev,info.st_ino
+    wrapper_image=image_identity(PYTHON)
+    worker_image=image_identity(SLEEP)
+    child=None
+    handles=[]
+    final=None
+    acknowledged=False
+    start=time.monotonic(); deadline=start+DEADLINE_S
     try:
-        child = subprocess.Popen(command(unit), stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        while True:
-            require(time.monotonic()-start < DEADLINE_S, 'control deadline')
-            state = unit_state(unit)
-            if state['ActiveState']=='active' and state['SubState']=='exited':
-                break
-            require(state['ActiveState'] not in ('failed', 'deactivating')
-                    and child.poll() is None, 'control ended unexpectedly')
-            if cg.exists() and state['ActiveState']=='active' and state['SubState']=='running':
-                require(state['ControlGroup']==expected_group, 'active control-group mismatch')
-                check_caps(cg)
-                check_events(counters(read_bounded(cg/'memory.events')),
-                             counters(read_bounded(cg/'pids.events')))
-                pid = int(state['MainPID'])
-                check_worker(pid, cg, image)
-                if pidfd is None:
-                    pidfd = os.pidfd_open(pid, 0)
-                    observed_pid = pid
-                    check_worker(pid, cg, image)
-                require(pid==observed_pid and not pidfd_exited(pidfd), 'worker identity changed')
-            time.sleep(.15)
-        require(pidfd is not None and pidfd_exited(pidfd), 'worker exit not pinned')
-        final = final_observation(cg, state, expected_group)
+        child=subprocess.Popen(command(unit),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL,bufsize=0)
+        wrapper_pid,worker_pid=parse_ready(read_frame(child.stdout,deadline))
+        state=unit_state(unit); running_state(state,expected_group,wrapper_pid)
+        require(members(cg)=={wrapper_pid,worker_pid},'unexpected initial control processes')
+        check_caps(cg)
+        check_events(counters(read_bounded(cg/'memory.events')),counters(read_bounded(cg/'pids.events')))
+        check_worker(wrapper_pid,wrapper_image)
+        check_worker(worker_pid,worker_image,parent=wrapper_pid)
+        handles.append(os.pidfd_open(wrapper_pid,0)); handles.append(os.pidfd_open(worker_pid,0))
+        check_worker(wrapper_pid,wrapper_image)
+        check_worker(worker_pid,worker_image,parent=wrapper_pid)
+        require(members(cg)=={wrapper_pid,worker_pid} and not any(pidfd_exited(fd) for fd in handles),
+                'control identities changed during pin')
+        require(read_frame(child.stdout,deadline)==b'DONE 0\n','invalid fixed child completion')
+        require(pidfd_exited(handles[1]) and not pidfd_exited(handles[0]),'reaped child or retained wrapper unverified')
+        check_worker(wrapper_pid,wrapper_image)
+        final=final_observation(cg,unit_state(unit),expected_group,wrapper_pid)
+        acknowledge(child.stdin); acknowledged=True
+        # No other bytes permitted after ACK; wait only until the original deadline.
+        child.wait(timeout=max(0.1,deadline-time.monotonic()))
+        require(child.returncode==0,'wrapper exit unverified')
+        require_pipe_eof(child.stdout,deadline)
     finally:
         if child is not None:
             try:
-                subprocess.run(['systemctl', 'stop', unit], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=6, check=True)
+                if child.stdin is not None and not child.stdin.closed: child.stdin.close()
+                subprocess.run(['systemctl','stop',unit],stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,timeout=6,check=True)
             finally:
                 try:
                     if child.poll() is None:
-                        try:
-                            child.wait(timeout=6)
+                        try: child.wait(timeout=6)
                         except subprocess.TimeoutExpired:
-                            child.kill()
-                            child.wait(timeout=5)
-                    until = time.monotonic()+3
+                            child.kill(); child.wait(timeout=5)
+                    until=time.monotonic()+3
                     while cg.exists() and time.monotonic()<until:
-                        require(not members(cg), 'remaining control processes')
+                        require(not members(cg),'remaining control processes')
                         time.sleep(.05)
-                    require(not cg.exists(), 'control cgroup remains')
-                    stopped = unit_state(unit)
-                    require(stopped['ActiveState']=='inactive' and stopped['MainPID']=='0',
-                            'control unit not stopped')
-                    if pidfd is not None:
-                        require(pidfd_exited(pidfd), 'control worker still alive')
+                    require(not cg.exists(),'control cgroup remains')
+                    stopped=unit_state(unit)
+                    require(stopped['ActiveState']=='inactive' and stopped['MainPID']=='0','control unit not stopped')
+                    require(all(pidfd_exited(fd) for fd in handles),'control process still alive')
                 finally:
-                    if pidfd is not None:
-                        os.close(pidfd)
-    require(final is not None and child.returncode==0, 'final retention evidence incomplete')
+                    for fd in handles: os.close(fd)
+                    for stream in (child.stdin,child.stdout):
+                        if stream is not None and not stream.closed: stream.close()
+    require(final is not None and acknowledged and len(handles)==2 and child.returncode==0,
+            'final retention evidence incomplete')
     return {'scope':'one_offline_systemd_retention_control_no_model',
-            'retention_verified':True, 'model_invocations':0, 'fit_verified':False,
-            'memory_cap_bytes':CAP, 'final_resource_evidence':final,
-            'owned_cleanup':True, 'decision':'HOLD', 'dispatch_allowed':False,
-            'release_evidence':False, 'elapsed_s':time.monotonic()-start}
+            'retention_verified':True,'model_invocations':0,'fit_verified':False,
+            'memory_cap_bytes':CAP,'final_resource_evidence':final,
+            'counter_scope':'after_fixed_child_reaped_before_wrapper_ack',
+            'wrapper_acknowledged':True,'child_pidfd_exit_verified':True,
+            'owned_cleanup':True,'decision':'HOLD','dispatch_allowed':False,
+            'release_evidence':False,'elapsed_s':time.monotonic()-start}
 
 
 class F11RetentionControlTests(unittest.TestCase):
     def test_fixed_command(self):
         args = command('governor-f11-retention-0123456789ab.service')
-        self.assertEqual(args[-3:], ['--', '/usr/bin/sleep', '3'])
-        for item in ('RemainAfterExit=yes','MemoryMax=1800M','MemorySwapMax=0',
+        self.assertEqual(args[-6:], ['--', '/usr/bin/python3', '-I', '-B', '-c', WRAPPER])
+        self.assertIn("['/usr/bin/sleep','3']",WRAPPER)
+        for item in ('RemainAfterExit=no','MemoryMax=1800M','MemorySwapMax=0',
                      'TasksMax=16','NoNewPrivileges=yes','PrivateNetwork=yes'):
             self.assertIn('--property='+item, args)
         with self.assertRaises(RuntimeError):
@@ -250,11 +317,53 @@ class F11RetentionControlTests(unittest.TestCase):
                 parse_fields(bad)
 
     def test_disappearing_cgroup_is_hold(self):
-        state = {'ActiveState':'active','SubState':'exited','MainPID':'0',
-                 'ExecMainCode':'1','ExecMainStatus':'0','Result':'success',
+        state = {'ActiveState':'active','SubState':'running','MainPID':'123',
                  'ControlGroup':'/system.slice/control.service'}
         with patch.object(Path, 'is_dir', return_value=False), self.assertRaisesRegex(RuntimeError,'disappeared'):
-            final_observation(Path('/sys/fs/cgroup/system.slice/control.service'),state,state['ControlGroup'])
+            final_observation(Path('/sys/fs/cgroup/system.slice/control.service'),state,state['ControlGroup'],123)
+
+    def test_ready_frame_fail_closed(self):
+        self.assertEqual(parse_ready(b'READY 123 124\n'),(123,124))
+        for bad in (b'READY 123 123\n',b'READY 1 124\n',b'READY 123 2147483648\n',
+                    b'READY 123 124\nEXTRA',b'READY x 124\n',b'x'*129):
+            with self.assertRaises(RuntimeError): parse_ready(bad)
+
+    def test_frame_bound_and_eof(self):
+        from unittest.mock import Mock
+        stream=Mock(); stream.fileno.return_value=7
+        poller=Mock(); poller.poll.return_value=[(7,1)]
+        with patch.object(select,'poll',return_value=poller,create=True), \
+                patch.object(select,'POLLIN',1,create=True), \
+                patch.object(select,'POLLERR',8,create=True), \
+                patch.object(select,'POLLNVAL',32,create=True):
+            with patch.object(os,'read',return_value=b'X') as read:
+                with self.assertRaisesRegex(RuntimeError,'exceeds bound'):
+                    read_frame(stream,time.monotonic()+2)
+                self.assertEqual(read.call_count,MAX_FRAME)
+            with patch.object(os,'read',return_value=b''):
+                with self.assertRaisesRegex(RuntimeError,'frame EOF'):
+                    read_frame(stream,time.monotonic()+2)
+            with patch.object(os,'read',return_value=b'X'):
+                with self.assertRaisesRegex(RuntimeError,'trailing'):
+                    require_pipe_eof(stream,time.monotonic()+2)
+            with patch.object(os,'read',return_value=b''):
+                require_pipe_eof(stream,time.monotonic()+2)
+
+    def test_acknowledgment_exact(self):
+        from unittest.mock import Mock
+        stream=Mock(); stream.write.return_value=2
+        acknowledge(stream)
+        stream.write.assert_called_once_with(b'A\n'); stream.close.assert_called_once_with()
+        stream=Mock(); stream.write.return_value=1
+        with self.assertRaises(RuntimeError): acknowledge(stream)
+        stream.close.assert_not_called()
+
+    def test_active_identity_required(self):
+        correct={'ActiveState':'active','SubState':'running','MainPID':'123','ControlGroup':'/system.slice/control.service'}
+        running_state(correct,correct['ControlGroup'],123)
+        for key in correct:
+            bad=dict(correct); bad[key]='invalid'
+            with self.assertRaises(RuntimeError): running_state(bad,correct['ControlGroup'],123)
 
     def test_default_gate_no_subprocess(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(subprocess,'Popen') as launch:
