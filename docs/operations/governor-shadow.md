@@ -723,3 +723,29 @@ freshness, ordering or actual cleanup. PIR `verify.command`: six scenario
 tests passed, including denial and cleanup failures together. Native IPC
 latency and `host.ram`/`host.vram` peaks unmeasured. Every result remains
 HOLD; real elevated testing still requires separate authorization.
+
+### Read-only workload inventory reconciliation
+
+`governor_inventory.reconcile_inventory` compares a controller-pinned SQLite
+fixture snapshot with separate job-to-source pins, a candidate process scan,
+one GPU owner per resident model, host telemetry and exactly one report each
+from Forge, Studio, Cline, OpenCode, LM Studio and Ollama. Idle sources must
+explicitly report an empty tuple. Unknown processes, duplicate or missing
+workers, mismatched process birth, conflicting GPU residency, missing source
+pins, incomplete scans and PENDING or UNCERTAIN jobs fail reconciliation.
+The read transaction validates journal history and exposes no reservation
+tokens. It changes no state.
+
+The controller must rotate the generation on restart and supply its start
+time. Host and source samples must be from this generation, no earlier than
+startup and at most five seconds old. A match means only that supplied
+fixture evidence agrees. The function always returns HOLD with no dispatch,
+release or inventory authority. No live collectors or authenticated channels
+are added. In particular, a successful process-name scan cannot establish
+complete workload coverage or set `active_jobs_known`.
+
+PIR `verify.command`: Windows inventory fixture tests cover all six sources,
+restarts, stale observations, GPU conflicts, and journal inconsistencies.
+`host.ram` and `host.vram` spot sample: 10,322.8125 and 603 MiB respectively,
+external display, active jobs unknown. Peaks and reconciliation latency
+unmeasured. No model invocation.

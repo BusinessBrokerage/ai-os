@@ -220,6 +220,25 @@ class ShadowManagedStore:
             db.close()
             raise
 
+    def inventory_rows_fixture(self) -> list[tuple]:
+        """One validated, read-only snapshot; never return reservation tokens."""
+        self._check_path()
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True,
+                                     timeout=1, isolation_level=None)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            self._check_store(db)
+            # Bound history validation too: each job has at most three events.
+            if (db.execute("SELECT 1 FROM managed_jobs LIMIT 1 OFFSET 4096").fetchone()
+                    or db.execute("SELECT 1 FROM events LIMIT 1 OFFSET 12288").fetchone()):
+                raise sqlite3.DatabaseError("inventory exceeds fixture bounds")
+            _validate_journal(db)
+            rows = db.execute("""SELECT job_id,state,gpu,owner_platform,owner_pid,
+                owner_epoch,owner_birth,platform,pid,epoch,birth FROM managed_jobs
+                LIMIT 4096""").fetchall()
+            self._check_store(db)
+            return rows
+
     def preview_fixture(self, *, ram_mib: float, vram_mib: float, gpu: bool,
                         sample: Callable[[], Snapshot]) -> dict:
         """Read-only advisory snapshot; no reservation or dispatch permission."""
