@@ -161,3 +161,56 @@ The candidate must still be admitted by a trusted shared reservation and
 fresh telemetry before any actual inference; the proposed 20-case two-trial
 comparison is not yet a run. Keep one GPU model, existing RAM/VRAM ceilings,
 endpoint policy, no automatic promotion, and the release HOLD.
+
+### Sprint 5: held-out EAA choice evaluation preparation (no model execution)
+
+`scripts/eaa_choice_eval.py` prepares a distinct held-out selection
+evaluation for the bounded edit-choice adapter instead of retrying the
+rejected FIFO or paired-statistics pilots. Eight newly authored synthetic
+Python functions (`H01`-`H08`) use controller-prevalidated two-to-four
+alternative catalogs and cover expected indexes 1 through 4. The fixed
+benchmark SHA-256 is
+`36a985e6576078b18ac630e4131ae040b5abe5f4739acc2c4e7f73617c0f1d66`;
+the disposable fixture revision is
+`163d12ee46dbfdae8ff15bb55aed9b3f37997860`. Fixture preparation happens
+only in a temporary directory; the working tree, state, ledger and tests are
+never written, and no generated code or candidate is executed.
+
+```powershell
+python -B -m scripts.eaa_choice_eval --plan
+python -B -m scripts.eaa_choice_eval --self-check
+python -B -m unittest scripts.test_eaa_choice_eval -v
+```
+
+The plan exports no expected answers. Both arms present the same numbered
+alternatives: the unconstrained baseline must reply with one exact ASCII
+digit (`0`-`n`); the choice arm uses canonical GBNF-constrained JSON with
+catalog digest and abstention `0`. Pins are explicit: Qwen2.5-Coder-1.5B
+Instruct GGUF Q4_K_M (`cc324af0...bb046`) only as a structured/scout
+candidate, llama.cpp b11960 (`31cc3a6b...1d97a`), 1,024 context, 128 maximum
+generated tokens, two CPU threads, zero GPU layers, temperature 0, seed 0,
+plain prompts and no downloads. Prompt token counts are character-heuristic
+estimates (122-186 by arm/case), not tokenizer output.
+
+Scoring is exact-reply classification only: `verified_correct` means the
+reply names the fixed expected replacement; no candidate is applied,
+executed or semantically tested. Separate counts cover incorrect choice,
+abstention, invalid format and missing reply. Deterministic known-good
+controls pass 8/8 per arm; negative fixtures produce 4 verified plus one
+each wrong, abstained, invalid and missing. `build_run_record(...)` records
+actual model/runtime, invocations, nullable tokens and stage timings, peak
+RAM/VRAM/display, bounded failure reason, receipt SHA-256 pins and explicit
+telemetry gaps; missing values stay null and produce
+`INCOMPLETE_TELEMETRY`. Caps remain 13,500 MiB RAM and 5,300 internal /
+4,800 external MiB VRAM. Records remain caller-supplied, unverified, `HOLD`
+and non-dispatch, with selection-only `verified_tasks_per_minute`, never
+end-to-end throughput or predicted speedup.
+
+Focused deterministic tests pass 9/9 for the new module and 21/21 including
+existing choice/edit suites; full Windows local CI is the required
+verification gate before commit, with its outcome and log digest recorded in
+the existing ignored change-attribution register. GBNF runtime behavior,
+actual model selection accuracy, token usage, latency and resource peaks
+remain unmeasured; no model or VM was launched. Any isolated run needs separate
+explicit authorization plus trusted admission and telemetry. Readiness
+38/100, release HOLD, approval AWAITING_HUMAN.

@@ -349,3 +349,85 @@ to Studio dispatch, and does not change model ranking or resource policy.
 PIR operations: retrieval.context, verify.command, model.generation,
 model.tokens. No model calls, no live measurements or inferred speedup;
 report test wall time solely as verification evidence.
+
+### Held-out edit-choice evaluation preparation (offline EAA)
+
+`scripts/eaa_choice_eval.py` prepares a fixed, newly authored held-out
+selection corpus (`H01`-`H08`) distinct from the rejected FIFO and
+paired-statistics tickets. It reuses the existing
+`scripts/eaa_choice.py` / `scripts/eaa_edit.py` controller path rather than
+adding another editor, model adapter or ledger. Eight deterministic synthetic
+Python functions each provide a goal, exact old line, and two to four
+controller-prevalidated replacement alternatives; all expected indexes
+1 through 4 occur. A disposable temporary Git fixture reuses
+`prepare_catalog`; the module never writes the working tree, state or tests,
+never applies a candidate, never executes generated code and never invokes a
+model or network service.
+
+The benchmark hash is
+`36a985e6576078b18ac630e4131ae040b5abe5f4739acc2c4e7f73617c0f1d66`,
+with fixture revision `163d12ee46dbfdae8ff15bb55aed9b3f37997860`
+and fixture source SHA-256
+`d0d117fcf36a5a88d2bbb30275e035d52b8c645d3cda6ab591fb1cc699be11f2`.
+`build_plan()` exports public prompts, numbered alternatives, catalog hashes,
+GBNF grammars, model/runtime pins and host caps, but no expected answers.
+Character-heuristic prompt estimates are 124-186 tokens (choice arm) and
+122-185 tokens (baseline arm), below the pinned 896-token prompt budget;
+these are estimates, not tokenizer measurements.
+
+Both arms use the same fixed cases, function, goal, old line and numbered
+alternatives. The matched unconstrained baseline replies with one exact ASCII
+digit (`0`-`n`) and no grammar. The choice arm uses the existing canonical
+JSON `{"choice":N,"scope":catalog_sha256}` reply under GBNF, with a 112-byte
+input ceiling. Pins reuse the previously observed artifacts and permit no
+download or GPU access: Qwen2.5-Coder-1.5B-Instruct GGUF Q4_K_M, SHA-256
+`cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046`,
+as a structured/scout candidate only; llama.cpp b11960, SHA-256
+`31cc3a6bc638ac6c48dc4b1b74888f1eaadf3d14227c1e5f67daf9a49541d97a`,
+1,024 context, 128 maximum generated tokens, two CPU threads, zero GPU
+layers, temperature 0, seed 0 and plain prompts without embedded chat
+template evaluation. No existing Qwen3.5-4B GPU candidate is selected or
+authorized by this preparation.
+
+Scoring is selection-only and model-free. `verified_correct` means the exact
+reply names the fixed expected controller-authored alternative; no candidate
+is applied, executed or semantically tested. Accounting distinguishes
+`verified_correct`, `incorrect_choice`, `abstained`, `invalid_format` and
+`missing_reply`, with `not_verified` as the complement. The derived
+selection rate is never end-to-end throughput:
+`verified_tasks_per_minute = verified_correct * 60 / total_wall_seconds`.
+The deterministic controls are 8/8 verified for each known-good arm
+(baseline and choice); each negative fixture yields 4 verified plus one each
+wrong, abstained, invalid and missing. Expected answers are absent from the
+plan, and wrong-catalog/oversized/non-bytes/duplicate-key replies fail
+closed.
+
+`build_run_record(...)` produces an advisory record retaining actual
+model/runtime pins, invocation count, nullable input/output tokens, setup,
+TTFT, decode, verification and total wall seconds, host peak RAM/VRAM,
+display placement, bounded failure reason, unique receipt SHA-256 pins and
+explicit telemetry gaps. Missing tokens, timings, resources or display are
+`INCOMPLETE_TELEMETRY`, never zero; missing `total_wall_seconds` leaves the
+selection rate null. Records above RAM 13,500 MiB or VRAM 5,300 internal /
+4,800 external MiB fail closed, as do stage timings exceeding total wall
+time. Every record remains `CALLER_SUPPLIED_UNVERIFIED_RECORD`, `HOLD` and
+non-dispatch release state; caller-supplied measurements are not independent
+telemetry.
+
+Focused deterministic verification passed 9/9 new evaluation tests and
+21/21 across the new module plus existing choice/edit regressions
+(`scripts.test_eaa_choice_eval`, `scripts.test_eaa_choice`,
+`scripts.test_eaa_edit`), and `--self-check` passed both arms. This is
+verification evidence only. Measurement gaps remain explicit: actual model
+invocations are 0, no isolated VM or GBNF runtime executed, no tokenizer,
+model accuracy, TTFT, decode, verifier, RAM/VRAM or receipt measurements
+exist, and no candidate application or dispatch admission is implemented.
+Any real run requires separate explicit authorization, trusted reservations,
+protected IPC and fresh telemetry. Never retry the rejected FIFO or
+paired-statistics tickets.
+
+PIR operations: retrieval.context and verify.command (deterministic
+preparation); planned-but-unmeasured record fields map to model.load,
+model.ttft, model.generation, model.tokens, verify.command, host.ram and
+host.vram. No live measurements, speedup, ranking or policy change is
+claimed.
