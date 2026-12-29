@@ -1108,3 +1108,29 @@ Windows tests exercise static guards only. The session correction and canary
 may use one separately authorized offline disposable guest sequentially to
 reduce VM boot overhead, never concurrently or with a prompt/model call.
 PIR: verify.sandbox, verify.command, host.ram, host.vram.
+
+### BLD-03l: verified offline native session and write canaries
+
+At c6f2688 (checkpoint 113), the separately authorized single 1-GiB, 2-vCPU
+offline guest ran both fixtures sequentially and passed both exact receipt
+validators. Native session/new completed in 1.977 s with exact model, agent,
+effort and inert command metadata; peak guest cgroup 328945664 bytes; two
+pinned processes and both pidfd exits verified. Landlock ABI 4 verified two
+DAC-positive baselines, one restricted positive, ten denied write operations,
+unchanged canaries and owned cleanup; peak guest cgroup 2883584 bytes. Host
+168.047 s / 162 samples / peak RAM 11620.91 MiB / VRAM 95 MiB external;
+VM exit, unchanged base and seed and both receipts verified. Both tests remain
+fixture-only: no model/provider request, prompt, dispatch, or release approval.
+
+The next proof separates native read-tool policy from kernel write scope.
+A mock-wire offer-only endpoint must be confined to private loopback in an
+offline guest and return one fixed response without any tool call or upstream
+request. The tool schema is observed, not guessed; offered tooling alone
+is not proof of enforcement. The subsequent paired canaries use the same read
+tool against equivalent readable synthetic fixtures, checking native success
+and denial independently. A pre-exec write-scope wrapper must have its own
+proof pipe and fixed canaries before any synthetic prompt. The next F11 CPU
+control is zero-inference: demonstrate retained systemd unit/cgroup final
+resource counters and owned cleanup using fixed `/usr/bin/sleep` before a
+bounded model run. Missing final evidence remains HOLD. No real execution
+permissions change. PIR: verify.sandbox, verify.command, host.ram, host.vram.
