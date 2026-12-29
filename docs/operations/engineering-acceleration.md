@@ -882,3 +882,41 @@ actual isolation is required. ACP parent usage excludes child sessions;
 count all calls in the independent wire ledger ([ACP](https://opencode.ai/docs/cli/acp/)).
 Keep live routes disabled. PIR verify.sandbox, verify.command, task.route;
 model speed, quality and real quota capacity remain unmeasured.
+
+### BLD-03e isolated crash receipt and BLD-03f ACP contract staging
+
+Authorized native Linux crash fixture at c2e2a8bd75b14723d095138830c68c5c76febce2:
+6 tests passed, 1 intentionally skipped; 16 access denials across two
+fixed workers, 128 MiB retained in two UNCERTAIN reservations after broker
+restart and independent worker reap. New requests HOLD. QEMU exit zero,
+owned exit confirmed; base and seed hashes unchanged. 156 host samples,
+peak 11021.234375 MiB RAM and 362 MiB VRAM (external), wall 163.094 s
+including offline boot. Receipt `pir-eaa-two-lane-crash-c2e2a8b.json`,
+SHA-256 `a9f41c4bbd2f744de947e91c6edd8a4cabf6d588db5c018362ab0eb1a40115e8`.
+No actual OpenCode execution, dispatch or release authority.
+
+Staged media-independent ACP initialization contract in
+`tools/ai_forge/tests/test_eaa_opencode_native.py`: exact two fixed requests,
+bounded newline-delimited frames, protocol/model/role pins and fail-closed
+unexpected frames. Synthetic fixtures always HOLD; a native capture is still
+required to validate the actual response shape and notifications. No runtime
+download, start, prompt, or provider call from this module. The official
+Linux x64 baseline package @opencode/cli-linux-x64-baseline 2.6.7 is about
+271 MB unpacked; current 1.44 MiB seed cannot carry it. Plan a larger
+read-only pinned seed preserving the two-disk guard, independently bounded
+non-root ACP process and no outbound model request for initialization.
+Do not treat npm integrity metadata as a code signature.
+
+Groq connection recheck: OpenCode lists stored and environment credentials
+without revealing them. Exact official GET /openai/v1/models with the existing
+environment credential returned HTTP 403 (non-JSON); no generation attempted.
+After user sign-in, the console confirms the Free plan and configured
+organization limits inherited by the default project. Local credentials do
+not match the selected account key mask. Delayed usage is not live remaining
+quota or reset evidence; model entitlement of the API key remains unproven.
+Private account observation stored separately in the ignored performance registry.
+Grok (xAI) is a different provider.
+No paid fallback or automatic retry; retain HOLD. Primary sources:
+https://console.groq.com/docs/models and https://console.groq.com/docs/rate-limits.
+PIR: verify.command, verify.sandbox, task.route; latency/quality of native
+OpenCode and live models not measured.
