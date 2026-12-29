@@ -138,7 +138,7 @@ internal sealed class FixtureElevationBridge : IDisposable {
         try{
             Check(TokenUInt(token,20)==(pin.Elevated?1u:0u)&&IntegrityRid(token)==(pin.Elevated?12288u:8192u),"bridge elevation/integrity mismatch");
             using(WindowsIdentity id=new WindowsIdentity(token)){
-                Check(id.User!=null&&id.User.Value==pin.Sid&&new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator)==pin.Elevated,"bridge primary token mismatch");
+                Check(id.User!=null&&id.User.Value==pin.Sid&&FixtureTokenGroups.HasEnabledAdministrator(token)==pin.Elevated,"bridge primary token mismatch");
             }
         }finally{CloseHandle(token);}
         Check(GetProcessId(h)==pin.Pid&&GetProcessTimes(h,out c,out e,out k,out u)&&c.Value==pin.Birth&&WaitForSingleObject(h,0)==258,"bridge process identity changed");

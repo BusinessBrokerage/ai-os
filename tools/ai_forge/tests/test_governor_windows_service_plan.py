@@ -153,13 +153,95 @@ class ServicePlanTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows Framework compiler required")
 class ServiceFixtureCompileTests(unittest.TestCase):
+    def test_query_only_administrator_group_observation(self):
+        """Real TOKEN_QUERY-only current token plus malformed native group buffers; no UAC."""
+        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
+        helper = Path(__file__).resolve().parents[1] / "fixtures" / "windows_service_token_groups.cs"
+        source = r'''using System; using System.Runtime.InteropServices;
+class TokenQueryProbe {
+    static int First=IntPtr.Size==8?8:4, Stride=IntPtr.Size==8?16:8;
+    static byte[] Admin={1,2,0,0,0,0,0,5,32,0,0,0,32,2,0,0};
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr h,uint access,out IntPtr token);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,uint kind,out uint value,uint length,out uint returned);
+    static void Check(bool good){if(!good)throw new Exception("token query regression");}
+    static void Reject(Action f){try{f();}catch(InvalidOperationException){return;}throw new Exception("malformed group accepted");}
+    static bool Parse(IntPtr p,int length){return FixtureTokenGroups.ParseEnabledAdministrator(p,(uint)length);}
+    static void Entry(IntPtr p,int count,int index,uint attrs,byte[] sid){
+        int entry=First+index*Stride, offset=First+count*Stride+index*16;
+        IntPtr target=IntPtr.Add(p,offset);Marshal.Copy(sid,0,target,sid.Length);
+        Marshal.WriteIntPtr(p,entry,target);Marshal.WriteInt32(p,entry+IntPtr.Size,unchecked((int)attrs));
+    }
+    static void Synthetic(){
+        int length=First+2*Stride+32;IntPtr p=Marshal.AllocHGlobal(length);
+        try{
+            Marshal.Copy(new byte[length],0,p,length);
+            Marshal.WriteInt32(p,0);Check(!Parse(p,First));
+            FixtureTokenGroups.RequireEmptyRestrictingSids(p,4);
+            FixtureTokenGroups.RequireEmptyRestrictingSids(p,(uint)First);
+            Reject(()=>FixtureTokenGroups.RequireEmptyRestrictingSids(p,3));
+            Reject(()=>FixtureTokenGroups.RequireEmptyRestrictingSids(p,(uint)length));
+            Reject(()=>FixtureTokenGroups.RequireEmptyRestrictingSids(IntPtr.Zero,4));
+            Marshal.WriteInt32(p,1);Reject(()=>FixtureTokenGroups.RequireEmptyRestrictingSids(p,4));
+            Marshal.WriteInt32(p,1);Entry(p,1,0,4,Admin);Check(Parse(p,length));
+            Marshal.WriteInt32(p,First+IntPtr.Size,0);Check(!Parse(p,length));
+            Marshal.WriteInt32(p,First+IntPtr.Size,0x10);Check(!Parse(p,length));
+            Marshal.WriteInt32(p,First+IntPtr.Size,0x14);Reject(()=>Parse(p,length));
+            byte[] other=(byte[])Admin.Clone();other[12]=33;Entry(p,1,0,4,other);Check(!Parse(p,length));
+            Entry(p,1,0,4,Admin);
+            Reject(()=>Parse(p,First+Stride+8)); // truncated SID
+            Marshal.WriteIntPtr(p,First,IntPtr.Add(p,length));Reject(()=>Parse(p,length)); // pointer outside
+            Marshal.WriteIntPtr(p,First,IntPtr.Add(p,First));Reject(()=>Parse(p,length)); // SID in group table
+            Marshal.WriteIntPtr(p,First,IntPtr.Zero);Reject(()=>Parse(p,length));
+            Entry(p,1,0,4,Admin);Marshal.WriteByte(p,First+Stride,2);Reject(()=>Parse(p,length)); // malformed SID revision
+            Entry(p,1,0,4,Admin);Marshal.WriteByte(p,First+Stride+1,16);Reject(()=>Parse(p,length)); // malformed subauth count
+            Marshal.WriteInt32(p,2);Entry(p,2,0,4,Admin);Entry(p,2,1,0x10,Admin);Reject(()=>Parse(p,length)); // duplicate admin
+            Entry(p,2,1,4,other);Check(Parse(p,length));
+            Marshal.WriteInt32(p,2049);Reject(()=>Parse(p,length)); // excessive count
+            Marshal.WriteInt32(p,2);Reject(()=>Parse(p,First+Stride)); // truncated table
+        }finally{Marshal.FreeHGlobal(p);}
+    }
+    static int Main(){
+        Synthetic();
+        IntPtr token;Check(OpenProcessToken(GetCurrentProcess(),8,out token)); // TOKEN_QUERY only
+        try{
+            uint elevation,type,size;
+            Check(GetTokenInformation(token,20,out elevation,4,out size)&&size==4&&elevation<=1);
+            Check(GetTokenInformation(token,18,out type,4,out size)&&size==4&&type>=1&&type<=3);
+            bool enabled=FixtureTokenGroups.HasEnabledAdministrator(token);
+            // Filtered split token must not grant enabled administrator;
+            // full split token must. A default SYSTEM/service token is not
+            // inferred to be an administrator from elevation alone.
+            if(type==3||elevation==0)Check(!enabled);
+            if(type==2)Check(elevation==1&&enabled);
+            Console.WriteLine("token-query-only enabled-admin="+(enabled?"true":"false")+" elevation="+elevation+" type="+type);
+        }finally{CloseHandle(token);}
+        return 0;
+    }
+}'''
+        with tempfile.TemporaryDirectory(prefix="aios-token-query-") as temp:
+            test = Path(temp) / "TokenQueryProbe.cs"
+            test.write_text(source, encoding="utf-8")
+            for platform in ("x64", "x86"):
+                output = Path(temp) / f"TokenQueryProbe-{platform}.exe"
+                compiled = subprocess.run([str(compiler), "/nologo", "/target:exe", f"/platform:{platform}",
+                                           "/warnaserror+", f"/out:{output}", str(test), str(helper)],
+                                          cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+                result = subprocess.run([str(output)], cwd=temp, capture_output=True, text=True, timeout=5, check=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertRegex(result.stdout, r"token-query-only enabled-admin=(true|false) elevation=[01] type=[123]")
+
     def test_controller_primitives_compile_together_without_execution(self):
         compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
         if not compiler.is_file():
             self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
         folder = Path(__file__).resolve().parents[1] / "fixtures"
         sources = [folder / f"windows_service_{name}.cs" for name in
-                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac", "positive_observer", "exchange")]
+                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac", "token_groups", "positive_observer", "exchange")]
         with tempfile.TemporaryDirectory(prefix="aios-controller-compile-") as temp:
             output = Path(temp) / "controller-primitives.dll"
             result = subprocess.run([str(compiler), "/nologo", "/target:library", "/platform:x64",
@@ -183,7 +265,7 @@ class ServiceFixtureCompileTests(unittest.TestCase):
         host = folder / "windows_service_stage_host.cs"
         self.assertIn(hashlib.sha256(stage.read_bytes()).hexdigest(), host.read_text(encoding="utf-8"))
         sources = [folder / f"windows_service_{name}.cs" for name in
-                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac", "positive_observer", "exchange", "stage_host", "host_guard", "host_watchdog", "recovery_root", "evidence_archive")]
+                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac", "token_groups", "positive_observer", "exchange", "stage_host", "host_guard", "host_watchdog", "recovery_root", "evidence_archive")]
         with tempfile.TemporaryDirectory(prefix="aios-controller-stage-") as temp:
             output = Path(temp) / "controller.dll"
             result = subprocess.run([str(compiler), "/nologo", "/target:library", "/platform:x64", "/warnaserror+",
@@ -206,7 +288,7 @@ class ServiceFixtureCompileTests(unittest.TestCase):
         folder = Path(__file__).resolve().parents[1] / "fixtures"
         stage = folder / "windows_service_staging.ps1"
         sources = [folder / f"windows_service_{name}.cs" for name in
-                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac",
+                   ("scm", "account", "control", "positive", "store_observer", "bridge", "receipts", "uac", "token_groups",
                     "positive_observer", "exchange", "stage_host", "host_guard", "host_watchdog",
                     "recovery_root", "evidence_archive", "outer", "main")]
         with tempfile.TemporaryDirectory(prefix="aios-controller-pins-") as temp:
@@ -214,7 +296,7 @@ class ServiceFixtureCompileTests(unittest.TestCase):
             fixture = tmp / "fixture.exe"
             args = [str(compiler), "/nologo", "/target:exe", "/platform:x64", "/warnaserror+"]
             built = subprocess.run([*args, f"/out:{fixture}", "/reference:System.ServiceProcess.dll",
-                                    str(folder / "windows_service_boundary.cs")], cwd=temp,
+                                    str(folder / "windows_service_boundary.cs"), str(folder / "windows_service_token_groups.cs")], cwd=temp,
                                    capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
@@ -342,7 +424,7 @@ class ExactChecks {
             compiled = subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64", "/warnaserror+",
                                        f"/out:{output}", str(test), str(folder / "windows_service_receipts.cs"),
                                        str(folder / "windows_service_bridge.cs"), str(folder / "windows_service_account.cs"),
-                                       str(folder / "windows_service_host_guard.cs")], cwd=temp,
+                                       str(folder / "windows_service_host_guard.cs"), str(folder / "windows_service_token_groups.cs")], cwd=temp,
                                       capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             checked = subprocess.run([str(output)], cwd=temp, capture_output=True, text=True, timeout=5, check=False)
@@ -362,6 +444,7 @@ class ExactChecks {
                 str(compiler), "/nologo", "/target:exe", "/platform:x64",
                 "/warnaserror+", f"/out:{output}", "/reference:System.dll",
                 "/reference:System.Core.dll", "/reference:System.ServiceProcess.dll", str(source),
+                str(source.with_name("windows_service_token_groups.cs")),
             ], cwd=temp, capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(output.is_file())

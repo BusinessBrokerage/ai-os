@@ -83,7 +83,7 @@ internal sealed class OwnedPositiveParent : IDisposable {
             uint elevation,returned;Native(GetTokenInformation(token,20,out elevation,4,out returned));
             Check(returned==4&&elevation==0,"positive process is elevated");
             using(WindowsIdentity identity=new WindowsIdentity(token)){
-                Check(identity.User!=null&&!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator),"positive process is administrator");
+                Check(identity.User!=null&&!FixtureTokenGroups.HasEnabledAdministrator(token),"positive process is administrator");
                 return UserSid(identity.User.Value,false);
             }
         }finally{CloseHandle(token);}

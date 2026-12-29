@@ -94,7 +94,7 @@ internal sealed class FixtureUacLaunch : IDisposable {
         try{
             Check(TokenUInt(token,20)==(high?1u:0u)&&TokenUInt(token,18)==(high?2u:3u)&&Integrity(token)==(high?12288u:8192u),"same-account split-token medium/high required");
             using(WindowsIdentity id=new WindowsIdentity(token)){
-                Check(id.User!=null&&new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator)==high,"unexpected process admin role");
+                Check(id.User!=null&&FixtureTokenGroups.HasEnabledAdministrator(token)==high,"unexpected process admin role");
                 sid=Sid(id.User.Value);Check(expectedSid==null||sid==expectedSid,"alternate-account elevation rejected");
             }
         }finally{CloseHandle(token);}

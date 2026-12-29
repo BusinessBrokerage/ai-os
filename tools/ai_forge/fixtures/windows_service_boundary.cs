@@ -101,7 +101,7 @@ internal static class BoundaryFixture {
     static bool Same(Principal a,Principal b){return a.pid==b.pid&&a.birth==b.birth&&a.sid==b.sid;}
     static Principal Self(string sid,bool standard=false) {
         IntPtr h=OpenProcess(QuerySync,false,(uint)Process.GetCurrentProcess().Id);Check(h!=IntPtr.Zero);
-        try{Principal p=ObserveProcess(h);Check(p.sid==sid&&Same(p,ObserveProcess(h)));if(standard){IntPtr token;Check(OpenProcessToken(h,TokenQuery,out token));try{uint elevation,size;Check(GetTokenInformation(token,20,out elevation,4,out size)&&size==4&&elevation==0);using(WindowsIdentity id=new WindowsIdentity(token)){Check(!new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator));}}finally{CloseHandle(token);}}return p;}finally{CloseHandle(h);}
+        try{Principal p=ObserveProcess(h);Check(p.sid==sid&&Same(p,ObserveProcess(h)));if(standard){IntPtr token;Check(OpenProcessToken(h,TokenQuery,out token));try{uint elevation,size;Check(GetTokenInformation(token,20,out elevation,4,out size)&&size==4&&elevation==0);Check(!FixtureTokenGroups.HasEnabledAdministrator(token));}finally{CloseHandle(token);}}return p;}finally{CloseHandle(h);}
     }
     static uint PeerPid(IntPtr pipe,bool server){uint pid;Check(server?GetNamedPipeClientProcessId(pipe,out pid):GetNamedPipeServerProcessId(pipe,out pid));Check(pid!=0);return pid;}
     static Principal PinnedPeer(IntPtr pipe,bool server,uint pid,ulong birth,string sid){

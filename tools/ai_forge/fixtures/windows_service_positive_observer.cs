@@ -104,7 +104,7 @@ internal sealed class ObservedPositiveChild : IDisposable {
         try{
             Check(TokenUInt(token,20)==0&&IntegrityRid(token)==8192,"non-elevated medium primary token required");
             using(WindowsIdentity id=new WindowsIdentity(token)){
-                Check(id.User!=null&&id.User.Value==sid&&!new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator),"standard user token mismatch");
+                Check(id.User!=null&&id.User.Value==sid&&!FixtureTokenGroups.HasEnabledAdministrator(token),"standard user token mismatch");
             }
         }finally{CloseHandle(token);}
     }

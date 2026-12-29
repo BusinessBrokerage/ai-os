@@ -2105,3 +2105,33 @@ normal parent retains all artifact read leases across genuine interactive UAC.
 The final seal rechecks the account archive with the same run, denied SID,
 controller and denied PID/birth pins. User-owned staging is not adequate for
 pre-Main CLR loader trust. Do not start elevation from a writable build folder.
+
+### First operator-approved native Windows attempt (checkpoint 123)
+
+The operator staged the exact three SHA-256-pinned artifacts in the protected
+Program Files launch directory. An independent normal-user check reverified
+the owner, DACL, artifact set and hashes. The controller returned exit 1/HOLD.
+Exact service/account queries were empty afterwards and all four run-scoped
+ProgramData roots were absent. The protected launch package is retained for
+review; do not reuse it. No model or workload was dispatched.
+
+A read-only source-derived manifest/path/ACL/lease/hash probe passed. The
+source-derived x64 .NET Framework query-only primary-token observation
+reproduced SecurityException (Access is denied) at WindowsPrincipal.IsInRole,
+with independent medium split-token observations of elevation 0, type 3,
+integrity RID 8192. This is a reproduced failure mechanism, not a trace of
+the exact controller exception. The corrected candidate must read active
+administrator membership via bounded native TokenGroups without asking for
+TOKEN_DUPLICATE or widening peer privileges. The authorized native attempt
+is spent; do not retry without a separate approved, newly pinned run.
+Release, dispatch, service lifecycle and authoritative inventory remain HOLD.
+
+The shared TokenGroups helper is now used by both separately compiled
+executables. It checks native layout, returned byte length, count, SID
+structure/pointer bounds, duplicate Administrators SID, contradictory
+enabled/deny-only attributes and any nonempty or malformed restricting-SID
+list. UAC-filtered tokens with an empty restriction list remain eligible for
+read-only observation. Query-only x64 and x86 .NET Framework probes
+and adversarial buffer tests pass. A separate exact-source normal token
+probe changed from SecurityException to PASS. No elevated or service token
+lifecycle is proven by those normal-token checks.
