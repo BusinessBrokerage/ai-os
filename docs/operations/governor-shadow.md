@@ -1213,3 +1213,52 @@ such as a disposable offline guest without GPU or host mounts.
 The first full-CI attempt rejected diagnostic .py files even in ignored state
 (repository structural constraint). Source bytes were retained as .py.txt
 and disposable bytecode removed. No verifier or allowlist was changed.
+
+### Exact Windows loopback diagnostic (independently reviewed)
+
+A separate human-approved synthetic diagnostic used the same private
+AppContainer fixture and new, capability-free profiles, never an actual
+agent or model. The Microsoft read-only
+[exemption query](https://learn.microsoft.com/en-us/windows/win32/api/netfw/nf-netfw-networkisolationgetappcontainerconfig)
+and bounded [Winsock select/SO_ERROR](https://learn.microsoft.com/en-us/windows/desktop/api/winsock2/nf-winsock2-select)
+were independently reviewed before launch. No existing ACL, capabilities,
+firewall configuration or exemptions were altered. No live endpoint was
+contacted; only an owned ephemeral IPv4 loopback listener was used.
+
+- Attempt 1: the child exited with code 0; a single immediate job-membership
+  observation did not establish an empty job and the harness stopped without
+  preserving the socket receipt. This is inconclusive, not a denial or escape.
+  Profile, child and fixture cleanup were confirmed (4.422 s).
+- Attempt 2: the harness retained the socket result before confirming empty
+  job membership with a bounded observation loop. The temporary SID was not
+  present in the exemption list before or after execution. The child token
+  matched the expected package SID, zero capabilities and low integrity, with
+  the verified 512 MiB job cap. The controller's nonce-authenticated
+  unrestricted connections succeeded before and after the child probe, with
+  zero unexpected accepted connections.
+- The actual network result was immediate WSAEWOULDBLOCK (10035), then
+  select returned 0 after its two-second bound. SO_ERROR was **not queried**
+  because readiness was absent; the receipt's zero is an unused field, not
+  a successful connection or a verified denial. WSAEACCES (10013) was not
+  observed. The exact network-denial gate remains **HOLD**.
+- The second diagnostic took 2.532 s and confirmed empty owned job, child
+  exit, profile deletion and fixture removal. RAM before resume was
+  9766 MiB used / 6255 MiB available, commit headroom 16878 MiB, VRAM
+  566 MiB (external display). Existing Studio and model listeners were
+  unchanged across both attempts.
+
+Retained ignored-state sources: appcontainer-network-child.rs,
+appcontainer-network-test.py.txt and appcontainer-network-test-v2.py.txt;
+raw receipts appcontainer-network-result.json and
+appcontainer-network-result-v2.json. Two attempts under this narrow approval
+are exhausted. Do not retry by weakening the gate, broadening permissions,
+altering firewall/exemptions, or testing a live service. The test only
+establishes observed non-connection to this exact synthetic TCP endpoint,
+not a general egress guarantee; no GPU/device or native agent isolation
+has been established. A distinct offline guest with no NIC/GPU/host mounts
+remains the preferred next boundary to evaluate after authorized setup;
+do not infer host-wide active inventory or dispatch rights from this.
+
+PIR: verify.command, verify.sandbox, host.ram, host.vram. Diagnostic time
+and pre-launch samples only, no peak measurement or speed improvement
+claim. Release HOLD, approval AWAITING_HUMAN, readiness 38/100.
