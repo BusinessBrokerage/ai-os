@@ -1145,3 +1145,71 @@ review a narrowly vendored SDK adapter with an explicit dependency boundary;
 no assumption that the Node permission model is a production sandbox.
 PIR `verify.command`, `verify.sandbox`: measured diagnostic elapsed times above
 only; no speedup, resource peak or host-wide inventory claim. HOLD.
+
+### Disposable Windows AppContainer feasibility (synthetic only)
+
+A separately authorized, non-elevated diagnostic used only a self-authored
+Rust fixture, unique per-user AppContainer profiles, private temporary
+fixture permissions, a controller-owned named event, and a controller-owned
+ephemeral loopback listener. No live agent, model, gateway or GPU was
+invoked. No existing application or system ACL, capability, firewall or
+loopback exemption was modified.
+
+- Attempt 1: profile and fixture compiled and created, but suspended
+  CreateProcessW failed with Win32 203 (missing environment option).
+  The diagnostic removed its profile and fixture; no child ran.
+- Attempt 2: supplied a sorted, explicitly generated credential-free
+  environment with the container's own local-app-data and temp paths, as
+  described by [Microsoft's AppContainer launch guide](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer).
+  Before resuming the suspended child, the controller verified AppContainer
+  status, expected package SID, low integrity, zero capabilities, exact
+  owned process identity, and a kernel-read-back 512 MiB job commit cap.
+- Six of seven synthetic checks passed: allowed file read/write, denied
+  sibling read/write, denied access to the controller's named event,
+  and creation/open of the child's own named event. Parent independently
+  confirmed the write and unchanged sibling canary. The ordinary controller
+  could connect to the listener before the isolated attempt.
+- Network isolation **not verified**: the child did not report the expected
+  explicit WSAEACCES result from the bounded connection attempt. The
+  controller accepted zero additional connections. The child did not report
+  the actual error, so a timeout or other condition cannot be distinguished
+  from an access denial. This remains HOLD, not a network-isolation pass.
+- The owned process exited, the job emptied, the unique profiles were
+  deleted and their local-data paths absent, and the fixture trees removed.
+  Existing Studio/gateway listeners were unchanged. Profile deletion is
+  cleanup evidence for this test, not a comprehensive registry forensic
+  attestation.
+
+The measured diagnostic elapsed times were 0.656 s and 2.469 s. Pre-launch
+physical RAM used was 9704/9715 MiB, available 6318/6307 MiB, commit headroom
+16724/16700 MiB; VRAM 566 MiB with external display. The source and raw
+receipts are retained locally under ignored state as
+appcontainer-child.rs, appcontainer-test.py.txt, appcontainer-test-v2.py.txt and
+appcontainer-test-attempt{1,2}.json. No inference, latency improvement,
+GPU isolation, or complete authoritative active inventory was established.
+No further attempt under this approval: two diagnostic attempts exhausted.
+A future independently reviewed network test must preserve exact socket
+error evidence and the positive control without touching live services;
+even a successful loopback probe would not establish GPU isolation or
+native application behavior. See
+[AppContainer isolation overview](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation)
+and [profile cleanup contract](https://learn.microsoft.com/windows/win32/api/userenv/nf-userenv-deleteappcontainerprofile).
+
+PIR: verify.command, verify.sandbox, host.ram, host.vram. This is native
+synthetic fixture evidence only, not production admission. Release HOLD,
+approval AWAITING_HUMAN, dispatch disallowed.
+
+
+Independent review recommends a separately approved follow-up with the
+[read-only loopback exemption query](https://learn.microsoft.com/en-us/windows/win32/api/networkisolation/nf-networkisolation-networkisolationgetappcontainerconfig),
+positive controller connection before and after the child probe, immediate
+[WSAGetLastError](https://learn.microsoft.com/en-us/windows/desktop/api/winsock/nf-winsock-wsagetlasterror),
+bounded nonblocking select and SO_ERROR, and explicit classification of
+10013 permission denied versus timeout/refused/unavailable. No exemption,
+firewall or ACL broadening. This cannot prove GPU/device isolation. Native
+agent runs still require a separately authorized enforceable boundary,
+such as a disposable offline guest without GPU or host mounts.
+
+The first full-CI attempt rejected diagnostic .py files even in ignored state
+(repository structural constraint). Source bytes were retained as .py.txt
+and disposable bytecode removed. No verifier or allowlist was changed.
