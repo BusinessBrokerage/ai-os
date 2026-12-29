@@ -1513,3 +1513,53 @@ host inventory is made. The detached exploratory OpenCode candidate is retained
 without merging its unconditional snapshot-uncertainty tracker or unconnected
 handle-transfer prototypes. PIR: verify.command; verify.sandbox, host.ram and
 host.vram unmeasured for this change. Dispatch remains HOLD.
+
+### One manually authorized offline local CPU-model feasibility run
+
+At source revision `34f2de1765f730523fb6ba7e541abcd42487f389`, a
+separately approved disposable Ubuntu guest ran one actual local model
+generation, not a Forge/Studio job, governor reservation, or autonomous
+daemon. The exact local LiquidAI LFM3-1.7B Q4_K_M model matched the
+publisher's SHA-256 `3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4`.
+The CPU-only llama.cpp b11960 artifact matched its release digest and
+`gh attestation verify --repo ggml-org/llama.cpp` returned success.
+The missing libgomp1 dependency was pinned against Canonical's published
+digest and extracted only in the guest. The independently reviewed source,
+verified image, read-only seed and read-only input payload ran with 2,304 MiB
+RAM, two vCPUs, no NIC, GPU, host shares, or real client dispatch.
+Guest isolation observations passed before model execution; the transient
+unprivileged worker had an observed 1,800 MiB memory cap, zero swap allowance
+and 16-task limit. This does not establish a production reservation.
+
+**Runtime success, coding candidate rejected.** One grammar-constrained
+synthetic Python expression was generated in 1.9575 s including the runtime
+wrapper. Runtime-reported load 276.06 ms, prompt evaluation 23 tokens in
+275.79 ms and decode 9 runs in 418.62 ms (21.50 tokens/s); 32 total reported
+evaluation tokens, exact generated-token accounting unknown. The candidate
+added instead of subtracting the used budget. The independent fixed AST
+predicate rejected the output without executing it: first pass 0, recovered
+pass 0, verified pass 0. No second attempt; no hosted inference.
+
+Guest exit 1, QEMU exit 0 and owned process exited; verified image, seed and
+payload hashes unchanged. Existing host listener PIDs unchanged. Host
+sampled maxima: RAM 12,830.68 MiB, VRAM 695 MiB (external), 315 samples over
+171.109 s including offline boot/shutdown. Guest cgroup sampled memory.peak
+998,756,352 bytes; systemd summary reported 2.0M, so retain distinct
+observations rather than call either authoritative total peak. No baseline,
+speedup, TTFT, exact output token count or separate verifier/sandbox timing.
+
+Evidence (ignored state): `pir-governor-offline-cpu-34f2de1.json`,
+SHA-256 `8667b738f97d6f80629b63fa190f20c19ff5f7363a22f339050a53eea35fbce4`.
+Raw pinned scripts, attestation, serial and VM receipts are under
+`governor-linux-fixture/cpu-pilot-34f2de1/`. Serial SHA-256
+`d81ffb8c86b52d9e6df270a7609f5f2ec532e39912ac2836f8c035c12fbaf3a3`;
+VM receipt SHA-256
+`08385bd133d4de02c75ee7c74623b9824a116911a7c5d681ef69ac5828b33a56`.
+PIR model.load/generation/throughput/tokens/cost and host.ram/host.vram:
+historical, no API projection yet. verify.command/verify.sandbox duration
+unmeasured. LFM3 remains a scout candidate, not a verified builder.
+No endpoint/config/application changes and no promotion. Missing complete
+inventory and trusted shared admission still block live routing; readiness
+38/100, release HOLD, approval AWAITING_HUMAN. A stronger coding-specific CPU
+model or a more task-appropriate scout benchmark would require a separately
+bounded and authorized pilot with new provenance and resource checks.
