@@ -190,7 +190,7 @@ fallback to legacy APIs. Historical evidence remains explicitly unverified.
 The local-builder assignment manifest `tasks/pir-local-assignments.json`
 contains three atomic, independently verifiable tasks, PIR-02A, PIR-05A and
 PIR-06A. It is intentionally **not** an executable queue: each assignment is
-HOLD, with zero attempts and no actual model identity or usage yet. The
+HOLD, with zero live assignment attempts. Offline experiments are recorded separately. The
 preferred local model is Qwen3.5-4B MTP, not a claim that it ran. Rebase the
 scoped task context to the current revision, verify admission, and schedule
 one worker at a time only after the existing resource and approval policies
@@ -256,3 +256,25 @@ restarted by this change; loading updated code is a later operational step.
 Validation: exact pins, missing/tampered receipts, invalid model/quality/
 resource values, unknown generated tokens, and bounded read-only navigation.
 No routing, admission, promotion, release, or runtime authority is changed.
+
+### PIR-06A: supervisor reference and next bounded local task
+
+Two offline Qwen generations for PIR-06A did not establish a reliable builder:
+the first was not verified and the second failed 9 of 21 fixed cases. Do not
+retry the same ticket or attribute the supervisor implementation to Qwen.
+The separately authored pure `studio/performance-statistics.js` validates
+rows and exact unique workload IDs before computing medians on copies and a
+signed candidate-minus-baseline delta. Null means insufficient evidence;
+the caller must independently verify matching revision, workload, runtime
+configuration and verifier provenance. This helper is not wired into routing
+or ranking. Its 27 deterministic tests (the original 21 cooperative cases plus
+six edge cases) run in the ordinary Studio suite.
+
+For the next distinct local pilot, PIR-02A is decomposed into a one-function
+bounded FIFO append slice with fixed, supervisor-owned boundary cases. The
+manifest remains advisory and HOLD; no model has executed that slice. Do not
+send the complete timer, buffer, clock and overflow logic in one tiny-model
+prompt. A separately authorized isolated trial may verify this slice before
+subsequent integration; no permission follows from a successful unit test.
+PIR operations: verify.command, retrieval.query, api.request, ui.render;
+no speedup or live measurements claimed from implementing the reference.

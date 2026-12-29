@@ -30,7 +30,18 @@
         "No dispatch, model load, recovery, routing change, external requests or approval changes. No commit/push by worker.",
         "Bound context to 4K-8K, max two local attempts, deterministic verification; record actual model and timing if available."
       ],
-      "hold_reason": "Protected host-wide IPC, trusted telemetry and shared reservation admission not verified; assignment only."
+      "hold_reason": "Protected host-wide IPC, trusted telemetry and shared reservation admission not verified; assignment only.",
+      "bounded_pilot_candidate": {
+        "id": "PIR-02A-fifo-append-only",
+        "status": "HOLD",
+        "scope": "One pure FIFO append helper, independent of clocks, I/O, validation and server wiring. Inputs are already validated: array at most capacity items, capacity integer 0..64, opaque sample.",
+        "signature": "function appendBounded(items, sample, capacity)",
+        "accept": "Return {items: newArray, dropped: 0 or 1}. If capacity zero return empty and dropped 1; otherwise append sample and evict oldest if full. Do not mutate input or sample.",
+        "verifier": "Supervisor-owned fixed cases for empty, partial, exact capacity, overflow, capacity one, zero, preserved order, immutable input, fresh array; no code or test modification by generator.",
+        "max_new_attempts": 1,
+        "dispatch_authorized": false,
+        "requires_separate_isolated_pilot_authorization": true
+      }
     },
     {
       "id": "PIR-05A",
@@ -86,7 +97,22 @@
         "No dispatch, model load, recovery, routing change, external requests or approval changes. No commit/push by worker.",
         "Bound context to 4K-8K, max two local attempts, deterministic verification; record actual model and timing if available."
       ],
-      "hold_reason": "Protected host-wide IPC, trusted telemetry and shared reservation admission not verified; assignment only."
+      "hold_reason": "Offline generation attempts exhausted; supervisor reference is not local-model success or dispatch permission. No further same-ticket generation.",
+      "offline_model_experiments": {
+        "actual_generations": 2,
+        "last_fixed_cases_passed": 12,
+        "last_fixed_cases_total": 21,
+        "last_verified_pass": false,
+        "same_ticket_retry_allowed": false,
+        "receipt": "pir-governor-coding-retry-b9df965.json"
+      },
+      "supervisor_reference": {
+        "status": "IMPLEMENTED_REFERENCE_ONLY",
+        "source": "studio/performance-statistics.js",
+        "verifier": "studio/tests/performance-statistics.test.mjs",
+        "model_candidate_adopted": false,
+        "parent_dispatch_authorized": false
+      }
     }
   ]
 }
