@@ -1322,3 +1322,28 @@ PIR: verify.command, verify.sandbox, host.ram, host.vram. This validates
 only the isolated synthetic lifecycle, not the integration of a new dispatch
 path. Keep native Windows execution HOLD, real client dispatch disabled,
 readiness 38/100, release HOLD and approval AWAITING_HUMAN.
+
+### Repeatable lifecycle regression (opt-in)
+
+The tracked test `tools/ai_forge/tests/test_governor_lifecycle.py` preserves
+the synthetic lifecycle and adds a read-only guest preflight. Ordinary
+discovery runs guard unit tests only; the lifecycle itself is skipped.
+Do not enable it on a workstation or a shared Linux host.
+
+For a **separately approved** disposable offline QEMU guest, prepare a pinned
+Git archive, fresh overlay and read-only NoCloud CIDATA seed with the fixture
+hostname `governor-fixture` and instance ID `governor-lifecycle-<git SHA>`.
+Independently verify the host launch arguments, image/seed hashes, 2 vCPUs,
+1 GiB RAM, no NIC, GPU, host shares, sockets or credentials, and host resource
+headroom. Inside that guest only, as root with assertions enabled, set
+`AIOS_GOVERNOR_LIFECYCLE_FIXTURE=DISPOSABLE_QEMU_OFFLINE` and
+`AIOS_GOVERNOR_LIFECYCLE_INSTANCE` to the exact seed instance ID, then run
+`python -B -m unittest -v tools.ai_forge.tests.test_governor_lifecycle`
+from the extracted repository root. Guard mismatches or unavailable
+observations are failures, not permission to reconfigure the guest.
+The test requires existing memory and pids cgroup controllers and cleans
+only its uniquely owned fixture. Host controller must independently capture
+guest exit, serial evidence and VM exit; guest observations alone do not
+prove the host boundary. This tracked revision has not yet been rerun in a
+real Linux guest; the earlier one-off evidence above remains distinct.
+No live dispatch, automatic release, installation or promotion is enabled.

@@ -1173,6 +1173,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_egress.py",
                 "tests/test_governor.py",
                 "tests/test_governor_broker.py",
+                "tests/test_governor_lifecycle.py",
                 "tests/test_governor_client.py",
                 "tests/test_governor_ipc.py",
                 "tests/test_governor_inventory.py",
