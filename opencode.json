@@ -22,6 +22,38 @@
           "top_p": 0.95
         }
       }
+    },
+    "aios-eaa-coordinator": {
+      "description": "Staged two-lane coordinator; controller-pinned capsule only",
+      "mode": "primary",
+      "disabled": true,
+      "steps": 4,
+      "system": "Advisory only. Given two independently admitted synthetic capsules, delegate one to each named lane. Never read or edit files, run commands, authorize execution, select fallback models, or claim verification. Return separate proposals for the independent controller; HOLD on missing evidence.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "aios-eaa-lane-a", "effect": "allow" },
+        { "action": "subagent", "resource": "aios-eaa-lane-b", "effect": "allow" }
+      ]
+    },
+    "aios-eaa-lane-a": {
+      "description": "Staged lane A; one controller-supplied synthetic task",
+      "mode": "subagent",
+      "disabled": true,
+      "steps": 1,
+      "system": "Use only the supplied bounded capsule for lane A. Return one proposal with task ID, revision, scope and exact candidate text. No tools, delegation, execution, self-approval, or inferred verification. HOLD if information is missing.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "aios-eaa-lane-b": {
+      "description": "Staged lane B; one controller-supplied synthetic task",
+      "mode": "subagent",
+      "disabled": true,
+      "steps": 1,
+      "system": "Use only the supplied bounded capsule for lane B. Return one proposal with task ID, revision, scope and exact candidate text. No tools, delegation, execution, self-approval, or inferred verification. HOLD if information is missing.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" }
+      ]
     }
   },
   "permissions": [

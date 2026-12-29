@@ -805,3 +805,39 @@ credential markers, negative cross-lane access tests, independent cleanup
 and fail-closed crash reconciliation. Git scope is not an OS sandbox.
 PIR: task.route, verify.command. Actual provider usage, live dispatch,
 inference time, host isolation and verified model coding remain unmeasured.
+
+### BLD-03d: native OpenCode profiles and gated dual-worker fixture
+
+OpenCode v2.6.7 native CLI is available on the workstation. The installed
+CLI's `debug config` identified this project configuration and `debug agents`
+listed active built-ins, without inference. `opencode.json` now stages the
+disabled `aios-eaa-coordinator`, `aios-eaa-lane-a`, and `aios-eaa-lane-b`
+profiles. The coordinator may only request the two named subagents; each
+child has an independent deny-all tool policy and a one-step bound. The
+profiles remain disabled, with no inherited model selection permitted for
+future admission. Existing Build/Plan settings are unchanged. Static tests
+check the candidate rules; native agent listing confirms no staged agent is
+available. This is not a permission enforcement or child-launch receipt.
+See OpenCode [agents](https://opencode.ai/docs/agents/) and
+[permissions](https://opencode.ai/docs/permissions/). Agent permissions
+are not an OS sandbox, nor do they constrain automatic provider billing.
+
+`tools/ai_forge/tests/test_eaa_lane_isolation.py` stages a fixed offline
+two-worker native Linux fixture reusing the existing strict disposable QEMU
+guest guard, plus a separate opt-in. The test proposes distinct UID/GID,
+private roots, two 64 MiB/4-PID cgroups, blocked startup before placement,
+fixed read/write and cross-lane DAC/IPC negative controls, independent
+termination and observed cleanup. Windows tests verify no files/worker
+launch when opt-in or guest evidence is absent. Native test is skipped on
+the workstation; it requires separately authorized isolated VM execution.
+No live model or OpenCode invocation, credential access, network access,
+or actual shared resource admission; crash reconciliation remains pending.
+
+Read-only quota review at `d839a52`: zero providers meet complete fresh
+free entitlement; refreshing public metadata or the fixed OpenRouter key
+GET cannot prove all shared request/token resets and price/policy axes.
+Keep profiles inactive until actual isolation, controller-pinned quota,
+model identity, egress and trusted admission are established. No paid
+fallback, production dispatch, promotion or OS build. PIR: task.route,
+verify.sandbox, verify.command. Actual agent model speed, token use and
+quality not measured.
