@@ -732,3 +732,30 @@ different files verify manifest ordering and estimated fit; no evidence of
 real model quality. Receipt: `tools/ai_forge/state/model-comparison/bld02-explicit-manifest-20261229.json`.
 PIR: retrieval.context, retrieval.query, verify.command. Actual tokenizer usage,
 model quality, independent dependency completeness and delivery time unmeasured.
+
+## BLD-03: isolated hosted work-lane simulation (offline)
+
+`scripts/eaa_lanes.py` composes the pinned task manifest and the existing
+`provider_advice.plan_free_first` simulator, with two independent hosted
+candidate lanes at most. Each lane carries an exact scope, verifier, capsule
+hash, explicit input/output bounds (including tools and reasoning overhead),
+and a stable proposed worktree slot. Task dependencies wait for a new
+integrated revision; conflicting file ownership and stale revisions fail.
+Catalog must establish tool support. All required provider quota windows
+are checked conjunctively and shared pools are debited within one simulation;
+no paid/local fallback inside these hosted lanes. No credentials or source
+are sent, no worktree is created, no quota/resource is reserved, and all
+decisions remain HOLD. Caller-supplied catalog, scope and quota claims are
+not authoritative.
+
+Run `python -B -m unittest scripts.test_eaa_lanes scripts.test_eaa_task_manifest
+tools.ai_forge.tests.test_provider_advice`. Disposable Git fixtures establish
+two distinct logical slots, shared request/token exhaustion, quota freshness,
+cost/capability gates, dependency deferral, identity and overlap rejection,
+and the two-lane limit. Before live use: independently verify actual roots,
+branch ownership, OS ACLs, isolated credentials, trusted quota observations,
+tokenizer bounds, tool approval/containment, launch/reconcile/cleanup,
+resource reservations, and one independent integration review. A Git
+worktree alone is not a security sandbox. No production dispatch.
+PIR: task.route, retrieval.context, verify.command. Actual overhead, agent
+runtime, token/cost and verified delivery quality remain unmeasured.
