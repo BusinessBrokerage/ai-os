@@ -1175,6 +1175,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_build_runner.py",
                 "tests/test_cto.py",
                 "tests/test_discovery_and_upgrade.py",
+                "tests/test_eaa_landlock.py",
                 "tests/test_eaa_lane_isolation.py",
                 "tests/test_eaa_opencode_guest.py",
                 "tests/test_eaa_opencode_native.py",

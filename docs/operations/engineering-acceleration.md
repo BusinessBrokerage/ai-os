@@ -1046,8 +1046,10 @@ The next candidate uses a distinct, mutually exclusive session opt-in, an
 empty disposable directory, native V2 provider/agent/policy configuration,
 and one fixed initialize followed by one fixed session/new only after exact
 initial identity and pinned process/resource verification. Only the single
-fixture model and primary agent may appear; at most one documented compact
-command notification is accepted and never invoked. No prompt, user credentials,
+fixture model and primary agent may appear. The corrected validator accepts
+only the observed default effort selector (no selection) and at most one exact
+command metadata notification (init/review/goal/automation/compact); none are
+invoked. No prompt, user credentials,
 production configuration, MCP, or hosted requests. The same 25-second guest
 deadline, cgroup limits and final cleanup remain. Private HOME/XDG directories
 are not kernel-enforced filesystem write confinement; the disposable offline
@@ -1070,3 +1072,39 @@ https://opencode.ai/docs/cli/acp/, https://opencode.ai/docs/providers/,
 https://opencode.ai/docs/policies/, https://opencode.ai/docs/agents/.
 PIR: verify.sandbox, verify.command, host.ram, host.vram; session, permission,
 model latency, tokens and throughput remain unmeasured pending new tests.
+
+### BLD-03k diagnostic: native session contract HOLD
+
+At d7d63ec the separately authorized offline session fixture received a native
+session/new response but failed on unexpected configuration options; guest
+test exit 1, launcher exit 1. Host duration 173.188 s, 167 samples, peak RAM
+11417.90 MiB / VRAM 95 MiB external; unchanged base/seed and owned host exit
+confirmed. The diagnostic peak guest cgroup was 317599744 bytes, with two
+observed processes; no OOM or PID-limit events in captured counters. No prompt,
+model call, permission proof, dispatch or release evidence.
+
+The full captured session bytes (SHA256
+db2342767463404773b57ee59d07707493a00decf2ae143c42533cc945055805)
+contain the explicit effort option and five command listings. Correction is
+strict metadata matching only, not activating a command or weakening policy.
+Synthetic regression tests do not establish native session correctness.
+A new separately authorized isolated run is required.
+
+PIR: verify.sandbox, verify.command, host.ram, host.vram; session, permission,
+model throughput and live dispatch remain unverified.
+
+### BLD-03l: separate Landlock canary candidate
+
+`tools/ai_forge/tests/test_eaa_landlock.py` is a distinct offline guest-only
+fixture requiring Landlock ABI >= 3, explicit lifecycle guard and opt-in.
+Two DAC-writable baseline directories establish the positive control. A
+non-root worker with an exact cgroup limit and no_new_privs then permits
+selected write operations inside one directory and checks ten denied operations
+outside it, including truncate, rename/link across boundaries and symlink
+target write. The parent verifies unchanged canaries, process identity,
+resource counters and owned cleanup. This is not complete filesystem,
+metadata, read, network or dispatch isolation. Native Linux test pending;
+Windows tests exercise static guards only. The session correction and canary
+may use one separately authorized offline disposable guest sequentially to
+reduce VM boot overhead, never concurrently or with a prompt/model call.
+PIR: verify.sandbox, verify.command, host.ram, host.vram.

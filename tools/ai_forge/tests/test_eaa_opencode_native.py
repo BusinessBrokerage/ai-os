@@ -21,6 +21,22 @@ AGENT_NAME = 'OpenCode'  # exact name observed in pinned offline ACP response
 MODEL = 'fixture-local/fixture-model'
 ROLE = 'aios-eaa-coordinator'
 MAX_FRAME = 65536
+# Metadata observed in the complete, hash-checked d7d63ec offline capture.
+# Neither an offered effort nor a slash command permits selecting or invoking it.
+_NATIVE_COMMANDS = (
+    ('init', 'guided AGENTS.md setup'),
+    ('review', 'review changes [commit|branch|pr], defaults to uncommitted'),
+    ('goal', 'keep working until an objective is met [pause|resume|clear]'),
+    ('automation', "create an automation, or list, update, pause, resume and delete this project's automations"),
+    ('compact', 'Compact the session'),
+)
+
+
+def _effort_option():
+    return {'id': 'effort', 'name': 'Effort', 'description': 'Available effort levels for this model',
+            'category': 'thought_level', 'type': 'select', 'currentValue': 'default',
+            'options': [{'value': value, 'name': label} for value, label in
+                        (('low', 'Low'), ('medium', 'Medium'), ('high', 'High'), ('default', 'Default'))]}
 
 
 def require_guest():
@@ -66,9 +82,9 @@ def _result(obj, req_id):
 
 
 def _options(options):
-    if type(options) is not list or len(options) != 2:
+    if type(options) is not list or len(options) != 3:
         raise ValueError('unexpected ACP config options')
-    expected = {'model': MODEL, 'mode': ROLE}
+    expected = {'model': MODEL, 'mode': ROLE, 'effort': 'default'}
     for item in options:
         if type(item) is not dict or item.get('type') != 'select':
             raise ValueError('invalid ACP config option')
@@ -76,6 +92,10 @@ def _options(options):
         if type(key) is not str or key not in expected:
             raise ValueError('unknown or duplicate ACP option')
         value = expected.pop(key)
+        if key == 'effort':
+            if item != _effort_option():
+                raise ValueError('unexpected ACP effort option')
+            continue
         choices = item.get('options')
         if (item.get('category') != key or item.get('currentValue') != value
                 or type(choices) is not list or len(choices) != 1
@@ -109,7 +129,7 @@ def validate_transcript(frames):
 
 
 def validate_native_session(init_raw, session_raw):
-    """Pinned session/new reply plus at most one documented command notice.
+    """Pinned session/new reply plus at most one observed inert command notice.
 
     This proves selection only, not tool-policy enforcement. No notification
     can authorize a third request, and the caller never invokes commands.
@@ -143,12 +163,8 @@ def validate_native_session(init_raw, session_raw):
                 or update['sessionUpdate'] != 'available_commands_update'):
             raise ValueError('unexpected native update')
         commands = update['availableCommands']
-        if (type(commands) is not list or len(commands) != 1
-                or type(commands[0]) is not dict
-                or set(commands[0]) != {'name', 'description'}
-                or commands[0]['name'] != 'compact'
-                or type(commands[0]['description']) is not str
-                or not 1 <= len(commands[0]['description']) <= 256):
+        if commands != [{'name': name, 'description': description}
+                        for name, description in _NATIVE_COMMANDS]:
             raise ValueError('unexpected native slash command')
     return receipt
 
@@ -163,6 +179,7 @@ def _fixture_frames():
         'configOptions': [{'id': key, 'category': key, 'type': 'select',
                            'currentValue': value, 'options': [{'value': value, 'name': key}]}
                           for key, value in [('model', MODEL), ('mode', ROLE)]]}}
+    session['result']['configOptions'].insert(1, _effort_option())
     return init, session
 
 
@@ -203,11 +220,12 @@ class AcpContractTests(unittest.TestCase):
             with self.subTest(length=len(frames)), self.assertRaises(ValueError):
                 validate_transcript(frames)
 
-    def test_native_session_allows_only_documented_inert_notice(self):
+    def test_native_session_allows_only_observed_inert_notice(self):
         init, session = map(_wire, _fixture_frames())
         notice = {'jsonrpc':'2.0','method':'session/update','params':{
             'sessionId':'ses_fixture','update':{'sessionUpdate':'available_commands_update',
-                'availableCommands':[{'name':'compact','description':'Compact the session'}]}}}
+                'availableCommands':[{'name':name,'description':description}
+                                     for name,description in _NATIVE_COMMANDS]}}}
         for output in (session, session+_wire(notice), _wire(notice)+session):
             self.assertEqual(validate_native_session(init, output)['session_id'], 'ses_fixture')
         for bad in (session+session, session+_wire(notice)*2, session+_wire(notice)[:-1],
@@ -216,7 +234,14 @@ class AcpContractTests(unittest.TestCase):
                     session+_wire({**notice,'params':{**notice['params'],'sessionId':'other'}}),
                     session+_wire({**notice,'params':{**notice['params'],'update':{
                         'sessionUpdate':'available_commands_update','availableCommands':[
-                            {'name':'shell','description':'bad'}]}}})):
+                            {'name':'shell','description':'bad'}]}}}),
+                    session+_wire({**notice,'params':{**notice['params'],'update':{
+                        'sessionUpdate':'available_commands_update','availableCommands':
+                        notice['params']['update']['availableCommands'][:-1]}}}),
+                    session+_wire({**notice,'params':{**notice['params'],'update':{
+                        'sessionUpdate':'available_commands_update','availableCommands':
+                        [{**c, 'description':'changed'} if c['name']=='goal' else c
+                         for c in notice['params']['update']['availableCommands']]}}})):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_native_session(init, bad)
 
@@ -232,8 +257,17 @@ class AcpContractTests(unittest.TestCase):
                 lambda i,s: change_option(s,'currentValue','paid/model'),
                 lambda i,s: change_option(s,'options',[{'value':MODEL},{'value':'paid/model'}]),
                 lambda i,s: change_option(s,'id','mode'),
-                lambda i,s: s['result']['configOptions'][1].update(currentValue='build'),
+                lambda i,s: s['result']['configOptions'][2].update(currentValue='build'),
                 lambda i,s: s['result']['configOptions'].append({'id':'effort'}),
+                lambda i,s: s['result']['configOptions'].pop(1),
+                lambda i,s: s['result']['configOptions'][1].update(currentValue='high'),
+                lambda i,s: s['result']['configOptions'][1].update(category='mode'),
+                lambda i,s: s['result']['configOptions'][1].update(description='changed'),
+                lambda i,s: s['result']['configOptions'][1]['options'].reverse(),
+                lambda i,s: s['result']['configOptions'][1]['options'][0].update(value='paid/model'),
+                lambda i,s: s['result']['configOptions'][1]['options'][0].update(name='Other'),
+                lambda i,s: s['result']['configOptions'][1]['options'].append({'value':'extra','name':'Extra'}),
+                lambda i,s: s['result']['configOptions'][1].update(extra=True),
                 lambda i,s: s['result'].update(sessionId='../../session')):
             init, session = _fixture_frames()
             mutate(init, session)
