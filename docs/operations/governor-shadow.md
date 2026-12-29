@@ -562,3 +562,48 @@ References: [Job Objects](https://learn.microsoft.com/windows/win32/procthread/j
 [JOBOBJECT_BASIC_PROCESS_ID_LIST](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list).
 PIR verify.command, host.ram, host.vram; no model measurements. Release HOLD,
 readiness 38/100, approval AWAITING_HUMAN.
+
+### Native Linux checkpoint 46 retest
+
+Exact source `cd9980fa4460c7750dcf2c66508f0a6b385d56b8` was retested in the
+signature-verified isolated Ubuntu Minimal 24.04 guest (WHPX, 1 GiB, 2 vCPU,
+no NIC, host mount or GPU; read-only seed and separate overlay). Archive
+SHA-256 `f2ed87c91fc172151f0b150c65a979dc00244e068109188752d7e8779dd730be`
+matched the guest, 81 tests ran in 1.937 s (79 passed, 2 Windows-only skips),
+guest and QEMU exit 0, sampled host peaks 9,488.11 MiB RAM and 670 MiB VRAM,
+166.532 s overall. Base hash unchanged. Live guest inventory remains unknown;
+no Bazzite production, release, independent review or dispatch evidence.
+
+### Distinct Windows principal test (explicitly approved, disposable)
+
+On 2026-12-29, source `145abdd2c306303391260262f941d733042ab9a3` was tested
+against a separate, kernel-verified LocalService SID (`S-1-5-19`, non-admin).
+The controller held the actual native governor fixture pipe under the normal
+user account. The one-shot, no-trigger LocalService scheduled task attempted
+exact existing client access rights and received kernel ERROR_ACCESS_DENIED
+(5); the normal-user positive control opened the same pipe. It wrote and read
+a marker in a fresh protected ProgramData subdirectory with explicit
+LocalService/Admin/SYSTEM ACLs. The non-elevated controller was denied both
+read and write. The elevated setup verified protected ACL inheritance, owner
+and allowed entries, and removed the exact disposable task and files. After
+cleanup the folder was absent, task not visible and worker PID absent. No
+new account, permanent service, model load, application closure or execution
+route changes. RAM spot preflight 8,538.54 MiB; sampled peak 9,191.07 MiB;
+VRAM 670 MiB. Receipt hash SHA-256
+`518783a7bc050146b746e65177e7c7416abc5f1faf9888b24556032d8ca5d82b`.
+The local evidence scripts and receipt are retained under ignored state, not
+an automatic setup path. LocalService access is not a dedicated service SID
+and the marker is not a production reservation store. This proves native
+cross-principal denial and protected file access, not an installed broker,
+remote-client verification, a broker-authorized positive client, host-wide
+active-job completeness, or dispatch/release authorization.
+
+Next critical path: a dedicated broker principal and protected service-owned
+store with explicitly allowed authenticated clients, atomic reservation and
+crash/restart reconciliation under that principal; then exclusive gateway
+coverage and re-measured headroom for every dispatch path. Existing direct
+LM Studio, Cline, OpenCode, Ollama or other paths cannot be presumed governed.
+Do not enable inference routing from this test. Release HOLD, readiness
+38/100, approval AWAITING_HUMAN, no model measurement.
+References: [LocalService Account](https://learn.microsoft.com/windows/win32/services/localservice-account),
+[New-ScheduledTaskPrincipal](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtaskprincipal).
