@@ -149,14 +149,17 @@ class FixtureTreeCleanupMockTests(unittest.TestCase):
                 events.append("job cleanup")
                 child.poll.return_value = 0
 
-        with patch.object(fixture.subprocess, "Popen", return_value=child), \
+        with patch.object(fixture.subprocess, "Popen", return_value=child) as popen, \
                 patch.object(fixture, "disposable_job_tree", owned_tree), \
-                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+                patch.object(fixture.subprocess, "DETACHED_PROCESS", 0x8, create=True):
             with self.assertRaisesRegex(RuntimeError, "fixture failure"):
                 with fixture.fixture_job_tree() as (job, actual):
                     self.assertEqual((job, actual), ("job", child))
                     events.append("body")
                     raise RuntimeError("fixture failure")
+        # Detaching the console must not set CREATE_BREAKAWAY_FROM_JOB.
+        self.assertEqual(popen.call_args.kwargs["creationflags"], 0x8)
+        self.assertIn("creationflags=subprocess.DETACHED_PROCESS", popen.call_args.args[0][-1])
         self.assertEqual(events, ["assigned", "body", "job cleanup"])
         child.communicate.assert_called_once_with(input=b"q", timeout=5)
         child.kill.assert_not_called()
@@ -179,7 +182,7 @@ class FixtureTreeCleanupMockTests(unittest.TestCase):
 
         with patch.object(fixture.subprocess, "Popen", return_value=child), \
                 patch.object(fixture, "disposable_job_tree", rejected_tree), \
-                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+                patch.object(fixture.subprocess, "DETACHED_PROCESS", 0x8, create=True):
             with self.assertRaisesRegex(PermissionError, "assignment rejected"):
                 with fixture.fixture_job_tree():
                     self.fail("unassigned child exposed")
@@ -201,7 +204,7 @@ class FixtureTreeCleanupMockTests(unittest.TestCase):
 
         with patch.object(fixture.subprocess, "Popen", return_value=child), \
                 patch.object(fixture, "disposable_job_tree", uncertain_tree), \
-                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+                patch.object(fixture.subprocess, "DETACHED_PROCESS", 0x8, create=True):
             with self.assertRaisesRegex(PermissionError, "reaping unconfirmed"):
                 with fixture.fixture_job_tree():
                     pass
@@ -223,7 +226,7 @@ class FixtureTreeCleanupMockTests(unittest.TestCase):
 
         with patch.object(fixture.subprocess, "Popen", return_value=child), \
                 patch.object(fixture, "disposable_job_tree", rejected_tree), \
-                patch.object(fixture.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+                patch.object(fixture.subprocess, "DETACHED_PROCESS", 0x8, create=True):
             with self.assertRaisesRegex(OSError, "kill failed") as caught:
                 with fixture.fixture_job_tree():
                     self.fail("unassigned child exposed")

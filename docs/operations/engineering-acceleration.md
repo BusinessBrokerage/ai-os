@@ -553,3 +553,102 @@ process peak RSS and host RAM/VRAM with existing resource policy; stop at
 hard ceilings, unknown telemetry or non-clean shutdown. No promotion or
 new runtime dependency until evidence shows genuine benefit. Do not run
 third-party code in the credential-bearing host merely to measure it.
+
+
+## Offline LiteLLM comparison completed (2026-12-29)
+
+Source `467e00193ffe3d6b574e6eb541f88bb36e9ddd6d`, version 1.115.1;
+user-authorized disposable Ubuntu guest with 2304 MiB RAM, 2 vCPUs, no
+NIC, GPU, host shares, real credentials or hosted inference. Wheel hashes
+and read-only seed/payload/base digests matched; guest exited normally after
+185.41 s, host sampled peak RAM 10861.07 MiB, VRAM 319 MiB; existing listener
+ports and PIDs matched before/after. Receipts under ignored
+`tools/ai_forge/state/model-comparison/litellm-probe/offline-run-467e001/`.
+Serial SHA256 `58eb3b7765ddee641d7464d12e854c378287293eaaff5b59998fe802417d5152`.
+
+| Synthetic loopback comparison | Direct | SDK |
+|---|---:|---:|
+| Warm successes / trials | 30/30 | 30/30 |
+| Median request latency (ms) | 1.27335 | 3.8364 |
+| P95 request latency (ms) | 1.783 | 5.8198 |
+| Unexpected request fields | none | usage |
+| Redirect attempts | 1 | 2 |
+| Wrong identity/provider, missing/nonzero cost, inconsistent totals accepted | 0/5 | 5/5 |
+
+SDK import 1984.75 ms; first SDK call 151.77 ms. Process peak RSS before
+SDK import was 23168 KiB; combined process peak 272188 KiB, not isolated
+per-arm memory. All paired successful requests had expected required fields.
+The SDK automatically injected a usage field, followed a redirect despite
+zero configured retries, and accepted semantic mismatches; these are mock
+HTTP outcomes, not provider charges or security certification. The direct
+fixture rejected all 13 negative controls. The SDK rejected eight negative
+cases at the interface, but the redirect already sent a second request.
+No claim about real provider inference latency, quotas or SDK vulnerability
+in general. Decision: HOLD adoption; retain direct strict wire contract;
+SDK candidate only behind independent raw transport/identity/accounting
+validation. No host dependency, routing or authorization change.
+
+## Build acceleration roadmap: OpenCode remains the agent harness
+
+Decision: reuse existing contextual retrieval, bounded candidate edits, CTO,
+PIR and Governor; no competing persistent agent framework. OpenCode supports
+child agents with fresh contexts and separately configured permissions; do
+not equate a child session to a sandbox or worktree. Official references:
+[agents](https://opencode.ai/docs/agents/), [permissions](https://opencode.ai/docs/permissions),
+[worktrees](https://git-scm.com/docs/git-worktree),
+[ast-grep](https://ast-grep.github.io/), [Cargo cache](https://doc.rust-lang.org/cargo/reference/build-cache.html),
+[Nextest resource groups](https://nexte.st/docs/configuration/test-groups/),
+[BuildKit cache](https://docs.docker.com/build/cache/optimize/),
+[GitHub cache trust](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching),
+[Actionlint](https://github.com/rhysd/actionlint).
+
+Read-only inventory: `sccache`, `cargo-nextest`, `ast-grep`, `rg`, and
+`actionlint` not on Windows PATH (not proof absent elsewhere). Existing
+`.github/workflows/build-llama-artifact.yml` and `ci-bootc.yml` have registry
+cache settings; `scripts/validate.py` already invokes Actionlint when
+available. Do not duplicate these features or install tools blindly.
+
+| Priority / atomic ticket | Existing integration point | Verification before promotion |
+|---|---|---|
+| BLD-01: exact dependency navigation | `scripts/eaa_context.py`, `scripts/eaa_retrieval_bench.py` | Git-pinned named symbols, explicit dependencies and full policy/verifier retained; compare held-out capsules; no silent truncation |
+| BLD-02: offline task manifest | `tools/ai_forge/queue.py`, CTO review pack, PIR | Immutable revision, task ID, allowed files, dependency IDs, test command, model/provider policy and evidence IDs. Reject overlap, stale identity and protected paths |
+| BLD-03: isolated online work lanes | OpenCode worktrees, strict provider/quota adapters | Synthetic conflict and budget fixtures first; separate authority/credentials per lane; no parallel live dispatch until authorized and trusted coordination verified |
+| BLD-04: tool acceleration pilot | `scripts/local-ci.ps1`, `scripts/local-ci.sh`, `scripts/validate.py` | Pinned official binaries; isolated matched cache/test trials; preserve doctests and platform-specific checks; no shared writable cache across trust boundaries |
+| BLD-05: build evidence | existing GitHub cache, candidate OCI and VM pipeline | Capture cache hit/miss, artifact hashes, timings, skips; Linux boot and rollback evidence remain separate |
+
+Suggested online start after gates: two independent hosted tasks, one
+integrator/reviewer, no shared writable checkout. CPU-only scout, at most
+one GPU model and bounded deterministic verification on the laptop. Respect
+existing 13500 MiB RAM, 5300/4800 MiB VRAM ceilings. Never infer complete
+active-job inventory from process observations. Include free/local/paid policy,
+explicit no-charge rules and quota freshness; no hidden fallback. Do not
+allow untrusted agent output to execute actions or override deterministic tests.
+
+Measure in the existing PIR contract (`docs/operations/performance-registry.md`):
+matched task/revision, actual model identity, context tokens, p50/p95 total time,
+queue/rework/verification, sampled resource peaks, verified first-pass/recovered
+success, cache state, cost and missing-data reasons. Proposed promotion is
+at least 10% faster time per verified delivery, no quality/security/cost
+regression, and independent approval. No measured claim yet. Stage BLD-01
+and BLD-02 as offline candidates; keep live dispatch, OS release and automatic
+recovery HOLD (readiness 38/100; AWAITING_HUMAN).
+
+Post-run verification: the first full Windows CI failed on the strict Python
+file inventory (ignored owned benchmark staging script had a .py suffix)
+and one Windows Job Object inventory fixture returned unknown. Preserved
+the script bytes as `benchmark.py.txt` (SHA256
+`66d52c76089e48450fd74ebf09c2e908e1b2379ddefacff29177d854055869d3`);
+no receipt or payload changes. Inventory regression then passed, and the
+Windows job-tree fixture passed five consecutive targeted runs. Treat the
+initial transient job inventory failure as evidence of imperfect stability,
+not a proven repair. Full CI revalidation required.
+
+Second full CI reproduced the job inventory failure: an extra PID appeared
+while the fixed child was still blocked. Bounded native diagnostic of the
+owned Job Object identified `conhost.exe`, not the intended Python grandchild.
+Change the fixed fixture parent and grandchild to `DETACHED_PROCESS` rather
+than `CREATE_NO_WINDOW` (no job breakaway flag, explicit pipes, strict member
+checks unchanged). [Microsoft process creation flags](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags).
+All 31 native/mocked Windows fixture tests passed in five consecutive module
+runs (155 total). This is fixture stability evidence only; not a new trusted
+Windows or Linux execution boundary.

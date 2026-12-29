@@ -482,7 +482,7 @@ def fixture_job_tree():
         # after assignment and verification can the test send the first byte.
         script = """import subprocess, sys
 if sys.stdin.buffer.read(1) == b'g':
-    grandchild = subprocess.Popen([sys.executable, '-I', '-B', '-c', 'import sys; sys.stdin.buffer.read(1)'], stdin=subprocess.PIPE)
+    grandchild = subprocess.Popen([sys.executable, '-I', '-B', '-c', 'import sys; sys.stdin.buffer.read(1)'], stdin=subprocess.PIPE, creationflags=subprocess.DETACHED_PROCESS)
     try:
         sys.stdin.buffer.read(1)
         grandchild.communicate(input=b'q', timeout=5)
@@ -492,9 +492,12 @@ if sys.stdin.buffer.read(1) == b'g':
             grandchild.kill()
             grandchild.wait(timeout=5)
 """
+        # Detach the console, not the Job Object. CREATE_NO_WINDOW can
+        # create a transient conhost.exe within the fixture job. Both
+        # Python processes use explicit pipes and never allocate a console.
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", script], stdin=subprocess.PIPE,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
+                                 creationflags=subprocess.DETACHED_PROCESS)
         # Assignment and strict membership checks happen before the child is
         # released. The job context requests termination of remaining members.
         with disposable_job_tree(child) as job:
