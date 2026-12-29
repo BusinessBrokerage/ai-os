@@ -112,6 +112,22 @@ def _compare(rows, reports, scan, snap, generation, started, now, source_pins):
     return ""
 
 
+def _compare_owner_pins(reports, source_owner_pins, candidate_source, candidate_owner):
+    """Controller-supplied source identities, not authentication or live inventory."""
+    if (type(source_owner_pins) is not dict or set(source_owner_pins) != set(SOURCES)
+            or not all(_identity(pin) for pin in source_owner_pins.values())
+            or len({pin.pid for pin in source_owner_pins.values()}) != len(SOURCES)
+            or len({(pin.platform, pin.epoch) for pin in source_owner_pins.values()}) != 1
+            or type(candidate_source) is not str or candidate_source not in SOURCES
+            or not _identity(candidate_owner) or source_owner_pins[candidate_source] != candidate_owner):
+        return "candidate or collector owner pin mismatch"
+    collector_pids = {pin.pid for pin in source_owner_pins.values()}
+    for report in reports:
+        for job in report.jobs:
+            if job.owner != source_owner_pins[report.source] or job.worker.pid in collector_pids:
+                return "collector job owner or worker pin mismatch"
+    return ""
+
 def reconcile_inventory(store, *, expected_store_id, reports, scan, snapshot,
                         generation, started_at, source_pins):
     """Compare one bounded fixture snapshot. Controller pins must survive separately."""

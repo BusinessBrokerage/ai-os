@@ -277,10 +277,14 @@ Bazzite host.
 
 The CLI also reports a filtered, read-only process snapshot from Windows
 Toolhelp or Linux `/proc`. It does not read command lines or close processes.
-Names and PIDs are observations, not stable process identities, complete jobs,
-reservations, or evidence that a workload is idle. Scan failures return no
-results and `scan_ok: false`; `jobs_complete` is always false, including when
-the process scan succeeds.
+Windows now compares two candidate sets by PID, name and creation FILETIME
+within a five-second monotonic evidence window, including Ollama aliases.
+Unknown identities, duplicate PIDs, changed sets or births, scan failure or
+expired evidence return no results and `scan_ok: false`. Synchronous OS calls
+are not interrupted by the deadline; late observations are discarded. Names
+are still a heuristic, not verified executable identity or job ownership.
+`jobs_complete` is always false, including on a stable match. This provides
+neither a complete workload inventory nor a reservation.
 
 On Linux, the shadow snapshot additionally reads DRM card vendor IDs and
 connector states twice. Any recognized connected external connector selects
@@ -1825,3 +1829,29 @@ f329be05b7a96616274ac6cd3a1e36071fadf25f6356dc6358e809e28d216686;
 VM receipt SHA-256 20e67193260497748bb7a9fc8ea37810355334962183465577a9a5bc98a276d0.
 PIR-02A remains HOLD, parent live attempts zero. No host model call,
 live dispatch, authorization or release change.
+
+### Shared inventory/reservation transaction rehearsal (Windows development host)
+
+The prior read-only inventory comparison and fixture reservation used distinct
+SQLite transactions: a consistent observation could be outdated by a competing
+reservation. The explicit `ShadowManagedStore.begin_inventory_fixture` path
+compares the bounded journal with controller-pinned store/source/owner evidence
+inside the same `BEGIN IMMEDIATE` transaction as conservative budget arithmetic,
+owner rechecks and the job/event insertion. It rechecks evidence freshness
+before committing. A second request with the old empty inventory must HOLD
+even when resource budgets alone could fit it. The original fixture-only API
+is unchanged; no IPC, planner or execution path invokes this new method.
+No fixture result grants authority, verifies live inventory, or releases
+resources. Authentication, live collection and host protection remain separate.
+
+Five read-only calls to the new Windows advisory census at the development
+revision (before commit) took 37.064, 13.242, 13.303, 12.761 and 13.146 ms.
+Four stable calls saw 19–20 candidate processes; one discarded its observation
+and returned no rows. Every call returned HOLD and incomplete inventory.
+These are local observations, not a paired benchmark or evidence of complete
+coverage. PIR: `verify.command`, `task.route`; host peaks and model throughput
+are unmeasured, no model invocation. Next: independently verify protected
+service/client identities and store access denial, then prove complete live
+source coverage with pinned processes and retained containment before any
+real CPU workload admission. Keep absent/unknown data at HOLD; no automatic
+recovery or live dispatch.

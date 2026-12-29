@@ -5,6 +5,7 @@ import ctypes
 import os
 import re
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -12,7 +13,7 @@ _CARD = re.compile(r"^card[0-9]+$")
 _CONNECTOR = re.compile(r"^(card[0-9]+)-(eDP|LVDS|DSI|DP|HDMI-A|HDMI-B|DVI-I|DVI-D|DVI-A|VGA)-[0-9]+(?:-[0-9]+)*$", re.I)
 _JOB_NAMES = frozenset({"opencode", "cline", "cargo", "rustc", "qemu-system-x86",
                         "qemu-system-x86_64", "llama-server", "lms", "lm studio",
-                        "python", "python3", "node"})
+                        "python", "python3", "node", "ollama", "ollama app", "ollama_llama_server"})
 
 
 class _Luid(ctypes.Structure):
@@ -214,9 +215,75 @@ def windows_processes() -> dict:
         return failed
 
 
+
+def windows_candidate_census() -> dict:
+    """Reconcile two bounded candidate observations with PID birth identities.
+
+    Name matching is still an incomplete heuristic, not executable, job,
+    GPU-residency or service attestation. Even stable results remain HOLD.
+    """
+    from .governor_jobs import ProcessIdentity, windows_identity
+
+    base = {"scope": "windows_candidate_observation", "decision": "HOLD",
+            "jobs_complete": False, "inventory_verified": False,
+            "authorizes_dispatch": False, "releases_resources": False}
+
+    deadline = time.monotonic() + 5.0
+
+    def check_deadline():
+        if time.monotonic() >= deadline:
+            raise ValueError("candidate census deadline exceeded")
+
+    def observe():
+        check_deadline()
+        scan = windows_processes()
+        check_deadline()
+        if (type(scan) is not dict or scan.get("scan_ok") is not True
+                or type(scan.get("processes")) is not list
+                or len(scan["processes"]) > 8192):
+            raise ValueError("candidate scan unavailable")
+        rows = {}
+        # Validate all rows, including duplicate PIDs, before opening handles.
+        for item in scan["processes"]:
+            if (type(item) is not dict or type(item.get("pid")) is not int
+                    or not 0 < item["pid"] < 2**32 or item["pid"] in rows
+                    or type(item.get("name")) is not str
+                    or not _interesting(item["name"])):
+                raise ValueError("ambiguous candidate row")
+            rows[item["pid"]] = item["name"]
+        identities = {}
+        for pid, name in sorted(rows.items()):
+            check_deadline()
+            identity = windows_identity(pid)
+            check_deadline()
+            if (type(identity) is not ProcessIdentity or identity.platform != "windows"
+                    or type(identity.pid) is not int or identity.pid != pid or identity.epoch != "windows-filetime-v1"
+                    or type(identity.birth) is not str
+                    or not re.fullmatch(r"[1-9][0-9]{0,19}", identity.birth)
+                    or int(identity.birth) >= 2**64):
+                raise ValueError("candidate identity unavailable")
+            identities[pid] = (name, identity)
+        return identities
+
+    try:
+        first = observe()
+        second = observe()
+        check_deadline()
+        if first != second:
+            raise ValueError("candidate census changed")
+    except (OSError, ValueError, TypeError):
+        return {**base, "scan_ok": False, "candidate_stable": False,
+                "reason": "candidate census incomplete or changed", "processes": []}
+    return {**base, "scan_ok": True, "candidate_stable": True,
+            "reason": "stable candidate names and births, incomplete inventory",
+            "processes": [{"pid": pid, "name": name, "birth": identity.birth,
+                           "platform": identity.platform, "epoch": identity.epoch}
+                          for pid, (name, identity) in first.items()]}
+
+
 def live_processes() -> dict:
     if os.name == "nt":
-        return windows_processes()
+        return windows_candidate_census()
     if sys.platform.startswith("linux"):
         return linux_processes()
     return {"scan_ok": False, "jobs_complete": False, "processes": []}

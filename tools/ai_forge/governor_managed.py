@@ -139,6 +139,16 @@ def _validate_journal(db: sqlite3.Connection) -> None:
         invalid()
 
 
+def _inventory_rows(db: sqlite3.Connection) -> list[tuple]:
+    """Bound and validate the inventory in the caller's current transaction."""
+    if (db.execute("SELECT 1 FROM managed_jobs LIMIT 1 OFFSET 4096").fetchone()
+            or db.execute("SELECT 1 FROM events LIMIT 1 OFFSET 12288").fetchone()):
+        raise sqlite3.DatabaseError("inventory exceeds fixture bounds")
+    _validate_journal(db)
+    return db.execute("""SELECT job_id,state,gpu,owner_platform,owner_pid,
+        owner_epoch,owner_birth,platform,pid,epoch,birth FROM managed_jobs
+        LIMIT 4096""").fetchall()
+
 class ShadowManagedStore:
     """One fixture DB row is both the job and its indivisible reservation."""
 
@@ -239,14 +249,7 @@ class ShadowManagedStore:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             self._check_store(db)
-            # Bound history validation too: each job has at most three events.
-            if (db.execute("SELECT 1 FROM managed_jobs LIMIT 1 OFFSET 4096").fetchone()
-                    or db.execute("SELECT 1 FROM events LIMIT 1 OFFSET 12288").fetchone()):
-                raise sqlite3.DatabaseError("inventory exceeds fixture bounds")
-            _validate_journal(db)
-            rows = db.execute("""SELECT job_id,state,gpu,owner_platform,owner_pid,
-                owner_epoch,owner_birth,platform,pid,epoch,birth FROM managed_jobs
-                LIMIT 4096""").fetchall()
+            rows = _inventory_rows(db)
             self._check_store(db)
             return rows
 
@@ -281,6 +284,53 @@ class ShadowManagedStore:
     def begin_fixture(self, *, job_id: str, ram_mib: float, vram_mib: float,
                       gpu: bool, sample: Callable[[], Snapshot], owner: ProcessIdentity | None = None,
                       verify_owner: Callable | None = None) -> dict:
+        return self._begin_fixture(job_id=job_id, ram_mib=ram_mib, vram_mib=vram_mib,
+                                   gpu=gpu, sample=sample, owner=owner, verify_owner=verify_owner)
+
+    def begin_inventory_fixture(self, *, job_id: str, ram_mib: float, vram_mib: float,
+                                gpu: bool, expected_store_id: str, reports, scan,
+                                snapshot: Snapshot, generation, started_at, source_pins,
+                                source_owner_pins, candidate_source, owner: ProcessIdentity,
+                                verify_owner: Callable) -> dict:
+        """Compare controller-pinned fixture inventory and reserve atomically.
+
+        This deliberately accepts only fixture observations, not live authority,
+        and performs no collector I/O or dispatch under the write lock.
+        """
+        from .governor_inventory import SOURCES, _compare, _compare_owner_pins
+
+        def hold(reason):
+            return {"decision": "HOLD", "reason": reason, "authorizes_dispatch": False,
+                    "releases_resources": False, "inventory_verified": False}
+
+        if type(expected_store_id) is not str or expected_store_id != self.store_id:
+            return hold("unavailable or unpinned journal")
+        if (type(source_pins) is not dict or len(source_pins) > 4096
+                or type(source_owner_pins) is not dict or len(source_owner_pins) != len(SOURCES)):
+            return hold("missing source pins")
+        # Freeze the independent controller maps before taking the write lock.
+        source_pins, source_owner_pins = source_pins.copy(), source_owner_pins.copy()
+        if not _valid_owner(owner) or not callable(verify_owner):
+            return hold("candidate owner identity unavailable")
+
+        def inventory_check(rows, snap, now):
+            reason = _compare(rows, reports, scan, snap, generation, started_at, now, source_pins)
+            if reason:
+                return reason
+            return _compare_owner_pins(reports, source_owner_pins, candidate_source, owner)
+
+        try:
+            result = self._begin_fixture(job_id=job_id, ram_mib=ram_mib, vram_mib=vram_mib,
+                                         gpu=gpu, sample=lambda: snapshot, owner=owner,
+                                         verify_owner=verify_owner, inventory_check=inventory_check)
+        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError,
+                RuntimeError, LookupError, AttributeError):
+            return hold("inventory reservation rejected")
+        return {**result, "releases_resources": False, "inventory_verified": False}
+
+    def _begin_fixture(self, *, job_id: str, ram_mib: float, vram_mib: float,
+                       gpu: bool, sample: Callable[[], Snapshot], owner: ProcessIdentity | None,
+                       verify_owner: Callable | None, inventory_check: Callable | None = None) -> dict:
         if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200:
             raise ValueError("invalid job identity")
         if not _number(ram_mib) or not _number(vram_mib) or type(gpu) is not bool:
@@ -292,7 +342,12 @@ class ShadowManagedStore:
             try:
                 db.execute("BEGIN IMMEDIATE")
                 self._check_store(db)
-                _validate_journal(db)
+                rows = _inventory_rows(db) if inventory_check is not None else None
+                if rows is None:
+                    _validate_journal(db)
+                elif len(rows) >= 4096:
+                    db.rollback()
+                    return {"decision": "HOLD", "reason": "inventory exceeds fixture bounds", "authorizes_dispatch": False}
                 if _has_uncertain_job(db):
                     db.rollback()
                     return {"decision": "HOLD", "reason": "unresolved job", "authorizes_dispatch": False}
@@ -302,6 +357,11 @@ class ShadowManagedStore:
                 _check_owner(owner, verify_owner)
                 snap = sample()
                 now = time.time()
+                if inventory_check is not None:
+                    reason = inventory_check(rows, snap, now)
+                    if reason:
+                        db.rollback()
+                        return {"decision": "HOLD", "reason": reason, "authorizes_dispatch": False}
                 old_ram, old_vram, old_gpu = db.execute(
                     "SELECT COALESCE(SUM(ram_mib),0),COALESCE(SUM(vram_mib),0),COALESCE(SUM(gpu),0) FROM managed_jobs"
                 ).fetchone()
@@ -317,6 +377,17 @@ class ShadowManagedStore:
                            (job_id, _created_reason(owner), now))
                 _check_owner(owner, verify_owner)
                 self._check_store(db)
+                if inventory_check is not None:
+                    # Compare the same pre-insert rows under this write lock;
+                    # never report a fresh inventory statement for a new job.
+                    commit_now = time.time()
+                    reason = (inventory_check(rows, snap, commit_now)
+                              or _budget_hold_reason(snap, ram=old_ram + ram, vram=old_vram + vram,
+                                                     gpu=gpu, reserved_gpu=old_gpu, now=commit_now))
+                    if reason:
+                        db.rollback()
+                        return {"decision": "HOLD", "reason": reason, "authorizes_dispatch": False}
+                    self._check_store(db)
                 db.commit()
                 return {"decision": "SHADOW_RESERVED", "token": token,
                         "authorizes_dispatch": False, "releases_resources": False}

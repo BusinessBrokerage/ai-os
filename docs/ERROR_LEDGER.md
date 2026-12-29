@@ -119,3 +119,7 @@
 
 | P2 | Offline F11 handshake control failed in cleanup with systemctl stop exit 5 | Unit no longer found at stop; no acceptance receipt and earlier handshake success unknown | Idempotent cleanup requires explicit absent unit, absent cgroup and pinned process exits; preserve primary exceptions | `python -B -m unittest tools.ai_forge.tests.test_eaa_f11_retention` (native retest required) |
 | P2 | Offline native offer fixture rejected ACP initialize frame | Invalid frame observed; exact shape and cause unknown | Retain bounded non-secret frame shape and error evidence without weakening protocol or isolation checks | `python -B -m unittest tools.ai_forge.tests.test_eaa_opencode_offer_guest` (native retest required) |
+
+| P2 | Separate fixture inventory check and reservation can use inconsistent journal versions | Read-only inventory and write reservation use independent transactions | Explicit fixture-only atomic inventory/owner/budget comparison and insertion under one write lock; old evidence held | `python -B -m unittest tools.ai_forge.tests.test_governor_inventory tools.ai_forge.tests.test_governor_managed` |
+
+| P2 | Windows process-name scan cannot detect PID reuse or changing candidate set | Name/PID-only observations lack creation identity and omitted Ollama aliases | Two bounded candidate scans compare names and creation FILETIMEs; reject unknown/changing/expired observations; inventory stays incomplete | `python -B -m unittest tools.ai_forge.tests.test_governor_telemetry` |

@@ -3,6 +3,9 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+import threading
+from unittest.mock import patch
 from dataclasses import replace
 from pathlib import Path
 
@@ -135,3 +138,129 @@ class InventoryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute("DELETE FROM events")
         self.check("unavailable or unpinned journal")
+
+    def reserve_inventory(self, **changes):
+        owner_pins = {source: ProcessIdentity("windows", 10+i, "windows-filetime-v1", "100")
+                      for i, source in enumerate(SOURCES)}
+        owner = owner_pins[SOURCES[0]]
+        args = dict(job_id="candidate", ram_mib=10, vram_mib=0, gpu=False,
+                    expected_store_id=self.store.store_id, reports=self.reports,
+                    scan=self.scan, snapshot=self.snapshot, generation=self.gen,
+                    started_at=self.now-10, source_pins=self.pins, source_owner_pins=owner_pins,
+                    candidate_source=SOURCES[0], owner=owner, verify_owner=lambda: owner)
+        result = self.store.begin_inventory_fixture(**{**args, **changes})
+        self.assertIs(result["authorizes_dispatch"], False)
+        self.assertIs(result["releases_resources"], False)
+        self.assertIs(result["inventory_verified"], False)
+        if result["decision"] == "HOLD":
+            self.assertNotIn("token", result)
+        return result
+
+    def reservation_rows(self):
+        with closing(sqlite3.connect(self.store.path)) as db:
+            return (db.execute("SELECT job_id,state,ram_mib,owner_pid FROM managed_jobs ORDER BY job_id").fetchall(),
+                    db.execute("SELECT job_id,state FROM events ORDER BY id").fetchall())
+
+    def test_inventory_reservation_inside_one_transaction(self):
+        self.assertEqual(self.reserve_inventory()["decision"], "SHADOW_RESERVED")
+        self.assertEqual(self.reservation_rows(), ([("candidate","PENDING",10,10)], [("candidate","PENDING")]))
+        self.assertEqual(self.reserve_inventory(job_id="second")["decision"], "HOLD")
+        self.assertEqual(self.reservation_rows(), ([("candidate","PENDING",10,10)], [("candidate","PENDING")]))
+
+    def test_same_inventory_two_threads_cannot_both_reserve(self):
+        barrier = threading.Barrier(2)
+        def reserve(i):
+            barrier.wait(timeout=5)
+            return self.reserve_inventory(job_id=f"candidate-{i}")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(reserve, range(2)))
+        self.assertEqual(sorted(r["decision"] for r in results), ["HOLD","SHADOW_RESERVED"])
+        # Budget-only preview would still fit the second 10 MiB reservation;
+        # the admission HOLD therefore comes from stale inventory, not capacity.
+        self.assertEqual(self.store.preview_fixture(ram_mib=10,vram_mib=0,gpu=False,
+                                                   sample=lambda:self.snapshot)["decision"],"WOULD_FIT")
+        jobs, events = self.reservation_rows()
+        self.assertEqual(len(jobs),1)
+        self.assertEqual(events,[(jobs[0][0],"PENDING")])
+
+    def test_inventory_owner_store_source_and_worker_pins(self):
+        wrong = ProcessIdentity("windows",99,"windows-filetime-v1","100")
+        for changes in (dict(expected_store_id="b"*32), dict(owner=wrong,verify_owner=lambda:wrong),
+                        dict(candidate_source="unknown"), dict(source_owner_pins={}),
+                        dict(candidate_source=SOURCES[1]), dict(verify_owner=lambda:None)):
+            self.assertEqual(self.reserve_inventory(**changes)["decision"],"HOLD")
+            self.assertEqual(self.reservation_rows(),([],[]))
+        self.register(1)
+        before=self.reservation_rows()
+        owners={source:ProcessIdentity("windows",10+i,"windows-filetime-v1","100") for i,source in enumerate(SOURCES)}
+        owners[SOURCES[1]]=wrong
+        self.assertEqual(self.reserve_inventory(source_owner_pins=owners)["reason"],"collector job owner or worker pin mismatch")
+        self.assertEqual(self.reservation_rows(),before)
+
+    def test_inventory_budget_and_gpu_slot_shared_with_existing_rows(self):
+        self.register(4,gpu=True)
+        before=self.reservation_rows()
+        for changes in (dict(gpu=True,vram_mib=1), dict(ram_mib=6000),
+                        dict(snapshot=replace(self.snapshot,commit_headroom_mib=19))):
+            self.assertEqual(self.reserve_inventory(**changes)["reason"],"insufficient budget or GPU slot")
+            self.assertEqual(self.reservation_rows(),before)
+        self.assertEqual(self.reserve_inventory()["decision"],"SHADOW_RESERVED")
+
+    def test_inventory_stale_or_changed_evidence_does_not_mutate(self):
+        for changes in (dict(snapshot=replace(self.snapshot,captured_at=self.now-6)),
+                        dict(scan=replace(self.scan,captured_at=self.now-6)),
+                        dict(reports=self.reports[:-1]), dict(scan=replace(self.scan,complete=False))):
+            self.assertEqual(self.reserve_inventory(**changes)["decision"],"HOLD")
+            self.assertEqual(self.reservation_rows(),([],[]))
+        self.register(1)
+        before=self.reservation_rows()
+        stale_reports=tuple(replace(r,jobs=()) for r in self.reports)
+        self.assertEqual(self.reserve_inventory(reports=stale_reports)["decision"],"HOLD")
+        self.assertEqual(self.reservation_rows(),before)
+
+    def test_inventory_freshness_and_owner_rechecked_after_insert(self):
+        owner=ProcessIdentity("windows",10,"windows-filetime-v1","100")
+        # Simulate the controller clock advancing during the final owner check.
+        clock=[self.now]
+        calls=[]
+        def verify():
+            calls.append(1)
+            if len(calls)==2:
+                clock[0]=self.now+6
+            return owner
+        with patch("tools.ai_forge.governor_managed.time.time", side_effect=lambda:clock[0]):
+            self.assertEqual(self.reserve_inventory(verify_owner=verify)["decision"],"HOLD")
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.reservation_rows(),([],[]))
+        calls.clear()
+        def lost_owner():
+            calls.append(1)
+            return owner if len(calls)==1 else None
+        self.assertEqual(self.reserve_inventory(verify_owner=lost_owner)["decision"],"HOLD")
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.reservation_rows(),([],[]))
+        for failure in (KeyError("fixture"), AttributeError("fixture")):
+            with self.subTest(failure=type(failure).__name__):
+                calls.clear()
+                def broken_probe():
+                    calls.append(1)
+                    if len(calls) == 2:
+                        raise failure
+                    return owner
+                self.assertEqual(self.reserve_inventory(verify_owner=broken_probe)["decision"], "HOLD")
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(self.reservation_rows(), ([], []))
+
+    def test_inventory_corrupt_journal_and_event_failure_hold(self):
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("CREATE TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+        self.assertEqual(self.reserve_inventory()["decision"],"HOLD")
+        self.assertEqual(self.reservation_rows(),([],[]))
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("DROP TRIGGER reject_event")
+        self.register(1)
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("DELETE FROM events")
+        before=self.reservation_rows()
+        self.assertEqual(self.reserve_inventory()["decision"],"HOLD")
+        self.assertEqual(self.reservation_rows(),before)

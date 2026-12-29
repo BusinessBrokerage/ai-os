@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from tools.ai_forge.governor_telemetry import (
     _DisplayMode, _DisplayPath, _windows_active_paths, linux_display, linux_processes,
-    windows_display, windows_processes,
+    windows_display, windows_processes, windows_candidate_census, _interesting, live_processes,
 )
 
 
@@ -150,6 +150,100 @@ class ObservationTests(unittest.TestCase):
         self.assertTrue(result["scan_ok"])
         self.assertFalse(result["jobs_complete"])
         self.assertIn(os.getpid(), [item["pid"] for item in result["processes"]])
+
+
+class WindowsCandidateCensusTests(unittest.TestCase):
+    @staticmethod
+    def scan(*rows):
+        return {"scan_ok": True, "jobs_complete": False,
+                "processes": [{"pid": pid, "name": name} for pid, name in rows]}
+
+    @staticmethod
+    def identity(pid, birth="123"):
+        from tools.ai_forge.governor_jobs import ProcessIdentity
+        return ProcessIdentity("windows", pid, "windows-filetime-v1", birth)
+
+    def test_stable_census_is_only_an_advisory_identity_observation(self):
+        scans = [self.scan((7, "ollama.exe"), (4, "python.exe")),
+                 self.scan((4, "python.exe"), (7, "ollama.exe"))]
+        with patch("tools.ai_forge.governor_telemetry.windows_processes", side_effect=scans), \
+             patch("tools.ai_forge.governor_jobs.windows_identity", side_effect=self.identity) as identity:
+            result = windows_candidate_census()
+        self.assertEqual(identity.call_count, 4)
+        self.assertTrue(result["candidate_stable"])
+        self.assertTrue(result["scan_ok"])
+        self.assertEqual([(row["pid"], row["birth"]) for row in result["processes"]],
+                         [(4, "123"), (7, "123")])
+        self.assertFalse(result["jobs_complete"])
+        self.assertFalse(result["inventory_verified"])
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(result["decision"], "HOLD")
+
+    def test_candidate_birth_change_or_missing_handle_fails_closed(self):
+        for observations in ((self.identity(7), self.identity(7, "456")),
+                             (self.identity(7), None), (None,),
+                             (self.identity(8),)):
+            with self.subTest(observations=observations), \
+                 patch("tools.ai_forge.governor_telemetry.windows_processes",
+                       return_value=self.scan((7, "ollama.exe"))), \
+                 patch("tools.ai_forge.governor_jobs.windows_identity", side_effect=observations):
+                result = windows_candidate_census()
+            self.assertFalse(result["scan_ok"])
+            self.assertFalse(result["candidate_stable"])
+            self.assertEqual(result["processes"], [])
+            self.assertEqual(result["decision"], "HOLD")
+
+    def test_candidate_set_churn_fails_closed(self):
+        one = self.scan((7, "ollama.exe"))
+        two = self.scan((7, "ollama.exe"), (8, "node.exe"))
+        for scans in ((one, two), (two, one), (one, self.scan((7, "node.exe")))):
+            with self.subTest(scans=scans), \
+                 patch("tools.ai_forge.governor_telemetry.windows_processes", side_effect=scans), \
+                 patch("tools.ai_forge.governor_jobs.windows_identity", side_effect=self.identity):
+                result = windows_candidate_census()
+            self.assertEqual(result["processes"], [])
+            self.assertFalse(result["candidate_stable"])
+
+    def test_duplicate_pid_and_failed_scan_fail_before_identity_probe(self):
+        for scan in (self.scan((7, "ollama.exe"), (7, "node.exe")),
+                     {"scan_ok": False, "jobs_complete": False, "processes": []}):
+            with self.subTest(scan=scan), \
+                 patch("tools.ai_forge.governor_telemetry.windows_processes", return_value=scan), \
+                 patch("tools.ai_forge.governor_jobs.windows_identity") as identity:
+                result = windows_candidate_census()
+            identity.assert_not_called()
+            self.assertFalse(result["scan_ok"])
+
+
+    def test_live_processes_routes_windows_through_advisory_census(self):
+        with patch("tools.ai_forge.governor_telemetry.os.name", "nt"), \
+             patch("tools.ai_forge.governor_telemetry.windows_processes",
+                   return_value=self.scan((7, "ollama.exe"))), \
+             patch("tools.ai_forge.governor_jobs.windows_identity", side_effect=self.identity):
+            result = live_processes()
+        self.assertTrue(result["scan_ok"])
+        self.assertEqual(result["processes"][0]["birth"], "123")
+        self.assertFalse(result["jobs_complete"])
+        self.assertFalse(result["inventory_verified"])
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(result["decision"], "HOLD")
+
+    def test_census_discards_evidence_when_scan_exceeds_deadline(self):
+        with patch("tools.ai_forge.governor_telemetry.time.monotonic", side_effect=[0, 0, 5]), \
+             patch("tools.ai_forge.governor_telemetry.windows_processes",
+                   return_value=self.scan((7, "ollama.exe"))), \
+             patch("tools.ai_forge.governor_jobs.windows_identity") as identity:
+            result = windows_candidate_census()
+        identity.assert_not_called()
+        self.assertFalse(result["scan_ok"])
+        self.assertEqual(result["processes"], [])
+        self.assertEqual(result["decision"], "HOLD")
+
+    def test_ollama_names_are_candidates_not_job_proof(self):
+        for name in ("Ollama.exe", "ollama app.exe", "ollama_llama_server.exe", "llama-server.exe"):
+            self.assertTrue(_interesting(name))
+        self.assertFalse(_interesting("not-ollama.exe"))
+
 
 
 if __name__ == "__main__":
