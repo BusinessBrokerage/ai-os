@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools.ai_forge.backends import _lease_file_is_stale
-from tools.ai_forge.governor import ShadowGovernor, Snapshot, Workload, cli_main, live_snapshot, linux_memory
+from tools.ai_forge.governor import ShadowGovernor, Snapshot, Workload, cli_main, live_snapshot, linux_memory, observed_resource_shortfalls
 
 
 class GovernorTests(unittest.TestCase):
@@ -31,6 +31,48 @@ class GovernorTests(unittest.TestCase):
                      replace(self.snapshot, commit_headroom_mib=10),
                      replace(self.snapshot, vram_used_mib=4750, display="external")):
             self.assertEqual(self.gov.recommend(self.job, snap, now=101)["recommendation"], "HOLD")
+
+    def test_pilot_shortfall_is_exact_and_non_authorizing(self):
+        snapshot = Snapshot(100, 11028.47265625, 4993.2265625, 17122.26, 778, "external", False)
+        result = observed_resource_shortfalls(snapshot, ram_mib=2816, vram_mib=0, now=101)
+        self.assertEqual(result["shortfalls_mib"], {
+            "ram_policy_mib": 345, "ram_available_mib": 0,
+            "commit_headroom_mib": 0, "vram_policy_mib": 0})
+        self.assertFalse(result["observed_budget_fit"])
+        self.assertFalse(result["active_jobs_known"])
+        self.assertFalse(result["authorizes_dispatch"])
+
+    def test_shortfalls_keep_physical_commit_and_vram_separate(self):
+        snapshot = Snapshot(100, 13499, 60, 25, 4799, "external", True)
+        result = observed_resource_shortfalls(snapshot, ram_mib=100, vram_mib=50, now=105)
+        self.assertEqual(result["shortfalls_mib"], {
+            "ram_policy_mib": 99, "ram_available_mib": 40,
+            "commit_headroom_mib": 75, "vram_policy_mib": 49})
+        self.assertFalse(result["observed_budget_fit"])
+        self.assertFalse(result["authorizes_dispatch"])
+
+    def test_shortfall_unknown_stale_and_boundary(self):
+        for now in (99, 105.001, float("nan")):
+            result = observed_resource_shortfalls(self.snapshot, ram_mib=100, vram_mib=50, now=now)
+            self.assertTrue(all(v is None for v in result["shortfalls_mib"].values()))
+            self.assertIsNone(result["observed_budget_fit"])
+        for snapshot in (replace(self.snapshot, display=[]), replace(self.snapshot, vram_used_mib=None)):
+            result = observed_resource_shortfalls(snapshot, ram_mib=100, vram_mib=0, now=101)
+            self.assertIsNone(result["shortfalls_mib"]["vram_policy_mib"])
+            self.assertIsNone(result["observed_budget_fit"])
+        snapshot = Snapshot(100, 13400, 100, 100, 4800, "external", False)
+        result = observed_resource_shortfalls(snapshot, ram_mib=100, vram_mib=0, now=105)
+        self.assertTrue(result["observed_budget_fit"])
+        self.assertFalse(result["authorizes_dispatch"])
+
+    def test_budget_observation_persisted_without_changing_hold(self):
+        result = self.gov.recommend(self.job, replace(self.snapshot, active_jobs_known=False), now=101)
+        self.assertTrue(result["budget_observation"]["observed_budget_fit"])
+        self.assertEqual(result["recommendation"], "HOLD")
+        self.assertFalse(result["authorizes_dispatch"])
+        with closing(sqlite3.connect(self.db)) as db:
+            stored = json.loads(db.execute("SELECT result_json FROM governor_predictions").fetchone()[0])
+        self.assertEqual(stored["budget_observation"], result["budget_observation"])
 
     def test_missing_stale_and_invalid_are_hold(self):
         for snap in (replace(self.snapshot, vram_used_mib=None),

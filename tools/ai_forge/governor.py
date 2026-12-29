@@ -132,6 +132,43 @@ class Snapshot:
     active_jobs_known: bool
 
 
+def observed_resource_shortfalls(snapshot: Snapshot, *, ram_mib: float,
+                                 vram_mib: float, now: float) -> dict:
+    """Advisory incremental budget gaps; no reservation or inventory authority.
+
+    Return whole MiB rounded upward, preserving unknown/stale observations as
+    None. RAM policy, physical availability and commit are independent
+    constraints: never add their deficits to estimate reclaimable memory.
+    """
+    fresh = (_number(now) and _number(snapshot.captured_at)
+             and 0 <= now - snapshot.captured_at <= 5)
+    display_cap = (VRAM_CAPS_MIB.get(snapshot.display)
+                   if isinstance(snapshot.display, str) else None)
+
+    def gap(required, available):
+        if not fresh or not _number(required) or available is None:
+            return None
+        return max(0, math.ceil(required - available))
+
+    policy_ram = (RAM_CAP_MIB - snapshot.ram_used_mib
+                  if _number(snapshot.ram_used_mib) else None)
+    available_ram = snapshot.ram_available_mib if _number(snapshot.ram_available_mib) else None
+    commit = snapshot.commit_headroom_mib if _number(snapshot.commit_headroom_mib) else None
+    policy_vram = (display_cap - snapshot.vram_used_mib
+                   if display_cap is not None and _number(snapshot.vram_used_mib) else None)
+    gaps = {
+        "ram_policy_mib": gap(ram_mib, policy_ram),
+        "ram_available_mib": gap(ram_mib, available_ram),
+        "commit_headroom_mib": gap(ram_mib, commit),
+        "vram_policy_mib": gap(vram_mib, policy_vram),
+    }
+    return {"scope": "observational_only", "snapshot_fresh": bool(fresh),
+            "active_jobs_known": snapshot.active_jobs_known is True,
+            "shortfalls_mib": gaps,
+            "observed_budget_fit": (None if None in gaps.values() else not any(gaps.values())),
+            "authorizes_dispatch": False}
+
+
 class ShadowGovernor:
     """Local SQLite evidence store; all decisions are explicitly non-authoritative."""
 
@@ -190,25 +227,20 @@ class ShadowGovernor:
         key = workload.key()
         now = time.time() if now is None else now
         forecast = self.forecast(workload)
-        readings = (snapshot.captured_at, snapshot.ram_used_mib, snapshot.ram_available_mib,
-                    snapshot.commit_headroom_mib, snapshot.vram_used_mib)
+        budget = observed_resource_shortfalls(snapshot, ram_mib=forecast["ram_mib"],
+                                               vram_mib=forecast["vram_mib"], now=now)
         reasons = []
-        if (not _number(now) or any(not _number(v) for v in readings)
-                or not 0 <= now - snapshot.captured_at <= 5
-                or snapshot.display not in VRAM_CAPS_MIB or snapshot.active_jobs_known is not True):
+        if budget["observed_budget_fit"] is None or not budget["active_jobs_known"]:
             reasons.append("missing, invalid or stale required telemetry")
-        if _number(snapshot.ram_used_mib) and snapshot.ram_used_mib + forecast["ram_mib"] > RAM_CAP_MIB:
-            reasons.append("host RAM ceiling")
-        if _number(snapshot.ram_available_mib) and forecast["ram_mib"] > snapshot.ram_available_mib:
-            reasons.append("available RAM")
-        if _number(snapshot.commit_headroom_mib) and forecast["ram_mib"] > snapshot.commit_headroom_mib:
-            reasons.append("commit headroom")
-        if (_number(snapshot.vram_used_mib) and snapshot.display in VRAM_CAPS_MIB
-                and snapshot.vram_used_mib + forecast["vram_mib"] > VRAM_CAPS_MIB[snapshot.display]):
-            reasons.append("VRAM ceiling")
+        for field, reason in (("ram_policy_mib", "host RAM ceiling"),
+                              ("ram_available_mib", "available RAM"),
+                              ("commit_headroom_mib", "commit headroom"),
+                              ("vram_policy_mib", "VRAM ceiling")):
+            if budget["shortfalls_mib"][field]:
+                reasons.append(reason)
         result = {"mode": "shadow", "authorizes_dispatch": False,
                   "recommendation": "HOLD" if reasons else "WOULD_FIT",
-                  "reasons": reasons, "forecast": forecast}
+                  "reasons": reasons, "forecast": forecast, "budget_observation": budget}
         safe_snapshot = asdict(snapshot)
         for field in ("captured_at", "ram_used_mib", "ram_available_mib",
                       "commit_headroom_mib", "vram_used_mib"):

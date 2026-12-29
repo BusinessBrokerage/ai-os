@@ -14,6 +14,18 @@ The caller supplies snapshots and must independently measure all required
 fields; unknown active jobs, stale readings and unknown display topology yield
 `HOLD`. Physical RAM, commit and the hard RAM/VRAM ceilings are separate checks.
 
+Shadow recommendations now persist `budget_observation`, a reusable numeric
+preflight (`observed_resource_shortfalls`). It reports independent whole-MiB
+shortfalls for hard RAM policy, physical availability, commit headroom and
+external/internal VRAM policy, rounded upward. Stale or invalid readings
+remain null; a numerically fitting observation does not establish a trusted
+reservation or complete inventory. Do not sum the deficits, treat them as
+reclaimable memory, or use this report to authorize a workload. The exact
+historical held-out pilot calculation (11,028.47265625 + 2,816 MiB) requires
+at least 345 MiB reduction against the 13,500 MiB hard ceiling; this is a
+fixture check, not a current headroom estimate. PIR: host.ram, host.vram,
+task.route, verify.command. No live dispatch or automatic recovery.
+
 The SQLite database path is explicitly selected by the caller. It stores
 outcomes and predictions, but is not a host-wide reservation store. Inputs
 are not authenticated and the API is intended only for local evaluation.
