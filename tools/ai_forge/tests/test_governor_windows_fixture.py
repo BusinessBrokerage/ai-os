@@ -1,4 +1,5 @@
 import ctypes
+import json
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import unittest
 from dataclasses import replace
 from ctypes import wintypes as w
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 from tools.ai_forge.governor_jobs import windows_identity
@@ -16,7 +18,8 @@ from tools.ai_forge.governor_windows_principal import observe_service_sid
 from tools.ai_forge.governor_windows_fixture import (
     create_private_fixture_store, fixture_client, fixture_connected, fixture_name, fixture_peer, fixture_server,
     fixture_status_client, fixture_status_server, _Api, _read_message,
-    _write_message, _REQUEST, _MAX_MESSAGE, _INVALID, _validate_name,
+    _write_message, _REQUEST, _RESPONSE, _MAX_MESSAGE, _INVALID, _validate_name,
+    _observe_effective_sid, disposable_job_tree,
 )
 
 
@@ -127,6 +130,84 @@ def _probe_store_access(api, store, *, denied):
                     raise AssertionError(f"restricted token obtained access {right}")
             elif not denied or error != 5:
                 raise ctypes.WinError(error)
+
+
+class EffectiveSidFixtureMockTests(unittest.TestCase):
+    def fake_api(self, level=1):
+        api = MagicMock()
+        api.ImpersonateNamedPipeClient.return_value = True
+        api.OpenThreadToken.return_value = True
+        api.CloseHandle.return_value = True
+        api.RevertToSelf.return_value = True
+        api.token_user_sid.return_value = "S-1-5-21-1"
+        def info(token, kind, value, capacity, needed):
+            self.assertEqual(kind, 9)
+            value._obj.value = level
+            needed._obj.value = ctypes.sizeof(w.DWORD)
+            return True
+        api.GetTokenInformation.side_effect = info
+        return api
+
+    def test_token_user_malformed_buffer_rejected_before_conversion(self):
+        class SidAndAttributes(ctypes.Structure):
+            _fields_=[("sid",ctypes.c_void_p),("attributes",w.DWORD)]
+        header=ctypes.sizeof(SidAndAttributes)
+        for fault in ("short", "oversized", "null", "header", "outside", "truncated", "too_many", "invalid"):
+            with self.subTest(fault=fault):
+                api=_Api.__new__(_Api)
+                capacity=header+16
+                def info(token,kind,buffer,size,needed):
+                    if buffer is None:
+                        needed._obj.value=capacity
+                        return False
+                    needed._obj.value=capacity+1 if fault=="oversized" else header+7 if fault=="short" else capacity
+                    base=ctypes.addressof(buffer)
+                    sid=base+header
+                    if fault=="null": sid=0
+                    elif fault=="header": sid=base
+                    elif fault=="outside": sid=base+capacity
+                    SidAndAttributes.from_buffer(buffer).sid=sid
+                    if fault not in ("null","header","outside"):
+                        ctypes.c_ubyte.from_address(sid+1).value=16 if fault=="too_many" else 3 if fault=="truncated" else 1
+                    return True
+                api.GetTokenInformation=MagicMock(side_effect=info)
+                api.IsValidSid=MagicMock(return_value=fault!="invalid")
+                api.ConvertSidToStringSidW=MagicMock()
+                with patch.object(ctypes,"get_last_error",return_value=122,create=True):
+                    with self.assertRaises(PermissionError): api.token_user_sid(1)
+                api.ConvertSidToStringSidW.assert_not_called()
+                if fault!="invalid": api.IsValidSid.assert_not_called()
+
+    def test_identification_only_and_reverted(self):
+        api = self.fake_api()
+        fatal = MagicMock(side_effect=RuntimeError("unexpected fatal"))
+        with patch("tools.ai_forge.governor_windows_fixture._thread_token_absent", side_effect=[True, True]):
+            result = _observe_effective_sid(api, 1, "S-1-5-21-1", fatal)
+        self.assertTrue(result["effective_sid_matched"])
+        self.assertTrue(result["thread_token_reverted"])
+        self.assertFalse(result["trusted_principal"])
+        self.assertFalse(result["authorizes_dispatch"])
+        api.RevertToSelf.assert_called_once_with()
+        fatal.assert_not_called()
+
+    def test_wrong_level_reverts_before_rejection(self):
+        api = self.fake_api(level=2)
+        fatal = MagicMock(side_effect=RuntimeError("unexpected fatal"))
+        with patch("tools.ai_forge.governor_windows_fixture._thread_token_absent", side_effect=[True, True]):
+            with self.assertRaises(PermissionError):
+                _observe_effective_sid(api, 1, "S-1-5-21-1", fatal)
+        api.RevertToSelf.assert_called_once_with()
+        fatal.assert_not_called()
+
+    def test_revert_failure_or_retained_token_calls_fake_fatal(self):
+        for revert, absent in ((False, True), (True, False)):
+            api = self.fake_api()
+            api.RevertToSelf.return_value = revert
+            fatal = MagicMock(side_effect=RuntimeError("disposable fatal observed"))
+            with patch("tools.ai_forge.governor_windows_fixture._thread_token_absent", side_effect=[True, absent]):
+                with self.assertRaisesRegex(RuntimeError, "disposable fatal observed"):
+                    _observe_effective_sid(api, 1, "S-1-5-21-1", fatal)
+            fatal.assert_called_once_with(92)
 
 
 class FixtureTreeCleanupMockTests(unittest.TestCase):
@@ -483,6 +564,52 @@ with fixture_server(sys.argv[1]):
                 with fixture_client(name, replace(parent, birth="1")):
                     self.fail("unexpected client connection")
 
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_native_effective_sid_disposable_server(self):
+        name = fixture_name()
+        parent = windows_identity(os.getpid())
+        self.assertIsNotNone(parent)
+        child = subprocess.Popen([sys.executable, "-B", "-m", "tools.ai_forge.governor_windows_fixture",
+                                  "--effective-sid-child", name, str(parent.pid), parent.epoch, parent.birth],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            with disposable_job_tree(child):
+                expected = windows_identity(child.pid)
+                self.assertIsNotNone(expected)
+                child.stdin.write(b"G"); child.stdin.flush()
+                deadline = time.monotonic() + 5
+                with ExitStack() as stack:
+                    while True:
+                        if child.poll() is not None or time.monotonic() >= deadline:
+                            self.fail("disposable effective SID server did not start")
+                        try:
+                            handle = stack.enter_context(fixture_client(name, expected))
+                            break
+                        except OSError as exc:
+                            if exc.winerror not in (2, 231):
+                                raise
+                            time.sleep(.01)
+                    api = _Api()
+                    deadline = time.monotonic() + 1
+                    _write_message(api, handle, _REQUEST, deadline)
+                    self.assertEqual(_read_message(api, handle, deadline), _RESPONSE)
+                    self.assertEqual(fixture_peer(handle, expected, server_end=False), expected)
+                    child.stdin.write(b"A"); child.stdin.flush(); child.stdin.close()
+                child.wait(timeout=5)
+                output = child.stdout.read(4097)
+                errors = child.stderr.read(4097)
+                self.assertLessEqual(len(output),4096)
+                self.assertEqual(child.returncode,0,errors.decode(errors="replace"))
+                self.assertEqual(json.loads(output), {"scope":"same_user_identification_fixture",
+                    "effective_sid_matched":True,"identification_only":True,"thread_token_reverted":True,
+                    "trusted_principal":False,"decision":"HOLD","authorizes_dispatch":False,
+                    "releases_resources":False})
+        finally:
+            if child.poll() is None: child.kill()
+            child.wait(timeout=5)
+            for stream in (child.stdin,child.stdout,child.stderr):
+                if stream is not None and not stream.closed: stream.close()
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_native_status_round_trip_cross_process(self):

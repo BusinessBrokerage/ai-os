@@ -54,9 +54,14 @@ class _Api:
         bind(kernel, "QueryInformationJobObject", [w.HANDLE, ctypes.c_int, ptr, w.DWORD, dword_ptr], w.BOOL)
         bind(kernel, "LocalFree", [ptr], ptr)
         bind(kernel, "GetCurrentProcess", [], w.HANDLE)
+        bind(kernel, "GetCurrentThread", [], w.HANDLE)
         bind(kernel, "OpenProcess", [w.DWORD, w.BOOL, w.DWORD], w.HANDLE)
         bind(advapi, "OpenProcessToken", [w.HANDLE, w.DWORD, handle_ptr], w.BOOL)
+        bind(advapi, "OpenThreadToken", [w.HANDLE, w.DWORD, w.BOOL, handle_ptr], w.BOOL)
+        bind(advapi, "ImpersonateNamedPipeClient", [w.HANDLE], w.BOOL)
+        bind(advapi, "RevertToSelf", [], w.BOOL)
         bind(advapi, "GetTokenInformation", [w.HANDLE, w.DWORD, ptr, w.DWORD, dword_ptr], w.BOOL)
+        bind(advapi, "IsValidSid", [ptr], w.BOOL)
         bind(advapi, "ConvertSidToStringSidW", [ptr, ctypes.POINTER(ptr)], w.BOOL)
         bind(advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
              [w.LPCWSTR, w.DWORD, ctypes.POINTER(ptr), dword_ptr], w.BOOL)
@@ -89,25 +94,47 @@ class _Api:
         handle = self.GetCurrentProcess() if process is None else process
         self.check(self.OpenProcessToken(handle, 0x0008, ctypes.byref(token)))
         try:
-            needed = w.DWORD()
-            ok = self.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
-            if ok or ctypes.get_last_error() != 122 or not 0 < needed.value <= 65536:
-                raise PermissionError("could not size TokenUser")
-            buffer = ctypes.create_string_buffer(needed.value)
-            self.check(self.GetTokenInformation(token, 1, buffer, needed.value, ctypes.byref(needed)))
-            # TOKEN_USER begins with SID_AND_ATTRIBUTES, whose first field is PSID.
-            sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
-            text = ctypes.c_void_p()
-            self.check(self.ConvertSidToStringSidW(sid, ctypes.byref(text)))
-            try:
-                value = ctypes.wstring_at(text)
-                if not re.fullmatch(r"S-1-(?:[0-9]+-)*[0-9]+", value):
-                    raise PermissionError("invalid user SID")
-                return value
-            finally:
-                self.LocalFree(text)
+            return self.token_user_sid(token)
         finally:
             self.CloseHandle(token)
+
+    def token_user_sid(self, token):
+        """TokenUser of an already retained query-only token handle."""
+        class SidAndAttributes(ctypes.Structure):
+            _fields_ = [("sid", ctypes.c_void_p), ("attributes", w.DWORD)]
+
+        needed = w.DWORD()
+        header = ctypes.sizeof(SidAndAttributes)
+        ok = self.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+        if ok or ctypes.get_last_error() != 122 or not header + 8 <= needed.value <= 65536:
+            raise PermissionError("could not size TokenUser")
+        capacity = needed.value
+        buffer = ctypes.create_string_buffer(capacity)
+        self.check(self.GetTokenInformation(token, 1, buffer, capacity, ctypes.byref(needed)))
+        size = needed.value
+        if not header + 8 <= size <= capacity:
+            raise PermissionError("invalid TokenUser size")
+        base = ctypes.addressof(buffer)
+        sid = SidAndAttributes.from_buffer(buffer).sid
+        # Dereference only after proving the whole SID header lives inside the
+        # returned TokenUser buffer, then bound its variable subauthority array.
+        if not sid or not base + header <= sid or sid + 8 > base + size:
+            raise PermissionError("invalid TokenUser SID pointer")
+        subauthorities = ctypes.c_ubyte.from_address(sid + 1).value
+        if subauthorities > 15 or sid + 8 + 4 * subauthorities > base + size:
+            raise PermissionError("invalid TokenUser SID length")
+        if not self.IsValidSid(sid):
+            raise PermissionError("invalid TokenUser SID")
+        text = ctypes.c_void_p()
+        self.check(self.ConvertSidToStringSidW(sid, ctypes.byref(text)))
+        try:
+            value = ctypes.wstring_at(text)
+            if len(value) > 184 or not re.fullmatch(r"S-1-(?:[0-9]+-)*[0-9]+", value):
+                raise PermissionError("invalid user SID")
+            return value
+        finally:
+            self.LocalFree(text)
+
 
 
 def fixture_private(handle) -> bool:
@@ -605,3 +632,107 @@ def disposable_job_tree(child, *, commit_limit_mib=None):
                         raise PermissionError("pre-termination tree inventory unavailable")
         finally:
             api.CloseHandle(handle)
+
+
+# This observer is used only by the explicit disposable child entrypoint below.
+# Tests inject a non-terminating fake fatal handler; no imported function exits
+# the caller process. Neither a SID match nor an identification token grants
+# principal authority, reservation access, or dispatch.
+def _thread_token_absent(api) -> bool:
+    token = w.HANDLE()
+    if api.OpenThreadToken(api.GetCurrentThread(), 0x0008, True, ctypes.byref(token)):
+        api.check(api.CloseHandle(token))
+        return False
+    return ctypes.get_last_error() == 1008  # ERROR_NO_TOKEN, not access denied
+
+
+def _observe_effective_sid(api, handle, expected_sid, fatal):
+    """Observe an identification-only client token and revert before any reply."""
+    def uncertain():
+        fatal(92)
+        raise RuntimeError("fatal termination returned")
+
+    if not _thread_token_absent(api):
+        raise PermissionError("initial thread identity unavailable")
+    if not api.ImpersonateNamedPipeClient(handle):
+        error = ctypes.get_last_error()
+        try:
+            absent = _thread_token_absent(api)
+        except BaseException:
+            uncertain()
+        if not absent:
+            uncertain()
+        raise ctypes.WinError(error)
+    token = w.HANDLE()
+    try:
+        # OpenAsSelf is needed for SecurityIdentification query access.
+        api.check(api.OpenThreadToken(api.GetCurrentThread(), 0x0008, True,
+                                      ctypes.byref(token)))
+        try:
+            level, size = w.DWORD(), w.DWORD()
+            api.check(api.GetTokenInformation(token, 9, ctypes.byref(level),
+                                              ctypes.sizeof(level), ctypes.byref(size)))
+            if size.value != ctypes.sizeof(level) or level.value != 1:
+                raise PermissionError("fixture requires SecurityIdentification")
+            sid_matches = api.token_user_sid(token) == expected_sid
+        finally:
+            api.check(api.CloseHandle(token))
+    finally:
+        # No callbacks, filesystem access, logging or pipe reply while impersonated.
+        # The dedicated CLI child supplies os._exit; uncertain reversion cannot
+        # reach Python cleanup or leave a reusable process with this identity.
+        try:
+            reverted = api.RevertToSelf() and _thread_token_absent(api)
+        except BaseException:
+            uncertain()
+        if not reverted:
+            uncertain()
+    if not sid_matches:
+        raise PermissionError("effective client SID mismatch")
+    return {"scope": "same_user_identification_fixture", "effective_sid_matched": True,
+            "identification_only": True, "thread_token_reverted": True,
+            "trusted_principal": False, "decision": "HOLD",
+            "authorizes_dispatch": False, "releases_resources": False}
+
+
+def _effective_sid_child_entry(argv):
+    # Never allow imported/main test process execution of the fatal-capable path.
+    if __name__ != "__main__" or len(argv) != 4:
+        raise PermissionError("dedicated disposable server invocation required")
+    name, pid, epoch, birth = argv
+    _validate_name(name)
+    if not pid.isascii() or not pid.isdigit():
+        raise ValueError("invalid controller PID")
+    expected = ProcessIdentity("windows", int(pid), epoch, birth)
+    if (expected.pid == os.getpid() or os.getppid() != expected.pid
+            or windows_identity(expected.pid) != expected):
+        raise PermissionError("unverified disposable server controller")
+    # Controller releases this fixed startup gate only after assigning the child
+    # to its non-inheritable disposable Windows Job Object.
+    if sys.stdin.buffer.read(1) != b"G":
+        raise PermissionError("disposable server startup gate missing")
+    api = _Api()
+    sid = api.user_sid()
+    with fixture_server(name) as handle:
+        deadline = time.monotonic() + 5.0
+        while not fixture_connected(handle):
+            _poll(deadline)
+        deadline = time.monotonic() + _EXCHANGE_SECONDS
+        fixture_peer(handle, expected, server_end=True)
+        if _read_message(api, handle, deadline) != _REQUEST:
+            raise ValueError("unrecognized fixture request")
+        fixture_peer(handle, expected, server_end=True)
+        result = _observe_effective_sid(api, handle, sid, os._exit)
+        fixture_peer(handle, expected, server_end=True)
+        _write_message(api, handle, _RESPONSE, deadline)
+        # Keep the exact server alive through the controller's post-reply peer
+        # check; the controller owns the only acknowledgment and bounded reap.
+        if sys.stdin.buffer.read(1) != b"A":
+            raise PermissionError("fixture controller acknowledgment missing")
+    print(json.dumps(result, sort_keys=True), flush=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 6 or sys.argv[1] != "--effective-sid-child":
+        raise SystemExit(2)
+    _effective_sid_child_entry(sys.argv[2:])

@@ -1,8 +1,11 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from tools.ai_forge.governor_windows_principal import _current_token_groups, observe_service_sid
+from tools.ai_forge.governor_jobs import ProcessIdentity, windows_identity
+from tools.ai_forge.governor_windows_principal import (
+    _PrincipalApi, _current_token_groups, _handle_principal, observe_service_peer, observe_service_sid,
+)
 
 
 SERVICE = "S-1-5-80-111-222-333-444-555"
@@ -46,6 +49,84 @@ class ServicePrincipalObservationTests(unittest.TestCase):
         self.assertFalse(result["authorizes_dispatch"])
         self.assertFalse(result["trusted_principal"])
 
+class ServicePeerUserTests(unittest.TestCase):
+    expected = ProcessIdentity("windows", 42, "windows-filetime-v1", "123")
+
+    def assert_non_authority(self, result, status):
+        self.assertEqual(result["status"], status)
+        self.assertFalse(result["trusted_principal"])
+        self.assertFalse(result["dedicated_service_verified"])
+        self.assertFalse(result["authorizes_dispatch"])
+
+    def test_bad_pins_and_shared_service_sid_never_query(self):
+        for handle, sid, expected, side in (
+                (0, SERVICE, self.expected, False),
+                (True, SERVICE, self.expected, False),
+                (7, "S-1-5-80-0-0-0-0-0", self.expected, False),
+                (7, "S-1-5-19", self.expected, False),
+                (7, SERVICE, ProcessIdentity("windows",42,"windows-filetime-v1","0123"), False),
+                (7, SERVICE, ProcessIdentity("linux",42,"boot","123"), False),
+                (7, SERVICE, self.expected, 1)):
+            with self.subTest(handle=handle,sid=sid,expected=expected,side=side), patch(
+                    "tools.ai_forge.governor_windows_principal._pipe_user_sid") as capture:
+                self.assert_non_authority(observe_service_peer(handle,sid,expected,server_end=side),"UNKNOWN")
+                capture.assert_not_called()
+
+    def test_group_only_sid_never_substitutes_for_token_user(self):
+        with patch("tools.ai_forge.governor_windows_principal._current_token_groups",return_value=((SERVICE,4),)) as groups:
+            for actual, status in ((None,"UNKNOWN"),("S-1-5-21-1-2-3-4","NOT_OBSERVED"),
+                                   (SERVICE,"OBSERVED_UNVERIFIED")):
+                with patch("tools.ai_forge.governor_windows_principal._pipe_user_sid",return_value=actual):
+                    self.assert_non_authority(observe_service_peer(7,SERVICE,self.expected),status)
+            groups.assert_not_called()
+
+    @unittest.skipUnless(os.name=="nt","Windows fixture handle API")
+    def test_peer_pid_and_same_handle_creation_sid_rechecked(self):
+        api=Mock()
+        api.pipe_pid.side_effect=[42,42]
+        api.open_process.return_value=99
+        api.identity.return_value=self.expected
+        api.token_user.return_value=SERVICE
+        with patch("tools.ai_forge.governor_windows_principal._PrincipalApi",return_value=api):
+            result=observe_service_peer(7,SERVICE,self.expected,server_end=True)
+        self.assert_non_authority(result,"OBSERVED_UNVERIFIED")
+        self.assertEqual([x.args for x in api.pipe_pid.call_args_list],[(7,True),(7,True)])
+        api.open_process.assert_called_once_with(42)
+        self.assertEqual([x.args for x in api.identity.call_args_list],[(99,)]*4)
+        self.assertEqual([x.args for x in api.token_user.call_args_list],[(99,)]*2)
+        api.CloseHandle.assert_called_once_with(99)
+
+    @unittest.skipUnless(os.name=="nt","Windows fixture handle API")
+    def test_peer_changes_or_unavailable_sid_fail_closed_and_close_handle(self):
+        reused=ProcessIdentity("windows",42,"windows-filetime-v1","124")
+        for pids, identities, sids in (
+                ([42,43],[self.expected]*4,[SERVICE]*2),
+                ([42,42],[reused],[SERVICE]*2),
+                ([42,42],[self.expected,reused],[SERVICE]*2),
+                ([42,42],[self.expected]*4,[SERVICE,"S-1-5-21-1-2-3-4"]),
+                ([42,42],[self.expected]*4,[PermissionError("unavailable")])):
+            api=Mock()
+            api.pipe_pid.side_effect=pids
+            api.open_process.return_value=99
+            api.identity.side_effect=identities
+            api.token_user.side_effect=sids
+            with patch("tools.ai_forge.governor_windows_principal._PrincipalApi",return_value=api):
+                self.assert_non_authority(observe_service_peer(7,SERVICE,self.expected),"UNKNOWN")
+            api.CloseHandle.assert_called_once_with(99)
+
+    @unittest.skipUnless(os.name=="nt","Windows native APIs required")
+    def test_current_process_handle_token_user_and_creation_read_only(self):
+        # No service, pipe, privilege change, or other process is created.
+        expected=windows_identity(os.getpid())
+        self.assertIsNotNone(expected)
+        api=_PrincipalApi()
+        handle=api.open_process(expected.pid)
+        try:
+            sid=_handle_principal(api,handle,expected)
+            self.assertIsInstance(sid,str)
+            self.assertTrue(sid.startswith("S-1-"))
+        finally:
+            api.CloseHandle(handle)
 
 if __name__ == "__main__":
     unittest.main()

@@ -123,3 +123,9 @@
 | P2 | Separate fixture inventory check and reservation can use inconsistent journal versions | Read-only inventory and write reservation use independent transactions | Explicit fixture-only atomic inventory/owner/budget comparison and insertion under one write lock; old evidence held | `python -B -m unittest tools.ai_forge.tests.test_governor_inventory tools.ai_forge.tests.test_governor_managed` |
 
 | P2 | Windows process-name scan cannot detect PID reuse or changing candidate set | Name/PID-only observations lack creation identity and omitted Ollama aliases | Two bounded candidate scans compare names and creation FILETIMEs; reject unknown/changing/expired observations; inventory stays incomplete | `python -B -m unittest tools.ai_forge.tests.test_governor_telemetry` |
+
+| P2 | Service token-group observation cannot establish dedicated account identity | Group membership differs from primary TokenUser and process identity can change | Query kernel pipe peer PID and exact primary TokenUser on a retained creation-pinned handle; report observation only | `python -B -m unittest tools.ai_forge.tests.test_governor_windows_principal` |
+
+| P2 | Gateway socket-name hints cannot establish active source coverage | Process birth and source-specific missing evidence were not correlated | Bracket passive TCP sample with bounded candidate census and enumerate six missing source proofs; HOLD even on match | `python -B -m unittest tools.ai_forge.tests.test_governor_gateway` |
+
+| P2 | Primary process SID does not establish effective named-pipe client identity | Thread impersonation can differ from process token | Disposable identification-only child queries effective TokenUser, verifies immediate revert and no remaining thread token before fixed HOLD reply; bounds SID buffers | `python -B -m unittest tools.ai_forge.tests.test_governor_windows_fixture` |

@@ -4,16 +4,18 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
 from .governor import _number
 from .governor_inventory import SOURCES
+from .governor_telemetry import live_processes
 from .policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT
 
 _PORTS = (12349, 8080, 8081, 1234, 11434)
 _RUNTIMES = {"lm studio": "lm-studio", "lms": "lm-studio", "ollama": "ollama",
-             "ollama app": "ollama", "llama-server": "other-runtime"}
+             "ollama app": "ollama", "ollama_llama_server": "ollama", "llama-server": "other-runtime"}
 _CLIENTS = {"cline": "cline", "opencode": "opencode", "ai-forge": "forge"}
 _ROUTES = {f"http://127.0.0.1:{port}{suffix}": port for port in _PORTS
            for suffix in ("/v1", "/v1/chat/completions")}
@@ -57,7 +59,7 @@ Get-Process | ForEach-Object { $names[[int]$_.Id] = $_.ProcessName.ToLowerInvari
 $tcp = @(Get-NetTCPConnection -State Listen,Established)
 $ports = @(12349,8080,8081,1234,11434)
 $tcp | Where-Object { $_.State -eq 'Listen' -and
-    $names[[int]$_.OwningProcess] -in 'lm studio','lms','ollama','ollama app','llama-server'
+    $names[[int]$_.OwningProcess] -in 'lm studio','lms','ollama','ollama app','ollama_llama_server','llama-server'
 } | ForEach-Object { $ports += $_.LocalPort }
 $rows = @($tcp | ForEach-Object {
     $listen = $_.State -eq 'Listen'
@@ -80,11 +82,81 @@ ConvertTo-Json -InputObject $rows -Compress
         return None
 
 
-def coverage(hints, rows, *, captured_at):
+
+# Only recognizable executable names are route hints. Python and Node cannot
+# distinguish Forge/Studio (or an IDE extension) from unrelated workloads.
+_SOURCE_HINTS = {**{k: v for k, v in _RUNTIMES.items() if v in SOURCES}, **_CLIENTS}
+_SOURCE_GAPS = {
+    "forge": "running Forge authenticated report and owned job bindings",
+    "studio": "running Studio authenticated report and owned job bindings",
+    "cline": "live IDE extension authenticated report and actual worker bindings",
+    "opencode": "live runtime authenticated report, provider route and worker bindings",
+    "lm-studio": "running service authenticated report, resident model and worker bindings",
+    "ollama": "running service authenticated report, resident model and worker bindings",
+}
+
+
+def _candidate_map(census):
+    if (type(census) is not dict or census.get("scope") != "windows_candidate_observation"
+            or census.get("scan_ok") is not True or census.get("candidate_stable") is not True
+            or census.get("jobs_complete") is not False
+            or census.get("inventory_verified") is not False
+            or type(census.get("processes")) is not list or len(census["processes"]) > 8192):
+        return None
+    result = {}
+    for item in census["processes"]:
+        if (type(item) is not dict or type(item.get("pid")) is not int
+                or not 0 < item["pid"] < 2**32 or item["pid"] in result
+                or type(item.get("name")) is not str or not item["name"].strip()
+                or item.get("platform") != "windows" or item.get("epoch") != "windows-filetime-v1"
+                or type(item.get("birth")) is not str
+                or not re.fullmatch(r"[1-9][0-9]{0,19}", item["birth"])
+                or int(item["birth"]) >= 2**64):
+            return None
+        name = item["name"].lower().removesuffix(".exe")
+        result[item["pid"]] = (name, item["birth"])
+    return result
+
+
+def _source_coverage(routes, sockets, before, after, *, fresh):
+    """Bracket passive socket observations with candidate name/birth snapshots.
+
+    This is correlation, not an authenticated source, socket birth, executable
+    attestation, complete process inventory, or exclusive routing proof.
+    """
+    first, second = _candidate_map(before), _candidate_map(after)
+    stable = fresh and first is not None and second is not None and first == second
+    result = {}
+    for source in SOURCES:
+        linked = set()
+        candidates = set()
+        source_sockets = {(pid, name, port, listen) for pid, name, port, listen in sockets
+                          if _SOURCE_HINTS.get(name) == source}
+        if stable:
+            candidates = {pid for pid, (name, _birth) in first.items()
+                          if _SOURCE_HINTS.get(name) == source}
+            for pid, name, port, listen in sockets:
+                if pid in candidates and first[pid][0] == name:
+                    linked.add((pid, name, port, listen))
+        result[source] = {
+            "status": "INCOMPLETE", "live_source_verified": False,
+            "route_hint_ports": routes[source],
+            "stable_name_candidate_count": len(candidates) if stable else None,
+            "correlated_socket_count": len(linked) if stable else None,
+            "uncorrelated_source_socket_count": len(source_sockets - linked) if stable else None,
+            "candidate_correlation": "sampled_name_and_birth_only" if stable else "unavailable",
+            "missing_evidence": [_SOURCE_GAPS[source], "complete independent host inventory",
+                                 "protected reservation and fresh trusted telemetry",
+                                 "exclusive gateway and request enforcement"],
+        }
+    return result
+
+
+def coverage(hints, rows, *, captured_at, census_before=None, census_after=None, round_elapsed=None):
     """Classify potential routes, never infer exclusivity from port or process name."""
     issues = set()
     routes = {}
-    listeners, connections = [], []
+    listeners, connections, sockets = [], [], []
     if type(hints) is not dict or set(hints) != set(SOURCES):
         issues.add("source_set_incomplete")
         hints = {}
@@ -106,7 +178,9 @@ def coverage(hints, rows, *, captured_at):
                 issues.add(f"{source}:multiple_routes")
         routes[source] = sorted(ports)
 
-    if not _number(captured_at) or not 0 <= time.time() - captured_at <= 5:
+    if (not _number(captured_at) or not 0 <= time.time() - captured_at <= 5
+            or (round_elapsed is not None and
+                (not _number(round_elapsed) or round_elapsed > 5))):
         issues.add("stale_scan")
     if type(rows) is not list or len(rows) > 1024:
         issues.add("tcp_scan_unavailable")
@@ -120,6 +194,7 @@ def coverage(hints, rows, *, captured_at):
             issues.add("unknown_socket_owner")
             continue
         port = row["port"]
+        sockets.append((row["pid"], row["name"].lower().removesuffix(".exe"), port, row["listen"]))
         runtime = _RUNTIMES.get(row["name"].lower())
         item = {"port": port, "loopback": row["loopback"], "runtime_hint": runtime}
         if not row["loopback"]:
@@ -148,7 +223,12 @@ def coverage(hints, rows, *, captured_at):
         issues.add("gateway_missing")
     if len(gateways) > 1:
         issues.add("gateway_conflict")
+    sources = _source_coverage(routes, sockets, census_before, census_after,
+                               fresh="stale_scan" not in issues
+                               and "tcp_scan_unavailable" not in issues
+                               and "unknown_socket_owner" not in issues)
     return {"mode": "passive_gateway_observation", "route_hint_ports": routes,
+            "source_coverage": sources,
             "listeners": listeners, "connections": connections, "findings": sorted(issues),
             "unverified_sources": list(SOURCES), "exclusive_gateway_verified": False,
             "inventory_verified": False, "decision": "HOLD", "authorizes_dispatch": False}
@@ -156,8 +236,13 @@ def coverage(hints, rows, *, captured_at):
 
 def observe_gateway():
     started = time.time()
+    monotonic_start = time.monotonic()
     hints = endpoint_hints(Path(__file__).resolve().parents[2], os.environ)
-    return coverage(hints, _windows_tcp(), captured_at=started)
+    before = live_processes()
+    rows = _windows_tcp()
+    after = live_processes()
+    return coverage(hints, rows, captured_at=started, census_before=before, census_after=after,
+                    round_elapsed=time.monotonic() - monotonic_start)
 
 
 if __name__ == "__main__":

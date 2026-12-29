@@ -1855,3 +1855,41 @@ service/client identities and store access denial, then prove complete live
 source coverage with pinned processes and retained containment before any
 real CPU workload admission. Keep absent/unknown data at HOLD; no automatic
 recovery or live dispatch.
+
+### Protected Windows peer and live-source coverage preparation
+
+`observe_service_peer` is a read-only prerequisite for the dedicated virtual
+account fixture. It obtains the pipe peer PID from the kernel, retains one
+query-only process handle, compares exact creation FILETIME and liveness,
+and reads TokenUser twice from that process. An enabled shared service group
+is not the dedicated user principal. Even an exact match is only
+OBSERVED_UNVERIFIED; the helper does not prove service assignment, effective
+client impersonation identity, store ACLs or dispatch authority. References:
+[GetNamedPipeClientProcessId](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getnamedpipeclientprocessid),
+[GetProcessTimes](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes),
+[GetTokenInformation](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation).
+
+The passive gateway diagnostic now brackets its local TCP snapshot with two
+stable PID/name/creation-time candidate observations. Each of the six sources
+reports explicit evidence gaps, with unknown counts when observations fail
+or change. One real read-only observation took 1,392.886 ms: five LM Studio
+name candidates, three correlated socket rows; one Cline name candidate, no
+correlated socket rows. Forge, Studio, OpenCode and Ollama had zero recognized
+name candidates in that sample, not proof of absence. All six remain
+INCOMPLETE and HOLD. No endpoint was contacted. The host shell was not elevated;
+actual distinct-principal service testing remains separately authorized work.
+No protected broker, complete live inventory or dispatch is verified.
+
+A separate disposable Windows Job Object child now observes the effective pipe
+client TokenUser only after the fixed request. It requires SecurityIdentification,
+reverts before the reply, and verifies ERROR_NO_TOKEN. Uncertain reversion exits
+only the child; no SID is disclosed. The same-user native control and four
+focused mocked tests passed (5 tests in 0.148 s). This is not a distinct-user or
+dedicated-service test, does not alter the previous fixture exchange, and
+cannot authorize anything. Reference: [ImpersonateNamedPipeClient](https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient),
+[RevertToSelf](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-reverttoself).
+PIR `verify.command`, `task.route`: passive scan timing and focused test timing
+above; IPC round-trip latency and host high-water usage remain unmeasured.
+No model invocation. Next: independently pinned separate-principal service and
+store access tests, then authenticated source coverage. Release HOLD, readiness
+38/100, approval AWAITING_HUMAN remain unchanged.
