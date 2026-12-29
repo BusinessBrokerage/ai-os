@@ -450,3 +450,23 @@ References: [Restricted Tokens](https://learn.microsoft.com/en-us/windows/win32/
 [IsTokenRestricted](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-istokenrestricted).
 PIR operations: verify.command, host.ram, host.vram; no model measurements.
 Release HOLD, readiness 38/100, approval AWAITING_HUMAN.
+
+### Managed fixture identity continuity
+
+Reproduced a false advisory WOULD_FIT when the original database retained a
+1,500 MiB reservation but its path was replaced with another valid empty
+fixture database. The fixture store now pins its regular single-link file
+identity and schema-v2 UUID, verifies both before operations, and rechecks
+inside the SQLite transaction before sampling and before committing or
+returning a preview. Replacement or UUID mismatch fails closed with a database
+error. Optional controller-pinned reopen accepts the expected unique store ID;
+old schema versions are rejected and never silently recreated or migrated.
+
+A path-only constructor remains a fixture convenience, **not** a trusted
+restart or an authorized source of canonical identity. A copied database
+with the same UUID, malicious history deletion, privileged swaps between
+checks, and durable externally pinned service ownership are not established
+by this mechanism. The broker still needs an independently protected
+controller pin and binding to its held inode lock before real coordination.
+No actual client dispatch or release is enabled. PIR verify.command, host.ram,
+host.vram. Release HOLD, readiness 38/100, approval AWAITING_HUMAN.

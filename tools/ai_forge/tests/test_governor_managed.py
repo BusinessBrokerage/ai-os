@@ -181,6 +181,50 @@ os._exit(23 if result['decision']=='SHADOW_RESERVED' else 24)
         self.assertFalse(result["authorizes_dispatch"])
         self.assertEqual(self.rows(), before)
 
+    def test_substituted_valid_store_rejected_before_sampling(self):
+        self.begin("prior")
+        self.assertEqual(self.store.preview_fixture(ram_mib=1500, vram_mib=0,
+                         gpu=False, sample=snapshot)["decision"], "HOLD")
+        original = self.path.with_suffix(".original")
+        self.path.rename(original)
+        replacement = ShadowManagedStore.create_fixture(self.path)
+
+        def unexpected(*args):
+            self.fail("substituted database must not sample or probe")
+
+        for run in (
+            lambda: self.store.preview_fixture(ram_mib=1, vram_mib=0,
+                                               gpu=False, sample=unexpected),
+            lambda: self.store.begin_fixture(job_id="new", ram_mib=1, vram_mib=0,
+                                             gpu=False, sample=unexpected),
+            lambda: self.store.bind_fixture("prior", 42, probe=unexpected),
+            lambda: self.store.reconcile_fixture(probe=unexpected),
+        ):
+            with self.assertRaises(sqlite3.DatabaseError):
+                run()
+        self.assertEqual(self.rows(), ([], []))
+        with closing(sqlite3.connect(original)) as db:
+            self.assertEqual(db.execute("SELECT state FROM managed_jobs").fetchall(),
+                             [("PENDING",)])
+        # A controller must carry the original pin across restart rather than
+        # learn the identity of whatever happens to be at the path.
+        with self.assertRaises(sqlite3.DatabaseError):
+            ShadowManagedStore(self.path, expected_store_id=self.store.store_id)
+        self.assertEqual(ShadowManagedStore(self.path,
+                         expected_store_id=replacement.store_id).store_id,
+                         replacement.store_id)
+
+    def test_tampered_identity_rejected_before_sampling(self):
+        self.begin("prior")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE fixture_identity SET store_id=?", ("0" * 32,))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.preview_fixture(ram_mib=1, vram_mib=0, gpu=False,
+                                       sample=lambda: self.fail("must not sample"))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.reconcile_fixture()
+        self.assertEqual(self.rows()[0][0][1], "PENDING")
+
     def test_missing_store_not_recreated(self):
         path = self.path.parent / "missing.sqlite"
         with self.assertRaises(sqlite3.OperationalError):

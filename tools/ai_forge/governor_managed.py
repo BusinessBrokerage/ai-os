@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+import re
+import stat
 import sqlite3
 import time
 import uuid
@@ -90,16 +92,66 @@ def _validate_journal(db: sqlite3.Connection) -> None:
 class ShadowManagedStore:
     """One fixture DB row is both the job and its indivisible reservation."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, expected_store_id: str | None = None):
+        # A path-only open is a fixture convenience, not a trusted restart.
+        # The controller can independently retain expected_store_id.
         self.path = Path(path).resolve()
+        self._file_id = self._path_identity()
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True,
+                                     timeout=1, isolation_level=None)) as db:
+            db.execute("BEGIN")
+            self._store_id = self._read_store_id(db)
+            self._check_path()
+        if expected_store_id is not None and expected_store_id != self._store_id:
+            raise sqlite3.DatabaseError("managed store identity mismatch")
+
+    @property
+    def store_id(self) -> str:
+        return self._store_id
+
+    def _path_identity(self):
+        try:
+            info = self.path.lstat()
+        except OSError as exc:
+            raise sqlite3.OperationalError("managed store unavailable") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino:
+            raise sqlite3.DatabaseError("managed store file identity unavailable")
+        return info.st_dev, info.st_ino
+
+    def _check_path(self):
+        if self._path_identity() != self._file_id:
+            raise sqlite3.DatabaseError("managed store file replaced")
+
+    @staticmethod
+    def _read_store_id(db):
+        if (db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID
+                or db.execute("PRAGMA user_version").fetchone()[0] != 2):
+            raise sqlite3.DatabaseError("unknown managed-job store")
+        rows = db.execute("SELECT singleton,store_id FROM fixture_identity LIMIT 2").fetchall()
+        if (len(rows) != 1 or rows[0][0] != 1 or
+                not isinstance(rows[0][1], str) or
+                not re.fullmatch(r"[0-9a-f]{32}", rows[0][1])):
+            raise sqlite3.DatabaseError("invalid managed store identity")
+        return rows[0][1]
+
+    def _check_store(self, db):
+        self._check_path()
+        if self._read_store_id(db) != self._store_id:
+            raise sqlite3.DatabaseError("managed store identity mismatch")
+        self._check_path()
 
     @classmethod
     def create_fixture(cls, path: Path) -> "ShadowManagedStore":
-        store = cls(path)
-        with store.path.open("xb"):
+        path = Path(path).resolve()
+        store_id = uuid.uuid4().hex
+        with path.open("xb"):
             pass
-        with closing(sqlite3.connect(store.path)) as db, db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
+            db.execute("""CREATE TABLE fixture_identity (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                store_id TEXT NOT NULL)""")
+            db.execute("INSERT INTO fixture_identity VALUES(1,?)", (store_id,))
             db.execute("""CREATE TABLE managed_jobs (
                 job_id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('PENDING','OBSERVED','UNCERTAIN')),
@@ -112,18 +164,17 @@ class ShadowManagedStore:
                 id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES managed_jobs(job_id),
                 state TEXT NOT NULL, reason TEXT NOT NULL, ts REAL NOT NULL)""")
             db.execute(f"PRAGMA application_id={_APP_ID}")
-            db.execute("PRAGMA user_version=1")
-        return store
+            db.execute("PRAGMA user_version=2")
+        return cls(path, expected_store_id=store_id)
 
     def _connect(self):
+        self._check_path()
         db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10,
                              isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA foreign_keys=ON")
-            if (db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID
-                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
-                raise sqlite3.DatabaseError("unknown managed-job store")
+            self._check_store(db)
             return db
         except BaseException:
             db.close()
@@ -136,13 +187,12 @@ class ShadowManagedStore:
                 or (not gpu and vram_mib != 0) or ram_mib > RAM_CAP_MIB or vram_mib > 5300):
             raise ValueError("invalid resource requirements")
         ram, vram = math.ceil(ram_mib), math.ceil(vram_mib)
+        self._check_path()
         with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True,
                                      timeout=1, isolation_level=None)) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
-            if (db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID
-                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
-                raise sqlite3.DatabaseError("unknown managed-job store")
+            self._check_store(db)
             _validate_journal(db)
             old_ram, old_vram, old_gpu = db.execute(
                 "SELECT COALESCE(SUM(ram_mib),0),COALESCE(SUM(vram_mib),0),COALESCE(SUM(gpu),0) FROM managed_jobs"
@@ -161,6 +211,7 @@ class ShadowManagedStore:
                   or snap.vram_used_mib + old_vram + vram > VRAM_CAPS_MIB[snap.display]
                   or (gpu and old_gpu)):
                 reason = "insufficient budget or GPU slot"
+            self._check_store(db)
             return {"mode": "shadow_preview", "decision": "HOLD" if reason else "WOULD_FIT",
                     "reason": reason, "authorizes_dispatch": False, "releases_resources": False}
 
@@ -176,6 +227,7 @@ class ShadowManagedStore:
         with closing(self._connect()) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
+                self._check_store(db)
                 _validate_journal(db)
                 if db.execute("SELECT 1 FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone():
                     db.rollback()
@@ -201,6 +253,7 @@ class ShadowManagedStore:
                 token = uuid.uuid4().hex
                 _insert_job(db, (job_id, token, ram, vram, int(gpu), now, now))
                 db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,'PENDING','created',?)", (job_id, now))
+                self._check_store(db)
                 db.commit()
                 return {"decision": "SHADOW_RESERVED", "token": token,
                         "authorizes_dispatch": False, "releases_resources": False}
@@ -214,6 +267,7 @@ class ShadowManagedStore:
         with closing(self._connect()) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
+                self._check_store(db)
                 _validate_journal(db)
                 if db.execute("SELECT state FROM managed_jobs WHERE job_id=?", (job_id,)).fetchone() != ("PENDING",):
                     raise ValueError("job not pending")
@@ -230,6 +284,7 @@ class ShadowManagedStore:
                                                    first.birth if valid else None, now, job_id))
                 db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,?,?,?)",
                            (job_id, state, "identity_observed" if valid else "identity_unknown", now))
+                self._check_store(db)
                 db.commit()
                 return {"state": state, "authorizes_dispatch": False, "releases_resources": False}
             except BaseException:
@@ -240,6 +295,7 @@ class ShadowManagedStore:
         with closing(self._connect()) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
+                self._check_store(db)
                 _validate_journal(db)
                 rows = db.execute("SELECT job_id,state,platform,pid,epoch,birth FROM managed_jobs ORDER BY job_id").fetchall()
                 result = []
@@ -254,6 +310,7 @@ class ShadowManagedStore:
                                    (job_id, new_state, "restart_or_identity_unverified", now))
                     result.append({"job_id": job_id, "state": new_state,
                                    "authorizes_dispatch": False, "releases_resources": False})
+                self._check_store(db)
                 db.commit()
                 return result
             except BaseException:
