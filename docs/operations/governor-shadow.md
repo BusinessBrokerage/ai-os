@@ -484,3 +484,18 @@ revision is still required. The fixture controller is not a trusted service
 identity, and the UUID is not proof against an authorized copy or rollback.
 No workload dispatch, reservation release, automatic recovery or installed
 host authority is introduced. Release HOLD; readiness 38/100; AWAITING_HUMAN.
+
+### Windows pinned-store preview fixture
+
+The native random local pipe now supports a bounded read-only preview request
+with RAM, VRAM and GPU requirement fields. The server requires the controller's
+store UUID and pinned peer identity, reads the shared fixture store, verifies
+identity again before returning, and never accepts client-supplied telemetry or
+reservation operations. Both ends reject malformed or authority-bearing output;
+WOULD_FIT remains advisory. Tests use actual Windows IPC across disposable
+processes, a retained reservation, missing inventory, wrong store identity,
+a real passive host sample and a synthetic positive control. The database bytes
+remain unchanged. The real sample still has active_jobs_known=false and returns
+HOLD. No installed broker, distinct principal, production trust, dispatch or
+resource release. PIR verify.command, host.ram, host.vram; no model measurements.
+Release HOLD, readiness 38/100, approval AWAITING_HUMAN.

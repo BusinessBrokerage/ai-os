@@ -251,6 +251,127 @@ print(json.dumps(fixture_status_client(name, ProcessIdentity("windows", int(pid)
                 child.communicate(timeout=5)
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_managed_preview_round_trip_and_missing_jobs(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        from tools.ai_forge.governor import Snapshot
+        from tools.ai_forge.governor_managed import ShadowManagedStore
+        from tools.ai_forge.governor_windows_fixture import fixture_preview_client, fixture_preview_server
+        parent = windows_identity(os.getpid())
+        script = """import json, sys
+from tools.ai_forge.governor_jobs import ProcessIdentity
+from tools.ai_forge.governor_windows_fixture import fixture_preview_client
+name, pid, epoch, birth = sys.argv[1:]
+print(json.dumps(fixture_preview_client(name, ProcessIdentity('windows', int(pid), epoch, birth),
+                                        ram_mib=100, vram_mib=0, gpu=False)))
+"""
+        with tempfile.TemporaryDirectory() as td:
+            store = ShadowManagedStore.create_fixture(Path(td) / "fixture.db")
+            good = lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True)
+            store.begin_fixture(job_id="prior", ram_mib=2400, vram_mib=0, gpu=False, sample=good)
+            before = hashlib.sha256(store.path.read_bytes()).hexdigest()
+            for jobs_known, expected_reason in ((True, "insufficient budget or GPU slot"),
+                                                 (False, "telemetry unavailable or stale")):
+                name = fixture_name()
+                with self.subTest(jobs_known=jobs_known), fixture_server(name) as server:
+                    child = subprocess.Popen(
+                        [sys.executable, "-B", "-c", script, name, str(parent.pid), parent.epoch, parent.birth],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    )
+                    try:
+                        deadline = time.monotonic() + 5
+                        while not fixture_connected(server):
+                            if child.poll() is not None or time.monotonic() >= deadline:
+                                self.fail("fixture client did not connect")
+                            time.sleep(0.01)
+                        sample = lambda: Snapshot(time.time(), 11001, 3000, 3000, 1000, "internal", jobs_known)
+                        fixture_preview_server(server, windows_identity(child.pid), store=store,
+                                               expected_store_id=store.store_id, sample=sample)
+                        output, errors = child.communicate(timeout=5)
+                        self.assertEqual(child.returncode, 0, errors.decode(errors="replace"))
+                        self.assertEqual(json.loads(output), {"mode": "shadow_preview", "decision": "HOLD",
+                            "reason": expected_reason, "authorizes_dispatch": False, "releases_resources": False})
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                        child.communicate(timeout=5)
+            self.assertEqual(hashlib.sha256(store.path.read_bytes()).hexdigest(), before)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_managed_preview_live_sample_and_positive_control(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from tools.ai_forge.governor import Snapshot, live_snapshot
+        from tools.ai_forge.governor_managed import ShadowManagedStore
+        from tools.ai_forge.governor_windows_fixture import fixture_preview_client, fixture_preview_server
+        parent = windows_identity(os.getpid())
+        with tempfile.TemporaryDirectory() as td, ThreadPoolExecutor(max_workers=1) as pool:
+            store = ShadowManagedStore.create_fixture(Path(td) / "fixture.db")
+            before = hashlib.sha256(store.path.read_bytes()).hexdigest()
+            actual = live_snapshot()
+            self.assertFalse(actual.active_jobs_known)
+            for sample, verdict in ((lambda: actual, "HOLD"),
+                                    (lambda: Snapshot(time.time(), 11000, 3000, 3000, 1000, "internal", True), "WOULD_FIT")):
+                name = fixture_name()
+                with fixture_server(name) as server:
+                    future = pool.submit(fixture_preview_client, name, parent, ram_mib=100, vram_mib=0, gpu=False)
+                    deadline = time.monotonic() + 0.8
+                    while not fixture_connected(server):
+                        if time.monotonic() >= deadline:
+                            self.fail("fixture did not connect")
+                        time.sleep(0.005)
+                    fixture_preview_server(server, parent, store=store, expected_store_id=store.store_id, sample=sample)
+                    result = future.result(timeout=2)
+                    self.assertEqual(result["decision"], verdict)
+                    self.assertIs(result["authorizes_dispatch"], False)
+                    self.assertIs(result["releases_resources"], False)
+            self.assertEqual(hashlib.sha256(store.path.read_bytes()).hexdigest(), before)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_managed_preview_client_rejects_forged_authority(self):
+        from tools.ai_forge.governor_windows_fixture import fixture_preview_client
+        parent = windows_identity(os.getpid())
+        name = fixture_name()
+        with fixture_server(name) as server, ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(fixture_preview_client, name, parent, ram_mib=100, vram_mib=0, gpu=False)
+            deadline = time.monotonic() + 0.8
+            while not fixture_connected(server):
+                if time.monotonic() >= deadline:
+                    self.fail("fixture did not connect")
+                time.sleep(0.005)
+            api = _Api()
+            self.assertIn(b'fixture_preview', _read_message(api, server, deadline))
+            _write_message(api, server, b'{"mode":"shadow_preview","decision":"WOULD_FIT","reason":"","authorizes_dispatch":true,"releases_resources":false}\n', deadline)
+            with self.assertRaises(ValueError):
+                future.result(timeout=2)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_managed_preview_wrong_pin_denied_before_sample(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        from tools.ai_forge.governor_managed import ShadowManagedStore
+        from tools.ai_forge.governor_windows_fixture import fixture_preview_server
+        parent = windows_identity(os.getpid())
+        with tempfile.TemporaryDirectory() as td:
+            store = ShadowManagedStore.create_fixture(Path(td) / "fixture.db")
+            wrong = ShadowManagedStore.create_fixture(Path(td) / "other.db")
+            sample = Mock()
+            name = fixture_name()
+            with fixture_server(name) as server, fixture_client(name, parent) as client:
+                self.assertTrue(fixture_connected(server))
+                deadline = time.monotonic() + 0.5
+                _write_message(_Api(), client, b'{"method":"fixture_preview","ram_mib":100,"vram_mib":0,"gpu":false}\n', deadline)
+                with self.assertRaises(PermissionError):
+                    fixture_preview_server(server, parent, store=store, expected_store_id=wrong.store_id, sample=sample)
+                sample.assert_not_called()
+                with self.assertRaises(TimeoutError):
+                    _read_message(_Api(), client, time.monotonic() + 0.02)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_invalid_messages_no_reply(self):
         parent = windows_identity(os.getpid())
         for data in (

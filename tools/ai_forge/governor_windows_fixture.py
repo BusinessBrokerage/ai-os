@@ -1,7 +1,8 @@
-"""Windows-only named-pipe fixture; fixed HOLD exchange, never dispatch."""
+"""Windows-only named-pipe fixture; read-only advisory exchanges, never dispatch."""
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import re
 import time
@@ -9,7 +10,10 @@ import uuid
 from contextlib import contextmanager
 from ctypes import wintypes as w
 
+from .governor import RAM_CAP_MIB, VRAM_CAPS_MIB, _number
+from .governor_ipc import _object_no_duplicates
 from .governor_jobs import ProcessIdentity, windows_identity
+from .governor_managed import ShadowManagedStore
 
 _PREFIX = r"\\.\pipe\aios-governor-fixture-"
 _INVALID = ctypes.c_void_p(-1).value
@@ -295,3 +299,72 @@ def fixture_status_client(name: str, expected_server: ProcessIdentity) -> dict:
         _check_deadline(deadline)
         return {"decision": "HOLD", "reason": "fixture-only",
                 "authorizes_dispatch": False, "releases_resources": False}
+
+
+_PREVIEW_FIELDS = {"method", "ram_mib", "vram_mib", "gpu"}
+_PREVIEW_RESULT_FIELDS = {"mode", "decision", "reason", "authorizes_dispatch", "releases_resources"}
+
+
+def _preview_json(raw: bytes) -> dict:
+    if not raw.endswith(b"\n") or raw.count(b"\n") != 1:
+        raise ValueError("invalid fixture preview frame")
+    value = json.loads(raw[:-1].decode("utf-8"), object_pairs_hook=_object_no_duplicates)
+    if type(value) is not dict:
+        raise ValueError("invalid fixture preview object")
+    return value
+
+
+def _preview_requirements(request: dict) -> None:
+    if (set(request) != _PREVIEW_FIELDS or request["method"] != "fixture_preview"
+            or not _number(request["ram_mib"]) or not _number(request["vram_mib"])
+            or request["ram_mib"] > RAM_CAP_MIB or request["vram_mib"] > VRAM_CAPS_MIB["internal"]
+            or type(request["gpu"]) is not bool or (not request["gpu"] and request["vram_mib"])):
+        raise ValueError("invalid fixture preview requirements")
+
+
+def _preview_result(result: dict) -> None:
+    if (set(result) != _PREVIEW_RESULT_FIELDS or result["mode"] != "shadow_preview"
+            or result["authorizes_dispatch"] is not False or result["releases_resources"] is not False
+            or (result["decision"], result["reason"]) not in (
+                ("WOULD_FIT", ""), ("HOLD", "telemetry unavailable or stale"),
+                ("HOLD", "insufficient budget or GPU slot"))):
+        raise ValueError("unrecognized fixture preview result")
+
+
+def _preview_frame(message: dict) -> bytes:
+    return json.dumps(message, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+
+
+def fixture_preview_server(handle, expected_client: ProcessIdentity, *, store: ShadowManagedStore,
+                           expected_store_id: str, sample) -> None:
+    """Use a controller-pinned fixture store; never reserve or authorize."""
+    deadline = time.monotonic() + _EXCHANGE_SECONDS
+    api = _Api()
+    fixture_peer(handle, expected_client, server_end=True)
+    if (type(expected_store_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", expected_store_id)
+            or expected_store_id != store.store_id):
+        raise PermissionError("fixture store pin mismatch")
+    request = _preview_json(_read_message(api, handle, deadline))
+    _preview_requirements(request)
+    fixture_peer(handle, expected_client, server_end=True)
+    result = store.preview_fixture(ram_mib=request["ram_mib"], vram_mib=request["vram_mib"],
+                                   gpu=request["gpu"], sample=sample)
+    _preview_result(result)
+    fixture_peer(handle, expected_client, server_end=True)
+    _write_message(api, handle, _preview_frame(result), deadline)
+
+
+def fixture_preview_client(name: str, expected_server: ProcessIdentity, *, ram_mib: float,
+                           vram_mib: float, gpu: bool) -> dict:
+    """One read-only request; reject missing, late or authority-bearing replies."""
+    deadline = time.monotonic() + _EXCHANGE_SECONDS
+    request = dict(method="fixture_preview", ram_mib=ram_mib, vram_mib=vram_mib, gpu=gpu)
+    _preview_requirements(request)
+    with fixture_client(name, expected_server) as handle:
+        api = _Api()
+        _write_message(api, handle, _preview_frame(request), deadline)
+        result = _preview_json(_read_message(api, handle, deadline))
+        _preview_result(result)
+        fixture_peer(handle, expected_server, server_end=False)
+        _check_deadline(deadline)
+        return result
