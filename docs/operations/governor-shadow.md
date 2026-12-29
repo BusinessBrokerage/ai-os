@@ -1690,3 +1690,46 @@ validate the control fixture before any new model generation; new
 isolated execution requires separate authorization. PIR-06A remains
 HOLD; no dispatch or release change, readiness 38/100, approval
 AWAITING_HUMAN.
+
+
+### Verifier-only offline positive control PASS (PIR-06A)
+
+At clean source `8cfb38792b1ef6c6be5d3966e5b71cbdadda2d79`, one separately
+authorized fresh 1,024 MiB/2-vCPU offline guest ran only the known-good
+control (no model, llama runtime, generated output, or hosted inference).
+The prior signed-manifest Node 26.15.1 binary is unchanged. Read-only
+ELF inspection found its DT_NEEDED list; the signed base manifest listed
+libc6/libgcc-s1/libstdc++6 and matching gcc-14-base, but not libatomic1.
+The Ubuntu libatomic1 14.2.0-4ubuntu2~24.04.1 amd64 package, 10,466 bytes,
+was fetched from the pinned 2026-10-29 Canonical snapshot and matched
+the [publisher download page](https://packages.ubuntu.com/uk/noble/amd64/libatomic1/download)
+SHA-256 `fe49cbbc7be753528380c724a8eef5f1e31dffa9221f692c5069048d81c7449d`.
+Published HTTPS digest matched; no separate apt archive signature claim.
+Only guest-local dpkg-deb extraction and scoped LD_LIBRARY_PATH were used.
+No host installation.
+
+**21/21 known-good fixed cases PASS**; guest guard and control exit 0,
+QEMU exit 0; reported service runtime 61 ms, CPU time 60 ms,
+systemd memory peak 4.5M and zero swap. Exact prior cooperative test
+suite unchanged, independently reviewed 256 MiB/16-task/zero-swap
+unprivileged service with private network/devices and Node permissions.
+This establishes the repaired verifier control works, not adversarial
+candidate containment, quality of previous model output, or production
+execution authority. The earlier unverified/incomplete candidate is
+not retroactively accepted. No second inference.
+
+Owned process exited; listener PID lists matched; base, seed, payload
+hashes matched. 302 samples, host peak RAM
+10601.36 MiB, VRAM 695 MiB external,
+VM wall 167.969 s including offline boot. Durable journal
+preserves completed observations, not proof of kill-on-supervisor-death.
+
+Ignored receipt `pir-governor-control-8cfb387.json` SHA-256 `f4165614fd790486d5240d8f696db6a5de3022984aa2e694b8e1ca1fd1db3cbc`;
+raw evidence under `governor-linux-fixture/control-8cfb387/`,
+journal SHA-256 `379d1cb31c038d981ba418b17f0d6a7667efb09242cd26747fce782fbcb6eb7b`,
+VM receipt SHA-256 `525a44179d6750bfb9357dae9502c627ab13ca5fef452011c298009686fda71d`.
+PIR verify.sandbox/command, host.ram/host.vram. Next new separately
+authorized actual coding trial must run control before generation,
+use bounded output and record actual model candidate outcome.
+PIR-06A remains HOLD; readiness 38/100, release HOLD,
+approval AWAITING_HUMAN.
