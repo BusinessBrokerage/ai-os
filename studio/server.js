@@ -19,7 +19,7 @@ import {
 } from './cloud-edge.js';
 import { createStudioRagAdapter } from './rag-lancedb.js';
 import { localAssistanceHandler } from './local-assistance.js';
-import { serveCollector } from './collector.js';
+import { serveCollector, serveDashboardCollector } from './collector.js';
 import {
   createBridgeEngine,
   routeTicketTier,
@@ -38,6 +38,8 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
 const HOST = '127.0.0.1';
 const collectorMode = isMainEntry(process.argv[1]) && process.argv[2] === '--collector-stdio';
+const managedDashboard = isMainEntry(process.argv[1]) && process.argv[2] === '--managed-dashboard';
+if (managedDashboard && !process.env.AIOS_DASHBOARD_STATE) throw new Error('Missing isolated state');
 const SAFE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const INCOMPATIBLE_KERNEL_TOKENS = ['cache_ext', 'gpu_ext'];
 const ALLOWED_RECIPES = new Set(['local-ci', 'export-bundle', 'compile-rust', 'repo-sync', 'recompile-rust', 'bootc-build']);
@@ -1289,6 +1291,7 @@ app.use(['/api/github', '/api/jobs', '/api/ci-trigger', '/api/sprint', '/api/pro
 // OS <-> AI Connecting Layer engine (strictly outside bootable OS image)
 const bridge = createBridgeEngine({
   rootDir: ROOT,
+  stateFilePath: managedDashboard ? path.join(process.env.AIOS_DASHBOARD_STATE, 'bridge.json') : undefined,
   getSeparationClean: () => Boolean(getCachedOsReadiness(false)?.separation?.clean),
   getTickets: () => ticketsList,
 });
@@ -2434,9 +2437,10 @@ function isMainEntry(argv1, moduleUrl = import.meta.url) {
 export { app, classifyFit, isMainEntry, loadDocs };
 
 if (isMainEntry(process.argv[1], import.meta.url)) {
-  const server = app.listen(collectorMode ? 0 : PORT, HOST, () => {
-    if (collectorMode) {
-      serveCollector(server, () => ({
+  const server = app.listen(collectorMode || managedDashboard ? 0 : PORT, HOST, () => {
+    if (collectorMode || managedDashboard) {
+      const serve = managedDashboard ? serveDashboardCollector : serveCollector;
+      serve(server, () => ({
         jobs: jobsMap, executions: tracker.active_executions, sprint: sprintLive.running,
         scheduled: sprintSchedule.enabled,
         untracked: process.getActiveResourcesInfo().filter((kind) => kind === 'ProcessWrap').length,

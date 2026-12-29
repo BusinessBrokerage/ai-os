@@ -1,5 +1,7 @@
-// Private, single-use stdin/stdout protocol. Never register an HTTP signing route.
+// Private stdin/stdout protocols. Never register an HTTP signing route.
 import { createHmac } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 function identity(value) {
   if (!value || value.platform !== 'windows' || value.epoch !== 'windows-filetime-v1'
@@ -80,6 +82,89 @@ export function serveCollector(server, snapshot) {
       process.stdout.write(`${frame.toString('base64')}\n`);
     } catch {
       reject();
+    }
+  });
+}
+
+// Only the inherited controller pipe can exercise this fixed lifecycle probe.
+// Keep it separate from HTTP jobs, whose status can be changed by the UI.
+export function serveDashboardCollector(server, snapshot) {
+  let child;
+  let birth;
+  let session;
+  let started = false;
+  let idleConfirmed = false;
+  const seen = new Set();
+  const reply = (value) => process.stdout.write(`${value}\n`);
+  const reject = () => {
+    child?.stdin.destroy();
+    process.exit(1);
+  };
+  process.stdin.on('error', reject);
+  process.stdin.on('end', () => {
+    child?.stdin.end();
+    server.close(() => process.exit(0));
+    setTimeout(reject, 1500).unref();
+  });
+  let input = Buffer.alloc(0);
+  let busy = false;
+  process.stdin.on('data', async (chunk) => {
+    if (busy || input.length + chunk.length > 4096) return reject();
+    input = Buffer.concat([input, chunk]);
+    const end = input.indexOf(10);
+    if (end === -1) return;
+    if (end !== input.length - 1) return reject();
+    busy = true;
+    try {
+      const request = JSON.parse(input.toString('utf8'));
+      input.fill(0);
+      input = Buffer.alloc(0);
+      if (request === 'start-probe' && idleConfirmed && !started) {
+        const state = snapshot();
+        if (attributedJobs(state, { pid: process.pid }, []) === null) return reject();
+        started = true;
+        child = spawn(process.execPath, ['-e',
+          'process.stdin.resume(); process.stdin.on("end",()=>process.exit(0)); setTimeout(()=>process.exit(1),30000)'],
+        { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+        child.stdin.on('error', reject);
+        await once(child, 'spawn');
+        reply(child.pid);
+      } else if (request === 'stop-probe' && child && child.exitCode === null) {
+        const closed = once(child, 'close');
+        child.stdin.end();
+        const [code] = await closed;
+        if (code !== 0) return reject();
+        child = undefined;
+        reply('stopped');
+      } else {
+        const { generation, challenge, key, process: owner, bindings } = request;
+        const current = JSON.stringify([generation, key, identity(owner)]);
+        if ((session && session !== current) || seen.has(challenge) || seen.size >= 128) return reject();
+        session = current;
+        seen.add(challenge);
+        const received = Date.now();
+        while (Date.now() <= received) await new Promise((resolve) => setTimeout(resolve, 2));
+        const state = snapshot();
+        if (child) {
+          if (child.exitCode !== null || child.signalCode !== null || state.untracked !== 1) return reject();
+          const worker = bindings?.[0]?.worker;
+          if (worker?.pid !== child.pid || bindings.length !== 1) return reject();
+          // The broker reads creation time from Windows. Bind it once to
+          // Studio's independently retained, still-live ChildProcess handle.
+          birth ??= identity(worker).birth;
+          state.jobs = new Map(state.jobs);
+          state.jobs.set('studio-probe', { id: 'studio-probe', status: 'running',
+            workerPid: child.pid, workerBirth: birth, gpu: false });
+          state.untracked -= 1;
+        }
+        const frame = studioFrame(request, state);
+        idleConfirmed = !child && attributedJobs(state, owner, bindings)?.length === 0;
+        reply(frame.toString('base64'));
+      }
+    } catch {
+      reject();
+    } finally {
+      busy = false;
     }
   });
 }

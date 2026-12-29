@@ -860,3 +860,31 @@ on Windows. One native Studio channel and five simulated channels reconciled
 under HOLD. A fabricated binding was rejected. Positive active attribution
 was tested with synthetic Node state only. The existing dashboard remained
 on its original PID. `host.ram`, `host.vram` peaks and IPC latency unmeasured.
+
+### Broker-managed dashboard lifecycle (isolated Windows test)
+
+`launch_studio(dashboard=True)` starts the normal dashboard routes and assets
+on an ephemeral IPv4 loopback port. The controller supplies temporary bridge
+and RAG storage and does not forward credentials. This is a separate process,
+not a sandbox for the shared repository. The primary dashboard is untouched.
+The controller retains the process handle, pins the listener and checks PID
+and FILETIME. The inherited channel accepts at most 128 challenges under
+one generation and key. Restart requires fresh provisioning.
+
+After an authenticated idle round, only the private channel can start one
+fixed disposable Node child. It reads no work, uses no model and exits on
+stdin closure or a 30-second timeout. Studio retains the child handle and
+checks the PID; the broker supplies and rechecks the Windows birth time.
+The probe is separate from HTTP jobs so a browser cannot cancel or relabel
+it. Additional untracked children or missing attribution invalidate a report.
+The broker's shadow reservation remains UNCERTAIN after exit and cannot be
+released automatically. Normal inference requests remain HOLD.
+
+PIR `verify.command`, `verify.sandbox`: run
+`python -B -m unittest -v tools.ai_forge.tests.test_governor_collectors`.
+Windows checks cover the dashboard HTML, JS, state, dry run and blocked
+chat, real worker binding, signed active inventory, broker and Node replay
+rejection, exit and retained budget. Five other sources, resource samples
+and the host scan are fixtures. No production service, exclusive gateway
+or live admission is verified. `host.ram`, `host.vram` peaks and IPC latency
+unmeasured.

@@ -185,16 +185,115 @@ with win.fixture_client(name, ProcessIdentity("windows", int(pid), epoch, birth)
                 if child.poll() is None:
                     child.kill()
 
-    @unittest.skipUnless(os.name == "nt", "Windows Studio pin")
-    def test_native_studio_in_process_round_and_replay(self):
+    def require_studio(self):
         import ctypes
-        import http.client
-        from tools.ai_forge.governor_studio_native import launch_studio
-        from tools.ai_forge.governor_collectors import _decode
         if ctypes.windll.shell32.IsUserAnAdmin():
             self.skipTest("non-elevated only")
         if not (Path(__file__).resolve().parents[3] / "studio/node_modules/express").is_dir():
             self.skipTest("Studio dependencies unavailable")
+
+    @unittest.skipUnless(os.name == "nt", "Windows Studio pin")
+    def test_managed_dashboard_real_worker_reconciliation(self):
+        import http.client
+        import json
+        from tools.ai_forge.governor_studio_native import launch_studio
+        self.require_studio()
+        with launch_studio(dashboard=True) as channel:
+            owner = channel.peer()
+            self.assertNotEqual(channel.port, 3000)
+            self.channels["studio"] = channel
+            self.broker = CollectorBroker({**self.pins, "studio": channel.pin})
+            origin = f"http://127.0.0.1:{channel.port}"
+            conn = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=3)
+
+            def request(path, body=None, status=200):
+                conn.request("GET" if body is None else "POST", path,
+                             None if body is None else json.dumps(body),
+                             {"Content-Type": "application/json", "Origin": origin})
+                response = conn.getresponse()
+                self.assertEqual(response.status, status)
+                return response.read()
+
+            try:
+                self.assertIn(b"local-assistance", request("/"))
+                self.assertIn(b"local-assistance", request("/app.js"))
+                state = json.loads(request("/api/state"))
+                ticket = state["tickets"][0]["id"]
+                dry = json.loads(request("/api/run", {"ticket_id": ticket, "backend": "dry-run"}))
+                self.assertEqual(dry["route"], "dry_run")
+                self.assertEqual(dry["local_tokens_used"], 0)
+                held = json.loads(request("/api/local-assistance", {"question": "test"}, 503))
+                self.assertEqual(held["decision"], "HOLD")
+            finally:
+                conn.close()
+            with self.assertRaises(PermissionError):
+                channel.start_probe()
+            self.observe(True)
+            sample = lambda: Snapshot(time.time(), 8000, 7000, 6000, 500, "external", True)
+            reserved = self.store.begin_fixture(job_id="studio-probe", ram_mib=64, vram_mib=0,
+                                                gpu=False, owner=owner, verify_owner=channel.peer,
+                                                sample=sample)
+            self.assertEqual(reserved["decision"], "SHADOW_RESERVED")
+            self.assertFalse(reserved["authorizes_dispatch"])
+            job = channel.start_probe()
+            self.assertEqual(job.owner, owner)
+            self.assertEqual(windows_identity(job.worker.pid), job.worker)
+            self.assertNotEqual(job.owner.pid, job.worker.pid)
+            self.store.bind_fixture(job.job_id, job.worker.pid, verify_owner=channel.peer)
+            self.processes = (owner, job.worker)
+            self.source_pins = {job.job_id: "studio"}
+            self.assertEqual(self.store.reconcile_fixture()[0]["state"], "OBSERVED")
+            self.observe(True)
+            generation = self.broker.generation
+            nonce = secrets.token_hex(16)
+            frame = channel.exchange(generation, nonce, time.monotonic() + 5)
+            with self.assertRaises(PermissionError):
+                channel.exchange(generation, nonce, time.monotonic() + 5)
+            with self.assertRaises(PermissionError):
+                channel.exchange(secrets.token_hex(16), secrets.token_hex(16), time.monotonic() + 5)
+            with patch.object(channel, "exchange", return_value=frame):
+                self.observe(False)
+            self.observe(True)
+            channel.stop_probe()
+            self.assertNotEqual(windows_identity(job.worker.pid), job.worker)
+            self.processes = ()
+            reconciled = self.store.reconcile_fixture()[0]
+            self.assertEqual(reconciled["state"], "UNCERTAIN")
+            self.assertFalse(reconciled["releases_resources"])
+            self.assertEqual(self.observe()["reason"], "reservation coverage mismatch")
+            blocked = self.store.begin_fixture(job_id="next", ram_mib=1, vram_mib=0,
+                                               gpu=False, sample=sample)
+            self.assertEqual(blocked["decision"], "HOLD")
+        self.assertNotEqual(windows_identity(owner.pid), owner)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Studio pin")
+    def test_dashboard_rejects_replayed_request_and_reaps_probe(self):
+        from dataclasses import asdict
+        from tools.ai_forge.governor_studio_native import launch_studio
+        self.require_studio()
+        with launch_studio(dashboard=True) as channel:
+            gen, challenge = secrets.token_hex(16), secrets.token_hex(16)
+            channel.exchange(gen, challenge, time.monotonic() + 5)
+            job = channel.start_probe()
+            # Bypass the Python replay guard to exercise Node's independent check.
+            with self.assertRaises(ValueError):
+                channel._command({"generation": gen, "challenge": challenge,
+                                  "process": asdict(job.owner), "key": channel.pin.key.hex(),
+                                  "bindings": [{"job_id": job.job_id, "worker": asdict(job.worker),
+                                                "gpu": False}]})
+            self.assertEqual(channel._child.wait(timeout=3), 1)
+        deadline = time.monotonic() + 3
+        while windows_identity(job.worker.pid) == job.worker:
+            if time.monotonic() >= deadline:
+                self.fail("disposable worker survived dashboard exit")
+            time.sleep(0.01)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Studio pin")
+    def test_native_studio_in_process_round_and_replay(self):
+        import http.client
+        from tools.ai_forge.governor_studio_native import launch_studio
+        from tools.ai_forge.governor_collectors import _decode
+        self.require_studio()
         with launch_studio() as channel:
             owner = channel.peer()
             self.assertEqual(channel.pin.process, owner)
