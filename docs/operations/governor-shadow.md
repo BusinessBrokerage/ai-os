@@ -668,3 +668,30 @@ This fixture does not isolate unrestricted same-user processes, verify a
 service-owned database or SQLite sidecars under a dedicated SID, or establish
 complete workload coverage. Native Linux retest and independent review remain
 outstanding. No model invocation or change to Studio admission.
+
+### Non-elevated Windows broker rehearsal
+
+Run `python -B -m tools.ai_forge.governor_windows_harness` from the repository
+root as a regular Windows user. No service setup, scheduler, elevation request,
+model or gateway is involved. The harness rejects elevated tokens, unknown
+group observations, impersonation and service groups before creating storage.
+It reads owner and DACL from native handles to the disposable directory,
+database and open DELETE-mode rollback journal before and after the exchange.
+The directory requires a protected user-only rule; files require exactly the
+inherited user-only rule. The probe transaction is rolled back.
+
+Both processes check the other process's token user and creation FILETIME
+against the expected peer and check the pipe's kernel-reported PID. A single
+fixed status exchange can only return HOLD. The client is reaped, first-instance
+pipe creation is rechecked, and the temporary tree is removed. Rejection tests
+cover wrong identity, unexpected ACLs, unknown and simulated elevated tokens,
+and interruption before a response. These observations do not authenticate a
+service, verify an impersonating client's effective token, defend against a
+malicious same-user process, or establish continuous path integrity. A separate
+approved service test still needs independent principal pins, a service-owned
+store, an explicitly allowed distinct client and a denied control. Never run
+this rehearsal as an elevated installer.
+
+PIR `verify.command`: native same-user exchange and interrupted cleanup passed
+on Windows. `host.ram`, `host.vram` peaks and IPC latency unmeasured.
+Dedicated SID, complete inventory and live admission remain unverified.

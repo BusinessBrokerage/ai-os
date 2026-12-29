@@ -1138,6 +1138,7 @@ class TestAiForge(unittest.TestCase):
                 "governor_telemetry.py",
                 "governor_windows_fixture.py",
                 "governor_windows_principal.py",
+                "governor_windows_harness.py",
                 "heal.py",
                 "judge.py",
                 "layers.py",

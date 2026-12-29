@@ -54,6 +54,7 @@ class _Api:
         bind(kernel, "QueryInformationJobObject", [w.HANDLE, ctypes.c_int, ptr, w.DWORD, dword_ptr], w.BOOL)
         bind(kernel, "LocalFree", [ptr], ptr)
         bind(kernel, "GetCurrentProcess", [], w.HANDLE)
+        bind(kernel, "OpenProcess", [w.DWORD, w.BOOL, w.DWORD], w.HANDLE)
         bind(advapi, "OpenProcessToken", [w.HANDLE, w.DWORD, handle_ptr], w.BOOL)
         bind(advapi, "GetTokenInformation", [w.HANDLE, w.DWORD, ptr, w.DWORD, dword_ptr], w.BOOL)
         bind(advapi, "ConvertSidToStringSidW", [ptr, ctypes.POINTER(ptr)], w.BOOL)
@@ -83,9 +84,10 @@ class _Api:
         if not ok:
             raise ctypes.WinError(ctypes.get_last_error())
 
-    def user_sid(self):
+    def user_sid(self, process=None):
         token = w.HANDLE()
-        self.check(self.OpenProcessToken(self.GetCurrentProcess(), 0x0008, ctypes.byref(token)))
+        handle = self.GetCurrentProcess() if process is None else process
+        self.check(self.OpenProcessToken(handle, 0x0008, ctypes.byref(token)))
         try:
             needed = w.DWORD()
             ok = self.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))

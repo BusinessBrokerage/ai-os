@@ -129,6 +129,86 @@ def _probe_store_access(api, store, *, denied):
                 raise ctypes.WinError(error)
 
 
+@unittest.skipUnless(os.name == "nt", "requires native Windows")
+class WindowsBrokerRehearsalTests(unittest.TestCase):
+    def setUp(self):
+        from tools.ai_forge import governor_windows_harness as harness
+        self.harness = harness
+        self.api = _Api()
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            self.skipTest("non-elevated fixture only")
+        self.sid = harness._ordinary_user(self.api)
+
+    def test_native_rehearsal_never_authorizes(self):
+        result = self.harness.rehearse()
+        self.assertEqual(result["owner_and_dacl"], ["directory", "sqlite", "journal"])
+        self.assertTrue(result["cleanup"])
+        self.assertEqual(result["decision"], "HOLD")
+        for field in ("dedicated_service_verified", "inventory_verified", "authorizes_dispatch"):
+            self.assertIs(result[field], False)
+
+    def test_unknown_token_stops_before_storage(self):
+        with patch.object(self.harness, "_current_token_groups", return_value=None), \
+                patch.object(self.harness, "create_private_fixture_store") as create:
+            with self.assertRaises(PermissionError):
+                self.harness.rehearse()
+            create.assert_not_called()
+
+    def test_simulated_elevated_token_stops_before_storage(self):
+        def elevated(token, kind, value, length, size):
+            self.assertEqual(kind, 20)
+            ctypes.cast(value, ctypes.POINTER(w.DWORD))[0] = 1
+            ctypes.cast(size, ctypes.POINTER(w.DWORD))[0] = length
+            return True
+
+        with patch.object(self.harness, "_Api", return_value=self.api), \
+                patch.object(self.api, "GetTokenInformation", elevated), \
+                patch.object(self.harness, "create_private_fixture_store") as create:
+            with self.assertRaises(PermissionError):
+                self.harness.rehearse()
+            create.assert_not_called()
+
+    def test_wrong_identity_and_unprotected_file_rejected(self):
+        peer = windows_identity(os.getpid())
+        with self.assertRaises(PermissionError):
+            self.harness._check_process(self.api, peer, "S-1-5-19")
+        with self.assertRaises(PermissionError):
+            self.harness._check_process(self.api, replace(peer, birth="0"), self.sid)
+        with tempfile.TemporaryDirectory() as root:
+            store = create_private_fixture_store(Path(root))
+            with self.assertRaises(PermissionError):
+                self.harness._check_acl(self.api, store.path, "S-1-5-19")
+            ordinary = Path(root) / "ordinary.sqlite"
+            ordinary.touch()
+            with self.assertRaises(PermissionError):
+                self.harness._check_acl(self.api, ordinary, self.sid)
+
+    def test_interrupted_exchange_reaps_child_pipe_and_store(self):
+        paths, children = [], []
+        name = fixture_name()
+        spawn = subprocess.Popen
+
+        def capture_child(*args, **kwargs):
+            children.append(spawn(*args, **kwargs))
+            return children[-1]
+
+        def capture_store(root):
+            paths.append(root)
+            return create_private_fixture_store(root)
+
+        with patch.object(self.harness, "create_private_fixture_store", capture_store), \
+                patch.object(self.harness, "fixture_name", return_value=name), \
+                patch.object(subprocess, "Popen", capture_child), \
+                patch.object(self.harness, "fixture_status_server", side_effect=PermissionError("abort")):
+            with self.assertRaisesRegex(PermissionError, "abort"):
+                self.harness.rehearse()
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].poll())
+        self.assertFalse(os.path.lexists(paths[0]))
+        with fixture_server(name):
+            pass
+
+
 class WindowsPipeFixtureTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_private_sqlite_denies_restricted_token_and_holds_after_owner_crash(self):
