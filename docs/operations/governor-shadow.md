@@ -695,3 +695,31 @@ this rehearsal as an elevated installer.
 PIR `verify.command`: native same-user exchange and interrupted cleanup passed
 on Windows. `host.ram`, `host.vram` peaks and IPC latency unmeasured.
 Dedicated SID, complete inventory and live admission remain unverified.
+
+### Dedicated virtual-account service plan (offline only)
+
+`python -B -m unittest -v tools.ai_forge.tests.test_governor_windows_service_plan`
+exercises a pure comparison of independently constructed controller pins and
+synthetic observations. No installation, elevation, service calls or live receipt
+ingestion are implemented. The proposed identity is a virtual service account
+whose **token user** is the dedicated SID. An enabled service group on a shared
+LocalService token does not meet this plan.
+
+1. The controller pins separate run and store IDs plus the broker, permitted
+   client and denied control's user SIDs, PIDs and creation FILETIMEs. A future
+   controller must obtain these independently from provisioning and retained
+   process handles, never from client claims.
+2. Require the pinned service owner and exact service-only DACL on the
+   protected directory, SQLite file and DELETE-mode journal. Reject additional
+   grants, missing objects and links.
+3. Bracket the denied control with two distinct HOLD exchanges, checking both
+   peers and the effective client SID. Require Windows error 5 on pipe open,
+   database read and database write by the separately pinned denied user.
+4. Require run-specific absence checks for both clients, broker, pipe,
+   service, journal, database and directory even after exchange failure.
+
+The fixture models these observations; it cannot prove their provenance,
+freshness, ordering or actual cleanup. PIR `verify.command`: six scenario
+tests passed, including denial and cleanup failures together. Native IPC
+latency and `host.ram`/`host.vram` peaks unmeasured. Every result remains
+HOLD; real elevated testing still requires separate authorization.
