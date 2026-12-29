@@ -1149,3 +1149,28 @@ child is reaped, before acknowledging the still-running wrapper. This does
 not measure counters after the entire unit exits; missing data remains HOLD. The mock offer-only fixture is staged
 separately, without verified native protocol or permission enforcement.
 PIR: verify.sandbox, verify.command, host.ram, host.vram.
+
+### BLD-03m / F11 and native offer: two offline controls remain HOLD
+
+At 1ebc2c2 (checkpoint 115), two separately scoped 1-GiB, 2-vCPU
+offline guests ran sequentially. F11 test (3.156 s) rejected systemctl
+stop exit 5 during cleanup; no success receipt, so earlier handshake and
+final counters are not established. The second fixture (1.611 s) rejected
+the ACP initialize frame before verifying the mock offer; guest cleanup
+marker 0. Both guest and launcher exits were 1, each host QEMU exit 0 with
+owned exit confirmed; no QEMU processes remained. Host peaks respectively
+10988.81/11773.76 MiB RAM and 95 MiB VRAM external; 160 samples each,
+166.000/165.953 s, pinned base and seeds unchanged. No real model or
+external provider calls, dispatch or release evidence. Receipts
+`pir-eaa-f11-handshake-hold-1ebc2c2.json` and
+`pir-eaa-native-offer-hold-1ebc2c2.json` in ignored performance state.
+A native retry requires authorization and fresh resource checks; trusted
+shared admission is still missing independently of both fixture results.
+PIR: verify.sandbox, verify.command, host.ram, host.vram.
+
+Prioritize the actual admission blocker over additional same-strategy canaries:
+trusted and complete active-job sources, fresh host telemetry, protected
+atomic shared reservations and controller-owned process identity, with
+crash reconciliation. Do not equate observed process enumeration or a
+consistent fixture store with authoritative host inventory. A successful
+offline control would still not authorize local model or hosted dispatch.

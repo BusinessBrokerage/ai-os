@@ -6,6 +6,7 @@ import re
 import select
 import stat
 import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -208,6 +209,41 @@ def check_worker(pid, image, parent=None):
         require(status.get('PPid','').strip()==str(parent),'fixed worker parent identity')
 
 
+def unit_absent(state,cg,handles):
+    """Only a fully observed absent unit and both exited PIDFDs permit skip."""
+    return (state.get('LoadState')=='not-found' and state.get('ActiveState')=='inactive'
+            and state.get('MainPID')=='0' and state.get('ControlGroup')==''
+            and not cg.exists() and len(handles)==2
+            and all(pidfd_exited(fd) for fd in handles))
+
+
+def stop_owned_unit(unit,cg,handles):
+    # The unique unit was verified absent before launch. If absence cannot be
+    # established, still try stopping this exact controller-owned unit.
+    try:
+        already_absent=unit_absent(unit_state(unit),cg,handles)
+    except (RuntimeError,OSError,ValueError,subprocess.SubprocessError):
+        already_absent=False
+    if already_absent:
+        return
+    result=subprocess.run(['systemctl','stop',unit],stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,timeout=6,check=False)
+    if result.returncode==0:
+        return
+    # Transient units can disappear between the precheck and exact stop call.
+    # Exit 5 is acceptable ONLY with fresh independent absence + exit evidence.
+    require(result.returncode==5 and unit_absent(unit_state(unit),cg,handles),
+            'control unit stop failed; absence unverified')
+
+
+def preserve_cleanup_failure(primary,cleanup):
+    if primary is None:
+        raise cleanup
+    # A previous protocol error is the primary failure, never masked by a
+    # subsequent stop/reap error. Python traceback retains this bounded note.
+    primary.add_note('control cleanup unverified: '+type(cleanup).__name__+': '+str(cleanup)[:250])
+
+
 def run_control():
     unit = require_control_guest()  # BEFORE any service or process action
     root = Path('/sys/fs/cgroup')
@@ -253,29 +289,33 @@ def run_control():
         require(child.returncode==0,'wrapper exit unverified')
         require_pipe_eof(child.stdout,deadline)
     finally:
+        primary=sys.exc_info()[1]
         if child is not None:
             try:
-                if child.stdin is not None and not child.stdin.closed: child.stdin.close()
-                subprocess.run(['systemctl','stop',unit],stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL,timeout=6,check=True)
-            finally:
                 try:
-                    if child.poll() is None:
-                        try: child.wait(timeout=6)
-                        except subprocess.TimeoutExpired:
-                            child.kill(); child.wait(timeout=5)
-                    until=time.monotonic()+3
-                    while cg.exists() and time.monotonic()<until:
-                        require(not members(cg),'remaining control processes')
-                        time.sleep(.05)
-                    require(not cg.exists(),'control cgroup remains')
-                    stopped=unit_state(unit)
-                    require(stopped['ActiveState']=='inactive' and stopped['MainPID']=='0','control unit not stopped')
-                    require(all(pidfd_exited(fd) for fd in handles),'control process still alive')
+                    if child.stdin is not None and not child.stdin.closed: child.stdin.close()
+                    stop_owned_unit(unit,cg,handles)
                 finally:
-                    for fd in handles: os.close(fd)
-                    for stream in (child.stdin,child.stdout):
-                        if stream is not None and not stream.closed: stream.close()
+                    try:
+                        if child.poll() is None:
+                            try: child.wait(timeout=6)
+                            except subprocess.TimeoutExpired:
+                                child.kill(); child.wait(timeout=5)
+                        until=time.monotonic()+3
+                        while cg.exists() and time.monotonic()<until:
+                            require(not members(cg),'remaining control processes')
+                            time.sleep(.05)
+                        require(not cg.exists(),'control cgroup remains')
+                        stopped=unit_state(unit)
+                        require(stopped['ActiveState']=='inactive' and stopped['MainPID']=='0',
+                                'control unit not stopped')
+                        require(all(pidfd_exited(fd) for fd in handles),'control process still alive')
+                    finally:
+                        for fd in handles: os.close(fd)
+                        for stream in (child.stdin,child.stdout):
+                            if stream is not None and not stream.closed: stream.close()
+            except BaseException as cleanup:
+                preserve_cleanup_failure(primary,cleanup)
     require(final is not None and acknowledged and len(handles)==2 and child.returncode==0,
             'final retention evidence incomplete')
     return {'scope':'one_offline_systemd_retention_control_no_model',
@@ -364,6 +404,63 @@ class F11RetentionControlTests(unittest.TestCase):
         for key in correct:
             bad=dict(correct); bad[key]='invalid'
             with self.assertRaises(RuntimeError): running_state(bad,correct['ControlGroup'],123)
+
+    def test_stop_skips_only_proven_absence(self):
+        state={'LoadState':'not-found','ActiveState':'inactive','MainPID':'0','ControlGroup':''}
+        cg=Path('/sys/fs/cgroup/system.slice/control.service')
+        with patch(__name__+'.unit_state',return_value=state), \
+                patch.object(Path,'exists',return_value=False), \
+                patch(__name__+'.pidfd_exited',return_value=True), \
+                patch.object(subprocess,'run') as stop:
+            stop_owned_unit('control.service',cg,[10,11])
+            stop.assert_not_called()
+            for handles in ([],[10]):
+                self.assertFalse(unit_absent(state,cg,handles))
+        with patch.object(Path,'exists',return_value=True), \
+                patch(__name__+'.pidfd_exited',return_value=True):
+            self.assertFalse(unit_absent(state,cg,[10,11]))
+        with patch.object(Path,'exists',return_value=False), \
+                patch(__name__+'.pidfd_exited',side_effect=[True,False]):
+            self.assertFalse(unit_absent(state,cg,[10,11]))
+        for key in state:
+            wrong=dict(state); wrong[key]='unexpected'
+            with patch.object(Path,'exists',return_value=False), \
+                    patch(__name__+'.pidfd_exited',return_value=True):
+                self.assertFalse(unit_absent(wrong,cg,[10,11]))
+
+    def test_stop_exit_five_requires_fresh_proof(self):
+        absent={'LoadState':'not-found','ActiveState':'inactive','MainPID':'0','ControlGroup':''}
+        running={'LoadState':'loaded','ActiveState':'active','MainPID':'123','ControlGroup':'/system.slice/control.service'}
+        cg=Path('/sys/fs/cgroup/system.slice/control.service')
+        from types import SimpleNamespace
+        for rc,after,ok in ((0,running,True),(5,absent,True),(5,running,False),(1,absent,False)):
+            with self.subTest(rc=rc,after=after):
+                with patch(__name__+'.unit_state',side_effect=[running,after]), \
+                        patch.object(Path,'exists',return_value=False), \
+                        patch(__name__+'.pidfd_exited',return_value=True), \
+                        patch.object(subprocess,'run',return_value=SimpleNamespace(returncode=rc)) as stop:
+                    if ok: stop_owned_unit('control.service',cg,[10,11])
+                    else:
+                        with self.assertRaises(RuntimeError): stop_owned_unit('control.service',cg,[10,11])
+                    stop.assert_called_once()
+        with patch(__name__+'.unit_state',side_effect=[running,absent]), \
+                patch.object(Path,'exists',return_value=False), \
+                patch.object(subprocess,'run',return_value=SimpleNamespace(returncode=5)):
+            with self.assertRaises(RuntimeError): stop_owned_unit('control.service',cg,[10])
+
+    def test_cleanup_error_preserves_primary(self):
+        primary=RuntimeError('protocol failure')
+        cleanup=RuntimeError('stop failure')
+        with self.assertRaisesRegex(RuntimeError,'protocol failure') as caught:
+            try:
+                raise primary
+            finally:
+                try: raise cleanup
+                except RuntimeError as err: preserve_cleanup_failure(primary,err)
+        self.assertIs(caught.exception,primary)
+        self.assertIn('stop failure',primary.__notes__[0])
+        with self.assertRaisesRegex(RuntimeError,'stop failure'):
+            preserve_cleanup_failure(None,cleanup)
 
     def test_default_gate_no_subprocess(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(subprocess,'Popen') as launch:

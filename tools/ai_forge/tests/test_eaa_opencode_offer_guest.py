@@ -4,6 +4,7 @@ Requires separate guest approval, pinned native ACP runtime and pre-exec
 Landlock write-operation proof. Never use on the live workstation. The only
 HTTP endpoint is a controller-owned guest loopback synthetic responder.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -187,6 +188,100 @@ def _read_proof(fd,deadline):
             raise ValueError('oversized write-scope proof')
 
 
+_ERROR_TAGS = {
+    'permission_denied': (b'permission denied', b'eacces'),
+    'not_permitted': (b'operation not permitted', b'eperm'),
+    'read_only': (b'read-only file system', b'erofs'),
+    'not_found': (b'no such file or directory', b'enoent'),
+    'out_of_memory': (b'out of memory', b'enomem'),
+    'landlock': (b'landlock',),
+    'sqlite': (b'sqlite', b'database'),
+    'config': (b'configuration', b'config'),
+    'plugin': (b'plugin',),
+    'cache': (b'cache',),
+    'socket': (b'socket',),
+    'network': (b'network', b'connect'),
+    'runtime': (b'runtime', b'bun'),
+    'directory': (b'directory', b'mkdir'),
+    'unsupported': (b'unsupported',),
+}
+
+
+def _stream_diagnostic(data):
+    """Only bounded shape, hash and fixed vocabulary; never return raw output."""
+    if type(data) is not bytes:
+        return {'available':False}
+    if len(data)>native.MAX_OUTPUT:
+        return {'available':True,'bytes':len(data),'over_limit':True}
+    lower=data.lower()
+    return {'available':True,'bytes':len(data),'over_limit':False,
+            'sha256':hashlib.sha256(data).hexdigest(),'newlines':data.count(b'\n'),
+            'ends_newline':data.endswith(b'\n'),'starts_json_object':data.startswith(b'{'),
+            'error_tags':[tag for tag,tokens in _ERROR_TAGS.items() if any(token in lower for token in tokens)]}
+
+
+def _counter_diagnostic(cg,filename,keys):
+    try:
+        with (cg/filename).open('rb') as stream:
+            raw=stream.read(4097)
+        if len(raw)>4096:
+            return None
+        result={}
+        for line in raw.decode('ascii').splitlines():
+            name,value=line.split()
+            if name in keys:
+                if name in result or not re.fullmatch(r'[0-9]{1,20}',value):
+                    return None
+                result[name]=int(value)
+        return result if set(result)==set(keys) else None
+    except (OSError,ValueError,TypeError):
+        return None
+
+
+def _initialize_diagnostic(child,cg,identity,server,output,error):
+    """Retain diagnostic facts, not an assertion of causation or readiness."""
+    def observe(fn):
+        try:
+            return fn()
+        except (OSError,RuntimeError,ValueError,TypeError,KeyError,AttributeError):
+            return None
+    rc=observe(child.poll)
+    members=observe(lambda:len(native._members(cg)))
+    same_identity=observe(lambda:native._identity(child.pid)==identity) if rc is None else None
+    with server._lock:
+        connections,failed=server._connections,server._failed
+    error_name=type(error).__name__
+    if error_name not in {'ValueError','RuntimeError','TimeoutError','OSError','PermissionError',
+                          'TypeError','KeyError','UnicodeError','RecursionError'}:
+        error_name='Other'
+    peak=observe(lambda:int((cg/'memory.peak').read_text()))
+    output=output if type(output) is dict else {}
+    return {'scope':'native_offline_offer_initialize_diagnostic','decision':'HOLD',
+            'dispatch_allowed':False,'release_evidence':False,'error_kind':error_name,
+            'returncode':rc,'member_count':members,'identity_matched':same_identity,
+            'peak_cgroup_bytes':peak,
+            'memory_events':_counter_diagnostic(cg,'memory.events',('max','oom','oom_kill')),
+            'pids_events':_counter_diagnostic(cg,'pids.events',('max',)),
+            'synthetic_connections':connections,'synthetic_listener_failed':failed,
+            'stdout':_stream_diagnostic(output.get('stdout')),
+            'stderr':_stream_diagnostic(output.get('stderr'))}
+
+
+def _capture_initialize(child,cg,identity,server,deadline):
+    output=None
+    try:
+        output=native._capture(child,deadline)
+        native._validate_initialize(output['stdout'])
+        if output['stderr']:
+            raise RuntimeError('unexpected native initialization stderr')
+        return output
+    except (ValueError,RuntimeError,OSError,TypeError,KeyError,RecursionError):
+        error=sys.exc_info()[1]
+        print('EAA_NATIVE_OFFER_DIAGNOSTIC='+json.dumps(
+            _initialize_diagnostic(child,cg,identity,server,output,error)),flush=True)
+        raise
+
+
 def _prompt_request(sid):
     if type(sid) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',sid):
         raise ValueError('invalid synthetic session identity')
@@ -309,10 +404,7 @@ def run_native_offer():
             proof=write_scope.validate_proof(_read_proof(proof_r,deadline),child.pid)
             os.close(proof_r); proof_r=None
             write_scope.verify_canaries(str(runtime),str(root),str(outside))
-            output=native._capture(child,deadline)
-            native._validate_initialize(output['stdout'])
-            if output['stderr']:
-                raise RuntimeError('unexpected native initialization stderr')
+            output=_capture_initialize(child,cg,identity,server,deadline)
             tree,handles=native._pin_native_tree(cg,child,identity,runtime_key)
             sid,session=native._exchange_session(child,cg,identity,runtime_key,tree,handles,output,work,deadline)
             write_scope.verify_canaries(str(runtime),str(root),str(outside))
@@ -401,6 +493,46 @@ class OfferControllerTests(unittest.TestCase):
                     b'POST / HTTP/1.1\r\nContent-Length: 999999\r\n\r\n{}'):
             with self.assertRaises((ValueError,TimeoutError)):
                 parse(bad)
+
+    def test_initialize_failure_diagnostic_is_bounded_and_never_licenses_retry(self):
+        # Fake private bytes must never appear in the diagnostic, even if they
+        # look like credentials, paths, or exception messages.
+        private=b'Permission denied /private/secret-key-value EACCES\n'
+        self.assertEqual(_stream_diagnostic(None),{'available':False})
+        self.assertTrue(_stream_diagnostic(b'x'*(native.MAX_OUTPUT+1))['over_limit'])
+        self.assertEqual(_stream_diagnostic(b'')['bytes'],0)
+        child=Mock(pid=42)
+        child.poll.return_value=1
+        server=Mock(_lock=threading.Lock(),_connections=0,_failed=False)
+        with patch.object(native,'_capture',return_value={'stdout':b'', 'stderr':private}), \
+                patch.object(native,'_members',return_value=set()), \
+                patch.object(Path,'read_text',return_value='2048'), \
+                patch(__name__+'._counter_diagnostic',return_value=None), \
+                patch('builtins.print') as printed:
+            with self.assertRaisesRegex(ValueError,'invalid ACP frame'):
+                _capture_initialize(child,Path('unused'),None,server,time.monotonic()+1)
+            marker=printed.call_args.args[0]
+            self.assertTrue(marker.startswith('EAA_NATIVE_OFFER_DIAGNOSTIC='))
+            self.assertNotIn('secret-key-value',marker)
+            self.assertNotIn('/private',marker)
+            receipt=json.loads(marker.split('=',1)[1])
+            self.assertEqual(receipt['returncode'],1)
+            self.assertEqual(receipt['member_count'],0)
+            self.assertEqual(receipt['stdout']['bytes'],0)
+            self.assertEqual(receipt['stderr']['sha256'],hashlib.sha256(private).hexdigest())
+            self.assertEqual(receipt['stderr']['error_tags'],['permission_denied'])
+            self.assertFalse(receipt['dispatch_allowed'])
+        with patch.object(native,'_capture',side_effect=TimeoutError('secret-key-value')), \
+                patch.object(native,'_members',return_value={42}), \
+                patch.object(Path,'read_text',return_value='2048'), \
+                patch(__name__+'._counter_diagnostic',return_value=None), \
+                patch('builtins.print') as printed:
+            with self.assertRaises(TimeoutError):
+                _capture_initialize(child,Path('unused'),None,server,time.monotonic()+1)
+            receipt=json.loads(printed.call_args.args[0].split('=',1)[1])
+            self.assertEqual(receipt['stdout'],{'available':False})
+            self.assertEqual(receipt['error_kind'],'TimeoutError')
+            self.assertNotIn('secret-key-value',printed.call_args.args[0])
 
     def test_completion_rejects_tool_and_permission_events(self):
         sid='ses_fixture'
