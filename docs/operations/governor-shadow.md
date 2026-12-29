@@ -1604,3 +1604,48 @@ Serial SHA-256 `cf81534411af08f13e97b606aa34a5924387e8bafd6495fed62f7dbf1ab79257
 verification/sandbox timing and actual live dispatch unmeasured.
 No projection, routing/admission or release change. Readiness 38/100,
 release HOLD, approval AWAITING_HUMAN.
+
+
+### Interrupted real-helper offline CPU pilot (PIR-06A)
+
+At clean source `ee97ab11d291b50623dab1e8e0df87dee51aa707`, one
+human-authorized disposable offline Linux VM was launched to draft a
+real paired-latency helper, not a production Studio assignment. Reused the
+pinned Qwen Coder CPU model and attested llama.cpp runtime; planned 1,024
+context, two CPU threads and at most 384 generated tokens. Node 26.15.1
+Linux x64 archive SHA-256 `382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae`
+matched the official signed SHASUMS256 manifest; GPG VALIDSIG fingerprint
+`890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4` matches the Node project
+release key list. Trust relies on publisher keyring identity, not local
+web-of-trust certification. No host model/code execution or Node installation.
+
+Independent review cleared the corrected fixture: 21 fixed cooperative tests
+including actual NaN and infinities, a known-good reference control, distinct
+VM contexts and restricted unprivileged Node verifier. JSON-observable
+mutation checks do not prove nonmutation of nonfinite values, and these
+cases are not adversarial-proof validation or a basis for patch adoption.
+The original prepared fixture was never launched; corrected v2 was the sole
+launch. Admission was only a manual test preflight, not a shared reservation.
+
+**INTERRUPTED, no recorded inference or candidate.** Preflight measured
+10,469.398 MiB RAM used, 5,552.301 MiB available, 16,705.180 MiB commit
+headroom and 695 MiB VRAM (external). The 2,304 MiB/2-vCPU offline QEMU
+process was observed, then the command transport disconnected during boot;
+recovery reported an executor key change. Serial ends in network-wait/boot
+with no guest guard or generation markers. On reconnect the owned PID was
+absent, no QEMU process was seen, and all three existing listener PIDs were
+unchanged. Base, seed and payload hashes matched after reconnect. The
+supervisor did not emit its final receipt; exit codes, actual inference
+count, peak resources and post-launch latency are unknown, not zero or model
+failure. No second VM or inference was launched, no patch was adopted.
+
+Ignored state receipt `pir-governor-real-helper-interrupted-ee97ab1.json`
+SHA-256 `9abe444e796dfec5b6db40f83f278ddceeb06a174f308e68084af2910ef0fcdb`;
+raw source, payload, serial, and input receipt under
+`governor-linux-fixture/real-helper-ee97ab1-v2/`. This interruption is not
+comparable to prior model-quality runs and must not enter their reward or
+speed statistics. PIR: verify.sandbox, verify.command, model.generation,
+model.tokens, host.ram, host.vram; no completed-run timing or quality metrics.
+Next: a separately authorized fresh run with reliable supervision and the
+same caps, only after fresh headroom checks. Assignment remains HOLD;
+readiness 38/100, release HOLD, approval AWAITING_HUMAN.
