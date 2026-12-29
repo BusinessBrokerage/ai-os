@@ -1783,3 +1783,30 @@ completion candidate; do not promote complex builder route on this
 result. Escalate this task for review or split future distinct tasks,
 not another same-ticket generation. PIR-06A HOLD; readiness 38/100,
 release HOLD, approval AWAITING_HUMAN.
+
+### Distinct offline bounded FIFO pilot (PIR-02A)
+
+Source a59efb2d044786e7bb44c888387adf92edecaf68; exact separately
+authorized offline fixture. Qwen2.5-Coder-1.5B-Instruct Q4_K_M,
+llama.cpp b11960, CPU two threads, 1024 context, 256 output budget,
+manual ChatML. Positive control 10/10 PASS before generation.
+Runtime PASS; candidate FAIL 1/10 (only zero capacity passed).
+The candidate mutates the input with push/shift and returns the
+original array, violating the immutable/fresh-array contract.
+First pass 0, recovered 0, verified 0; no adoption or repeat of
+this pilot. No general model ranking or adversarial containment claim.
+
+Wrapper 6.324 s; load 1326.08 ms; prompt 140 tokens/1325.06 ms;
+87 decode runs/3744.99 ms (23.23 reported tok/s); 227 reported
+evaluation tokens, exact generated tokens unknown. Verification wrapper
+0.159 s; guest exit 1, QEMU exit 0, owned exit confirmed. Guest
+sampled cgroup peak 944062464 bytes; host 323 samples, peak RAM
+13003.8125 MiB, peak VRAM 709 MiB external; total VM 179.906 s.
+Listeners and base/seed/payload integrity unchanged.
+Receipt pir-governor-fifo-a59efb2.json SHA-256
+d7381820ce55f433e7ade3341b3cf99f3401f1f9bb424682429ddd1dfdade15e;
+raw evidence governor-linux-fixture/fifo-a59efb2/; journal SHA-256
+f329be05b7a96616274ac6cd3a1e36071fadf25f6356dc6358e809e28d216686;
+VM receipt SHA-256 20e67193260497748bb7a9fc8ea37810355334962183465577a9a5bc98a276d0.
+PIR-02A remains HOLD, parent live attempts zero. No host model call,
+live dispatch, authorization or release change.

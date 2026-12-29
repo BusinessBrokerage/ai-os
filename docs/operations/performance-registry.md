@@ -272,9 +272,43 @@ six edge cases) run in the ordinary Studio suite.
 
 For the next distinct local pilot, PIR-02A is decomposed into a one-function
 bounded FIFO append slice with fixed, supervisor-owned boundary cases. The
-manifest remains advisory and HOLD; no model has executed that slice. Do not
-send the complete timer, buffer, clock and overflow logic in one tiny-model
-prompt. A separately authorized isolated trial may verify this slice before
-subsequent integration; no permission follows from a successful unit test.
+manifest remains advisory and HOLD. The separately authorized slice ran
+once: runtime PASS, fixed control 10/10, candidate 1/10 FAIL due to input
+mutation. No adoption, same-pilot repeat or live dispatch. Details and
+receipt pin are in governor-shadow.md. No permission follows from a
+successful unit test.
 PIR operations: verify.command, retrieval.query, api.request, ui.render;
 no speedup or live measurements claimed from implementing the reference.
+
+
+### Small-model optimization research (proposed, not measured gains)
+
+The FIFO wrapper took 6.324 s of 179.906 s VM wall time (~3.5%).
+The remainder includes isolation, boot, I/O and verification; it is not
+all removable overhead. Prioritize verified work per wall-clock minute,
+not only decoding throughput.
+
+- Use [llama.cpp grammar constraints](https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md)
+  to test an allowlisted structured edit plan, with deterministic application
+  and independent fixed tests. Grammar constrains syntax, not semantics.
+  If deterministic code already solves a task, skip the model.
+- [Self-Debugging](https://arxiv.org/abs/2304.05128) supports experimenting
+  with execution feedback and a bounded repair on future distinct tasks,
+  not retrying rejected pilots. Separate examples from held-out tests.
+- Profile prompt processing and decoding separately with
+  [llama-bench](https://github.com/ggml-org/llama.cpp/blob/master/tools/llama-bench/README.md);
+  pin model/runtime/quantization and context, compare 1 vs 2 CPU threads
+  within the authorized VM, track cold/warm states and actual verified
+  success, latency and resource peaks. No extrapolation to GPU performance.
+- [Qwen Coder family](https://qwenlm.github.io/blog/qwen2.5-coder-family/)
+  distinguishes base completion and instruction models. Keep 1.5B as a
+  structured/scout candidate; use existing Qwen3.5-4B as a later builder
+  candidate, only with new authorization and trusted admission. No new
+  model download or unmeasured quantization promotion.
+- A reusable isolated worker could amortize setup across distinct approved
+  tasks, but needs independent task reset, trusted reservations, stale
+  telemetry HOLD, and crash reconciliation before live dispatch. Do not
+  enable persistence or loosen resource ceilings based on this research.
+
+All recommendations are research hypotheses. No runtime, policy or
+admission change; no inferred speedup; readiness/release remain unchanged.

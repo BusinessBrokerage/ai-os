@@ -40,7 +40,24 @@
         "verifier": "Supervisor-owned fixed cases for empty, partial, exact capacity, overflow, capacity one, zero, preserved order, immutable input, fresh array; no code or test modification by generator.",
         "max_new_attempts": 1,
         "dispatch_authorized": false,
-        "requires_separate_isolated_pilot_authorization": true
+        "requires_separate_isolated_pilot_authorization": true,
+        "actual_isolated_attempts": 1,
+        "same_pilot_retry_allowed": false,
+        "offline_result": {
+          "source_revision": "a59efb2d044786e7bb44c888387adf92edecaf68",
+          "model": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+          "quantization": "Q4_K_M",
+          "runtime_result": "PASS",
+          "candidate_verification": "FAIL",
+          "fixed_cases_passed": 1,
+          "fixed_cases_total": 10,
+          "first_pass": 0,
+          "recovered_pass": 0,
+          "verified_pass": 0,
+          "receipt": "pir-governor-fifo-a59efb2.json",
+          "receipt_sha256": "d7381820ce55f433e7ade3341b3cf99f3401f1f9bb424682429ddd1dfdade15e",
+          "candidate_adopted": false
+        }
       }
     },
     {
