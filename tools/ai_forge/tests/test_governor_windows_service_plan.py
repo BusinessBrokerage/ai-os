@@ -1,4 +1,12 @@
+import os
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
 import unittest
+import uuid
 from dataclasses import replace
 
 from tools.ai_forge.governor_windows_service_plan import (
@@ -92,3 +100,85 @@ class ServicePlanTests(unittest.TestCase):
         for item in self.s.absent:
             missing = tuple(x for x in self.s.absent if x != item)
             self.check(replace(self.s, absent=missing, after=None), "positive_after", "cleanup")
+
+
+@unittest.skipUnless(os.name == "nt", "Windows Framework compiler required")
+class ServiceFixtureCompileTests(unittest.TestCase):
+    def test_fixed_service_source_compiles_without_provisioning(self):
+        """Compile the candidate only; never start a service or create an account in CI."""
+        framework = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
+        compiler = framework / "csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
+        source = Path(__file__).resolve().parents[1] / "fixtures" / "windows_service_boundary.cs"
+        self.assertTrue(source.is_file())
+        with tempfile.TemporaryDirectory(prefix="aios-service-compile-") as temp:
+            output = Path(temp) / "fixture.exe"
+            result = subprocess.run([
+                str(compiler), "/nologo", "/target:exe", "/platform:x64",
+                "/warnaserror+", f"/out:{output}", "/reference:System.dll",
+                "/reference:System.Core.dll", "/reference:System.ServiceProcess.dll", str(source),
+            ], cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(output.is_file())
+            self.assertGreater(output.stat().st_size, 0)
+            # Only the pure argument guard, never a service/client/denial mode.
+            self_check = subprocess.run([str(output), "self-check"], cwd=temp,
+                                        capture_output=True, timeout=5, check=False)
+            self.assertEqual(self_check.returncode, 0)
+            preflight = source.with_name("windows_service_preflight.ps1")
+            ps = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            run, store = uuid.uuid4().hex, uuid.uuid4().hex
+            source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+            binary_hash = hashlib.sha256(output.read_bytes()).hexdigest()
+            args = [str(ps), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(preflight),
+                    "-Run", run, "-StoreID", store, "-SourcePath", str(source), "-SourceSHA256", source_hash,
+                    "-BinaryPath", str(output), "-BinarySHA256", binary_hash]
+            observed = subprocess.run(args, cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(observed.returncode, 0, observed.stdout + observed.stderr)
+            result = json.loads(observed.stdout)
+            self.assertEqual(result["decision"], "HOLD")
+            self.assertEqual((result["run"], result["store_id"]), (run, store))
+            self.assertEqual((result["source_sha256"], result["binary_sha256"]), (source_hash, binary_hash))
+            for key in ("authorizes_dispatch", "model_invoked", "dedicated_service_verified", "inventory_verified", "bounded_cleanup_verified"):
+                self.assertIs(result[key], False)
+            for key in ("fixture_root_absent", "service_absent", "denied_account_absent"):
+                self.assertIs(result[key], True)
+            # Negative control: incorrect binary pin must reject before any provision.
+            wrong = args[:-1] + ["0" * 64]
+            rejected = subprocess.run(wrong, cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Artifact hash mismatch", rejected.stderr)
+            same_pin = list(args)
+            same_pin[same_pin.index("-StoreID") + 1] = run
+            rejected = subprocess.run(same_pin, cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Distinct lowercase run/store pins required", rejected.stderr)
+
+    def test_controller_preparation_sources_parse_and_native_declarations_compile(self):
+        """Validate source-only helpers without loading or invoking provisioning functions."""
+        system = Path(os.environ["SystemRoot"])
+        ps = system / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        compiler = system / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
+        folder = Path(__file__).resolve().parents[1] / "fixtures"
+        with tempfile.TemporaryDirectory(prefix="aios-service-source-") as temp:
+            for name in ("windows_service_preflight.ps1", "windows_service_launcher.ps1", "windows_service_staging.ps1"):
+                path = folder / name
+                env = {**os.environ, "AIOS_FIXTURE_PARSE_PATH": str(path)}
+                parse = subprocess.run([str(ps), "-NoProfile", "-NonInteractive", "-Command",
+                    "$t=$null;$e=$null;$null=[System.Management.Automation.Language.Parser]::ParseFile($env:AIOS_FIXTURE_PARSE_PATH,[ref]$t,[ref]$e);if($e.Count){$e|Out-String|Write-Output;exit 1}"],
+                    cwd=temp, env=env, capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(parse.returncode, 0, name + ": " + parse.stdout + parse.stderr)
+                if name == "windows_service_preflight.ps1":
+                    continue
+                text = path.read_text(encoding="utf-8")
+                match = re.search(r"Add-Type -TypeDefinition @(['\"])\n(.*?)\n\1@", text, re.S)
+                self.assertIsNotNone(match, name)
+                source = Path(temp) / (name + ".cs")
+                source.write_text(match.group(2), encoding="utf-8")
+                result = subprocess.run([str(compiler), "/nologo", "/target:library", "/warnaserror+",
+                    f"/out:{source.with_suffix('.dll')}", str(source)], cwd=temp, capture_output=True,
+                    text=True, timeout=30, check=False)
+                self.assertEqual(result.returncode, 0, name + ": " + result.stdout + result.stderr)

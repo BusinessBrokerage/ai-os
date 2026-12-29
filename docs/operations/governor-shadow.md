@@ -1921,3 +1921,57 @@ live dispatch. References: [QueryServiceStatusEx](https://learn.microsoft.com/wi
 [QUERY_SERVICE_CONFIGW](https://learn.microsoft.com/windows/win32/api/winsvc/ns-winsvc-query_service_configw).
 PIR `verify.command`: 14 principal tests in 0.011 s; service IPC latency and
 resource peaks unmeasured. No model invocation, inventory trust or release change.
+
+### Disposable Windows service boundary candidate (preparation only)
+
+The operator authorized a single disposable service and distinct standard-user
+negative-control account. This is not authorization for a persistent service,
+arbitrary elevated commands, real client dispatch, or changes to existing
+accounts/services. The current non-elevated shell must not provision either.
+`tools/ai_forge/fixtures/windows_service_boundary.cs` is a fixed-purpose
+candidate; the read-only `windows_service_preflight.ps1` verifies independent
+artifact/run pins and checks unused service, account and directory names. The
+candidate has no model or arbitrary-command entry point. Its fixed pipe
+responses are HOLD only. Compilation, self-check and preflight are not
+evidence that any dedicated account, DACL or live store was exercised.
+
+The fixed C# service candidate uses a real Windows SQLite library and
+rollback-journal transaction, rejects remote pipe clients, checks exact
+principal/FILETIME and effective identification-only thread token, and intends
+service-owned cleanup. The separate `windows_service_staging.ps1` contains
+candidate staging/cleanup functions and exact ACL construction; none of those
+mutating functions have been invoked. `windows_service_launcher.ps1` is read-only
+and verifies the supplied executable pin, current process identity and medium,
+non-elevated token while retaining a read handle. It deliberately does not
+launch a positive client or trust a controller. Native read-only launcher
+preparation observed the expected token and artifact pin in 595.011 ms;
+controller provenance and retained client remain unavailable. A pure stage-plan
+call obtained the SCM-derived SID, parsed all four candidate ACL descriptors,
+and rejected a wrong SID; the fixture root remained absent. These observations
+are not live ACL/access evidence. Twenty-two focused tests passed, including C#
+compilation, pure self-check, helper source parsing/compilation, real absent
+namespace checks and wrong-hash/shared-pin rejection. PIR `verify.command`;
+no model invocation, native service latency or resource high-water measurement.
+
+Before a single native run, an independently reviewed controller must:
+
+1. Recheck host RAM/VRAM, verify a normal non-elevated parent, pin the exact
+   source and binary, and create a fresh protected local fixture root. Obtain
+   real UAC elevation from the operator, not a bypass or borrowed token.
+2. Keep the executable/control files administrator-write only, independently
+   pin the exact SCM image and virtual account, and require the dedicated
+   service to own its private SQLite directory and actual DELETE journal.
+3. Hold independent process handles and creation identities for the positive
+   and denied clients. The same positive process must remain alive through
+   both fixed exchanges around the exact access-denied control. Require
+   verified effective client TokenUser and identification-only reversion.
+4. Require the exact service/pipe/store identities, denial error 5 on all three
+   denied operations, bounded resource observations, and verified cleanup of
+   every owned object/process. No service reuse, broad ACLs, ownership
+   takeover, or retries to manufacture evidence; absent or ambiguous data
+   stays HOLD. Do not start the service until an executable cleanup plan is
+   verified. No native run has occurred in this preparation step.
+
+References: [CreateServiceW](https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-createservicew),
+[Named Pipe Security and Access Rights](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights),
+[CreateNamedPipeW](https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew).
