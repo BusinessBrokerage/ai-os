@@ -1,0 +1,191 @@
+# Device portability and scale-out: AI-OS and AI-OS Studio
+
+Date: 2026-12-30. Baseline: `86bc1b7e5857d030886312e928bb7de0231e2b45`.
+Source: owner-directed product design requirement (2026-12-30): design both
+products to adapt to future devices and compute tiers. This is a proposed
+research/design packet, not an accepted ADR, supported-device certification,
+runtime implementation, or authorization. All additional platform and
+performance claims are UNMEASURED. No new external dependency is proposed.
+
+## Shared DNA, separate products
+
+The product distinction in [architecture separation](../ARCHITECTURE_SEPARATION.md)
+is fundamental. **AI-OS (Product A)** scales the on-device intelligence and
+verified execution loop; **Studio (Product B)** scales the engineering and
+verification pipeline across qualified workers. No Studio/Forge/coordinator
+dependency in the bootable image. Both should consume compatible *versioned
+data descriptions* of capabilities and workload requirements, not share a
+privileged scheduler, control plane, credential or admission decision.
+
+| Claim ID | Design requirement | Existing integration reference |
+|---|---|---|
+| RT-10-C01 | Portable deterministic intelligence core; platform-specific adapters below stable interfaces | [Frozen architecture](../ARCHITECTURE.md), `crates/ai-osd-core/src/{hardware,intent,protocol}.rs`, `crates/ai-hw-probe/` |
+| RT-10-C02 | Measured device profile selects bounded CPU/GPU/accelerator and context; fallback to deterministic features when unsupported | [ADR-002](../adr/002-hardware-and-model-matrix.md), [RT-02](AI-OS-RUNTIME-RESEARCH-INDEX.md), `benchmarks/models.manifest.json` |
+| RT-10-C03 | Independent OS port qualification: boot, drivers, containment, memory, power, rollback and compatible persistent state | [ADR-001](../adr/001-kernel-and-os-base.md), [ADR-003](../adr/003-taint-security-and-sandbox.md), [RT-07](AI-OS-RUNTIME-RESEARCH-INDEX.md) |
+| RT-10-C04 | Crypto-agile device identity and policy integrity; consensus optional | Post-quantum migration research below |
+| ST-P01 | Studio advertises capability and resource envelopes per worker; schedule independently verifiable tasks, not merely maximum agents | [Governor](../operations/governor-shadow.md), [engineering acceleration](../operations/engineering-acceleration.md) |
+| ST-P02 | Heterogeneous worker results preserve exact task/source/model/verifier identity; remote workers have separate trust and failure domains | [Knowledge transfer](../operations/knowledge-transfer.md), [PIR](../operations/performance-registry.md) |
+| ST-P03 | Scale-up/out only when matched verified throughput improves without violating safety, correctness or cost limits | [PIR](../operations/performance-registry.md) |
+| ST-P04 | Measure identity and audit integrity overhead independently of routing and useful compute | Post-quantum migration research below |
+
+## Target device classes (roadmap, not support promises)
+
+| Class | Product A: runtime candidate | Product B: engineering candidate |
+|---|---|---|
+| Below the existing Tier 0 floor | Deterministic/manual features only; autonomous AI suspended | Read-only planning and bounded deterministic tooling if separately qualified; no model dispatch on unqualified host |
+| CPU-only x86-64 | Small qualified model and tools, optional acceleration unavailable | Lightweight scout, retrieval, test and build jobs when independently admitted |
+| Laptop / 16 GB + RTX 3060 reference | One resident GPU model, existing RAM/VRAM caps and display/power rules | Current Studio target; independently admitted single GPU resident and resource-aware concurrent light lanes |
+| Unified-memory APU | Shared physical RAM ledger, no double-counted GPU "free" memory; baseline UMA policy | Same measured resource topology, separate Studio admission and worker budgets |
+| High-memory workstation / multiple accelerators | Separate reviewed device profiles; model replicas, larger models or parallelism only after explicit qualification | Parallel independent verification/build/model jobs with per-device and aggregate reservations, output reconciliation |
+| ARM64, embedded, future NPU/GPU, other Linux bases | Port-specific image, boot chain, platform driver/backend and semantic/sandbox tests; no presumption of existing support | Worker adapter and deterministic verifier qualification per OS/ISA/runtime; unsupported => HOLD |
+| Distributed workstation/server fleet | Standalone offline-first remains usable; optional remote inference is a separate consent/trust proposal | Opt-in remote workers with isolation, data locality, admission and exact artifact/receipt validation; no automatic pooling |
+
+Reference invariants stay unchanged: stock Bazzite NVIDIA-open production baseline,
+one resident GPU model on current hardware, aggregate RAM ceiling 13,500 MiB,
+VRAM 5,300 MiB internal/4,800 MiB external, and Tier 0 autonomous suspension
+below 8,192 MB RAM or four physical cores. The existing UMA rule applies only
+as defined by the baseline. No extrapolation or upward learning of these limits.
+New classes require independently reviewed envelopes and a gated implementation.
+A stronger device cannot bypass policy, taint, human approval or verification.
+
+## Candidate portable capability record (conceptual; no schema/ABI change)
+
+- Version, device/worker ID, trust domain, OS/ISA, boot/driver/runtime and binary
+  identities, supported instruction sets, accelerator kind and exact backend
+  features, physical cores/topology and affinity, memory kind (unified/discrete),
+  total/available/commit headroom, per-device VRAM and display ownership,
+  storage/cache capacity, power/thermal state, supported model formats/context.
+- Workload requirements: exact task/revision and model artifact identity,
+  quantization, runtime, context/output caps, estimated and measured peaks,
+  residency, deterministic verifier, permitted data/side effects, deadline,
+  expected cost and energy where measurable, fallback eligibility.
+- Every observation carries units, monotonic sample age within its own clock
+  domain, UTC correlation, source identity, completeness and explicit unknown.
+  Reject stale/inconsistent/unsupported records, retain historical evidence
+  separately; neither a capability report nor a model claim is authorization.
+- Negotiate a compatible contract version or HOLD; stable semantic APIs and
+  persisted data format evolve through additive versions and migration/rollback
+  tests. Preserve current newline-delimited JSON-RPC, IntentGate, stable C ABI,
+  canonical state paths and taint rules. Never force natural-language conversion
+  between deterministic services; see [semantic communication](2026-12-30-runtime-semantic-communication.md).
+
+Product A adapts through existing hardware probe, pure-core policy and thin
+platform I/O, then replaceable runtime workers; retain offline-first operation
+and controlled model/skill evolution. Product B maps capability discovery to the
+existing task, model/provider, governor and PIR registries. A candidate worker
+must independently qualify its local isolation, trusted telemetry, complete
+active-job inventory, atomic reservation, stable identity and crash recovery.
+Do not start a parallel job merely because another device reports free RAM.
+Remote admission additionally requires explicit opt-in, authenticated peers,
+least privilege, scoped artifacts, replay/idempotency and provenance checks,
+revocation, partition/disconnect reconciliation, and no secret or private
+source transfer without authorization. Local verification stays authoritative;
+remote output remains untrusted.
+
+## User-owned symbiotic device ecosystem (future design)
+
+Owner direction: a cooperating ecosystem rather than isolated assistants.
+An enrolled device may contribute only explicitly approved local capabilities
+(compute, storage, retrieval, sensors, skills or verification) while keeping
+independent execution policy and local usability. No fleet controller has an
+implicit right to administer the host or alter its boot chain. The architecture
+may later support a signed, versioned component distribution and capability
+synchronization mechanism, separate from OS installation or update admission.
+Enrollment, installation, capability grants, trust changes and removal require
+user authorization on the affected device. Devices opt out, revoke access and
+recover offline; no silent spread, unsolicited installation, arbitrary remote
+code, privilege escalation, automatic replication or takeover. Discovery data
+is not enrollment; an owned device is not automatically a trusted peer.
+
+Test opt-in, revoked/expired identities, mismatched artifact signatures, replay,
+network partitions, incompatible versions, lost devices and rollback before
+considering an isolated ecosystem pilot. Fail closed for remote effects while
+preserving safe standalone functions. Studio may build and verify candidates
+for this product but is not a shipping fleet administrator. No enrollment,
+remote access, or orchestration is authorized by this design packet.
+
+### Candidate identity, configuration integrity and optional public proof
+
+Owner proposed a per-user blockchain/consensus layer and optional use of idle
+resources for public verification or useful work. Recommendation for research:
+prefer a private signed, hash-linked append-only history for versioned policy,
+configuration, capability grants, skill promotion and audit receipts. Enrolled
+devices verify the canonical policy version locally; bind approvals to exact
+artifacts/tasks; preserve revocation, key rotation, recovery and replay/rollback
+protection. Signatures and hashes attest identity/integrity, not truth or safe
+execution. Do not equate a hash chain with a distributed consensus protocol.
+Further research must compare an authenticated per-owner log to permissioned
+consensus and optional public commitment anchoring (only approved, privacy-
+preserving batch fingerprints; no raw user data, keys or source). Account for
+metadata leakage, availability, conflicts, partitions, latency and external
+cost. Neither network availability nor a public chain must be required for
+safe standalone operation; ambiguous policy conflicts HOLD. No wallet, token,
+blockchain dependency, public data, recurring expense or consensus mechanism
+adopted. The same candidate principles may apply to Studio's evidence history
+without sharing production OS authority or keys.
+
+Optional idle useful-compute/consensus/mining research is a separate, off-by-
+default, explicitly user-approved workload, never a security prerequisite or
+hidden activity. Measure useful verified output, wall time, marginal energy,
+thermal load, opportunity cost, battery/display/gaming impact and economics
+including unsuccessful work. Respect actual per-device ceilings and admission;
+foreground tasks and safety gates always have priority. Do not assume capacity,
+profitability or make an economic claim until measured. No new workload is
+approved here. Compare to simply remaining idle and to local engineering work.
+
+### Post-quantum migration research (RT-10-C04 / ST-P04)
+
+Owner proposed mining as part of quantum-resistant security. Treat proof of
+work, consensus, and cryptographic authentication as separate layers: mining
+can contribute to a specific network consensus design; it does not make device
+identity, signatures, key exchange or locally verified policy quantum-resistant.
+Study cryptographic agility and established post-quantum specifications rather
+than inventing cryptography. NIST primary sources retrieved 2026-12-30
+(TAINTED_EXTERNAL; published 2024-08-13; no implementation release pinned):
+
+- [FIPS 203, ML-KEM](https://csrc.nist.gov/pubs/fips/203/final): candidate key establishment.
+- [FIPS 204, ML-DSA](https://csrc.nist.gov/pubs/fips/204/final): candidate authenticated signatures.
+- [FIPS 205, SLH-DSA](https://csrc.nist.gov/pubs/fips/205/final): candidate hash-based signatures.
+
+Require protocol/algorithm version negotiation with downgrade rejection,
+independent review, vetted implementations, key rotation/revocation/recovery,
+known-answer and negative tests, legacy artifact verification/migration,
+and matched per-device CPU/RAM, key/signature size, latency and power tests.
+Review hash/commitment security and public-ledger consensus independently;
+no blanket quantum-safe claim for this system or any chain. Optional public
+anchoring/idle-work experiments remain separate from local policy and release
+approval. Retain the current verified baseline and fail closed for incompatible
+credentials; actual support, rollback cost and performance are UNMEASURED.
+No cryptographic dependencies, protocol changes, mining or network activity
+are authorized by this source packet.
+
+## Minimal qualification and scaling experiments (all UNMEASURED)
+
+1. Pure contract vectors: unknown fields/version, incompatible ISA/driver,
+   unified/discrete accounting, display/power change, stale/partial telemetry,
+   unsupported backend, duplicate worker identity and replay. Unsupported or
+   incomplete profiles must not authorize work.
+2. Isolated per-platform smoke: exact built artifact, capability probe,
+   deterministic negative controls, actual sandbox/peer authentication,
+   enforce resource ceilings, crash/rollback and boot where applicable.
+   No Windows fixture counts as Linux/ARM runtime evidence.
+3. Fixed held-out task set, independent verifier, repeated cold/warm runs;
+   measure correct tasks/hour, median/P95 wall time, queue/setup/transfer,
+   retries/rework, peak RAM/VRAM, energy where available, model tokens and
+   actual costs. Include failure/hold outcomes and profile/version.
+4. Scale comparison: 1 qualified worker versus 2, then only more when justified;
+   count verified end-to-end tasks, critical path (not summed parallel spans),
+   overhead, trust/cost and tail latency. A faster isolated model is not
+   evidence of faster engineering or product runtime. Verify no correctness,
+   security or policy regression; compare same task set and verifier.
+5. Rollback: retain previous approved target/profile; disable unqualified route,
+   reconcile owned tasks without erasing evidence, preserve user state. Actual
+   rollback duration and all wider device support remain unknown until tested.
+
+Studio uses existing PIR operations `host.ram`, `host.vram`, `task.route`,
+`verify.command` and existing model/worker/build receipt families where
+semantics match; do not introduce a second measurement registry. Product A
+holds its own runtime evidence under the RT shelves. Candidate work requires
+a reviewed ADR and independently gated implementation. No execution, model
+download, port, remote dispatch, release, approval or new profile activated by
+this packet. Current release remains HOLD, 38/100, AWAITING_HUMAN.

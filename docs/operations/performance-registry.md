@@ -73,6 +73,13 @@ RAM 13,500 MiB; VRAM 5,300 internal / 4,800 external, unknown conservative.
 One resident GPU model. No application closure, unload, automatic recovery,
 new model inference or deployment is introduced by this registry.
 
+## Future heterogeneous worker qualification
+
+See [device portability and scale](../research/2026-12-30-device-portability-and-scale.md)
+for Studio worker capability, independent admission and matched scale-out
+benchmark requirements (ST-P01 through ST-P04). Design only; no new PIR
+operation, worker, dispatch permission or runtime measurement established.
+
 ## Architecture adoption: measure work, not the agent
 
 Every meaningful engineering task should carry a task ID, attempt ID, exact

@@ -21,6 +21,7 @@ are authoritative; read current rules before applying a packet.
 | RT-07 | Boot, updates, rollback, readiness | [Roadmap](../ROADMAP.md), [production-readiness research](2026-12-27-deep-research-production-readiness-and-distillation.md) | Current release gates govern; historical claims need recheck |
 | RT-08 | Runtime memory, retrieval and self-improvement | [Frozen architecture](../ARCHITECTURE.md), [enterprise reference](../adr/005-enterprise-os-reference-architecture.md), [knowledge provenance rules](../operations/knowledge-transfer.md) | Candidate research backlog; no new runtime mechanism |
 | RT-09 | Runtime speed, energy and observability | [Inference research](2026-12-27-deep-research-inference-efficiency-compatibility.md), [model manifest](../../benchmarks/models.manifest.json) | Future matched runtime measurements; Studio PIR is build-side only |
+| RT-10 | Device portability, heterogeneous inference and future scale | [Device portability and scale](2026-12-30-device-portability-and-scale.md) | Owner requirement / design candidate; additional profiles UNMEASURED |
 
 Historical packets are reference, not a current readiness assessment. Their original
 dates, claims, baselines and source links are retained; they are not automatically

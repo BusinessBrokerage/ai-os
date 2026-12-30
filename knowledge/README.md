@@ -20,6 +20,13 @@ Use the [final AI-OS runtime research registry](../docs/research/AI-OS-RUNTIME-R
 for shipping OS architecture, separately from Studio build plans. It maps
 existing packets and records new findings as advisory, evidence-scoped research.
 
+## Shared product portability and scaling
+
+[Device portability and scale](../docs/research/2026-12-30-device-portability-and-scale.md)
+records owner-directed design requirements for both AI-OS runtime and Studio
+engineering workers. Compatible capability records, independent trust and
+admission, per-platform qualification, and measured scaling; no new authority.
+
 ## Current start-to-finish path
 
 Research (untrusted inputs) -> structured findings and decisions -> scoped CTO
