@@ -1,4 +1,5 @@
 """Compile-only W3-B normal sampling candidates; execute only pure harnesses."""
+import json
 import os
 from pathlib import Path
 import re
@@ -140,7 +141,20 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
                     source = fixtures / filename
                     self.assertTrue(source.is_file(), filename)
                     pure = Path(temp) / (main + ".pure.exe")
-                    built = subprocess.run([*common, f"/main:{main}", f"/out:{pure}", str(source), *sources],
+                    extra = []
+                    if main == "NormalSamplingLivePure":
+                        # The actor-side stage draft is only in the pure harness;
+                        # the proven normal canary candidate is unchanged.
+                        vectors = json.loads((fixtures / "windows_service_w3b_stage_frame_vectors.json").read_text(encoding="utf-8"))
+                        generated = Path(temp) / "StageActorVectors.cs"
+                        generated.write_text("internal static class StageActorVectors {internal static readonly string[] Frames=new[]{" +
+                                             ",".join(json.dumps(row["frame"], ensure_ascii=True) for row in vectors["valid_ordered_frames"]) + "};}", encoding="utf-8")
+                        extra = [str(generated), *(str(fixtures / name) for name in (
+                            "windows_service_w3b_stage_actor_receipt_draft.cs",
+                            "windows_service_w3b_stage_frame_codec.cs",
+                            "windows_service_w3b_stage_observation_gate.cs",
+                        ))]
+                    built = subprocess.run([*common, f"/main:{main}", f"/out:{pure}", str(source), *sources, *extra],
                                            cwd=temp, capture_output=True, text=True, timeout=30)
                     self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
                     checked = subprocess.run([str(pure)], cwd=temp, capture_output=True, text=True, timeout=5)

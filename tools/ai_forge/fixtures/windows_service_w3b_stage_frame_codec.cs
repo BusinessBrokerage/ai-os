@@ -53,6 +53,27 @@ internal sealed class StageFrameCodecV2 {
     }
     static byte[] Canonical(string[] t){return Encoding.ASCII.GetBytes(String.Join(" ",t)+"\n");}
     static bool SameBytes(byte[] a,byte[] b){if(a.Length!=b.Length)return false;for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return false;return true;}
+    static PhaseRequest ParseGetFields(string[] a,int expectedPhase,int previousSequence){
+        Check(expectedPhase>=1&&expectedPhase<=Phases.Length&&previousSequence>=0&&previousSequence<=241&&((expectedPhase==1)==(previousSequence==0))&&a.Length==4&&
+            Eq(a[0],Phases[expectedPhase-1])&&Eq(a[1],N((ulong)expectedPhase))&&Hex(a[2],64)&&Num(a[3],241)==(ulong)previousSequence);
+        return new PhaseRequest(expectedPhase,a[2]);
+    }
+    // Narrow pure actor-side decoder. Challenge authenticity and lifecycle
+    // remain external; the actor retains sequence, phase and nonce history.
+    internal static PhaseRequest ParseGet(byte[] frame,string[] independentlyExpectedBinding,int expectedPhase,int previousSequence){
+        string[] t=Tokens(frame);Check(t.Length==13&&Eq(t[0],"STAGE-SAMPLE-GET")&&Same(Binding(Slice(t,1,8)),Binding(independentlyExpectedBinding))&&SameBytes(Canonical(t),frame));
+        return ParseGetFields(Slice(t,9,4),expectedPhase,previousSequence);
+    }
+    internal static bool ValidNonce(string value){return Hex(value,64);}
+    // Only the typed LIVE shape; no STOP/FINAL encoder or authority here.
+    internal static byte[] EncodeLive(string[] independentlyExpectedBinding,LiveReceipt sample){
+        Check(sample!=null&&sample.Phase>=1&&sample.Phase<=Phases.Length&&sample.Sequence>=1&&sample.Sequence<=241&&Hex(sample.Nonce,64)&&
+            sample.Cutoff<=sample.Started&&sample.Started<=sample.Elapsed&&sample.Elapsed<240000&&sample.Age==sample.Elapsed-sample.Started&&sample.Age<5000&&
+            sample.Ram<=12732&&sample.Vram<=4800&&sample.Available>=768&&sample.Commit>=768);
+        string[] binding=Binding(independentlyExpectedBinding);var fields=new List<string>();fields.Add("STAGE-SAMPLE-LIVE");fields.AddRange(binding);
+        fields.AddRange(new[]{Phases[sample.Phase-1],N((ulong)sample.Phase),sample.Nonce,N((ulong)sample.Sequence),N(sample.Cutoff),N(sample.Started),N(sample.Elapsed),N(sample.Age),N(sample.Ram),N(sample.Vram),N(sample.Available),N(sample.Commit),"HOLD","0","0"});
+        byte[] frame=Canonical(fields.ToArray());Check(frame.Length<=512);return frame;
+    }
     internal StageFrameCodecV2(string[] independentlyExpectedBinding){expected=Binding(independentlyExpectedBinding);}
     void Clock(ulong now){if(!hasClock){first=now;last=now;hasClock=true;}Check(now>=last&&now-first<240000);last=now;}
     void FreshAt(ulong now){Check(hasReceipt&&now>=accepted&&now-accepted<remaining);}
@@ -80,7 +101,7 @@ internal sealed class StageFrameCodecV2 {
                 case "READY":Check(a.Length==1&&Eq(a[0],nonce)&&now>=request&&now-request<5000);state="GET";break;
                 case "GET":
                     Check(a.Length==4&&phase<8);if(phase!=0){Check(checkedCurrent);FreshAt(now);}checkedCurrent=false;phase++;
-                    Check(Eq(a[0],Phases[phase-1])&&Eq(a[1],N((ulong)phase))&&Num(a[3],241)==(previous==null?0:previous[0]));NewNonce(a[2]);request=now;parsedRequest=new PhaseRequest(phase,nonce);state="LIVE";break;
+                    parsedRequest=ParseGetFields(a,phase,previous==null?0:(int)previous[0]);NewNonce(parsedRequest.Nonce);request=now;state="LIVE";break;
                 case "LIVE":{
                     Check(a.Length==15&&Eq(a[0],Phases[phase-1])&&Eq(a[1],N((ulong)phase))&&Eq(a[2],nonce)&&Same(Slice(a,12,3),new[]{"HOLD","0","0"}));
                     ulong seq=Num(a[3]),cut=Num(a[4]),start=Num(a[5]),elapsed=Num(a[6]),age=Num(a[7]),ram=Num(a[8]),vram=Num(a[9]),available=Num(a[10]),commit=Num(a[11]);

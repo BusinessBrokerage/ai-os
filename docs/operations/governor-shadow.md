@@ -2863,3 +2863,47 @@ not a native transport, trusted sensor, process identity proof or stage
 activation. No dispatch, cleanup, service or account operation is authorized.
 PIR verify.command is pure local verification only; native latency, host
 telemetry and trusted shared inventory remain UNMEASURED/HOLD.
+
+### W3-B-OBS-8 controlled canary (proposal, HOLD)
+
+The earlier three-round normal-actor consent canary is **not** eight-phase
+stage transport evidence. W3-B-OBS-8 is a separate, proposed transport-only
+fixture using inert callbacks for `RecoveryRoot`, `AccountCreate`,
+`StageCreate`, `StageEvidence`, `StageRemove`, `AccountArchive`,
+`StageEvidenceFinalize`, and `FinalVerify`. The names describe the protocol;
+no actual account, SCM, stage, GPU model, or network activity is permitted.
+
+GO requires an independently reviewed dedicated transport and manifest,
+three independently retained peer handles and exact full identity pins, a
+protected fresh artifact set (hash, direct paths, single links, ACL and
+loader dependencies), bounded local-only first-instance message pipes,
+explicit single-run authorization and fresh conservative headroom. The
+controller must use actual RAM-only observations, not the legacy GPU-querying
+watchdog; the normal actor supplies separate authenticated VRAM observations.
+Nonces are single-use; stage sequence, freshness and monotone aggregate
+checks apply to all eight phases, including STOP/FINAL and subsequent direct
+RAM at the original final phase window. Used RAM must stay at or below 12732
+MiB with available RAM and commit headroom each at least 768 MiB; VRAM at or
+below 4800 MiB for this fixture. A missing, stale, malformed or changed field
+latches HOLD and never authorizes dispatch.
+
+A successful fixture still reports observation-only HOLD, with an independent
+clean exit, exact retained process and pipe census, no account/service/stage
+mutations and empty dedicated temporary path. A fault preserves evidence and
+closes only owned handles; unresolved cleanup requires a separately reviewed
+exact disposition, never a prefix-based kill or delete. A historical receipt
+or exit code cannot establish this result. The existing native artifact is
+not eligible: dedicated stage IPC/control, actual RAM-only adapter, source
+verification, artifact pins and separate test authorization are still missing.
+
+Source-only progress: `ServiceHostGuard.TryProjectRamOnly` validates raw byte
+relationships and conservatively rounds used up and headroom down. The pure
+projection has no clock/VRAM/native-evidence claim; existing native guard and
+watchdog remain unchanged. `FixtureW3BStageActorReceiptDraft` shares canonical
+GET parsing and typed LIVE encoding with `StageFrameCodecV2`, retaining full
+synthetic pins, phase/order, unique nonces, genuine cutoff pair, monotone
+extrema and non-renewing freshness. Eight GET/LIVE pairs matched the shared
+vectors in the existing pure harness; replay, timing, malformed input, changed
+pins and sticky rejection are covered. This is not authenticated transport
+and has no STOP/FINAL/activation. Both pieces require independent native
+sampling/peer evidence before any canary preparation can authorize a run.

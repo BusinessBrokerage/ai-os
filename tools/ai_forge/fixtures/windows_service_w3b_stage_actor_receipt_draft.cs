@@ -1,0 +1,52 @@
+// Pure actor-side stage GET/LIVE shape after a synthetic pinned challenge.
+// No native transport, actor invocation, challenge proof, STOP/FINAL or authority.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using G=FixtureW3BStageObservationGate;
+using C=StageFrameCodecV2;
+using R=NormalSamplingActorDraft.RequestSnapshot;
+
+internal sealed class FixtureW3BStageActorReceiptDraft {
+    readonly G.Binding expected;readonly string[] wireBinding;
+    readonly HashSet<string> nonces=new HashSet<string>(StringComparer.Ordinal);
+    C.PhaseRequest pending;NormalSamplingLiveSnapshot previous;
+    int nextPhase=1;bool failed;long first,last,requestAt,requestCutoff,encodedAt,remaining;
+    internal readonly string Decision="HOLD";
+    internal readonly bool AuthenticatedTransport=false,NativeEvidence=false,AuthorizesDispatch=false,InventoryVerified=false;
+    internal bool Failed{get{return failed;}}
+    internal int PreviousSequence{get{return previous==null?0:previous.Sequence;}}
+    static void Check(bool yes){if(!yes)throw new InvalidOperationException("synthetic stage actor receipt HOLD");}
+    static string N(ulong n){return n.ToString(CultureInfo.InvariantCulture);}
+    internal FixtureW3BStageActorReceiptDraft(G.Binding independentPins,string syntheticChallengeNonce,long startMs){
+        Check(independentPins!=null&&independentPins.Valid()&&C.ValidNonce(syntheticChallengeNonce)&&startMs>=0);
+        expected=independentPins;wireBinding=new[]{expected.Run,expected.ManifestSha256,N(expected.Parent.Pid),N(expected.Parent.Birth),N(expected.Actor.Pid),N(expected.Actor.Birth),N(expected.Controller.Pid),N(expected.Controller.Birth)};
+        nonces.Add(syntheticChallengeNonce);first=last=startMs;
+    }
+    void RequirePinsAndClock(G.Binding observed,long now){Check(!failed&&expected.Same(observed)&&now>=last&&now-first<240000);last=now;}
+    internal void RejectTransport(){failed=true;pending=null;}
+    // The cutoff observation must be from the actor's sampling clock after
+    // GET acceptance in any future native transport. Here it is synthetic.
+    internal void AcceptGet(byte[] frame,long now,long actorClockCutoff,G.Binding observed){
+        try{
+            RequirePinsAndClock(observed,now);Check(pending==null&&nextPhase<=8&&actorClockCutoff>=0&&actorClockCutoff<240000&&PreviousSequence<241);
+            if(previous!=null)Check(now>=encodedAt&&now-encodedAt<remaining&&actorClockCutoff>=previous.ElapsedMs);
+            var parsed=C.ParseGet(frame,wireBinding,nextPhase,PreviousSequence);Check(nonces.Add(parsed.Nonce));
+            pending=parsed;requestAt=now;requestCutoff=actorClockCutoff;
+        }catch(Exception){RejectTransport();throw;}
+    }
+    // Consumes the single retained GET, never receives a caller's phase or
+    // nonce to relabel an earlier sample. In a real transport, capture clock
+    // and full pins around write too; this pure result is shape evidence only.
+    internal byte[] EncodeLive(R receipt,long now,G.Binding observed){
+        try{
+            RequirePinsAndClock(observed,now);Check(pending!=null&&receipt!=null&&receipt.Decision=="HOLD"&&!receipt.AuthorizesDispatch&&!receipt.InventoryVerified&&!receipt.NativeEvidence&&receipt.RequestCutoffMs>=requestCutoff);
+            long transfer=now-requestAt;var s=receipt.Snapshot;
+            NormalSamplingLiveSnapshot.RequireRequestFresh(s,PreviousSequence,previous==null?-1:previous.StartedMs,transfer,receipt.RequestCutoffMs);
+            if(previous!=null)Check(receipt.RequestCutoffMs>=previous.ElapsedMs&&s.ElapsedMs>=previous.ElapsedMs&&s.PeakRamMiB>=previous.PeakRamMiB&&s.PeakVramMiB>=previous.PeakVramMiB&&s.MinimumAvailableMiB<=previous.MinimumAvailableMiB&&s.MinimumCommitMiB<=previous.MinimumCommitMiB);
+            var payload=new C.LiveReceipt(pending.Phase,pending.Nonce,s.Sequence,(ulong)receipt.RequestCutoffMs,(ulong)s.StartedMs,(ulong)s.ElapsedMs,(ulong)s.AgeMs,s.PeakRamMiB,s.PeakVramMiB,s.MinimumAvailableMiB,s.MinimumCommitMiB);
+            byte[] frame=C.EncodeLive(wireBinding,payload);
+            previous=s;encodedAt=now;remaining=5000-transfer-s.AgeMs;pending=null;nextPhase++;return frame;
+        }catch(Exception){RejectTransport();throw;}
+    }
+}
