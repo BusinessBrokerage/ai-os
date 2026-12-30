@@ -1,0 +1,326 @@
+{
+  "status": "REVIEW_ONLY_NO_RUNTIME_EVIDENCE",
+  "binding": "synthetic fixed identities; role/session/SID/image checks external",
+  "phases": [
+    "RECOVERY-ROOT",
+    "ACCOUNT-CREATE",
+    "STAGE-CREATE",
+    "STAGE-EVIDENCE",
+    "STAGE-REMOVE",
+    "ACCOUNT-ARCHIVE",
+    "STAGE-EVIDENCE-FINALIZE",
+    "FINAL-VERIFY"
+  ],
+  "valid_ordered_frames": [
+    {
+      "kind": "CHALLENGE",
+      "frame": "STAGE-SAMPLE-CHALLENGE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 0000000000000000000000000000000000000000000000000000000000000064\n",
+      "bytes": 207
+    },
+    {
+      "kind": "READY",
+      "frame": "STAGE-SAMPLE-READY aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 0000000000000000000000000000000000000000000000000000000000000064\n",
+      "bytes": 203
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 0\n",
+      "bytes": 219,
+      "phase": 1
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 268,
+      "phase": 1,
+      "receiver_request_ms": 1000,
+      "receiver_verified_ms": 1100
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 ACCOUNT-CREATE 2 0000000000000000000000000000000000000000000000000000000000000002 1\n",
+      "bytes": 220,
+      "phase": 2
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 ACCOUNT-CREATE 2 0000000000000000000000000000000000000000000000000000000000000002 2 2000 2100 2200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 269,
+      "phase": 2,
+      "receiver_request_ms": 2000,
+      "receiver_verified_ms": 2100
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-CREATE 3 0000000000000000000000000000000000000000000000000000000000000003 2\n",
+      "bytes": 218,
+      "phase": 3
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-CREATE 3 0000000000000000000000000000000000000000000000000000000000000003 3 3000 3100 3200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 267,
+      "phase": 3,
+      "receiver_request_ms": 3000,
+      "receiver_verified_ms": 3100
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-EVIDENCE 4 0000000000000000000000000000000000000000000000000000000000000004 3\n",
+      "bytes": 220,
+      "phase": 4
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-EVIDENCE 4 0000000000000000000000000000000000000000000000000000000000000004 4 4000 4100 4200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 269,
+      "phase": 4,
+      "receiver_request_ms": 4000,
+      "receiver_verified_ms": 4100
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-REMOVE 5 0000000000000000000000000000000000000000000000000000000000000005 4\n",
+      "bytes": 218,
+      "phase": 5
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-REMOVE 5 0000000000000000000000000000000000000000000000000000000000000005 5 5000 5100 5200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 267,
+      "phase": 5,
+      "receiver_request_ms": 5000,
+      "receiver_verified_ms": 5100
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 ACCOUNT-ARCHIVE 6 0000000000000000000000000000000000000000000000000000000000000006 5\n",
+      "bytes": 221,
+      "phase": 6
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 ACCOUNT-ARCHIVE 6 0000000000000000000000000000000000000000000000000000000000000006 6 6000 6100 6200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 270,
+      "phase": 6,
+      "receiver_request_ms": 6000,
+      "receiver_verified_ms": 6100
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-EVIDENCE-FINALIZE 7 0000000000000000000000000000000000000000000000000000000000000007 6\n",
+      "bytes": 229,
+      "phase": 7
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 STAGE-EVIDENCE-FINALIZE 7 0000000000000000000000000000000000000000000000000000000000000007 7 7000 7100 7200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 278,
+      "phase": 7,
+      "receiver_request_ms": 7000,
+      "receiver_verified_ms": 7100
+    },
+    {
+      "kind": "GET",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 FINAL-VERIFY 8 0000000000000000000000000000000000000000000000000000000000000008 7\n",
+      "bytes": 218,
+      "phase": 8
+    },
+    {
+      "kind": "LIVE",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 FINAL-VERIFY 8 0000000000000000000000000000000000000000000000000000000000000008 8 8000 8100 8200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "bytes": 267,
+      "phase": 8,
+      "receiver_request_ms": 8000,
+      "receiver_verified_ms": 8100
+    },
+    {
+      "kind": "STOP",
+      "frame": "STAGE-SAMPLE-STOP aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 9 0000000000000000000000000000000000000000000000000000000000000065 8\n",
+      "bytes": 206
+    },
+    {
+      "kind": "FINAL",
+      "frame": "STAGE-SAMPLE-FINAL aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 9 0000000000000000000000000000000000000000000000000000000000000065 9 9 9200 100 12000 500 1000 1000 1 1 0 HOLD 0 0\n",
+      "bytes": 253,
+      "receiver_request_ms": 9000,
+      "receiver_verified_ms": 9100
+    }
+  ],
+  "width_only_examples": {
+    "CHALLENGE": {
+      "frame": "STAGE-SAMPLE-CHALLENGE ffffffffffffffffffffffffffffffff eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee 4294967293 18446744073709551613 4294967294 18446744073709551614 4294967295 18446744073709551615 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n",
+      "bytes": 282
+    },
+    "READY": {
+      "frame": "STAGE-SAMPLE-READY ffffffffffffffffffffffffffffffff eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee 4294967293 18446744073709551613 4294967294 18446744073709551614 4294967295 18446744073709551615 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n",
+      "bytes": 278
+    },
+    "GET": {
+      "frame": "STAGE-SAMPLE-GET ffffffffffffffffffffffffffffffff eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee 4294967293 18446744073709551613 4294967294 18446744073709551614 4294967295 18446744073709551615 STAGE-EVIDENCE-FINALIZE 7 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff 241\n",
+      "bytes": 306
+    },
+    "LIVE": {
+      "frame": "STAGE-SAMPLE-LIVE ffffffffffffffffffffffffffffffff eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee 4294967293 18446744073709551613 4294967294 18446744073709551614 4294967295 18446744073709551615 STAGE-EVIDENCE-FINALIZE 7 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff 241 239999 239999 239999 4999 12732 4800 18446744073709551615 18446744073709551615 HOLD 0 0\n",
+      "bytes": 395
+    },
+    "STOP": {
+      "frame": "STAGE-SAMPLE-STOP ffffffffffffffffffffffffffffffff eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee 4294967293 18446744073709551613 4294967294 18446744073709551614 4294967295 18446744073709551615 9 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff 241\n",
+      "bytes": 283
+    },
+    "FINAL": {
+      "frame": "STAGE-SAMPLE-FINAL ffffffffffffffffffffffffffffffff eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee 4294967293 18446744073709551613 4294967294 18446744073709551614 4294967295 18446744073709551615 9 ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff 241 241 239999 4999 12732 4800 18446744073709551615 18446744073709551615 1 1 0 HOLD 0 0\n",
+      "bytes": 368
+    }
+  },
+  "maximum_width_bytes": 395,
+  "reject_frames": [
+    {
+      "name": "legacy-domain",
+      "frame": "SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 262
+    },
+    {
+      "name": "wrong-controller-birth",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 103 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "wrong-manifest",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "wrong-phase",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 ACCOUNT-CREATE 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 269
+    },
+    {
+      "name": "wrong-nonce",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000002 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "zero-nonce",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000000 0\n",
+      "context": "after READY",
+      "bytes": 219
+    },
+    {
+      "name": "uppercase-nonce",
+      "frame": "STAGE-SAMPLE-GET aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 0\n",
+      "context": "after READY",
+      "bytes": 219
+    },
+    {
+      "name": "duplicate-sequence",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 ACCOUNT-CREATE 2 0000000000000000000000000000000000000000000000000000000000000002 1 2000 2100 2200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase2 GET",
+      "bytes": 269
+    },
+    {
+      "name": "cutoff-before-prior-elapsed",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 ACCOUNT-CREATE 2 0000000000000000000000000000000000000000000000000000000000000002 2 1199 1300 1400 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase2 GET and phase1 elapsed1200",
+      "bytes": 269
+    },
+    {
+      "name": "sample-before-cutoff",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1101 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "age-mismatch",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 101 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "noncanonical-number",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 010 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 269
+    },
+    {
+      "name": "ram-ceiling",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12733 500 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "vram-ceiling",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 4801 1000 1000 HOLD 0 0\n",
+      "context": "after phase1 GET",
+      "bytes": 269
+    },
+    {
+      "name": "reported-dispatch",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 1 0\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "reported-inventory",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 1\n",
+      "context": "after phase1 GET",
+      "bytes": 268
+    },
+    {
+      "name": "CRLF",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\r\n",
+      "context": "after phase1 GET",
+      "bytes": 269
+    },
+    {
+      "name": "trailing-token",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0 extra\n",
+      "context": "after phase1 GET",
+      "bytes": 274
+    },
+    {
+      "name": "nonascii",
+      "frame": "STAGE-SAMPLE-LIVE aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 RECOVERY-ROOT 1 0000000000000000000000000000000000000000000000000000000000000001 1 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0\u00e9\n",
+      "context": "after phase1 GET",
+      "bytes": 270
+    },
+    {
+      "name": "extra-final",
+      "frame": "STAGE-SAMPLE-FINAL aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 10 100 11 101 12 102 9 0000000000000000000000000000000000000000000000000000000000000065 9 9 9200 100 12000 500 1000 1000 1 1 0 HOLD 0 0\n\n",
+      "context": "after STOP",
+      "bytes": 254
+    },
+    {
+      "name": "oversized",
+      "frame": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\n",
+      "context": "any state",
+      "bytes": 513
+    }
+  ],
+  "reject_timing": [
+    {
+      "name": "equal_freshness_limit",
+      "sample_age_ms": 100,
+      "full_transfer_ms": 4900,
+      "result": "HOLD"
+    },
+    {
+      "name": "expiry_after_peer_validation",
+      "sample_age_ms": 100,
+      "full_transfer_ms": 100,
+      "subsequent_elapsed_ms": 4800,
+      "result": "HOLD"
+    },
+    {
+      "name": "duplicate_nonce",
+      "request_nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+      "context": "phase2 request after phase1 accepted",
+      "result": "HOLD"
+    }
+  ]
+}

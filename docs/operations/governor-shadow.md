@@ -2805,3 +2805,22 @@ clock, and verify remaining freshness after identity overhead. If the five-
 second window expires, HOLD and preserve exact ownership evidence; do not
 silently extend it. PIR transport latency, native stage timing and resource
 measurements remain UNMEASURED.
+
+### W3-B stage-frame reference conformance (source-only)
+
+A test-only Python reference (`tests/w3b_stage_frame_reference.py` under
+Forge) and shared JSON vectors (`fixtures/windows_service_w3b_stage_frame_vectors.json`)
+model the distinct `STAGE-SAMPLE-{CHALLENGE,READY,GET,LIVE,STOP,FINAL}`
+protocol. Frames are exact printable ASCII with single-space separation,
+final LF, 512-byte cap and fixed run/manifest/three PID-birth binding.
+Twenty synthetic ordered frames, 21 malformed frames, three timing/replay
+examples and additional state regressions check unique nonces, exact phase
+ordering, monotone aggregate extrema, cutoff/age arithmetic, no freshness
+renewal, expiry at transition, explicit synthetic final verification and
+sticky HOLD on failure. The reference does not open a channel or query
+telemetry. Shape success is never authentication, actual high-controller
+verification or dispatch authority. Eventual C++ and C# peers must consume
+the same vectors and independently verify retained identities, direction,
+full transfer deadlines, stage and final close/exit evidence. No native
+activation, service/account changes or model calls. PIR verify.command
+only; native stage/relay measurements and trust remain UNMEASURED/HOLD.
