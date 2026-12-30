@@ -2766,3 +2766,23 @@ clean them without specific authorization. This supports only the bounded
 native consent/sampling canary. W3-B protected lifecycle, W3-C SCM lifecycle,
 protected shared reservation store, W4 and real local dispatch remain HOLD.
 Readiness 38/100, release HOLD, approval AWAITING_HUMAN are unchanged.
+
+### Pure W3-B stage-observation phase gate (candidate)
+
+`windows_service_w3b_stage_observation_gate.cs` is an isolated shape validator,
+not wired to any launcher or authenticated transport. It requires the eight
+fixed phase requests, including an explicit StageRemove phase, a distinct
+nonce for each phase, monotonic actor sample advancement beyond the preceding
+receipt, full receiver transfer plus sample age under five seconds, monotonic
+aggregate resource bounds and a fresh direct RAM/commit observation at the
+same receiver tick. Expiry or any invalid observation permanently poisons the
+instance; no renewal of the same sample or automatic recovery. The focused
+synthetic harness compiles and tests the accept path and negative cases. A
+completed shape is still HOLD and provides no native evidence, authoritative
+inventory or dispatch authorization. Existing canary protocol remains intact.
+Future transport must independently establish retained identities, nonce
+origin, telemetry provenance, and explicit phase scope; account-only error
+cleanup remains independent of admission freshness. No IPC, stage mutation,
+service, model or workload has been launched by this source-only increment.
+PIR: stage-operation latency, host telemetry and transfer overhead remain
+UNMEASURED; the pure harness is not native stage throughput evidence.
