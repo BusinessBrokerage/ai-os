@@ -317,3 +317,76 @@ def project_endpoint_metadata(raw: bytes, *, observed_at: datetime, now: datetim
     except (ValueError, TypeError, ArithmeticError, RecursionError, OverflowError):
         pass
     return result
+
+
+def project_cloud_preflight(*, catalog: bytes, catalog_at: datetime,
+                            endpoint: bytes, endpoint_at: datetime,
+                            account_provider: str, account: bytes,
+                            account_at: datetime, now: datetime) -> dict:
+    """Join existing raw observations for the one pinned candidate, never admit.
+
+    Reparse the raw, bounded evidence at a common observation time rather than
+    accepting caller-computed freshness or eligibility flags. No existing
+    collector binds the observed account to the credential/workspace, live
+    quota pools, or account-level privacy/cost controls. Keep those unknown.
+    """
+    from .provider_advice import project_catalog, _catalog_advice
+    from .provider_quota import project_account
+
+    missing = {
+        "account_addons_disabled", "account_credential_scope", "account_privacy",
+        "conditional_pricing_absent", "free_entitlement", "quota_pool_binding",
+        "quota_rpm_remaining", "quota_rpm_reset", "quota_rpd_reset",
+        "trusted_admission", "verified_egress", "probe_authorization",
+    }
+    view = project_catalog(catalog, observed_at=catalog_at, now=now)
+    index = {(row["provider"], row["model"]): row for row in view["models"]}
+    advice = _catalog_advice(view, index, "openrouter", MODEL,
+                             RequestRequirements(INPUT_BOUND, MAX_OUTPUT))
+    row = index.get(("openrouter", MODEL))
+    catalog_ready = advice.candidate and row["adapter"] == "openrouter"
+    if not catalog_ready:
+        missing.add("catalog_exact_candidate")
+
+    ep = project_endpoint_metadata(endpoint, observed_at=endpoint_at, now=now)
+    endpoint_fresh = ep["receipt_valid"] and ep["fresh"]
+    prices_proven = endpoint_fresh and ep["unknown_price_dimensions"] == 0 and all(
+        ep["reported_prices"][axis] == "0" for axis in _PRICE_AXES)
+    limits_proven = (endpoint_fresh and ep["max_tokens_supported"] is True
+                     and ep["context_length"] is not None
+                     and ep["context_length"] >= INPUT_BOUND + MAX_OUTPUT
+                     and ep["max_prompt_tokens"] is not None
+                     and ep["max_prompt_tokens"] >= INPUT_BOUND
+                     and ep["max_completion_tokens"] is not None
+                     and ep["max_completion_tokens"] >= MAX_OUTPUT)
+    if not endpoint_fresh:
+        missing.add("endpoint_exact_fresh")
+    if not prices_proven:
+        missing.add("endpoint_all_listed_prices_zero")
+    if not limits_proven:
+        missing.add("endpoint_request_limits")
+
+    # The existing account projector has no authenticated scope/model binding.
+    # Its daily counter is an observation only; it is not a trusted debit.
+    acct = project_account("openrouter", account, observed_at=account_at, now=now) \
+        if account_provider == "openrouter" else None
+    account_fresh = acct is not None and acct["receipt_valid"] and acct["fresh"]
+    daily_counter = bool(account_fresh and any(
+        window["axis"] == "rpd" and window["remaining"] > 0 for window in acct["windows"]))
+    if not account_fresh:
+        missing.add("account_observation_fresh")
+    if not daily_counter:
+        missing.add("quota_rpd_positive_counter")
+
+    return {
+        "schema_version": 1, "trust": "OBSERVATIONAL_ONLY", "status": "HOLD",
+        "dispatch_allowed": False, "coverage_complete": False,
+        "provider": "openrouter", "model": MODEL, "endpoint_slug": ENDPOINT_SLUG,
+        "catalog_exact_candidate": catalog_ready,
+        "endpoint_exact_fresh": endpoint_fresh,
+        "endpoint_all_listed_prices_zero": prices_proven,
+        "endpoint_request_limits": limits_proven,
+        "account_observation_fresh": account_fresh,
+        "quota_rpd_positive_counter": daily_counter,
+        "missing_prerequisites": sorted(missing),
+    }

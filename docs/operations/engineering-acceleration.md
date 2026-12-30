@@ -1509,3 +1509,23 @@ reference foundation until a measured, reviewed alternative wins.
 No new runtime permissions, dispatch, foundation replacement or release
 approval follows from this proposal. Readiness 38/100; release HOLD;
 approval AWAITING_HUMAN.
+
+### Studio qualification source increments (2026-12-31)
+
+The normal sampling actor now returns an immutable genuine request-cutoff and
+snapshot pair through `WaitForFreshRequest`; `WaitForFreshLive` retains the
+existing canary contract. The pair repeats the existing freshness checks,
+retains HOLD and does not claim native evidence. The pure harness covers
+cutoff preservation, the equality boundary and rejection paths. A dedicated
+stage transport and RAM-only high-controller observation remain required.
+
+`provider_wire.project_cloud_preflight` joins the existing bounded raw catalog,
+exact endpoint and account observations for the single pinned OpenRouter
+candidate. It reports sorted missing prerequisites, exact freshness, listed
+price coverage and request bounds, and an observational daily counter only.
+Account scope, reset/pool binding, effective eligibility/cost/privacy and
+trusted admission remain unknown; status is always HOLD and dispatch and
+coverage are always false. No new provider calls or model authority.
+
+PIR task.route and verify.command only; actual latency, token usage, RAM/VRAM
+peaks and native qualification remain unmeasured for these changes.

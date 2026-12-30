@@ -739,6 +739,75 @@ class WireFixtureTests(unittest.TestCase):
         self.assertIsNone(self.inspect(latency_s=float("inf"))["latency_s"])
 
 
+class CloudPreflightTests(unittest.TestCase):
+    def setUp(self):
+        wire_fixture = WireFixtureTests()
+        wire_fixture.setUp()
+        endpoint_fixture = EndpointMetadataTests()
+        endpoint_fixture.setUp()
+        self.wire = wire_fixture.wire
+        self.catalog = wire_fixture.catalog
+        self.endpoint = endpoint_fixture.payload()
+        self.account = ProviderQuotaReceiptTests().router_payload()
+
+    def project(self, **kw):
+        args = dict(catalog=self.catalog, catalog_at=NOW,
+                    endpoint=json.dumps(self.endpoint).encode(), endpoint_at=NOW,
+                    account_provider="openrouter", account=json.dumps(self.account).encode(),
+                    account_at=NOW, now=NOW)
+        args.update(kw)
+        result = self.wire.project_cloud_preflight(**args)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertFalse(result["dispatch_allowed"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["missing_prerequisites"], sorted(set(result["missing_prerequisites"])))
+        self.assertNotIn("SECRET_NOT_FOR_OUTPUT", json.dumps(result))
+        self.assertNotIn("PRIVATE_NOT_FOR_OUTPUT", json.dumps(result))
+        return result
+
+    def test_partial_observations_and_unresolved_scope_stay_hold(self):
+        result = self.project()
+        for field in ("catalog_exact_candidate", "endpoint_exact_fresh", "account_observation_fresh", "quota_rpd_positive_counter"):
+            self.assertTrue(result[field])
+        for field in ("endpoint_all_listed_prices_zero", "endpoint_request_limits"):
+            self.assertFalse(result[field])
+            self.assertIn(field, result["missing_prerequisites"])
+        required = {"account_credential_scope", "account_privacy", "account_addons_disabled",
+                    "free_entitlement", "conditional_pricing_absent", "quota_pool_binding", "quota_rpm_remaining",
+                    "quota_rpm_reset", "quota_rpd_reset", "trusted_admission", "probe_authorization", "verified_egress"}
+        self.assertTrue(required.issubset(result["missing_prerequisites"]))
+        row = self.endpoint["data"]["endpoints"][0]
+        row["pricing"] = dict.fromkeys(self.wire._PRICE_AXES, "0")
+        row["max_prompt_tokens"] = 128
+        result = self.project()
+        self.assertTrue(result["endpoint_all_listed_prices_zero"])
+        self.assertTrue(result["endpoint_request_limits"])
+        self.assertEqual(set(result["missing_prerequisites"]), required)
+        self.account["data"].update(reset_at=NOW.isoformat(), coverage_complete=True, scope="untrusted-assertion")
+        self.assertEqual(self.project()["missing_prerequisites"], result["missing_prerequisites"])
+
+    def test_mismatched_malformed_and_stale_observations(self):
+        stale = NOW - timedelta(minutes=6)
+        future = NOW + timedelta(seconds=1)
+        for stamp in (stale, future):
+            result = self.project(catalog_at=stamp, endpoint_at=stamp, account_at=stamp)
+            self.assertTrue({"catalog_exact_candidate", "endpoint_exact_fresh", "account_observation_fresh", "quota_rpd_positive_counter"}.issubset(result["missing_prerequisites"]))
+        result = self.project(catalog=b"{}", endpoint=b"{}", account=b"{}")
+        self.assertFalse(result["catalog_exact_candidate"])
+        self.assertFalse(result["endpoint_exact_fresh"])
+        self.assertFalse(result["account_observation_fresh"])
+        result = self.project(account_provider="pollinations-free")
+        self.assertFalse(result["account_observation_fresh"])
+        self.assertFalse(result["quota_rpd_positive_counter"])
+        row = json.loads(self.catalog)["data"][0]
+        for key, value in (("id", "wrong:model"), ("providerID", "groq"), ("package", "@opencode/ai/providers/openai-compatible")):
+            self.assertFalse(self.project(catalog=json.dumps({"data":[dict(row, **{key:value})]}).encode())["catalog_exact_candidate"])
+        self.endpoint["data"]["endpoints"][0]["provider_name"] = "wrong"
+        self.assertFalse(self.project()["endpoint_exact_fresh"])
+        self.account["data"]["free_model_daily_requests"] = {"limit":50,"used":50,"remaining":0}
+        self.assertFalse(self.project()["quota_rpd_positive_counter"])
+
+
 class EndpointMetadataTests(unittest.TestCase):
     def setUp(self):
         from tools.ai_forge import provider_wire as wire
