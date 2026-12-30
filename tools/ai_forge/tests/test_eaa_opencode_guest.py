@@ -168,35 +168,49 @@ def _identity(pid):
     return identity
 
 
-def _capture(child, deadline, response_id=1, output_limit=MAX_OUTPUT):
-    """Drain bounded stdout/stderr without blocking on fragmented responses."""
+def _capture(child, deadline, response_id=1, output_limit=MAX_OUTPUT, *, failure_output=None):
+    """Drain bounded stdout/stderr without blocking on fragmented responses.
+
+    An optional private failure sink retains already-captured bytes for a
+    caller's diagnostic only. It never makes a failed capture successful.
+    """
     streams = {'stdout': bytearray(), 'stderr': bytearray()}
-    with selectors.DefaultSelector() as selector:
-        for name in streams:
-            pipe = getattr(child, name)
-            os.set_blocking(pipe.fileno(), False)
-            selector.register(pipe, selectors.EVENT_READ, name)
-        while selector.get_map():
-            remaining = deadline-time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError('ACP response deadline')
-            # After a complete line, allow a bounded quiet window for additional
-            # frames; no requests are sent in response to any received frame.
-            complete = any(type(obj.get('id')) is int and obj['id']==response_id
-                           for obj in (_frame(bytes(line)+b'\n') for line in
-                                       streams['stdout'].split(b'\n')[:-1]))
-            ready = selector.select(min(remaining, 0.25) if complete else remaining)
-            if not ready and complete:
-                break
-            for key, _ in ready:
-                data = os.read(key.fileobj.fileno(), 4096)
-                if not data:
-                    selector.unregister(key.fileobj)
-                    continue
-                stream = streams[key.data]
-                if len(stream)+len(data)>output_limit:
-                    raise RuntimeError('bounded ACP output exceeded')
-                stream.extend(data)
+    try:
+        with selectors.DefaultSelector() as selector:
+            for name in streams:
+                pipe = getattr(child, name)
+                os.set_blocking(pipe.fileno(), False)
+                selector.register(pipe, selectors.EVENT_READ, name)
+            while selector.get_map():
+                remaining = deadline-time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('ACP response deadline')
+                # After a complete line, allow a bounded quiet window for additional
+                # frames; no requests are sent in response to any received frame.
+                complete = any(type(obj.get('id')) is int and obj['id']==response_id
+                               for obj in (_frame(bytes(line)+b'\n') for line in
+                                           streams['stdout'].split(b'\n')[:-1]))
+                ready = selector.select(min(remaining, 0.25) if complete else remaining)
+                if not ready and complete:
+                    break
+                for key, _ in ready:
+                    data = os.read(key.fileobj.fileno(), 4096)
+                    if not data:
+                        selector.unregister(key.fileobj)
+                        continue
+                    stream = streams[key.data]
+                    if len(stream)+len(data)>output_limit:
+                        raise RuntimeError('bounded ACP output exceeded')
+                    stream.extend(data)
+    except Exception:
+        # Keep the original error and traceback. In particular _frame may
+        # reject a complete malformed line before _capture can return.
+        if failure_output is not None:
+            try:
+                failure_output.update({k:bytes(v) for k,v in streams.items()})
+            except Exception:
+                pass  # diagnostic retention must not replace the gate error
+        raise
     return {k:bytes(v) for k,v in streams.items()}
 
 

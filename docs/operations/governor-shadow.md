@@ -2427,3 +2427,43 @@ fresh staging, review and authorization. W3-A and W4 remain HOLD; no service,
 model dispatch, inventory, release promotion or automatic recovery authority.
 PIR verify.command/host.ram/host.vram native component evidence remains
 UNMEASURED; the failed attempt's point observations are not peak measurements.
+
+#### W3-B stage-only sequencing contract (source only)
+
+The new pure contract exercises twenty operation boundaries and three
+secondary cleanup faults. Independent stage inventory, identity, ACL/hash
+checks and a durable separate receipt must precede owned removal. Account
+removal and service absence precede stage removal, root absence, six-state
+account archive and separate stage evidence final verification. Failed
+creation never guesses ownership; stage state remains unresolved after an
+earlier fault, and owned account cleanup is attempted at most once without
+replacing the primary fault. No archive or finalization follows a failure.
+No native adapter, control event or service registration is wired. The
+future adapter must determine and independently verify the three distinct
+role SID sources for the existing stage ACL contract, including preserved
+SID/ACL interpretation after account removal, and retain four exact object
+identities and hashes. The stage evidence namespace must be protected and
+separate from the six-state account journal; these are not implemented
+native receipts. A pure result never authorizes dispatch or proves complete
+inventory. W3-A native corrected test and W4 remain HOLD. PIR
+verify.command deterministic test only, native verify.command, host.ram
+and host.vram UNMEASURED.
+
+#### W3-C never-started service contract (source only)
+
+The distinct pure contract requires exact manager connect/create access
+0x3 and new service QUERY_CONFIG|QUERY_STATUS|DELETE 0x10005; no start,
+stop, configuration change, process or model attempt. It compares pinned
+SCM command/config, virtual service SID, retained image identity and owned
+handle, STOPPED/PID 0 with zero flags, and a separate successful
+never-started observation 1077 (Microsoft [MS-SCMR RQueryServiceStatus](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-scmr/cf94d915-b4e1-40e5-872b-a9cb3ad09b46)).
+It requires complete exact-image census observations and distinct before/
+after absence 1060, not inferred zero from inaccessible results. Exactly
+one owned delete, closure of the service handle and verified absence
+precede lease release. The existing native lifecycle class has start/stop
+rights and is unsuitable unchanged; a separate narrow adapter and actual
+OS-known path/identity and query proofs are required. Synthetic match
+remains HOLD and proves no native service, inventory or dispatch. Native
+W3-A, W3-B, W3-C and W4 remain separately gated. PIR verify.command
+deterministic test only; native verify.command, host.ram and host.vram
+UNMEASURED.

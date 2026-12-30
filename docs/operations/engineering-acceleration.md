@@ -1174,3 +1174,18 @@ atomic shared reservations and controller-owned process identity, with
 crash reconciliation. Do not equate observed process enumeration or a
 consistent fixture store with authoritative host inventory. A successful
 offline control would still not authorize local model or hosted dispatch.
+
+### Native ACP initialization diagnostic retention (source-only)
+
+A malformed complete frame can fail inside the bounded capture loop before
+its return, so the prior diagnostic lost already-observed stdout/stderr.
+An opt-in private failure sink now retains only already-captured bounded
+bytes, with the original exception re-raised. The offer fixture emits only
+existing hashes, sizes and allowlisted shape/error tags; diagnostic failure
+cannot replace the primary error. The cgroup memory.peak diagnostic read is
+bounded to 32 bytes and accepts only a uint64 decimal value, else unknown.
+Mocked selector/read regression covers real loop rejection and retained
+stream hashes; successful capture is unchanged. No native retry, model
+request or dispatch. Native offer enforcement and resource evidence remain
+HOLD; PIR verify.command deterministic tests only, verify.sandbox, host.ram
+and host.vram native component measurements remain UNMEASURED.

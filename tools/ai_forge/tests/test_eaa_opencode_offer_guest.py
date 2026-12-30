@@ -5,6 +5,7 @@ Landlock write-operation proof. Never use on the live workstation. The only
 HTTP endpoint is a controller-owned guest loopback synthetic responder.
 """
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ import threading
 import time
 import unittest
 import uuid
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from tools.ai_forge.tests import test_eaa_opencode_guest as native
 from tools.ai_forge.tests import test_eaa_native_write_scope as write_scope
@@ -238,6 +239,18 @@ def _counter_diagnostic(cg,filename,keys):
         return None
 
 
+def _peak_diagnostic(cg):
+    """Bound the diagnostic read; do not infer a healthy value on failure."""
+    try:
+        with (cg/'memory.peak').open('rb') as stream:
+            raw=stream.read(32)
+        if not re.fullmatch(rb'[0-9]{1,20}\n?',raw):
+            return None
+        value=int(raw)
+        return value if value<=2**64-1 else None
+    except (OSError,ValueError,TypeError):
+        return None
+
 def _initialize_diagnostic(child,cg,identity,server,output,error):
     """Retain diagnostic facts, not an assertion of causation or readiness."""
     def observe(fn):
@@ -254,7 +267,7 @@ def _initialize_diagnostic(child,cg,identity,server,output,error):
     if error_name not in {'ValueError','RuntimeError','TimeoutError','OSError','PermissionError',
                           'TypeError','KeyError','UnicodeError','RecursionError'}:
         error_name='Other'
-    peak=observe(lambda:int((cg/'memory.peak').read_text()))
+    peak=_peak_diagnostic(cg)
     output=output if type(output) is dict else {}
     return {'scope':'native_offline_offer_initialize_diagnostic','decision':'HOLD',
             'dispatch_allowed':False,'release_evidence':False,'error_kind':error_name,
@@ -269,16 +282,21 @@ def _initialize_diagnostic(child,cg,identity,server,output,error):
 
 def _capture_initialize(child,cg,identity,server,deadline):
     output=None
+    partial={}
     try:
-        output=native._capture(child,deadline)
+        output=native._capture(child,deadline,failure_output=partial)
         native._validate_initialize(output['stdout'])
         if output['stderr']:
             raise RuntimeError('unexpected native initialization stderr')
         return output
     except (ValueError,RuntimeError,OSError,TypeError,KeyError,RecursionError):
         error=sys.exc_info()[1]
-        print('EAA_NATIVE_OFFER_DIAGNOSTIC='+json.dumps(
-            _initialize_diagnostic(child,cg,identity,server,output,error)),flush=True)
+        observed=output if output is not None else (partial or None)
+        try:
+            print('EAA_NATIVE_OFFER_DIAGNOSTIC='+json.dumps(
+                _initialize_diagnostic(child,cg,identity,server,observed,error)),flush=True)
+        except Exception:
+            pass  # an unavailable diagnostic must not replace the capture error
         raise
 
 
@@ -506,7 +524,7 @@ class OfferControllerTests(unittest.TestCase):
         server=Mock(_lock=threading.Lock(),_connections=0,_failed=False)
         with patch.object(native,'_capture',return_value={'stdout':b'', 'stderr':private}), \
                 patch.object(native,'_members',return_value=set()), \
-                patch.object(Path,'read_text',return_value='2048'), \
+                patch(__name__+'._peak_diagnostic',return_value=2048), \
                 patch(__name__+'._counter_diagnostic',return_value=None), \
                 patch('builtins.print') as printed:
             with self.assertRaisesRegex(ValueError,'invalid ACP frame'):
@@ -524,7 +542,7 @@ class OfferControllerTests(unittest.TestCase):
             self.assertFalse(receipt['dispatch_allowed'])
         with patch.object(native,'_capture',side_effect=TimeoutError('secret-key-value')), \
                 patch.object(native,'_members',return_value={42}), \
-                patch.object(Path,'read_text',return_value='2048'), \
+                patch(__name__+'._peak_diagnostic',return_value=2048), \
                 patch(__name__+'._counter_diagnostic',return_value=None), \
                 patch('builtins.print') as printed:
             with self.assertRaises(TimeoutError):
@@ -534,6 +552,79 @@ class OfferControllerTests(unittest.TestCase):
             self.assertEqual(receipt['error_kind'],'TimeoutError')
             self.assertNotIn('secret-key-value',printed.call_args.args[0])
 
+    def test_actual_capture_rejection_retains_only_bounded_diagnostic(self):
+        # Exercise the actual _capture loop, not a mocked successful return.
+        # A complete invalid JSON-RPC line is rejected in its generator before
+        # _capture returns; the already-read streams must still be observable.
+        bad=b'{"jsonrpc":"1.0","private":"secret-key-value"}\n'
+        stderr=b'Permission denied /private/secret-key-value EACCES\n'
+        child=Mock(pid=42)
+        child.poll.return_value=1
+        child.stdout.fileno.return_value=11
+        child.stderr.fileno.return_value=12
+        server=Mock(_lock=threading.Lock(),_connections=0,_failed=False)
+        selector=MagicMock()
+        selector.__enter__.return_value=selector
+        selector.get_map.return_value={11:True,12:True}
+        selector.select.return_value=[
+            (Mock(fileobj=child.stdout,data='stdout'),native.selectors.EVENT_READ),
+            (Mock(fileobj=child.stderr,data='stderr'),native.selectors.EVENT_READ)]
+        with patch.object(native.selectors,'DefaultSelector',return_value=selector), \
+                patch.object(native.os,'set_blocking'), \
+                patch.object(native.os,'read',side_effect=[bad,stderr]) as read, \
+                patch.object(native,'_members',return_value=set()), \
+                patch(__name__+'._peak_diagnostic',return_value=2048), \
+                patch(__name__+'._counter_diagnostic',return_value=None), \
+                patch('builtins.print') as printed:
+            with self.assertRaisesRegex(ValueError,'^invalid ACP JSON-RPC$') as failure:
+                _capture_initialize(child,Path('unused'),None,server,time.monotonic()+1)
+            self.assertIs(type(failure.exception),ValueError)
+            self.assertEqual(read.call_count,2)
+            marker=printed.call_args.args[0]
+            self.assertTrue(marker.startswith('EAA_NATIVE_OFFER_DIAGNOSTIC='))
+            self.assertNotIn('secret-key-value',marker)
+            self.assertNotIn('/private',marker)
+            observed=json.loads(marker.split('=',1)[1])
+            self.assertEqual(observed['error_kind'],'ValueError')
+            self.assertEqual(observed['decision'],'HOLD')
+            self.assertFalse(observed['dispatch_allowed'])
+            self.assertFalse(observed['release_evidence'])
+            self.assertEqual(observed['peak_cgroup_bytes'],2048)
+            self.assertEqual(observed['stdout']['sha256'],hashlib.sha256(bad).hexdigest())
+            self.assertEqual(observed['stdout']['bytes'],len(bad))
+            self.assertEqual(observed['stderr']['sha256'],hashlib.sha256(stderr).hexdigest())
+            self.assertEqual(observed['stderr']['error_tags'],['permission_denied'])
+
+        # Positive capture behavior is unchanged: a valid complete response
+        # and quiet window return bytes, without populating the failure sink.
+        good=b'{"jsonrpc":"2.0","id":1,"result":{}}\n'
+        selector.select.side_effect=[
+            [(Mock(fileobj=child.stdout,data='stdout'),native.selectors.EVENT_READ)], []]
+        partial={}
+        with patch.object(native.selectors,'DefaultSelector',return_value=selector), \
+                patch.object(native.os,'set_blocking'), \
+                patch.object(native.os,'read',return_value=good):
+            self.assertEqual(native._capture(child,time.monotonic()+1,failure_output=partial),
+                             {'stdout':good,'stderr':b''})
+        self.assertEqual(partial,{})
+        # Even failing diagnostic emission must retain the exact primary error.
+        primary=ValueError('fixed primary capture rejection')
+        with patch.object(native,'_capture',side_effect=primary), \
+                patch(__name__+'._initialize_diagnostic',side_effect=RuntimeError('diagnostic unavailable')):
+            with self.assertRaises(ValueError) as failure:
+                _capture_initialize(child,Path('unused'),None,server,time.monotonic()+1)
+            self.assertIs(failure.exception,primary)
+
+    def test_peak_diagnostic_is_bounded_and_unknown_is_not_zero(self):
+        for raw,expected in ((b'2048\n',2048),(b'0\n',0),(b'18446744073709551615\n',2**64-1),
+                             (b'',None),(b'unknown',None),(b'18446744073709551616\n',None),
+                             (b'1'*100,None),(b'12\n34\n',None)):
+            with self.subTest(raw=raw):
+                stream=io.BytesIO(raw)
+                with patch.object(Path,'open',return_value=stream):
+                    self.assertEqual(_peak_diagnostic(Path('unused')),expected)
+        with patch.object(Path,'open',side_effect=OSError('unavailable')):
+            self.assertIsNone(_peak_diagnostic(Path('unused')))
     def test_completion_rejects_tool_and_permission_events(self):
         sid='ses_fixture'
         def update(event):

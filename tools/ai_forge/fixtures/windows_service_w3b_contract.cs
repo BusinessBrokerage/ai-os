@@ -1,0 +1,96 @@
+// Pure W3-B stage-only sequencing contract. No native calls, Main, launcher,
+// control events, service registration/start, account process, or dispatch.
+// A future independently approved adapter must provide exact ownership,
+// protected evidence and absence observations. A simulated result is not
+// native evidence or authorization.
+using System;
+
+internal static class FixtureW3BStageControl {
+    internal enum Stage { None, Preflight, RecoveryRoot, AccountCreate,
+        AccountVerify, StageCreate, StageVerify, StageEvidence,
+        NoLaunchCleanup, AccountRemove, AccountAbsence, StageRemove,
+        StageAbsence, AccountArchive, StageEvidenceFinalize, FinalVerify }
+    internal enum PreflightFor { RecoveryRoot, AccountCreate, StageCreate,
+        StageEvidence, AccountArchive, StageEvidenceFinalize }
+    internal interface Operations {
+        // Phase-specific absence/ownership and fresh authenticated resource
+        // checks; later phases must not require already-owned roots absent.
+        void RequireFreshPreflight(PreflightFor next);
+        void CreateRecoveryRoot();
+        void CreateAccount(); // returning normally means retained owned account
+        void VerifyAccount(); // exact SAM SID, Users-only, no profile/launch
+        void CreateStage(); // returning normally means retained four-object pins
+        void VerifyStage(); // independent exact inventory, identities, ACLs/hash,
+                            // empty control/observation, no service/store/process
+        void RecordVerifiedStageEvidence(); // durable separate protected receipt
+        void VerifyNoLaunchAndRecordAccountCleanup(); // exact account, zero pins
+        void RemoveOwnedAccount(); // once; durable SID pin
+        void VerifyAccountAndServiceAbsent(); // stage may still exist
+        void RemoveOwnedStage(); // once; reverify exact stage pins and absence
+        void VerifyStageAndServiceAbsent(); // root absence, not missing child
+        void ArchiveAccountOnly(); // exact six-state account-only receipt
+        void FinalizeStageEvidence(); // independently verify removal, no W4 seal
+        void VerifyFinalEvidence(); // account + stage evidence, no service/process
+    }
+    internal sealed class Result {
+        internal readonly Stage PrimaryFailure,AccountCleanupFailure;
+        internal readonly bool AccountAbsenceVerified,StageAbsenceVerified,
+            AccountMayExist,StageMayExist,Complete;
+        internal readonly bool AuthorizesDispatch=false,InventoryVerified=false;
+        internal readonly bool NativeEvidence=false;
+        internal Result(Stage primary,Stage accountCleanup,
+            bool accountAbsent,bool stageAbsent,bool accountMayExist,bool stageMayExist,bool complete){
+            PrimaryFailure=primary;AccountCleanupFailure=accountCleanup;
+            AccountAbsenceVerified=accountAbsent;StageAbsenceVerified=stageAbsent;
+            AccountMayExist=accountMayExist;StageMayExist=stageMayExist;Complete=complete;
+        }
+    }
+    internal static Result Run(Operations ops){
+        if(ops==null)throw new ArgumentNullException("ops");
+        Stage stage=Stage.Preflight,primary=Stage.None,accountCleanup=Stage.None;
+        bool accountAttempted=false,accountOwned=false,stageAttempted=false;
+        bool noLaunch=false,accountRemoveAttempted=false,accountAbsent=false,stageAbsent=false,complete=false;
+        try{
+            ops.RequireFreshPreflight(PreflightFor.RecoveryRoot);
+            stage=Stage.RecoveryRoot;ops.CreateRecoveryRoot();
+            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.AccountCreate);
+            stage=Stage.AccountCreate;accountAttempted=true;ops.CreateAccount();accountOwned=true;
+            stage=Stage.AccountVerify;ops.VerifyAccount();
+            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.StageCreate);
+            stage=Stage.StageCreate;stageAttempted=true;ops.CreateStage();
+            stage=Stage.StageVerify;ops.VerifyStage();
+            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.StageEvidence);
+            stage=Stage.StageEvidence;ops.RecordVerifiedStageEvidence();
+            stage=Stage.NoLaunchCleanup;ops.VerifyNoLaunchAndRecordAccountCleanup();noLaunch=true;
+            stage=Stage.AccountRemove;accountRemoveAttempted=true;ops.RemoveOwnedAccount();
+            stage=Stage.AccountAbsence;ops.VerifyAccountAndServiceAbsent();accountAbsent=true;
+            stage=Stage.StageRemove;ops.RemoveOwnedStage();
+            stage=Stage.StageAbsence;ops.VerifyStageAndServiceAbsent();stageAbsent=true;
+            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.AccountArchive);
+            stage=Stage.AccountArchive;ops.ArchiveAccountOnly();
+            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.StageEvidenceFinalize);
+            stage=Stage.StageEvidenceFinalize;ops.FinalizeStageEvidence();
+            stage=Stage.FinalVerify;ops.VerifyFinalEvidence();complete=true;
+        }catch(Exception){primary=stage;}
+        // Error cleanup is intentionally not a new provisioning or recovery
+        // attempt. Never guess ownership after a failed creation; never retry
+        // an attempted removal/cleanup. Each adapter cleanup must revalidate
+        // exact owned-object identity even if admission resources are stale.
+        if(primary!=Stage.None&&accountOwned&&!accountRemoveAttempted&&primary!=Stage.NoLaunchCleanup){
+            try{
+                if(!noLaunch){stage=Stage.NoLaunchCleanup;ops.VerifyNoLaunchAndRecordAccountCleanup();}
+                stage=Stage.AccountRemove;accountRemoveAttempted=true;ops.RemoveOwnedAccount();
+                stage=Stage.AccountAbsence;ops.VerifyAccountAndServiceAbsent();accountAbsent=true;
+            }catch(Exception){accountCleanup=stage;}
+        }
+        // A stage failure or earlier fault leaves any possibly created stage
+        // intact for diagnosis. There is no stage-removal retry or automatic
+        // cleanup of uncertain stage ownership. The normal removal is reachable
+        // only after independent verification, durable evidence, and account/
+        // service absence. Its failure preserves unresolved stage evidence.
+        // No archive/finalization is attempted after a primary failure. An
+        // archive already written before a later failure stays retained HOLD.
+        return new Result(primary,accountCleanup,accountAbsent,stageAbsent,
+            accountAttempted&&!accountAbsent,stageAttempted&&!stageAbsent,complete);
+    }
+}
