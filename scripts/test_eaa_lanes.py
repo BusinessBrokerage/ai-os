@@ -20,12 +20,14 @@ class LaneTests(unittest.TestCase):
         self.manifest["tasks"][0]["depends_on"] = []
         self.now = datetime(2026, 12, 29, tzinfo=timezone.utc)
         self.keys = (QuotaKey("openrouter", "shared", "rpm"),
-                     QuotaKey("openrouter", "shared", "tpm"))
+                     QuotaKey("openrouter", "shared", "tpm"),
+                     QuotaKey("openrouter", "shared", "rpd"))
         self.route = RouteObservation("openrouter", "fixture/model:free", "shared", self.now,
                                       "ready", None, True, True, True)
         self.free = (FreeRouteContract(self.route, self.keys, True, True),)
         self.windows = (QuotaWindow(self.keys[0], 2, 2, self.now, self.now + timedelta(seconds=30)),
-                        QuotaWindow(self.keys[1], 8192, 8192, self.now, self.now + timedelta(seconds=30)))
+                        QuotaWindow(self.keys[1], 8192, 8192, self.now, self.now + timedelta(seconds=30)),
+                        QuotaWindow(self.keys[2], 50, 50, self.now, self.now + timedelta(hours=4)))
         self.catalog = json.dumps({"data": [{
             "providerID": "openrouter", "id": self.route.model,
             "package": "@opencode/ai/providers/openrouter", "type": "chat",
@@ -53,18 +55,26 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(result, self.run_plan())
 
     def test_shared_quota_consumed_once_for_both_lanes(self):
-        for windows in ((replace(self.windows[0], remaining=1), self.windows[1]),
-                        (self.windows[0], replace(self.windows[1], remaining=3584))):
+        for windows in ((replace(self.windows[0], remaining=1), *self.windows[1:]),
+                        (self.windows[0], replace(self.windows[1], remaining=3584), self.windows[2]),
+                        (*self.windows[:2], replace(self.windows[2], remaining=1))):
             with self.subTest(windows=windows):
                 result = self.run_plan(windows=windows)
                 self.assertEqual([r["status"] for r in result["lanes"]], ["SHADOW_CANDIDATE", "HOLD"])
                 self.assertIsNone(result["lanes"][1]["provider"])
                 self.assertFalse(result["quota_reserved"])
 
+    def test_daily_counter_alone_cannot_qualify_openrouter_lanes(self):
+        partial = replace(self.free[0], required_windows=(self.keys[2],))
+        result = self.run_plan(free=(partial,), windows=(self.windows[2],))
+        self.assertTrue(all(r["status"] == "HOLD" for r in result["lanes"]))
+        self.assertFalse(result["quota_reserved"])
+        self.assertFalse(result["dispatch_allowed"])
+
     def test_stale_missing_quota_or_paid_fallback_holds(self):
         for kwargs in ({"windows": self.windows[:1]},
                        {"windows": (replace(self.windows[0], observed_at=self.now-timedelta(seconds=16)),
-                                    self.windows[1])},
+                                    self.windows[1], self.windows[2])},
                        {"free": (replace(self.free[0], route=replace(self.route, paid_fallback_disabled=False)),)},
                        {"catalog": b"{}"},
                        {"catalog": self.catalog.replace(b'"tools": true', b'"tools": false')}):

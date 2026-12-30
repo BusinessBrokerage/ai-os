@@ -301,6 +301,16 @@ class MultiQuotaTests(unittest.TestCase):
         self.check("data_scope_not_proven", contract=replace(self.contract, route=replace(self.route, data_scope_allowed=False)))
         self.check("route_not_ready", contract=replace(self.contract, route=replace(self.route, availability="degraded")))
 
+    def test_openrouter_requires_minute_and_daily_request_windows(self):
+        for missing in (self.rpm, self.rpd):
+            keys = tuple(key for key in self.keys if key != missing)
+            windows = tuple(window for window in self.windows if window.key != missing)
+            partial = replace(self.contract, required_windows=keys)
+            with self.subTest(missing=missing.axis):
+                self.check("quota_coverage_not_proven", contract=partial, windows=windows)
+                self.assertEqual([x.kind for x in self.plan(free=(partial,), local=(),
+                    windows=windows, requests=(self.requirements,) * 2)], ["hold", "hold"])
+
     def test_short_windows_have_short_freshness_and_no_assumed_reset(self):
         self.check("stale_quota_window", windows=(replace(self.windows[0], observed_at=NOW-timedelta(seconds=16)),) + self.windows[1:])
         self.check("stale_quota_window", windows=(replace(self.windows[0], observed_at=NOW+timedelta(seconds=1)),) + self.windows[1:])

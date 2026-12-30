@@ -527,6 +527,11 @@ def _multi_quota(contract: FreeRouteContract, index: dict, consumed: dict,
             route.model not in _GROQ_TEXT_MODELS
             or not _GROQ_TEXT_MIN_AXES.issubset({key.axis for key in keys})):
         return Advice("quota_coverage_not_proven"), {}
+    # The reviewed OpenRouter free request contract requires both minute
+    # and daily request windows. A daily account counter alone cannot prove
+    # a free lane is available; scope, freshness and values remain separate.
+    if route.provider == "openrouter" and not {"rpm", "rpd"}.issubset({key.axis for key in keys}):
+        return Advice("quota_coverage_not_proven"), {}
     bound_scopes = {(key.provider, key.pool_id) for key in keys}
     if any((key.provider, key.pool_id) in bound_scopes and key not in keys for key in index):
         return Advice("quota_coverage_not_proven"), {}
