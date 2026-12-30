@@ -2847,3 +2847,19 @@ postcommit observation preserves durable uncertainty. The callback is synthetic:
 no native handle-to-stat provenance, protected recovery, inventory or admission
 authority is established. PIR verify.command is fixture verification only; native
 recovery latency remains UNMEASURED. No protected service, model or dispatch.
+
+### Pure W3-B composed stage relay (candidate)
+
+The fixture-only relay now composes the prior strict stage-frame codec with
+its observation shape gate. Canonical GET/LIVE fields are exported as immutable
+parsed values only after acceptance. A separate complete synthetic binding
+(run, manifest, three PID/birth/session/SID/image/elevation pins) is required
+at each gate call. The original observation deadline is not renewed by STOP
+or FINAL, and a separate in-window direct RAM observation is required after
+FINAL; mismatches, replay and expiry latch HOLD. Shared vectors cover malformed
+frames and exact deadline, binding and final-direct-observation regressions.
+Four focused C# suites compiled with warnings as errors and passed. This is
+not a native transport, trusted sensor, process identity proof or stage
+activation. No dispatch, cleanup, service or account operation is authorized.
+PIR verify.command is pure local verification only; native latency, host
+telemetry and trusted shared inventory remain UNMEASURED/HOLD.

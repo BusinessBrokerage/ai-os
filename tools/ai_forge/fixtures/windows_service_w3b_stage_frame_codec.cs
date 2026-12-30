@@ -6,6 +6,21 @@ using System.Globalization;
 using System.Text;
 
 internal sealed class StageFrameCodecV2 {
+    // Export only the fields of the just-accepted canonical GET/LIVE frame.
+    // These are synthetic wire values, never identity or telemetry authority.
+    internal sealed class PhaseRequest {
+        internal readonly int Phase;internal readonly string Nonce;
+        internal PhaseRequest(int phase,string nonce){Phase=phase;Nonce=nonce;}
+    }
+    internal sealed class LiveReceipt {
+        internal readonly int Phase,Sequence;internal readonly string Nonce;
+        internal readonly ulong Cutoff,Started,Elapsed,Age,Ram,Vram,Available,Commit;
+        internal LiveReceipt(int phase,string nonce,int sequence,ulong cut,ulong start,ulong elapsed,ulong age,ulong ram,ulong vram,ulong available,ulong commit){
+            Phase=phase;Nonce=nonce;Sequence=sequence;Cutoff=cut;Started=start;Elapsed=elapsed;Age=age;Ram=ram;Vram=vram;Available=available;Commit=commit;
+        }
+    }
+    internal PhaseRequest LastRequest{get;private set;}
+    internal LiveReceipt LastLive{get;private set;}
     static readonly string[] Phases={"RECOVERY-ROOT","ACCOUNT-CREATE","STAGE-CREATE","STAGE-EVIDENCE","STAGE-REMOVE","ACCOUNT-ARCHIVE","STAGE-EVIDENCE-FINALIZE","FINAL-VERIFY"};
     readonly string[] expected;readonly HashSet<string> nonces=new HashSet<string>(StringComparer.Ordinal);
     string state="CHALLENGE",nonce;int phase;ulong request,accepted,remaining,first,last,checkedAt;bool hasClock,hasReceipt,checkedCurrent,syntheticFinal;
@@ -49,27 +64,29 @@ internal sealed class StageFrameCodecV2 {
     }
     internal void RequireCurrent(ulong now,ulong tick,ulong used,ulong available,ulong commit){
         try{Check(!Failed);Clock(now);Check(state=="GET"||state=="STOP"||state=="COMPLETE");FreshAt(now);Check(tick==now&&used<=12732&&available>=768&&commit>=768);checkedCurrent=true;checkedAt=now;}
-        catch(Exception){Failed=true;throw new InvalidOperationException("stage receipt expired or invalid; HOLD");}
+        catch(Exception){Failed=true;LastRequest=null;LastLive=null;throw new InvalidOperationException("stage receipt expired or invalid; HOLD");}
     }
     internal void AssertSyntheticHighFinalVerified(ulong now,bool assertion){
         try{Check(!Failed&&state=="STOP"&&phase==8&&checkedCurrent&&assertion);Clock(now);Check(checkedAt==now);FreshAt(now);syntheticFinal=true;}
-        catch(Exception){Failed=true;throw new InvalidOperationException("missing synthetic high final verification; HOLD");}
+        catch(Exception){Failed=true;LastRequest=null;LastLive=null;throw new InvalidOperationException("missing synthetic high final verification; HOLD");}
     }
     internal byte[] Accept(byte[] frame,ulong now){
+        LastRequest=null;LastLive=null;
         try{
+            PhaseRequest parsedRequest=null;LiveReceipt parsedLive=null;
             Check(!Failed);Clock(now);string[] t=Tokens(frame);Check(t.Length>=10&&Eq(t[0],"STAGE-SAMPLE-"+state)&&Same(Binding(Slice(t,1,8)),expected));string[] a=Slice(t,9,t.Length-9);
             switch(state){
                 case "CHALLENGE":Check(a.Length==1);NewNonce(a[0]);request=now;state="READY";break;
                 case "READY":Check(a.Length==1&&Eq(a[0],nonce)&&now>=request&&now-request<5000);state="GET";break;
                 case "GET":
                     Check(a.Length==4&&phase<8);if(phase!=0){Check(checkedCurrent);FreshAt(now);}checkedCurrent=false;phase++;
-                    Check(Eq(a[0],Phases[phase-1])&&Eq(a[1],N((ulong)phase))&&Num(a[3],241)==(previous==null?0:previous[0]));NewNonce(a[2]);request=now;state="LIVE";break;
+                    Check(Eq(a[0],Phases[phase-1])&&Eq(a[1],N((ulong)phase))&&Num(a[3],241)==(previous==null?0:previous[0]));NewNonce(a[2]);request=now;parsedRequest=new PhaseRequest(phase,nonce);state="LIVE";break;
                 case "LIVE":{
                     Check(a.Length==15&&Eq(a[0],Phases[phase-1])&&Eq(a[1],N((ulong)phase))&&Eq(a[2],nonce)&&Same(Slice(a,12,3),new[]{"HOLD","0","0"}));
                     ulong seq=Num(a[3]),cut=Num(a[4]),start=Num(a[5]),elapsed=Num(a[6]),age=Num(a[7]),ram=Num(a[8]),vram=Num(a[9]),available=Num(a[10]),commit=Num(a[11]);
                     Check(seq>=1&&seq<=241&&cut<=start&&start<=elapsed&&elapsed<240000&&age==elapsed-start);
                     if(previous!=null)Check(seq>previous[0]&&cut>=previous[2]&&start>previous[1]&&elapsed>=previous[2]);
-                    Metrics(ram,vram,available,commit);FreshReply(age,now);previous=new[]{seq,start,elapsed,ram,vram,available,commit};state=phase<8?"GET":"STOP";break;}
+                    Metrics(ram,vram,available,commit);FreshReply(age,now);previous=new[]{seq,start,elapsed,ram,vram,available,commit};parsedLive=new LiveReceipt(phase,nonce,(int)seq,cut,start,elapsed,age,ram,vram,available,commit);state=phase<8?"GET":"STOP";break;}
                 case "STOP":
                     Check(checkedCurrent&&syntheticFinal);FreshAt(now);Check(a.Length==3&&Eq(a[0],"9")&&Num(a[2],241)==previous[0]);NewNonce(a[1]);request=now;checkedCurrent=false;state="FINAL";break;
                 case "FINAL":{
@@ -79,7 +96,7 @@ internal sealed class StageFrameCodecV2 {
                     Metrics(ram,vram,available,commit);FreshReply(age,now);state="COMPLETE";break;}
                 default:Check(false);break;
             }
-            byte[] canonical=Canonical(t);Check(SameBytes(canonical,frame));return canonical;
+            byte[] canonical=Canonical(t);Check(SameBytes(canonical,frame));LastRequest=parsedRequest;LastLive=parsedLive;return canonical;
         }catch(Exception){Failed=true;throw new InvalidOperationException("stage frame rejected; HOLD");}
     }
 }

@@ -74,9 +74,15 @@ internal sealed class FixtureW3BStageObservationGate {
     // Repeated same-phase shape checks are permitted within the SAME window;
     // no age reset or sample relabel. Caller provides fresh direct elevated RAM
     // facts on this same observation tick; actual native provenance is external.
+    // A non-renewing pre-frame check advances only the receiver clock, never
+    // marks direct RAM checked or grants a new sampling window.
+    internal void RequireWindow(Phase phase,long monotonicNowMs){
+        Check(!failed&&!pending&&current!=null&&(int)phase==phaseNumber);
+        Clock(monotonicNowMs);Check(monotonicNowMs>=receivedAt&&monotonicNowMs-receivedAt<remaining);
+    }
     internal void RequireCurrent(Phase phase,long monotonicNowMs,DirectRam directRam){
-        Check(!failed&&!pending&&current!=null&&(int)phase==phaseNumber&&directRam!=null);
-        Clock(monotonicNowMs);Check(monotonicNowMs>=receivedAt&&monotonicNowMs-receivedAt<remaining&&directRam.ObservedAtMs==monotonicNowMs&&RamFits(directRam.UsedMiB,directRam.AvailableMiB,directRam.CommitMiB));
+        Check(directRam!=null);RequireWindow(phase,monotonicNowMs);
+        Check(directRam.ObservedAtMs==monotonicNowMs&&RamFits(directRam.UsedMiB,directRam.AvailableMiB,directRam.CommitMiB));
         checkedCurrent=true;
     }
     // Transport loss, stale watchdog, cancellation or other independent reject

@@ -322,6 +322,19 @@ class MultiQuotaTests(unittest.TestCase):
         self.check("unknown_token_bound", requirements=RequestRequirements(None, 100))
         self.check("quota_insufficient", requirements=RequestRequirements(950, 100))
 
+    def test_daily_windows_reject_impossible_reset_horizons(self):
+        for delay in (timedelta(days=1), timedelta(days=1, microseconds=1)):
+            windows = self.windows[:2] + (replace(self.windows[2], reset_at=NOW+delay),)
+            valid = delay == timedelta(days=1)
+            self.check("multi_quota_candidate_only" if valid else "unknown_or_expired_window", windows=windows)
+            self.assertEqual(self.plan(local=(), windows=windows)[0].kind, "free" if valid else "hold")
+        contract, windows, raw = self.groq_fixture()
+        for axis in ("rpd", "tpd"):
+            invalid = tuple(replace(w, reset_at=NOW+timedelta(days=2)) if w.key.axis == axis else w for w in windows)
+            with self.subTest(axis=axis):
+                self.check("unknown_or_expired_window", contract=contract, windows=invalid)
+                self.assertEqual(self.plan(free=(contract,), local=(), windows=invalid, raw=raw)[0].kind, "hold")
+
     def plan(self, free=None, local=None, windows=None, requests=None, raw=None):
         result = plan_free_first(self.raw if raw is None else raw, observed_at=NOW, now=NOW,
                                  free=(self.contract,) if free is None else free,

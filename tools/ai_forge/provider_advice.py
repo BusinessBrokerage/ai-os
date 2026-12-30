@@ -431,6 +431,7 @@ _QUOTA_AXES = frozenset({"rpm", "rpd", "requests_month", "tpm", "tpd", "tokens_m
                          "requests_rolling", "tokens_rolling"})
 _REQUEST_AXES = frozenset({"rpm", "rpd", "requests_month", "requests_rolling"})
 _MINUTE_AXES = frozenset({"rpm", "tpm"})
+_DAILY_AXES = frozenset({"rpd", "tpd"})
 # Reviewed Groq text-model contracts expose four base quota axes. These are
 # a minimum coverage gate for only the specific observed model IDs, not quota
 # values, current entitlements, or evidence of which scope owns a window. Extra
@@ -550,7 +551,8 @@ def _multi_quota(contract: FreeRouteContract, index: dict, consumed: dict,
         if not _utc(window.observed_at) or not timedelta(0) <= now - window.observed_at <= age_limit:
             return Advice("stale_quota_window"), {}
         if (not _utc(window.reset_at) or window.reset_at <= now
-                or (key.axis in _MINUTE_AXES and window.reset_at - window.observed_at > timedelta(minutes=1))):
+                or (key.axis in _MINUTE_AXES and window.reset_at - window.observed_at > timedelta(minutes=1))
+                or (key.axis in _DAILY_AXES and window.reset_at - window.observed_at > timedelta(days=1))):
             return Advice("unknown_or_expired_window"), {}
         if (not _count(window.limit) or not _count(window.remaining)
                 or window.remaining > window.limit):
