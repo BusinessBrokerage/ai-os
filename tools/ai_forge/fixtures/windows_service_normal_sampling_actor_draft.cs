@@ -1,0 +1,66 @@
+// Source-only exact normal actor. Future separately approved artifact bundle
+// must build ONLY normal sampling code as stage-control.exe (V2 envelope),
+// not the stage controller. No Main, IPC, elevation, dispatch or stage action.
+using System;
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Text.RegularExpressions;
+using System.Threading;
+internal sealed class NormalSamplingActorDraft : IDisposable {
+    readonly FixtureW3BManifestV2 manifest;readonly string run,expectedActorSha,expectedSid;
+    readonly FixtureW3BParentConsent.Pin self;readonly NormalSamplingWatchdog watchdog;
+    int sequence;long started=-1;bool stopped,disposed,failed,watchdogDisposeAttempted;
+    static void Check(bool ok){if(!ok)throw new InvalidOperationException("normal-only sampling HOLD");}
+    void RequirePin(){
+        Check(!disposed&&!stopped&&!failed&&manifest.Run==run&&manifest.ImageSha256==expectedActorSha);manifest.Verify();
+        using(Process current=Process.GetCurrentProcess()){
+            var observed=FixtureW3BParentConsent.Observe(current.Handle,manifest.Image,false,expectedSid);
+            Check(FixtureW3BParentConsent.Same(self,observed));
+        }manifest.Verify();
+    }
+    static bool CanonicalSid(string sid){
+        if(sid==null||sid.Length>80||!Regex.IsMatch(sid,@"\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z"))return false;
+        try{return new SecurityIdentifier(sid).Value==sid;}catch(ArgumentException){return false;}
+    }
+    void DisposeWatchdogOnce(){if(watchdogDisposeAttempted)return;watchdogDisposeAttempted=true;if(watchdog!=null)watchdog.Dispose();}
+    void LatchFailure(){failed=true;try{DisposeWatchdogOnce();}catch(Exception){/* cleanup unresolved; never report exit or revive */}}
+    NormalSamplingActorDraft(FixtureW3BManifestV2 protectedManifest,string approvedRun,string independentlyApprovedActorSha,string independentlyApprovedSid){
+        Check(protectedManifest!=null&&protectedManifest.Run==approvedRun&&protectedManifest.ImageSha256==independentlyApprovedActorSha&&CanonicalSid(independentlyApprovedSid));
+        manifest=protectedManifest;run=approvedRun;expectedActorSha=independentlyApprovedActorSha;expectedSid=independentlyApprovedSid;
+        manifest.Verify();using(Process current=Process.GetCurrentProcess())self=FixtureW3BParentConsent.Observe(current.Handle,manifest.Image,false,expectedSid);
+        RequirePin();watchdog=NormalSamplingWatchdog.Begin();try{RequirePin();}catch{LatchFailure();throw;}
+    }
+    internal static NormalSamplingActorDraft Begin(FixtureW3BManifestV2 manifest,string run,string actorSha,string sid){return new NormalSamplingActorDraft(manifest,run,actorSha,sid);}
+    // Exact read-only phase request; consumer must wait for a genuinely new
+    // sequence, not relabel a previous sample. No additional nvidia-smi child.
+    internal FixtureW3BParentConsent.Pin Identity {get{return self;}}
+    internal void AbortObservation(){LatchFailure();}
+    internal void RequireSamplingHealthy(){try{Check(!failed&&!disposed&&!stopped);watchdog.RequireHealthy();}catch(Exception){LatchFailure();throw;}}
+    internal NormalSamplingLiveSnapshot ReadLive(){return WaitForFreshLive(sequence,4000);}
+    internal NormalSamplingLiveSnapshot WaitForFreshLive(int requestedPrevious,int maxWaitMs){
+        try{Check(requestedPrevious==sequence&&maxWaitMs>0&&maxWaitMs<=4000);var clock=Stopwatch.StartNew();
+            long cutoff=watchdog.CaptureRequestCutoff();RequirePin();int seen=sequence;long seenStart=started;
+            for(;;){Check(clock.ElapsedMilliseconds<maxWaitMs);var snapshot=watchdog.ReadLive();
+                Check(snapshot.Sequence>=seen&&(snapshot.Sequence==seen?snapshot.StartedMs==seenStart:snapshot.StartedMs>seenStart));
+                seen=snapshot.Sequence;seenStart=snapshot.StartedMs;
+                if(snapshot.Sequence>sequence&&snapshot.StartedMs>=cutoff){RequirePin();Check(clock.ElapsedMilliseconds<maxWaitMs);
+                    NormalSamplingLiveSnapshot.RequireRequestFresh(snapshot,sequence,started,clock.ElapsedMilliseconds,cutoff);
+                    sequence=snapshot.Sequence;started=snapshot.StartedMs;return snapshot;}
+                // A sample begun before accepted GET is never relabelled;
+                // wait for next genuine watchdog sample, no additional query.
+                Thread.Sleep(25);
+            }
+        }catch(Exception){LatchFailure();throw;}
+    }
+    // Ends observation only. The caller must independently verify its retained
+    // canary exit and cleanup; this report cannot establish either fact.
+    internal NormalSamplingWatchdog.Report StopAndReportNormalObservation(){
+        try{RequirePin();stopped=true;var report=watchdog.StopAndReport();
+            Check(report!=null&&report.ObservationOK&&report.WatchdogExited&&report.Failure==null&&report.Decision=="HOLD"&&!report.AuthorizesDispatch&&!report.InventoryVerified&&
+                report.Samples>=3&&report.Samples<=241&&report.ElapsedMs>=4000&&report.ElapsedMs<240000&&report.LastSampleAgeMs>=0&&report.LastSampleAgeMs<5000&&
+                ServiceHostGuard.FitsSetupCeilings(report.SampledPeakRamMiB,report.MinimumAvailableMiB,report.MinimumCommitMiB,report.SampledPeakVramMiB));
+            manifest.Verify();using(Process current=Process.GetCurrentProcess())Check(FixtureW3BParentConsent.Same(self,FixtureW3BParentConsent.Observe(current.Handle,manifest.Image,false,expectedSid)));manifest.Verify();return report;
+        }catch(Exception){LatchFailure();throw;}
+    }
+    public void Dispose(){if(disposed)return;disposed=true;try{DisposeWatchdogOnce();}catch(Exception){failed=true;throw;}/* caller owns manifest leases */}
+}

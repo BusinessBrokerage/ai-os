@@ -1215,6 +1215,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_governor_windows_w3b_contract.py",
                 "tests/test_governor_windows_w3b_stage_receipt.py",
                 "tests/test_governor_windows_w3b_startup.py",
+                "tests/test_governor_windows_w3b_normal_sampling.py",
                 "tests/test_governor_windows_w3b_parent_consent.py",
                 "tests/test_governor_windows_w3b_manifest_v2.py",
                 "tests/test_governor_windows_w3b_prepare_exit.py",

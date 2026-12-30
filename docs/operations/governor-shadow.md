@@ -2676,3 +2676,26 @@ retained original handle remains noninheritable and usable; each duplicate
 is closed (ERROR_INVALID_HANDLE). This is native ABI/ownership evidence for an
 ordinary file only, not protected-root provisioning, ACL, SQLite-share, broker
 or dispatch authority evidence.
+
+#### Normal-sampling / native-consent canary (compile and pure evidence only)
+
+The NVIDIA System32 NVML entry is a hard-linked loader. No exemption to the
+generic protected file pin is granted; the high branch does not load it,
+invoke nvidia-smi, start CLR, or perform a service/account/workload operation.
+The separate bounded medium actor uses the existing normal-user observation
+recipe, and the native bootstrap's medium branch performs only fixed actor
+and same-image consent-shim launches. Both use exact manifest, role, retained
+process identity and message pins. PRE, POST-UAC and POST-SHIM samples must
+start after their GET; required age includes the full transfer and an explicit
+one-use expiry immediately before UAC or consent. Final close and exact exit
+46 are intentional observation-only HOLD, never authorization. Setup limits
+are 12,732 MiB RAM used, 768 MiB available/commit, 4,800 MiB VRAM, with
+missing/stale observations failing closed. No activation or dispatch path.
+
+The normal-sampling candidate is compiled (never executed by CI) with hardened
+x64 native imports and separate C# actor entrypoint. Four pure harnesses
+exercise phase, identity/frame shape, expiry, malformed inputs and close
+classification. Native IPC behavior, exact protected staging and cleanup
+remain unmeasured; separate human authorization and an actual canary are
+required. This is not W3-B stage lifecycle evidence, W3-C or W4 evidence,
+performance improvement, or local dispatch authority.
