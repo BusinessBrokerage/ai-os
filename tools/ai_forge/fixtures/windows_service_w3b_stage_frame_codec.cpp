@@ -178,7 +178,13 @@ public:
                 const U samples=number(a[2],241), seq=number(a[3],241), elapsed=number(a[4]), age=number(a[5]);
                 require(samples==seq && seq>=8 && seq>=prev_.seq && elapsed>=prev_.elapsed && elapsed<240000 && age<=elapsed && elapsed-age>=prev_.start);
                 const Metrics m{number(a[6]),number(a[7]),number(a[8]),number(a[9])};
-                metrics(m); reply(age,now); state_=State::complete; break;
+                // FINAL must fit both its own transfer/age budget and the
+                // original phase-8 LIVE window; STOP never renews it.
+                require(fresh(now));
+                const U prior_remaining = remaining_ - (now - received_);
+                metrics(m); reply(age,now);
+                if (prior_remaining < remaining_) remaining_ = prior_remaining;
+                state_=State::complete; break;
             }
             default: throw Rejected();
             }

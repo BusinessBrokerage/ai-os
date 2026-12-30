@@ -469,6 +469,21 @@ class ExactChecks {
         if(ServiceHostGuard.TryProjectRamOnly(true,ulong.MaxValue,margin,total,margin,94,out ram)||ram!=null)return 42;
         if(ServiceHostGuard.TryProjectRamOnly(true,total,ulong.MaxValue,total,margin,94,out ram)||ram!=null)return 43;
         if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,ulong.MaxValue,94,out ram)||ram!=null)return 44;
+        // Pure receiver-clock completion only. RamOnlyReceiverClock.Capture
+        // compiles with this source but is not called by this harness.
+        ServiceHostGuard.TimedRamOnly timed;
+        if(!ServiceHostGuard.TryCompleteRamOnlySample(123,123,true,total,margin,total,margin,94,out timed)||
+           timed==null||timed.ObservedAtMs!=123||timed.Projection.UsedMiB!=12732||
+           timed.Projection.AvailableMiB!=768||timed.Projection.CommitMiB!=768||timed.NativeEvidence||
+           timed.AuthorizesDispatch||timed.InventoryVerified||timed.Decision!="HOLD")return 45;
+        if(ServiceHostGuard.TryCompleteRamOnlySample(123,124,true,total,margin,total,margin,94,out timed)||timed!=null)return 46;
+        if(ServiceHostGuard.TryCompleteRamOnlySample(123,122,true,total,margin,total,margin,94,out timed)||timed!=null)return 47;
+        if(ServiceHostGuard.TryCompleteRamOnlySample(-1,-1,true,total,margin,total,margin,94,out timed)||timed!=null)return 48;
+        if(ServiceHostGuard.TryCompleteRamOnlySample(long.MaxValue,0,true,total,margin,total,margin,94,out timed)||timed!=null)return 49;
+        if(!ServiceHostGuard.TryCompleteRamOnlySample(0,0,true,total,margin,total,margin,94,out timed)||timed.ObservedAtMs!=0)return 50;
+        if(ServiceHostGuard.TryCompleteRamOnlySample(123,123,false,total,margin,total,margin,94,out timed)||timed!=null)return 51;
+        if(ServiceHostGuard.TryCompleteRamOnlySample(123,123,true,total+1,margin,total,margin,94,out timed)||timed!=null)return 52;
+        if(ServiceHostGuard.TryCompleteRamOnlySample(123,123,true,total,total+1,total,margin,94,out timed)||timed!=null)return 53;
         var probeInfo=new System.Diagnostics.ProcessStartInfo();
         probeInfo.UseShellExecute=false;
         probeInfo.EnvironmentVariables["PRIVATE_TEST_SENTINEL"]="not-in-child";

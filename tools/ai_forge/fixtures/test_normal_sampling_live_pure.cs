@@ -19,7 +19,13 @@ class NormalSamplingLivePure {
     static A New(){return new A(binding,challenge,1);}
     static A FirstGet(){var a=New();a.AcceptGet(Raw(Get(1)),1000,1000,binding);return a;}
     static A FirstLive(){var a=FirstGet();a.EncodeLive(Pair(1),1100,binding);return a;}
-    static void Poison(A a,Action operation){Reject(operation);Check(a.Failed&&!a.AuthenticatedTransport&&!a.AuthorizesDispatch&&!a.InventoryVerified&&!a.NativeEvidence&&a.Decision=="HOLD");Reject(()=>a.AcceptGet(Raw(Get(1)),1000,1000,binding));}
+    static A CompletedLive(){var a=New();for(int i=1;i<=8;i++){long n=i*1000L;a.AcceptGet(Raw(Get(i)),n,n,binding);a.EncodeLive(Pair(i),n+100,binding);}return a;}
+    static string Stop(){return StageActorVectors.Frames[18];}
+    static A StopAccepted(){var a=CompletedLive();a.AcceptStop(Raw(Stop()),9000,binding);return a;}
+    static NormalSamplingWatchdog.Report Report(int samples=9,long elapsed=9200,long age=100,ulong ram=12000,ulong vram=500,ulong available=1000,ulong commit=1000,bool ok=true,bool exited=true,string failure=null){
+        return new NormalSamplingWatchdog.Report(ok,exited,failure,samples,ram,vram,available,commit,elapsed,age);
+    }
+    static void Poison(A a,Action operation){Reject(operation);Check(a.Failed&&!a.TerminalFrameEncoded&&!a.AuthenticatedTransport&&!a.AuthorizesDispatch&&!a.InventoryVerified&&!a.NativeEvidence&&a.Decision=="HOLD");Reject(()=>a.AcceptGet(Raw(Get(1)),1000,1000,binding));}
     static void StageActorShape(){
         var a=New();var receiver=new StageFrameCodecV2(new[]{run,manifest,"10","100","11","101","12","102"});
         receiver.Accept(Raw(StageActorVectors.Frames[0]),0);receiver.Accept(Raw(StageActorVectors.Frames[1]),1);
@@ -29,8 +35,13 @@ class NormalSamplingLivePure {
             receiver.Accept(live,(ulong)(now+100));receiver.RequireCurrent((ulong)(now+100),(ulong)(now+100),12000,1000,1000);
         }
         // Eight observations are not STOP, FINAL or controller completion.
-        Check(!a.Failed&&!a.NativeEvidence&&!a.AuthorizesDispatch&&!receiver.ShapeComplete);
-        Poison(a,()=>a.AcceptGet(Raw(StageActorVectors.Frames[18]),9000,9000,binding));
+        Check(!a.Failed&&!a.TerminalFrameEncoded&&!a.NativeEvidence&&!a.AuthorizesDispatch&&!receiver.ShapeComplete);
+        receiver.AssertSyntheticHighFinalVerified(8100,true); // test only, never actor assertion
+        a.AcceptStop(Raw(Stop()),9000,binding);receiver.Accept(Raw(Stop()),9000);Check(!a.TerminalFrameEncoded&&!receiver.ShapeComplete);
+        byte[] final=a.EncodeFinal(Report(),9100,binding);Check(Encoding.UTF8.GetString(final)==StageActorVectors.Frames[19]&&a.TerminalFrameEncoded&&!a.NativeEvidence&&!a.AuthorizesDispatch);
+        receiver.Accept(final,9100);Check(!receiver.ShapeComplete);receiver.RequireCurrent(9100,9100,12000,1000,1000);Check(receiver.ShapeComplete&&!receiver.AuthorizesDispatch&&!receiver.NativeEvidence);
+        Poison(a,()=>a.EncodeFinal(Report(),9101,binding));
+        a=CompletedLive();Poison(a,()=>a.AcceptGet(Raw(Stop()),9000,9000,binding));
         Reject(()=>new A(binding,new string('0',64),0));Reject(()=>new A(null,challenge,0));Reject(()=>new A(binding,challenge,-1));
         string first=Get(1),firstNonce=first.TrimEnd('\n').Split(' ')[11];
         foreach(string bad in new[]{Get(2),first.Replace(" RECOVERY-ROOT "," STAGE-CREATE "),first.Replace(firstNonce,challenge),first.Replace(firstNonce,new string('0',64)),first.Replace(" 1 "," 01 "),first.Replace(" 0\n"," 1\n"),first.Replace(" 10 "," 13 "),first.Replace(" 102 "," 103 "),first.Replace(" 10 ","  10 "),first.Replace("\n","\r\n"),first.Replace("\n"," extra\n"),first.Replace("RECOVERY-ROOT","R\u00c9COVERY-ROOT")}){
@@ -57,6 +68,31 @@ class NormalSamplingLivePure {
         }
         a=FirstGet();a.RejectTransport();Poison(a,()=>a.EncodeLive(Pair(1),1100,binding));
     }
+    static void StageActorTerminalShape(){
+        var a=FirstLive();Poison(a,()=>a.AcceptStop(Raw(Stop()),1200,binding));
+        a=FirstGet();Poison(a,()=>a.AcceptStop(Raw(Stop()),1001,binding));
+        a=CompletedLive();Poison(a,()=>a.EncodeFinal(Report(),9000,binding));
+        a=CompletedLive();Poison(a,()=>a.AcceptStop(Raw(Stop()),12900,binding));
+        a=StopAccepted();Poison(a,()=>a.EncodeFinal(Report(),12900,binding));
+        a=StopAccepted();Poison(a,()=>a.AcceptStop(Raw(Stop()),9001,binding));
+        a=StopAccepted();Poison(a,()=>a.EncodeFinal(Report(),8999,binding));
+        a=StopAccepted();Poison(a,()=>a.AcceptGet(Raw(Get(8)),9100,9000,binding));
+        a=StopAccepted();Poison(a,()=>a.EncodeLive(Pair(8),9100,binding));
+        string stop=Stop(),nonce=stop.TrimEnd('\n').Split(' ')[10],old=Get(8).TrimEnd('\n').Split(' ')[11];
+        foreach(string bad in new[]{Get(8),stop.Replace(nonce,challenge),stop.Replace(nonce,old),stop.Replace(nonce,new string('0',64)),stop.Replace(" 9 "," 09 "),stop.Replace(" 8\n"," 7\n"),stop.Replace(" 102 "," 103 "),stop.Replace(" 10 ","  10 "),stop.Replace("\n","\r\n"),stop.Replace("\n"," extra\n")}){
+            a=CompletedLive();Poison(a,()=>a.AcceptStop(Raw(bad),9000,binding));
+        }
+        foreach(var changed in new[]{null,new G.Binding(run,manifest,parent,new G.Pin(11,101,2,sid,new string('f',64),false),controller),new G.Binding(run,manifest,parent,actor,new G.Pin(12,102,2,sid,controller.ImageSha256,false))}){
+            a=CompletedLive();Poison(a,()=>a.AcceptStop(Raw(stop),9000,changed));a=StopAccepted();Poison(a,()=>a.EncodeFinal(Report(),9100,changed));
+        }
+        foreach(var invalid in new[]{null,Report(ok:false),Report(exited:false),Report(failure:"failed"),Report(samples:7),Report(samples:242),Report(elapsed:8199),Report(elapsed:240000),Report(age:-1),Report(age:5000),Report(age:long.MaxValue),Report(samples:8,age:1099),Report(samples:9,age:1100),Report(ram:11999),Report(ram:12733),Report(vram:499),Report(vram:4801),Report(available:1001),Report(available:767),Report(commit:1001),Report(commit:767)}){
+            a=StopAccepted();Poison(a,()=>a.EncodeFinal(invalid,9100,binding));
+        }
+        a=StopAccepted();Poison(a,()=>a.EncodeFinal(Report(elapsed:13000,age:4700),9300,binding)); // STOP transfer + age == 5000
+        a=StopAccepted();a.EncodeFinal(Report(samples:8,age:1100),9100,binding);Check(a.TerminalFrameEncoded&&!a.NativeEvidence&&!a.AuthorizesDispatch); // same sequence, same genuine start
+        Poison(a,()=>a.AcceptStop(Raw(stop),9101,binding));
+        a=StopAccepted();a.RejectTransport();Poison(a,()=>a.EncodeFinal(Report(),9100,binding));
+    }
     static int Main(){
         var good=S();NormalSamplingLiveSnapshot.RequireFresh(good,1,1000,100);Check(good.Decision=="HOLD"&&!good.AuthorizesDispatch&&!good.InventoryVerified);
         NormalSamplingLiveSnapshot.RequireFresh(good,0,-1,0);
@@ -77,6 +113,7 @@ class NormalSamplingLivePure {
         Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,1,1000,4900,2000));
         Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,2,2000,0,2000));
         StageActorShape();
+        StageActorTerminalShape();
         return 0;
     }
 }

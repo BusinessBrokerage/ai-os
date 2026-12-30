@@ -2907,3 +2907,17 @@ vectors in the existing pure harness; replay, timing, malformed input, changed
 pins and sticky rejection are covered. This is not authenticated transport
 and has no STOP/FINAL/activation. Both pieces require independent native
 sampling/peer evidence before any canary preparation can authorize a run.
+
+Terminal and direct-memory source progress: the actor's pure STOP/FINAL
+state is one-shot and retains the original phase-8 window; terminal report
+fields are validated, and the watchdog-thread exit flag does not imply actual
+process exit or cleanup. C++ `stage_frame_v2::Session` clamps the FINAL
+freshness budget to the original LIVE residual, rather than silently renewing
+it. Focused shared-vector and expiry regressions pass. The separate
+`ServiceHostGuard.RamOnlyReceiverClock` privately owns a monotonic Stopwatch
+and has an uncalled native capture seam using the existing memory sensor once;
+its pure completion function fails if the read spans a receiver tick. No
+legacy GPU watchdog, caller timestamp or dispatch authority is introduced.
+Actual capture is unmeasured; the future transport must immediately recheck
+the retained identities and the same tick, fail closed on expiry and never
+retry or restamp. None of these source-only primitives enable a canary.

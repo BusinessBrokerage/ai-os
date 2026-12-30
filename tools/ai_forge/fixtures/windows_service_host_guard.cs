@@ -68,6 +68,42 @@ internal static class ServiceHostGuard {
         if(used>RamCap-Margin||available<Margin||commit<Margin)return false;
         value=new RamOnlyProjection(used,available,commit);return true;
     }
+    // A receiver-clock projection is still observation-only. The caller must
+    // independently establish retained process pins and actor GPU provenance.
+    internal sealed class TimedRamOnly {
+        internal readonly long ObservedAtMs;
+        internal readonly RamOnlyProjection Projection;
+        internal readonly bool AuthorizesDispatch=false,InventoryVerified=false,NativeEvidence=false;
+        internal readonly string Decision="HOLD";
+        internal TimedRamOnly(long observedAt,RamOnlyProjection projection){
+            ObservedAtMs=observedAt;Projection=projection;
+        }
+    }
+    internal static bool TryCompleteRamOnlySample(long started,long finished,bool readOk,
+            ulong totalPhys,ulong availPhys,ulong totalCommit,ulong availCommit,uint load,out TimedRamOnly value){
+        value=null;RamOnlyProjection projection;
+        // A crossed tick cannot be relabeled as fresh. No subtraction, retry
+        // or renewal; both ticks must be from the same receiver clock.
+        if(started<0||finished!=started||!TryProjectRamOnly(readOk,totalPhys,availPhys,totalCommit,availCommit,load,out projection))return false;
+        value=new TimedRamOnly(started,projection);return true;
+    }
+    // Unwired source seam for a future separate observation-only canary.
+    // Own one private receiver clock for the entire canary; no Reset/Restart
+    // or caller-supplied timestamp exists. Supply NowMs to the future relay
+    // after identity revalidation; crossing the sample tick must still HOLD.
+    internal sealed class RamOnlyReceiverClock {
+        readonly Stopwatch clock=Stopwatch.StartNew();
+        internal long NowMs{get{return clock.ElapsedMilliseconds;}}
+        internal TimedRamOnly Capture(){
+            long started=NowMs;
+            MemoryStatus raw=ReadMemory();
+            long finished=NowMs;
+            TimedRamOnly result;
+            Check(TryCompleteRamOnlySample(started,finished,true,raw.TotalPhys,raw.AvailPhys,
+                raw.TotalPageFile,raw.AvailPageFile,raw.Load,out result),"RAM-only observation HOLD");
+            return result;
+        }
+    }
     static string ReadBounded(TextReader reader) {
         StringBuilder text=new StringBuilder();
         char[] chunk=new char[512];int count;

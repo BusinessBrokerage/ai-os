@@ -83,6 +83,26 @@ int main(){
         s=prefix(4,false,false);poison(*s,[&]{s->accept(frames[4],ticks[4]);});
         s=prefix(18,false);poison(*s,[&]{s->accept(frames[18],ticks[18]);});
         s=prefix(18,false);poison(*s,[&]{s->assert_synthetic_high_final_verified(ticks[17],false);});
+        // Unlike STOP's fresh arrival, FINAL's own age/transfer budget cannot
+        // extend the original phase-8 LIVE expiry (8100 + 5000 - 100 - 100).
+        constexpr U phase8_expiry=12900;
+        s=prefix(18);poison(*s,[&]{s->accept(frames[18],phase8_expiry);});
+        s=prefix(19);poison(*s,[&]{s->accept(frames[19],phase8_expiry);});
+        s=prefix(19);check(s->accept(frames[19],phase8_expiry-1)==frames[19]);
+        check(!s->shape_complete());current(*s,phase8_expiry-1);check(s->shape_complete());
+        poison(*s,[&]{current(*s,phase8_expiry);});
+        s=prefix(19);check(s->accept(frames[19],ticks[19])==frames[19]);
+        check(!s->shape_complete());current(*s,phase8_expiry-1);check(s->shape_complete());
+        poison(*s,[&]{current(*s,phase8_expiry);});
+        s=prefix(19);check(s->accept(frames[19],ticks[19])==frames[19]);
+        check(!s->shape_complete());poison(*s,[&]{current(*s,phase8_expiry);});
+        // The FINAL's own window can be shorter; preserve the intersection,
+        // not just the preceding LIVE budget.
+        s=prefix(18);check(s->accept(frames[18],ticks[17])==frames[18]);
+        auto shorter_final=tokenize(frames[19]);shorter_final[13]="12800";shorter_final[14]="4700";
+        const auto short_frame=canonical(shorter_final);
+        check(s->accept(short_frame,8200)==short_frame);check(!s->shape_complete());
+        current(*s,8399);check(s->shape_complete());poison(*s,[&]{current(*s,8400);});
         s=prefix(4);poison(*s,[&]{s->require_current(1100,DirectRam{1099,12000,1000,1000});});
         s=prefix(4);poison(*s,[&]{s->require_current(1100,DirectRam{1100,12733,1000,1000});});
         s=prefix(4);poison(*s,[&]{current(*s,1099);});
