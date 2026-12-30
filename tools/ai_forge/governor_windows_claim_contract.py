@@ -1,0 +1,345 @@
+"""Protected-store storage contract rehearsal; no native broker or dispatch.
+
+Only a future protected Windows service may supply actual authenticated pins
+and observations. This source accepts synthetic callbacks for tests and can
+NEVER authorize work or release real resources. Fresh schema v4 only; do not
+migrate v3 fixtures or wire this module to existing preview/dispatch handlers.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import time
+
+from .governor import Snapshot, _number
+from .governor_inventory import SOURCES, _compare, _compare_owner_pins, _identity
+from .governor_managed import (ShadowManagedStore, _APP_ID, _check_owner,
+                               _inventory_rows, _owner_from_row, _budget_hold_reason)
+from .governor_jobs import ProcessIdentity
+
+_HEX32 = re.compile(r"[0-9a-f]{32}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_CLAIMS = """CREATE TABLE protected_claims (
+    job_id TEXT PRIMARY KEY REFERENCES managed_jobs(job_id),
+    generation TEXT NOT NULL, source TEXT NOT NULL, request_sha256 TEXT UNIQUE NOT NULL,
+    binding_id TEXT UNIQUE, request_consumed INTEGER NOT NULL CHECK(request_consumed IN (0,1)))"""
+_TERMINAL = """CREATE TABLE released_jobs (
+    job_id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, request_sha256 TEXT UNIQUE NOT NULL, payload TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL)"""
+_NO_REPLAY = """CREATE TRIGGER reject_released_reuse BEFORE INSERT ON managed_jobs
+WHEN EXISTS(SELECT 1 FROM released_jobs WHERE job_id=NEW.job_id OR token=NEW.token)
+BEGIN SELECT RAISE(ABORT,'released identity'); END"""
+_NO_REQUEST_REPLAY = """CREATE TRIGGER reject_released_request BEFORE INSERT ON protected_claims
+WHEN EXISTS(SELECT 1 FROM released_jobs WHERE request_sha256=NEW.request_sha256)
+BEGIN SELECT RAISE(ABORT,'released request'); END"""
+
+
+def _hex(value, pattern=_HEX32):
+    return type(value) is str and pattern.fullmatch(value) is not None
+
+
+def _json(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+
+
+def _hash(text):
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _hold(reason):
+    return {"decision": "HOLD", "reason": reason, "authorizes_dispatch": False,
+            "releases_resources": False, "inventory_verified": False}
+
+
+def _result(decision):
+    return {**_hold("fixture storage only"), "decision": decision}
+
+
+def _check(ok):
+    if not ok:
+        raise sqlite3.DatabaseError("protected rehearsal evidence mismatch")
+
+
+@dataclass(frozen=True)
+class InventoryEvidence:
+    # Controller-collected immutable inputs, never request JSON. Native
+    # provenance is a separate boundary; this dataclass cannot establish it.
+    generation: str
+    started_at: float
+    reports: tuple
+    scan: object
+    snapshot: Snapshot
+    source_pins: dict
+    source_owner_pins: dict
+
+
+@dataclass(frozen=True)
+class WorkerBinding:
+    identity: ProcessIdentity
+    generation: str
+    binding_id: str  # opaque, broker-issued retained-job-object pin
+    suspended: bool
+    contained: bool
+
+
+@dataclass(frozen=True)
+class WorkerReady:
+    identity: ProcessIdentity
+    generation: str
+    binding_id: str
+    runtime_ready: bool
+    contained: bool
+    no_request_in_flight: bool
+
+
+@dataclass(frozen=True)
+class WorkerExit:
+    identity: ProcessIdentity
+    generation: str
+    binding_id: str
+    captured_at: float
+    retained_handle_signaled: bool
+    job_empty: bool
+    runtime_idle: bool
+    no_resident_gpu_model: bool
+
+
+class ProtectedClaimRehearsal(ShadowManagedStore):
+    """Fresh v4 shadow DB; active rows retain indivisible reservations.
+
+    This is storage only. Protected file/sidecar ownership, exclusive broker
+    lock, authenticated peer, generation pinning and actual handle-backed
+    observers must be implemented and independently proven before native use.
+    """
+
+    def __init__(self, path: Path, *, expected_store_id: str):
+        if not _hex(expected_store_id):
+            raise ValueError("explicit protected rehearsal store pin required")
+        super().__init__(path, expected_store_id=expected_store_id)
+        with closing(self._connect()):
+            pass
+
+    @classmethod
+    def create_fixture(cls, path: Path):
+        raise ValueError("use fresh v4 create_rehearsal; no v3 adoption")
+
+    @staticmethod
+    def _read_store_id(db):
+        _check(db.execute("PRAGMA application_id").fetchone()[0] == _APP_ID and
+               db.execute("PRAGMA user_version").fetchone()[0] == 4)
+        rows = db.execute("SELECT singleton,store_id FROM fixture_identity LIMIT 2").fetchall()
+        _check(len(rows) == 1 and rows[0][0] == 1 and _hex(rows[0][1]))
+        return rows[0][1]
+
+    @classmethod
+    def create_rehearsal(cls, path: Path):
+        # Only a new fixture path; no migration or adoption of existing stores.
+        original = ShadowManagedStore.create_fixture(path)
+        with closing(original._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                _check(not db.execute("SELECT 1 FROM managed_jobs LIMIT 1").fetchone())
+                db.execute(_CLAIMS)
+                db.execute(_TERMINAL)
+                db.execute(_NO_REPLAY)
+                db.execute(_NO_REQUEST_REPLAY)
+                db.execute("PRAGMA user_version=4")
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+        return cls(path, expected_store_id=original.store_id)
+
+    def _check_store(self, db):
+        super()._check_store(db)
+        expected = {"protected_claims": _CLAIMS, "released_jobs": _TERMINAL,
+                    "reject_released_reuse": _NO_REPLAY,"reject_released_request":_NO_REQUEST_REPLAY}
+        actual = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?)", tuple(expected)))
+        _check(actual == expected)
+        _check(not db.execute("SELECT 1 FROM protected_claims LIMIT 1 OFFSET 4096").fetchone() and
+               not db.execute("SELECT 1 FROM released_jobs LIMIT 1 OFFSET 4096").fetchone())
+        active = db.execute("""SELECT j.job_id,j.state,c.generation,c.source,c.request_sha256,c.binding_id,c.request_consumed
+            FROM managed_jobs j LEFT JOIN protected_claims c ON c.job_id=j.job_id LIMIT 4097""").fetchall()
+        _check(len(active) <= 4096 and len(active) == db.execute("SELECT COUNT(*) FROM protected_claims").fetchone()[0])
+        for job, state, generation, source, digest, binding, consumed in active:
+            _check(_hex(generation) and source in SOURCES and _hex(digest, _HEX64) and
+                   (binding is None or _hex(binding)) and
+                   type(consumed) is int and consumed in (0,1) and (not consumed or binding is not None) and
+                   (state != "PENDING" or (binding is None and not consumed)) and (state != "OBSERVED" or binding is not None))
+        _check(not db.execute("""SELECT 1 FROM managed_jobs j JOIN released_jobs r
+            ON j.job_id=r.job_id OR j.token=r.token LIMIT 1""").fetchone())
+        _check(not db.execute("""SELECT 1 FROM protected_claims c JOIN released_jobs r
+            ON c.request_sha256=r.request_sha256 LIMIT 1""").fetchone())
+        for job, token, request, body, digest in db.execute("SELECT job_id,token,request_sha256,payload,payload_sha256 FROM released_jobs"):
+            _check(type(job) is str and 0 < len(job) <= 200 and _hex(token) and _hex(request,_HEX64) and
+                   type(body) is str and 0 < len(body) <= 16384 and body.isascii() and _hash(body) == digest)
+            row = json.loads(body)
+            _check(type(row) is dict and set(row) == {"job", "claim", "events", "exit"} and
+                   row["job"][0] == job and row["job"][1] == token and row["job"][2] == "OBSERVED" and row["claim"][2]==request)
+        self._check_path()
+
+    # Do NOT expose these inherited methods as IPC endpoints. Reject direct
+    # v3 operations on v4; all mutations require immutable request/token pins.
+    def begin_fixture(self, **kwargs):
+        return _hold("v4 requires closed claim contract")
+
+    def begin_inventory_fixture(self, **kwargs):
+        return _hold("v4 requires closed claim contract")
+
+    def bind_fixture(self, *args, **kwargs):
+        return _hold("v4 requires token-bound worker observation")
+
+    def _check_expected(self, expected_store_id, generation, owner):
+        _check(type(expected_store_id) is str and expected_store_id == self.store_id and _hex(generation) and generation!="0"*32 and
+               _identity(owner) and owner.platform == "windows")
+
+    @staticmethod
+    def _inventory_check(rows, evidence, now, source, owner):
+        reason = _compare(rows, evidence.reports, evidence.scan, evidence.snapshot,
+                          evidence.generation, evidence.started_at, now, evidence.source_pins)
+        return reason or _compare_owner_pins(evidence.reports, evidence.source_owner_pins, source, owner)
+
+    @staticmethod
+    def _freeze(evidence):
+        _check(type(evidence) is InventoryEvidence and type(evidence.source_pins) is dict and
+               len(evidence.source_pins) <= 4096 and type(evidence.source_owner_pins) is dict and
+               len(evidence.source_owner_pins) == len(SOURCES))
+        return InventoryEvidence(evidence.generation, evidence.started_at, evidence.reports,
+                                 evidence.scan, evidence.snapshot, evidence.source_pins.copy(),
+                                 evidence.source_owner_pins.copy())
+
+    def claim_rehearsal(self, *, expected_store_id, job_id, generation, source, request_sha256,
+                        owner, verify_owner, evidence, ram_mib, vram_mib, gpu):
+        try:
+            self._check_expected(expected_store_id, generation, owner)
+            _check(source in SOURCES and _hex(request_sha256, _HEX64) and callable(verify_owner))
+            facts = self._freeze(evidence)
+            _check(facts.generation == generation)
+            result = self._begin_fixture(job_id=job_id, ram_mib=ram_mib, vram_mib=vram_mib, gpu=gpu,
+                sample=lambda: facts.snapshot, owner=owner, verify_owner=verify_owner,
+                inventory_check=lambda rows, snap, now: self._inventory_check(rows, facts, now, source, owner),
+                record_claim=lambda db: db.execute("INSERT INTO protected_claims VALUES(?,?,?,?,NULL,0)",
+                                                   (job_id, generation, source, request_sha256)))
+            return {**result, "authorizes_dispatch": False, "releases_resources": False, "inventory_verified": False}
+        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, RuntimeError, LookupError, AttributeError):
+            return _hold("claim rejected")
+
+    def _pinned(self, db, job_id, token, generation, request_sha256, owner, state):
+        _check(type(job_id) is str and 0 < len(job_id) <= 200 and _hex(token) and _hex(request_sha256, _HEX64))
+        row = db.execute("""SELECT job_id,token,state,ram_mib,vram_mib,gpu,platform,pid,epoch,birth,
+            created,updated,owner_platform,owner_pid,owner_epoch,owner_birth FROM managed_jobs WHERE job_id=?""", (job_id,)).fetchone()
+        claim = db.execute("SELECT generation,source,request_sha256,binding_id,request_consumed FROM protected_claims WHERE job_id=?", (job_id,)).fetchone()
+        _check(row is not None and claim is not None and row[1]==token and row[2]==state and
+               _owner_from_row(row[12:])==owner and claim[0]==generation and claim[2]==request_sha256)
+        return row, claim
+
+    def bind_rehearsal(self, *, expected_store_id, job_id, token, generation, request_sha256,
+                       owner, verify_owner, observe_worker):
+        try:
+            self._check_expected(expected_store_id,generation,owner)
+            with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    self._check_store(db); _inventory_rows(db)
+                    self._pinned(db,job_id,token,generation,request_sha256,owner,"PENDING")
+                    _check_owner(owner,verify_owner)
+                    pin=observe_worker()
+                    _check(type(pin) is WorkerBinding and _identity(pin.identity) and pin.identity.platform=="windows" and
+                           pin.identity.pid!=owner.pid and pin.generation==generation and _hex(pin.binding_id) and
+                           pin.suspended is True and pin.contained is True and observe_worker()==pin)
+                    _check(not db.execute("SELECT 1 FROM managed_jobs WHERE pid=? LIMIT 1",(pin.identity.pid,)).fetchone())
+                    now=time.time(); w=pin.identity
+                    _check(db.execute("UPDATE managed_jobs SET state='OBSERVED',platform=?,pid=?,epoch=?,birth=?,updated=? WHERE job_id=? AND state='PENDING'",
+                                      (w.platform,w.pid,w.epoch,w.birth,now,job_id)).rowcount==1)
+                    _check(db.execute("UPDATE protected_claims SET binding_id=? WHERE job_id=? AND binding_id IS NULL",(pin.binding_id,job_id)).rowcount==1)
+                    db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,'OBSERVED','identity_observed',?)",(job_id,now))
+                    _check_owner(owner,verify_owner); _check(observe_worker()==pin); self._check_store(db); _inventory_rows(db)
+                    db.commit(); return _result("SHADOW_BOUND")
+                except BaseException:
+                    db.rollback(); raise
+        except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError,RuntimeError,LookupError,AttributeError):
+            return _hold("bind rejected; pending remains reserved")
+
+    def consume_request_rehearsal(self, *, expected_store_id, job_id, token, generation, request_sha256,
+                                  owner, verify_owner, observe_ready, evidence):
+        """One durable request consumption rehearsal, AFTER runtime readiness.
+
+        The native broker must not send a prompt from this result. A future
+        authenticated service must use its own separately reviewed live path.
+        A crash after commit is nonreplayable even if no request was sent.
+        """
+        try:
+            self._check_expected(expected_store_id,generation,owner); facts=self._freeze(evidence)
+            _check(facts.generation==generation)
+            with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    self._check_store(db); rows=_inventory_rows(db)
+                    row,claim=self._pinned(db,job_id,token,generation,request_sha256,owner,"OBSERVED")
+                    _check(claim[4]==0); _check_owner(owner,verify_owner); worker=ProcessIdentity(*row[6:10])
+                    ready=observe_ready()
+                    _check(type(ready) is WorkerReady and ready.identity==worker and ready.generation==generation and
+                           ready.binding_id==claim[3] and ready.runtime_ready is True and ready.contained is True and ready.no_request_in_flight is True)
+                    ram,vram=db.execute("SELECT COALESCE(SUM(ram_mib),0),COALESCE(SUM(vram_mib),0) FROM managed_jobs").fetchone()
+                    def observe_budget(now):
+                        _check(not self._inventory_check(rows,facts,now,claim[1],owner) and
+                               not _budget_hold_reason(facts.snapshot,ram=ram,vram=vram,gpu=False,reserved_gpu=0,now=now))
+                    observe_budget(time.time())
+                    _check(db.execute("UPDATE protected_claims SET request_consumed=1 WHERE job_id=? AND request_consumed=0",(job_id,)).rowcount==1)
+                    _check_owner(owner,verify_owner); _check(observe_ready()==ready); observe_budget(time.time())
+                    self._check_store(db); _inventory_rows(db); db.commit(); return _result("SHADOW_REQUEST_CONSUMED")
+                except BaseException:
+                    db.rollback(); raise
+        except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError,RuntimeError,LookupError,AttributeError):
+            return _hold("request consumption rejected; no dispatch")
+
+    @staticmethod
+    def _exit_ok(fact, worker, generation, binding, gpu, now):
+        return (type(fact) is WorkerExit and fact.identity==worker and fact.generation==generation and
+            fact.binding_id==binding and fact.retained_handle_signaled is True and fact.job_empty is True and
+            fact.runtime_idle is True and type(fact.no_resident_gpu_model) is bool and
+            (not gpu or fact.no_resident_gpu_model is True) and
+            _number(fact.captured_at) and 0<=now-fact.captured_at<=5)
+
+    def release_rehearsal(self, *, expected_store_id, job_id, token, generation, request_sha256,
+                          owner, verify_owner, observe_exit, evidence):
+        try:
+            self._check_expected(expected_store_id,generation,owner); facts=self._freeze(evidence)
+            _check(facts.generation==generation)
+            with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    self._check_store(db); rows=_inventory_rows(db)
+                    row,claim=self._pinned(db,job_id,token,generation,request_sha256,owner,"OBSERVED")
+                    _check_owner(owner,verify_owner); worker=ProcessIdentity(*row[6:10]); first=observe_exit()
+                    _check(self._exit_ok(first,worker,generation,claim[3],bool(row[5]),time.time()))
+                    remaining=[r for r in rows if r[0]!=job_id]; _check(len(remaining)==len(rows)-1)
+                    _check(not self._inventory_check(remaining,facts,time.time(),claim[1],owner))
+                    events=db.execute("SELECT state,reason,ts FROM events WHERE job_id=? ORDER BY id",(job_id,)).fetchall()
+                    body=_json({"job":row,"claim":claim,"events":events,"exit":[first.identity.platform,first.identity.pid,
+                        first.identity.epoch,first.identity.birth,first.generation,first.binding_id,first.captured_at,
+                        first.retained_handle_signaled,first.job_empty,first.runtime_idle,first.no_resident_gpu_model]})
+                    _check(len(body)<=16384)
+                    db.execute("INSERT INTO released_jobs VALUES(?,?,?,?,?)",(job_id,token,request_sha256,body,_hash(body)))
+                    _check(db.execute("DELETE FROM events WHERE job_id=?",(job_id,)).rowcount==len(events))
+                    _check(db.execute("DELETE FROM protected_claims WHERE job_id=?",(job_id,)).rowcount==1)
+                    _check(db.execute("DELETE FROM managed_jobs WHERE job_id=? AND state='OBSERVED'",(job_id,)).rowcount==1)
+                    _check_owner(owner,verify_owner); last=observe_exit(); now=time.time()
+                    _check(self._exit_ok(last,worker,generation,claim[3],bool(row[5]),now) and last.identity==first.identity)
+                    _check(not self._inventory_check(remaining,facts,now,claim[1],owner))
+                    self._check_store(db); _inventory_rows(db); db.commit(); return _result("SHADOW_RELEASED")
+                except BaseException:
+                    db.rollback(); raise
+        except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError,RuntimeError,LookupError,AttributeError):
+            return _hold("release rejected; reservation retained")
+
+    def reconcile_fixture(self, *, probe=None):
+        # Crash/restart destroys retained broker-owned process/job handles.
+        # Even a live matching PID is not sufficient to resume or release work.
+        return [{**row, "inventory_verified": False}
+                for row in super().reconcile_fixture(probe=lambda _: None)]

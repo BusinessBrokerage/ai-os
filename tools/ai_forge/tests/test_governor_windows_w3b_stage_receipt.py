@@ -72,6 +72,8 @@ internal static class StageReceiptProbe {
             new System.Collections.Generic.List<FixtureW3BStageEvidence.FileObservation>();
         internal string RootId="12345678:0000000000000010", Acl=FixtureW3BStageEvidence.RootAcl;
         internal string ArchiveHash=new string('d',64);
+        internal string JournalPin="12345678:0000000000000080:"+new string('e',64);
+        internal int JournalReads,ChangeAtJournalRead; internal bool FaultJournal;
         internal uint AccountStatus=2221;
         internal int ServiceError=1060,PipeError=2,PathError=2;
         internal bool NoProcesses=true,Fresh=true,FaultWrite=false,Corrupt=false,Direct=true;
@@ -103,6 +105,13 @@ internal static class StageReceiptProbe {
             return new FixtureW3BStageEvidence.Absence(AccountStatus,ServiceError,PipeError,new uint[]{uint.MaxValue,uint.MaxValue,uint.MaxValue},new[]{2,2,PathError},NoProcesses);
         }
         public string VerifyAccountOnlyArchive(FixtureW3BStageEvidence.Binding b){Check(b==Expected);Archives++;return ArchiveHash;}
+        public string VerifyStageJournalFinal(FixtureW3BStageEvidence.Binding b){
+            Check(b==Expected);JournalReads++;
+            if(FaultJournal)throw new InvalidOperationException("synthetic journal read failure");
+            if(ChangeAtJournalRead>0&&JournalReads>=ChangeAtJournalRead)
+                return "12345678:0000000000000080:"+new string('f',64);
+            return JournalPin;
+        }
     }
     static FixtureW3BStageEvidence.Binding EvidenceBinding(){
         return new FixtureW3BStageEvidence.Binding(Run,@"C:\ProgramData","12345678:0000000000000011",Client,Denied,Broker,101,102,new string('c',64),Hash);
@@ -114,12 +123,45 @@ internal static class StageReceiptProbe {
         evidence.RecordBeforeCleanup();Check(fake.Writes==1&&fake.Reads==3&&fake.Creates==1&&fake.StageReads==3);
         Reject(()=>evidence.FinalizeAfterCleanup());evidence.VerifyReadyForCleanup();Check(fake.StageReads==4);
         Reject(()=>evidence.RecordBeforeCleanup());evidence.FinalizeAfterCleanup();evidence.VerifyFinalEvidence();
-        Check(fake.Writes==2&&fake.Absences>=3&&fake.Archives>=3);
+        Check(fake.Writes==2&&fake.Absences>=3&&fake.Archives>=3&&fake.JournalReads==3);
         var obs=System.Text.Encoding.UTF8.GetString(fake.Files[0].Content);
         var final=System.Text.Encoding.UTF8.GetString(fake.Files[1].Content);
         Check(obs.Contains("denied_sid "+Denied+"\n")&&obs.Contains("journal_identity "+binding.JournalId+"\n")&&
-            obs.Contains("fixture_sha256 "+Hash+"\n")&&final.Contains("decision HOLD\nauthorizes_dispatch false\ninventory_verified false\nmodel_invoked false\n"));
+            obs.Contains("fixture_sha256 "+Hash+"\n")&&
+            final.Contains("stage_journal_identity 12345678:0000000000000080\n")&&
+            final.Contains("stage_journal_sha256 "+new string('e',64)+"\n")&&
+            final.Contains("decision HOLD\nauthorizes_dispatch false\ninventory_verified false\nmodel_invoked false\n"));
         fake.ArchiveHash=new string('e',64);Reject(()=>evidence.VerifyFinalEvidence());
+        // Missing/malformed, zero identity, and aliases of an independently
+        // retained source/account-journal/archive-root ID cannot be finalized.
+        foreach(string badPin in new string[]{null,"","bad",
+            "12345678:0000000000000080:"+new string('E',64),
+            "12345678:0000000000000000:"+new string('e',64),
+            binding.JournalId+":"+new string('e',64),
+            "12345678:0000000000000001:"+new string('e',64),
+            "12345678:0000000000000010:"+new string('e',64)}){
+            fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();evidence.VerifyReadyForCleanup();
+            fake.JournalPin=badPin;Reject(()=>evidence.FinalizeAfterCleanup());
+            Check(fake.JournalReads==1&&fake.Writes==1);Reject(()=>evidence.FinalizeAfterCleanup());Reject(()=>evidence.VerifyFinalEvidence());
+        }
+        // An exception from the independent journal cannot become a final receipt.
+        fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();evidence.VerifyReadyForCleanup();
+        fake.FaultJournal=true;Reject(()=>evidence.FinalizeAfterCleanup());Check(fake.Writes==1&&fake.JournalReads==1);
+        Reject(()=>evidence.FinalizeAfterCleanup());Reject(()=>evidence.VerifyFinalEvidence());
+        // A changed but syntactically valid hash after the first read means the
+        // final file may remain, but the operation is not finalized or retried.
+        fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();evidence.VerifyReadyForCleanup();
+        fake.ChangeAtJournalRead=2;Reject(()=>evidence.FinalizeAfterCleanup());Check(fake.Writes==2&&fake.JournalReads==2);
+        Reject(()=>evidence.FinalizeAfterCleanup());Reject(()=>evidence.VerifyFinalEvidence());
+        // Independently replacing root or hash after initial successful finalization
+        // does not change the pinned expectation for a later verification.
+        foreach(string replacement in new[]{"12345678:0000000000000081:"+new string('e',64),
+            "12345678:0000000000000080:"+new string('f',64)}){
+            fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();evidence.VerifyReadyForCleanup();evidence.FinalizeAfterCleanup();
+            Check(fake.Writes==2&&fake.JournalReads==2);fake.JournalPin=replacement;
+            Reject(()=>evidence.VerifyFinalEvidence());Check(fake.Writes==2&&fake.JournalReads==3);
+        }
+
         fake=new FakeDurable(binding);evidence=Evidence(fake);fake.FaultWrite=true;Reject(()=>evidence.RecordBeforeCleanup());
         Check(fake.Writes==1&&fake.Files.Count==1);Reject(()=>evidence.RecordBeforeCleanup());Reject(()=>evidence.FinalizeAfterCleanup());
         fake=new FakeDurable(binding);evidence=Evidence(fake);fake.Corrupt=true;Reject(()=>evidence.RecordBeforeCleanup());Reject(()=>evidence.FinalizeAfterCleanup());
@@ -190,11 +232,19 @@ internal static class StageReceiptProbe {
         native = path / "StageNative.cs"
         native.write_text(stage.read_text(encoding="utf-8").split('Add-Type -TypeDefinition @"', 1)[1].split('"@ -ErrorAction Stop', 1)[0], encoding="utf-8")
         output = path / "StageReceiptProbe.exe"
+        # Link the reviewed native boundary without running any privileged code.
+        # The only entry point is the pure regression harness above.
+        adapter_sources = [host.with_name(f"windows_service_{name}.cs") for name in (
+            "host_guard", "host_watchdog", "token_groups", "elevated_telemetry",
+            "account", "recovery_root", "w3b_contract", "w3b_evidence",
+            "w3b_native_boundary", "w3b_stage_journal", "w3b_outer",
+        )]
         built = subprocess.run(
             [str(compiler), "/nologo", "/target:exe", "/platform:x64",
              "/warnaserror+", "/main:StageReceiptProbe", f"/out:{output}",
              f"/resource:{stage},Aios.Governor.Stage.ps1",
-             *[f"/reference:{p}" for p in assemblies], str(host), str(native), str(probe), str(host.with_name("windows_service_w3b_evidence.cs"))],
+             *[f"/reference:{p}" for p in assemblies], str(host), str(native),
+             str(probe), *map(str, adapter_sources)],
             cwd=temp, capture_output=True, text=True, timeout=30, check=False)
         if built.returncode != 0:
             raise AssertionError(built.stdout + built.stderr)

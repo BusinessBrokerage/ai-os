@@ -45,6 +45,10 @@ internal static class FixtureW3BStageControl {
             AccountMayExist=accountMayExist;StageMayExist=stageMayExist;Complete=complete;
         }
     }
+    // A verified pin establishes ownership, not final absence.
+    internal static bool RequiresManualStageInspection(Result result,bool stageMutationAttempted){
+        return stageMutationAttempted&&(result==null||!result.StageAbsenceVerified);
+    }
     internal static Result Run(Operations ops){
         if(ops==null)throw new ArgumentNullException("ops");
         Stage stage=Stage.Preflight,primary=Stage.None,accountCleanup=Stage.None;

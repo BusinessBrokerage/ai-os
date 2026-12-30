@@ -2552,3 +2552,51 @@ mandatory before a real local request. The existing apply-and-fallback
 Studio handler is not used. No route, queue, endpoint or model execution
 was activated. PIR verify.command deterministic test only; inference,
 actual token usage and host resource evidence UNMEASURED.
+
+
+#### W3-B native boundary and stage-intent journal (compiled source only)
+
+The native adapter now links the reviewed W3-B sequencing contract to the
+fixed staging host, protected archive I/O, retained ancestor and object
+identities, and exact SAM/SCM/pipe/path absence checks. The separate
+four-record stage journal preserves intent, verified stage pins, removal
+intent and observed removal, and the final stage evidence cross-binds the
+journal identity and digest. Incomplete creation or uncertain ownership
+retains evidence for manual inspection; no speculative cleanup, replay,
+service registration, service launch or model dispatch follows. The pure
+regression harness compiles the complete adapter with warnings as errors
+and runs only its isolated receipt tests, never a privileged entry point.
+The managed launcher is deliberately not integrated: before native staging,
+a protected native startup mechanism must enforce the explicit environment,
+trusted CLR/assembly chain and authenticated process relationship before
+managed code loads. Exact reviewed package authorization and independent
+native evidence remain required. W3-B/C, W4 and real local dispatch are HOLD;
+PIR verify.command is deterministic compile/test evidence only, not a native
+latency, RAM or VRAM measurement.
+
+
+#### W3-C never-started service journal (pure contract only)
+
+The seven-record protected ownership journal binds the exact independent
+controller/manifest, account, stage, service SID and image pins, and
+requires returned-handle ownership, fresh observation, strict hash-linked
+record order and final readback. The journal shape, replay/tamper rejection
+and never-started service comparator pass a pure harness. No native SCM
+adapter is integrated and nothing was registered, started or deleted.
+Native W3-B proof and a separately reviewed W3-C test remain prerequisites.
+
+
+#### Protected atomic claim and terminal release rehearsal (SQLite only)
+
+The fresh v4 shadow store adds one private transactional hook to the existing
+managed-store claim. Atomic request pins, suspended-worker binding, fresh
+inventory and budget recheck, one-shot request consumption, release only
+from observed exit evidence, permanent request replay tombstones and
+fail-closed restart reconciliation are exercised by deterministic tests.
+It neither migrates existing v3 stores nor exposes these methods by IPC.
+All results explicitly deny real dispatch, authoritative inventory and real
+resource release. Actual service-owned protected database/sidecar paths,
+exclusive broker lock, independent six-source observations, authenticated
+process and retained job handles still require native implementation and
+verification. W4 and Studio dispatch remain HOLD; no model invoked and
+native PIR measurements remain UNMEASURED.

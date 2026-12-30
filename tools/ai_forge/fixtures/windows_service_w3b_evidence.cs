@@ -127,12 +127,14 @@ internal sealed class FixtureW3BStageEvidence {
         // Must call actual account archive.VerifyAccountOnlyFor and return its
         // freshly re-read ManifestHash under independent expected run/SID/pins.
         string VerifyAccountOnlyArchive(Binding binding);
+        // Exact retained independent stage-intent journal final verifier.
+        string VerifyStageJournalFinal(Binding binding);
     }
     readonly Binding binding;
     readonly Boundary boundary;
     byte[] observation;
     readonly HashSet<string> sourceIds=new HashSet<string>(StringComparer.Ordinal);
-    string rootId,observationId,finalId;
+    string rootId,observationId,finalId,stageJournalPin;
     byte[] final;
     bool recordAttempted,recorded,cleanupCheckAttempted,cleanupReady,finalAttempted,finalized;
     private FixtureW3BStageEvidence(Binding expected,Boundary io){
@@ -226,9 +228,12 @@ internal sealed class FixtureW3BStageEvidence {
         ReadObservation(Read(1));boundary.ObserveFinalAbsence(binding).Verify();
         string accountHash=boundary.VerifyAccountOnlyArchive(binding);
         Check(HashPin(accountHash),"fresh account-only archive digest required");
+        stageJournalPin=boundary.VerifyStageJournalFinal(binding);
+        Check(stageJournalPin!=null&&Regex.IsMatch(stageJournalPin,@"\A[0-9a-f]{8}:[0-9a-f]{16}:[0-9a-f]{64}\z")&&ObjectId(stageJournalPin.Substring(0,25))&&stageJournalPin.Substring(0,25)!=rootId&&!sourceIds.Contains(stageJournalPin.Substring(0,25)),"fresh distinct stage journal pin required");
         final=Bytes("AIOS_W3B_STAGE_FINAL_V1\nrun "+binding.Run+"\nmanifest_sha256 "+binding.ManifestHash+
             "\narchive_identity "+rootId+"\nobservation_identity "+observationId+
             "\nobservation_sha256 "+Digest(observation)+"\naccount_manifest_sha256 "+accountHash+
+            "\nstage_journal_identity "+stageJournalPin.Substring(0,25)+"\nstage_journal_sha256 "+stageJournalPin.Substring(26)+
             "\naccount_absent true\nservice_absent true\npipe_absent true\nstage_absent true\n"+
             "service_evidence_absent true\njournal_absent true\nfixture_processes_absent true\n"+
             "decision HOLD\nauthorizes_dispatch false\ninventory_verified false\nmodel_invoked false\n");
@@ -242,6 +247,7 @@ internal sealed class FixtureW3BStageEvidence {
         Check(Find(snap,FinalName,final).Identity==finalId,"final receipt replaced");
         boundary.ObserveFinalAbsence(binding).Verify();
         Check(boundary.VerifyAccountOnlyArchive(binding)==accountHash,"account archive changed");
+        Check(boundary.VerifyStageJournalFinal(binding)==stageJournalPin,"stage journal changed");
         boundary.RequireFreshAuthenticatedBinding(binding);
     }
     // Reverify after finalization. No exposed COMPLETE result can authorize dispatch.

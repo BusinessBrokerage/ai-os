@@ -330,7 +330,8 @@ class ShadowManagedStore:
 
     def _begin_fixture(self, *, job_id: str, ram_mib: float, vram_mib: float,
                        gpu: bool, sample: Callable[[], Snapshot], owner: ProcessIdentity | None,
-                       verify_owner: Callable | None, inventory_check: Callable | None = None) -> dict:
+                       verify_owner: Callable | None, inventory_check: Callable | None = None,
+                       record_claim: Callable | None = None) -> dict:
         if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200:
             raise ValueError("invalid job identity")
         if not _number(ram_mib) or not _number(vram_mib) or type(gpu) is not bool:
@@ -375,6 +376,11 @@ class ShadowManagedStore:
                 _insert_job(db, (job_id, token, ram, vram, int(gpu), now, now, *owner_values))
                 db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,'PENDING',?,?)",
                            (job_id, _created_reason(owner), now))
+                # Internal service-owned storage hook only; never accepts wire
+                # callbacks. Protected v4 draft binds the request in this same
+                # transaction. Existing fixture callers leave it unset.
+                if record_claim is not None:
+                    record_claim(db)
                 _check_owner(owner, verify_owner)
                 self._check_store(db)
                 if inventory_check is not None:

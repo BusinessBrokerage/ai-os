@@ -87,6 +87,15 @@ internal static class W3BStageProbe {
         var removal=new FakeOps{FailAt=14};var failed=Control.Run(removal);NoAuthority(failed);
         Check(failed.PrimaryFailure==Stage.StageRemove&&failed.AccountAbsenceVerified&&failed.StageMayExist&&removal.Count("stage-remove")==1&&removal.Count("stage-absence")==0);
         Check(removal.Count("account-archive")==0&&removal.Count("stage-finalize")==0);
+        // Stage creation/pinning completed, but removal or absence verification
+        // failed: both still require manual inspection, never inferred absence.
+        Check(Control.RequiresManualStageInspection(failed,true));
+        var absence=new FakeOps{FailAt=15};var unresolved=Control.Run(absence);
+        Check(unresolved.PrimaryFailure==Stage.StageAbsence&&absence.Count("stage-verify")==1&&absence.Count("stage-remove")==1);
+        Check(unresolved.StageMayExist&&!unresolved.StageAbsenceVerified&&Control.RequiresManualStageInspection(unresolved,true));
+        Check(!Control.RequiresManualStageInspection(pass,true));
+        Check(!Control.RequiresManualStageInspection(failed,false));
+        Check(Control.RequiresManualStageInspection(null,true)&&!Control.RequiresManualStageInspection(null,false));
         return 0;
     }
 }
