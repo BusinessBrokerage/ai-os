@@ -1300,3 +1300,25 @@ provider request, no permission relaxation, no dispatch.
 PIR: verify.sandbox = HOLD; host.ram and host.vram peaks observed as above.
 Boot timing is one historical observation; optimized speed, actual model
 usage, provider quota and verified task throughput remain UNMEASURED.
+
+## Native attempt readiness (read-only before asking for approval)
+
+Do not request a scoped native test approval until the exact candidate has
+passed all safely testable preconditions using the same implementation as
+the launch path. Check: clean pinned Git revision, reviewed launcher and
+manifest/seed hashes, fresh run directory and absence of old lock/worker
+conflicts; direct pinned executable and dependency paths; actual restricted
+subprocess environment and cwd (including verified ProgramFiles for this
+NVIDIA driver); exact GPU parser/sensor, RAM, available/commit headroom,
+display topology, hard VRAM/RAM caps, disk, and bounded timeouts. Review
+existing platform fixtures and error ledger first. Preserve failure
+receipts and stop on missing, stale or mismatched facts. Read-only readiness
+creates no lock, overlay, VM, service, account, model request or reservation
+and grants no authorization; revalidate immediately before real launch.
+Native-only unknowns remain explicitly identified and require separate
+scoped human approval. Do not retry a consumed attempt or loosen a guard.
+
+The 2026-12-30 F11 DATA control stopped at preflight because a restricted
+NVML query omitted ProgramFiles. Native read-only A/B proved that adding
+only the verified path restored sensor access; no model/VM ran. Treat
+this as a readiness-gate failure, not a Linux or model failure.

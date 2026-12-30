@@ -237,6 +237,33 @@ class ProtectedClaimContractTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT job_id,state FROM managed_jobs").fetchall(),before)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM collector_round_claims").fetchone()[0],0)
 
+    def test_consume_and_release_expiry_after_final_row_check_rolls_back(self):
+        from unittest.mock import patch
+        from tools.ai_forge import governor_windows_claim_contract as contract
+        token=self.check(self.claim(),"SHADOW_RESERVED")["token"]
+        self.check(self.bind(token),"SHADOW_BOUND")
+        original=contract._inventory_rows
+        def run_late(call):
+            at=time.time(); checks=[0]
+            def rows(db):
+                value=original(db);checks[0]+=1;return value
+            def clock():
+                return at+6 if checks[0]>=2 else at
+            with patch.object(contract,"_inventory_rows",side_effect=rows),patch.object(contract.time,"time",side_effect=clock):
+                result=call(token)
+            self.check(result,"HOLD");self.assertEqual(checks[0],2)
+        def stored():
+            with closing(sqlite3.connect(self.store.path)) as db:
+                return (db.execute("SELECT request_consumed FROM protected_claims WHERE job_id=?",(self.job,)).fetchall(),
+                        db.execute("SELECT state,reason,ts FROM events WHERE job_id=? ORDER BY id",(self.job,)).fetchall())
+        before=stored();run_late(self.consume)
+        self.assertEqual(stored(),before);self.assertEqual(self.rows(),([(self.job,"OBSERVED")],[]))
+        self.check(self.consume(token),"SHADOW_REQUEST_CONSUMED")
+        before=stored();run_late(self.release)
+        self.assertEqual(stored(),before);self.assertEqual(self.rows(),([(self.job,"OBSERVED")],[]))
+        # Fresh fixture evidence can complete the still-owned rehearsal exactly once.
+        self.check(self.release(token),"SHADOW_RELEASED")
+
     def test_exact_claim_bind_release_and_replay(self):
         token = self.check(self.claim(), "SHADOW_RESERVED")["token"]
         # Stale complete inventory must not claim twice even with headroom.

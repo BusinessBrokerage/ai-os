@@ -437,7 +437,11 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
                     observe_budget(time.time())
                     _check(db.execute("UPDATE protected_claims SET request_consumed=1 WHERE job_id=? AND request_consumed=0",(job_id,)).rowcount==1)
                     _check_owner(owner,verify_owner); _check(observe_ready()==ready); observe_budget(time.time())
-                    self._check_store(db); _inventory_rows(db); db.commit(); return _result("SHADOW_REQUEST_CONSUMED")
+                    self._check_store(db); _inventory_rows(db)
+                    # No observation renewal: revalidate retained facts after
+                    # final storage verification, immediately before commit.
+                    observe_budget(time.time())
+                    db.commit(); return _result("SHADOW_REQUEST_CONSUMED")
                 except BaseException:
                     db.rollback(); raise
         except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError,RuntimeError,LookupError,AttributeError):
@@ -477,7 +481,12 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
                     _check_owner(owner,verify_owner); last=observe_exit(); now=time.time()
                     _check(self._exit_ok(last,worker,generation,claim[3],bool(row[5]),now) and last.identity==first.identity)
                     _check(not self._inventory_check(remaining,facts,now,claim[1],owner))
-                    self._check_store(db); _inventory_rows(db); db.commit(); return _result("SHADOW_RELEASED")
+                    self._check_store(db); _inventory_rows(db)
+                    final_now=time.time()
+                    _check(self._exit_ok(first,worker,generation,claim[3],bool(row[5]),final_now) and
+                           self._exit_ok(last,worker,generation,claim[3],bool(row[5]),final_now) and
+                           not self._inventory_check(remaining,facts,final_now,claim[1],owner))
+                    db.commit(); return _result("SHADOW_RELEASED")
                 except BaseException:
                     db.rollback(); raise
         except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError,RuntimeError,LookupError,AttributeError):
