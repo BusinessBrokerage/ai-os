@@ -47,6 +47,27 @@ internal static class ServiceHostGuard {
         return data;
     }
     static ulong CeilMiB(ulong bytes){return bytes/MiB+(bytes%MiB==0?0UL:1UL);}
+    // Pure RAM-only projection of caller-supplied raw byte fields. It has no
+    // observation clock or VRAM field: later transport must establish both
+    // native sample provenance and a fresh independent actor GPU receipt.
+    internal sealed class RamOnlyProjection {
+        internal readonly ulong UsedMiB,AvailableMiB,CommitMiB;
+        internal readonly bool AuthorizesDispatch=false,InventoryVerified=false,NativeEvidence=false;
+        internal readonly string Decision="HOLD";
+        internal RamOnlyProjection(ulong used,ulong available,ulong commit){
+            UsedMiB=used;AvailableMiB=available;CommitMiB=commit;
+        }
+    }
+    internal static bool TryProjectRamOnly(bool readOk,ulong totalPhys,ulong availPhys,
+            ulong totalCommit,ulong availCommit,uint load,out RamOnlyProjection value){
+        value=null;
+        if(!readOk||totalPhys<8192*MiB||availPhys>totalPhys||totalCommit==0||
+            availCommit>totalCommit||load>100)return false;
+        // Validate subtraction first. Avoid adding MiB-1 to a raw byte count.
+        ulong used=CeilMiB(totalPhys-availPhys),available=availPhys/MiB,commit=availCommit/MiB;
+        if(used>RamCap-Margin||available<Margin||commit<Margin)return false;
+        value=new RamOnlyProjection(used,available,commit);return true;
+    }
     static string ReadBounded(TextReader reader) {
         StringBuilder text=new StringBuilder();
         char[] chunk=new char[512];int count;

@@ -442,6 +442,33 @@ class ExactChecks {
         if(ServiceHostGuard.FitsSetupCeilings(12732,768,767,4800))return 22;
         if(ServiceHostGuard.FitsSetupCeilings(12732,768,768,4801))return 23;
         if(ServiceHostGuard.FitsSetupCeilings(ulong.MaxValue,768,768,4800))return 24;
+        // Pure RAM projection; never use the native query or create a GPU
+        // process. A valid arithmetic result is still only synthetic HOLD.
+        const ulong MiB=1048576, total=13500*MiB, margin=768*MiB;
+        ServiceHostGuard.RamOnlyProjection ram;
+        if(!ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,margin,94,out ram)||
+           ram==null||ram.UsedMiB!=12732||ram.AvailableMiB!=768||ram.CommitMiB!=768||
+           ram.AuthorizesDispatch||ram.InventoryVerified||ram.NativeEvidence||ram.Decision!="HOLD")return 26;
+        if(!ServiceHostGuard.TryProjectRamOnly(true,total,margin+1,total,margin+MiB-1,94,out ram)||
+           ram.UsedMiB!=12732||ram.AvailableMiB!=768||ram.CommitMiB!=768)return 27;
+        if(!ServiceHostGuard.TryProjectRamOnly(true,8192*MiB,8192*MiB,total,margin,0,out ram)||ram.UsedMiB!=0)return 28;
+        // Single-byte over-cap RAM even though independent headroom still fits.
+        if(ServiceHostGuard.TryProjectRamOnly(true,total+1,margin,total,margin,94,out ram)||ram!=null)return 29;
+        if(ServiceHostGuard.TryProjectRamOnly(true,8192*MiB,margin-1,total,margin,94,out ram)||ram!=null)return 30;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,margin-1,94,out ram)||ram!=null)return 31;
+        if(ServiceHostGuard.TryProjectRamOnly(false,total,margin,total,margin,94,out ram)||ram!=null)return 32;
+        if(ServiceHostGuard.TryProjectRamOnly(true,8192*MiB-1,margin,total,margin,94,out ram)||ram!=null)return 33;
+        if(ServiceHostGuard.TryProjectRamOnly(true,0,0,total,margin,0,out ram)||ram!=null)return 34;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,total+1,total,margin,0,out ram)||ram!=null)return 35;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,0,0,94,out ram)||ram!=null)return 36;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,total+1,94,out ram)||ram!=null)return 37;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,margin,101,out ram)||ram!=null)return 38;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,margin,uint.MaxValue,out ram)||ram!=null)return 39;
+        if(ServiceHostGuard.TryProjectRamOnly(true,8192*MiB,0,total,margin,100,out ram)||ram!=null)return 40;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,0,94,out ram)||ram!=null)return 41;
+        if(ServiceHostGuard.TryProjectRamOnly(true,ulong.MaxValue,margin,total,margin,94,out ram)||ram!=null)return 42;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,ulong.MaxValue,total,margin,94,out ram)||ram!=null)return 43;
+        if(ServiceHostGuard.TryProjectRamOnly(true,total,margin,total,ulong.MaxValue,94,out ram)||ram!=null)return 44;
         var probeInfo=new System.Diagnostics.ProcessStartInfo();
         probeInfo.UseShellExecute=false;
         probeInfo.EnvironmentVariables["PRIVATE_TEST_SENTINEL"]="not-in-child";
