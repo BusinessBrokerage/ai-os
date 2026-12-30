@@ -25,13 +25,18 @@ from ai_forge.backends import (
 from ai_forge.engine import ForgeEngine
 from ai_forge.ledger import Ledger
 from ai_forge.policy import (
+    CPU_DEFAULT_ENDPOINT,
+    CPU_MODEL_ID,
     ESCALATION_MAX_CHARS,
+    GPU_DEFAULT_ENDPOINT,
+    GPU_MODEL_ID,
+    MODEL_CAPABILITIES,
     recommend_route_for_ticket,
     validate_endpoint,
     validate_ticket_for_local,
 )
 from ai_forge.queue import TaskTicket
-from ai_forge.webapp import create_server
+from ai_forge.webapp import _local_backend, create_server
 
 _TEST_STATE_DIR: tempfile.TemporaryDirectory | None = None
 _OLD_STATE_DIR: str | None = None
@@ -1076,6 +1081,25 @@ class TestAiForge(unittest.TestCase):
                     self.assertEqual(part_res["cpu_endpoint"], cpu_ep)
                     self.assertEqual(part_res["cpu_model"], "cpu-mock")
 
+                    capped_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/run",
+                        data=json.dumps({"ticket_id": "T-GPU", "backend": "auto"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with (
+                        patch.object(srv, "get_gateway_pair", return_value={
+                            "gpu": {"healthy": True}, "cpu": {"healthy": False},
+                        }),
+                        patch("ai_forge.webapp._routing_vram_mb", return_value=4096),
+                        patch("ai_forge.webapp._local_backend") as make_backend,
+                    ):
+                        with opener.open(capped_req, timeout=5) as resp:
+                            capped_result = json.loads(resp.read().decode("utf-8"))
+                        make_backend.assert_not_called()
+                    self.assertEqual(capped_result["status"], "backend_offline")
+                    self.assertIn("VRAM cap", capped_result["reason"])
+
                     for tid, backend_mode, expected_route in (
                         ("T-AUTO", "auto", "cpu_router"),
                         ("T-CPU", "cpu", "cpu_router"),
@@ -1814,8 +1838,6 @@ class TestAiForge(unittest.TestCase):
         from unittest import mock
 
         from ai_forge.cli import _resolve_gateway_config
-        from ai_forge.policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT
-
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {}, clear=True):
             root = pathlib.Path(td)
             args = SimpleNamespace(endpoint="", model="", cpu_endpoint="", cpu_model="")
@@ -1824,7 +1846,7 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(gpu_ep, GPU_DEFAULT_ENDPOINT)
             self.assertEqual(gpu_model, "qwen3.5-4b-mtp@q4_k_m")
             self.assertEqual(cpu_ep, CPU_DEFAULT_ENDPOINT)
-            self.assertEqual(cpu_model, "LFM3-1.7B-Q4_K_M")
+            self.assertEqual(cpu_model, CPU_MODEL_ID)
 
             settings = root / "tools" / "ai_forge" / "state" / "settings.json"
             settings.parent.mkdir(parents=True, exist_ok=True)
@@ -1842,6 +1864,124 @@ class TestAiForge(unittest.TestCase):
             gpu_ep, gpu_model, _, _ = _resolve_gateway_config(cli_args, root)
             self.assertEqual(gpu_ep, "http://127.0.0.1:9999/v1/chat/completions")
             self.assertEqual(gpu_model, "cli-model")
+
+    def test_local_routes_stay_coherent_and_match_pinned_runtime_models(self) -> None:
+        profiles_dir = pathlib.Path(__file__).resolve().parents[1] / "profiles"
+        lfm_profile = json.loads((profiles_dir / "lfm3-1.7b-single.json").read_text(encoding="utf-8"))
+        qwen_profile = json.loads((profiles_dir / "qwen35-4b-single.json").read_text(encoding="utf-8"))
+        self.assertEqual(lfm_profile["models"][0]["model"], CPU_MODEL_ID)
+        self.assertEqual(qwen_profile["models"][0]["model"], GPU_MODEL_ID)
+        self.assertEqual(
+            {cap["model_id"] for cap in MODEL_CAPABILITIES.values()},
+            {CPU_MODEL_ID, GPU_MODEL_ID},
+        )
+
+        # tier2_builder preference override used to flip only the route label while
+        # leaving the CPU model/endpoint/VRAM attached to a gpu_gateway result.
+        simple_t2 = {"tier": "tier2_builder", "target_files": ["a.txt"], "verify_cmd": "echo ok"}
+        rec_t2 = recommend_route_for_ticket(simple_t2, gpu_healthy=True, cpu_healthy=True)
+        self.assertEqual(rec_t2["route"], "gpu_gateway")
+        self.assertEqual(rec_t2["model_id"], GPU_MODEL_ID)
+        self.assertEqual(rec_t2["endpoint"], GPU_DEFAULT_ENDPOINT)
+        self.assertGreater(rec_t2["vram_mb"], 0)
+
+        # tier1_scout preference override to CPU must carry the CPU record end-to-end.
+        complex_t1 = {
+            "tier": "tier1_scout",
+            "target_files": ["a.txt"],
+            "goal": "security auth audit review",
+            "verify_cmd": "echo ok",
+        }
+        rec_t1 = recommend_route_for_ticket(complex_t1, gpu_healthy=True, cpu_healthy=True)
+        self.assertEqual(rec_t1["route"], "cpu_router")
+        self.assertEqual(rec_t1["model_id"], CPU_MODEL_ID)
+        self.assertEqual(rec_t1["endpoint"], CPU_DEFAULT_ENDPOINT)
+        self.assertEqual(rec_t1["vram_mb"], 0)
+
+        # VRAM cap below the 4,400 MB GPU model must block the GPU override and fallback.
+        rec_capped_t2 = recommend_route_for_ticket(
+            simple_t2, gpu_healthy=True, cpu_healthy=True, vram_cap_mb=4096
+        )
+        self.assertEqual(rec_capped_t2["route"], "cpu_router")
+        self.assertEqual(rec_capped_t2["model_id"], CPU_MODEL_ID)
+        self.assertEqual(rec_capped_t2["endpoint"], CPU_DEFAULT_ENDPOINT)
+        self.assertEqual(rec_capped_t2["vram_mb"], 0)
+
+        complex_t2 = {
+            "tier": "tier2_builder",
+            "target_files": ["a.txt"],
+            "goal": "security auth audit review",
+            "verify_cmd": "echo ok",
+        }
+        rec_capped_complex = recommend_route_for_ticket(
+            complex_t2, gpu_healthy=True, cpu_healthy=True, vram_cap_mb=4096
+        )
+        self.assertEqual(rec_capped_complex["route"], "cpu_router")
+        self.assertEqual(rec_capped_complex["model_id"], CPU_MODEL_ID)
+        self.assertEqual(rec_capped_complex["vram_mb"], 0)
+
+    def test_batch_does_not_create_backend_for_over_cap_gpu(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            engine = self._make_engine(pathlib.Path(td))
+            engine.queue.add(TaskTicket(
+                id="T-CAPPED",
+                title="Edit fixture",
+                tier="tier2_builder",
+                target_files=["fixture.txt"],
+                goal="Update fixture",
+                verify_cmd="echo ok",
+            ))
+            with patch("ai_forge.engine.LocalGatewayBackend") as gateway:
+                results = engine.run_batch_optimized(
+                    limit=1, gpu_healthy=True, cpu_healthy=False, vram_cap_mb=4096,
+                )
+            gateway.assert_not_called()
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["status"], "backend_offline")
+            self.assertIn("VRAM cap", results[0]["reason"])
+            self.assertEqual(engine.queue.get("T-CAPPED").status, "pending")
+
+    def test_webapp_pairs_model_and_endpoint_for_forced_route(self) -> None:
+        cfg = {
+            "endpoint": "http://127.0.0.1:19090/v1/chat/completions",
+            "model": "gpu-mock",
+            "cpu_endpoint": "http://127.0.0.1:19091/v1/chat/completions",
+            "cpu_model": "cpu-mock",
+        }
+        gpu_route = {
+            "route": "gpu_gateway",
+            "model_id": GPU_MODEL_ID,
+            "endpoint": GPU_DEFAULT_ENDPOINT,
+            "vram_mb": 4400,
+        }
+        route_cpu, backend_cpu = _local_backend("cpu", gpu_route, cfg)
+        self.assertEqual(route_cpu, "cpu_router")
+        self.assertEqual(backend_cpu.role, "cpu")
+        self.assertEqual(backend_cpu.endpoint, cfg["cpu_endpoint"])
+        self.assertEqual(backend_cpu.model, "cpu-mock")
+        self.assertEqual(gpu_route["route"], "gpu_gateway")
+        self.assertEqual(gpu_route["model_id"], GPU_MODEL_ID)
+
+        cpu_route = {
+            "route": "cpu_router",
+            "model_id": CPU_MODEL_ID,
+            "endpoint": CPU_DEFAULT_ENDPOINT,
+            "vram_mb": 0,
+        }
+        route_gpu, backend_gpu = _local_backend("gpu", cpu_route, cfg)
+        self.assertEqual(route_gpu, "gpu_gateway")
+        self.assertEqual(backend_gpu.role, "gpu")
+        self.assertEqual(backend_gpu.endpoint, cfg["endpoint"])
+        self.assertEqual(backend_gpu.model, "gpu-mock")
+        self.assertEqual(cpu_route["route"], "cpu_router")
+        self.assertEqual(cpu_route["model_id"], CPU_MODEL_ID)
+
+        # Auto/local route keeps policy route and still uses configured model/endpoint pair.
+        auto_route = {"route": "cpu_router", "model_id": CPU_MODEL_ID, "endpoint": CPU_DEFAULT_ENDPOINT}
+        route_auto, backend_auto = _local_backend("auto", auto_route, cfg)
+        self.assertEqual(route_auto, "cpu_router")
+        self.assertEqual(backend_auto.endpoint, cfg["cpu_endpoint"])
+        self.assertEqual(backend_auto.model, "cpu-mock")
 
     def test_tier0_audit_runs_deterministically_with_zero_model_calls(self) -> None:
         class FailIfCalledBackend:

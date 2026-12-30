@@ -17,7 +17,14 @@ from dataclasses import dataclass
 from typing import Any, Self
 from urllib.parse import urlparse
 
-from .policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT, estimate_tokens, validate_endpoint
+from .policy import (
+    CPU_DEFAULT_ENDPOINT,
+    CPU_MODEL_ID,
+    GPU_DEFAULT_ENDPOINT,
+    GPU_MODEL_ID,
+    estimate_tokens,
+    validate_endpoint,
+)
 
 _FENCE_RE = re.compile(r"```[a-zA-Z0-9_+-]*\r?\n(.*?)\r?\n```", re.DOTALL)
 _OUTER_FENCE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*)\n\1$", re.DOTALL)
@@ -174,9 +181,9 @@ def _benchmark_endpoint(
 
 def gateway_benchmark(
     gpu_endpoint: str = "",
-    gpu_model: str = "qwen3.5-4b-mtp@q4_k_m",
+    gpu_model: str = GPU_MODEL_ID,
     cpu_endpoint: str = "",
-    cpu_model: str = "LFM3-1.7B-Q4_K_M",
+    cpu_model: str = CPU_MODEL_ID,
     prompt: str = "Return ONLY the text: benchmark-ok",
     timeout_s: float = 10.0,
 ) -> dict[str, Any]:
@@ -455,7 +462,7 @@ class LocalGatewayBackend:
     def __init__(
         self,
         endpoint: str = "http://127.0.0.1:12349/v1/chat/completions",
-        model: str = "qwen3.5-4b-mtp@q4_k_m",
+        model: str = GPU_MODEL_ID,
         timeout_s: int = 120,
         allow_remote: bool = False,
         role: str = "gpu",
@@ -660,9 +667,9 @@ class LocalGatewayBackend:
 
 def probe_gateway_pair(
     gpu_endpoint: str = GPU_DEFAULT_ENDPOINT,
-    gpu_model: str = "qwen3.5-4b-mtp@q4_k_m",
+    gpu_model: str = GPU_MODEL_ID,
     cpu_endpoint: str = CPU_DEFAULT_ENDPOINT,
-    cpu_model: str = "LFM3-1.7B-Q4_K_M",
+    cpu_model: str = CPU_MODEL_ID,
     timeout_s: float = 0.3,
     *,
     timeout: float | None = None,

@@ -19,7 +19,9 @@ from .backends import (
 from .engine import ForgeEngine, SupervisionEngine
 from .policy import (
     CPU_DEFAULT_ENDPOINT,
+    CPU_MODEL_ID,
     GPU_DEFAULT_ENDPOINT,
+    GPU_MODEL_ID,
     MAX_BATCH_SIZE,
     classify_task_type,
     estimate_tokens,
@@ -31,8 +33,8 @@ from .policy import (
 )
 from .queue import TaskTicket
 
-DEFAULT_GPU_MODEL = "qwen3.5-4b-mtp@q4_k_m"
-DEFAULT_CPU_MODEL = "LFM3-1.7B-Q4_K_M"
+DEFAULT_GPU_MODEL = GPU_MODEL_ID
+DEFAULT_CPU_MODEL = CPU_MODEL_ID
 
 
 def _load_saved_settings(repo_root: pathlib.Path) -> dict[str, str]:

@@ -41,6 +41,9 @@ from .layers import LayerSpec, ProfileManager, render_containerfile, validate_la
 from .model_manager import ModelManager
 from .policy import (
     CPU_DEFAULT_ENDPOINT,
+    CPU_MODEL_ID,
+    GPU_DEFAULT_ENDPOINT,
+    GPU_MODEL_ID,
     estimate_tokens,
     prompt_limit_for_tier,
     recommend_route_for_ticket,
@@ -283,7 +286,7 @@ def _autodetect_local_llm() -> tuple[str, str]:
     """Probes clean llama-server (:8080) then leased local gateway (:12349) with short timeout."""
     candidates = (
         ("http://127.0.0.1:8080/health", "http://127.0.0.1:8080/v1/chat/completions", "daily-flow"),
-        ("http://127.0.0.1:12349/health", "http://127.0.0.1:12349/v1/chat/completions", "qwen3.5-4b-mtp@q4_k_m"),
+        ("http://127.0.0.1:12349/health", "http://127.0.0.1:12349/v1/chat/completions", GPU_MODEL_ID),
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for health_url, chat_url, model_id in candidates:
@@ -302,7 +305,7 @@ def _autodetect_local_llm() -> tuple[str, str]:
 def _autodetect_cpu_llm(timeout_s: float = 0.25) -> tuple[str, str]:
     """Probes local CPU router (:8081) `/health` then `/v1/models` with short timeout."""
     base = "http://127.0.0.1:8081"
-    default_model = "LFM3-1.7B-Q4_K_M"
+    default_model = CPU_MODEL_ID
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for path in ("/health", "/v1/models"):
         url = f"{base}{path}"
@@ -707,7 +710,7 @@ def _save_settings(
     endpoint: str,
     model: str,
     cpu_endpoint: str = CPU_DEFAULT_ENDPOINT,
-    cpu_model: str = "LFM3-1.7B-Q4_K_M",
+    cpu_model: str = CPU_MODEL_ID,
 ) -> None:
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = settings_path.with_suffix(".json.tmp")
@@ -1193,9 +1196,9 @@ def _build_pipeline_report() -> dict[str, Any]:
     try:
         pair = probe_gateway_pair(
             gpu_endpoint="http://127.0.0.1:12349/v1/chat/completions",
-            gpu_model="qwen3.5-4b-mtp@q4_k_m",
+            gpu_model=GPU_MODEL_ID,
             cpu_endpoint="http://127.0.0.1:8081/v1/chat/completions",
-            cpu_model="LFM3-1.7B-Q4_K_M",
+            cpu_model=CPU_MODEL_ID,
             timeout_s=0.3,
         )
     except (OSError, RuntimeError, ValueError, urllib.error.URLError) as exc:
@@ -1303,7 +1306,7 @@ def _initial_cpu(saved: dict[str, str], cpu_endpoint: str, cpu_model: str) -> tu
     env_cpu_model = os.environ.get("AI_OS_CPU_MODEL")
     if cpu_endpoint or env_cpu_ep or saved.get("cpu_endpoint"):
         init_cpu_ep = cpu_endpoint or env_cpu_ep or str(saved["cpu_endpoint"])
-        init_cpu_model = cpu_model or env_cpu_model or str(saved.get("cpu_model") or "LFM3-1.7B-Q4_K_M")
+        init_cpu_model = cpu_model or env_cpu_model or str(saved.get("cpu_model") or CPU_MODEL_ID)
     else:
         init_cpu_ep, det_cpu_model = _autodetect_cpu_llm()
         init_cpu_model = cpu_model or env_cpu_model or str(saved.get("cpu_model") or det_cpu_model)
@@ -1347,31 +1350,23 @@ def _custom_task(body: dict[str, Any]) -> dict[str, str]:
 def _local_backend(
     mode: str, route_rec: dict[str, Any], cfg: dict[str, str]
 ) -> tuple[str, LocalGatewayBackend]:
-    active_route = str(route_rec["route"])
     # Respect explicit mode selection over tier preferences.
-    # When mode="cpu" or mode="gpu", force that route.
+    # When mode="cpu" or mode="gpu", force that route and pair it with the
+    # matching configured model/endpoint (never a GPU model on the CPU router).
     # When mode="auto" or "local", use route_rec from policy.
+    active_route = str(route_rec["route"])
     if mode == "cpu":
         active_route = "cpu_router"
-        route_rec["route"] = "cpu_router"
     elif mode == "gpu":
         active_route = "gpu_gateway"
-        route_rec["route"] = "gpu_gateway"
-    # mode="auto"/"local": keep route_rec's route
 
-    # Use per-task model assignment from route_rec.
-    # Prefer explicitly configured endpoints (may point to mock/test servers)
-    # over capability matrix defaults.
-    model_id = str(route_rec.get("model_id", cfg["model"]))
     role = "cpu" if active_route == "cpu_router" else "gpu"
-    if role == "cpu" and cfg.get("cpu_endpoint"):
-        endpoint = str(cfg["cpu_endpoint"])
-        # Only override model_id if route_rec didn't explicitly select a CPU model
-        if not route_rec.get("model_id") or route_rec["model_id"] == "LFM3-1.7B-Q4_K_M":
-            model_id = str(cfg.get("cpu_model", model_id))
+    if role == "cpu":
+        endpoint = str(cfg.get("cpu_endpoint") or CPU_DEFAULT_ENDPOINT)
+        model_id = str(cfg.get("cpu_model") or CPU_MODEL_ID)
     else:
-        endpoint = str(cfg["endpoint"])
-        model_id = str(cfg.get("model", model_id))
+        endpoint = str(cfg.get("endpoint") or GPU_DEFAULT_ENDPOINT)
+        model_id = str(cfg.get("model") or GPU_MODEL_ID)
     backend = LocalGatewayBackend(
         endpoint=endpoint,
         model=model_id,
@@ -3176,6 +3171,27 @@ class _StudioHandler(BaseHTTPRequestHandler):
         )
         active_route = str(route_rec["route"])
 
+        if mode in ("local", "auto") and not route_rec.get("available", True):
+            self.server.pulse_event(
+                route=active_route,
+                status="backend_offline",
+                ticket_id=ticket.id,
+            )
+            self._send_json(
+                200,
+                {
+                    "ticket_id": ticket.id,
+                    "status": "backend_offline",
+                    "reason": route_rec["reason"],
+                    "route": active_route,
+                    "route_recommendation": route_rec,
+                    "complexity": route_rec["complexity"],
+                    "task_type": route_rec["task_type"],
+                    "estimated_tokens": route_rec["estimated_tokens"],
+                },
+            )
+            return
+
         if mode == "dry-run":
             dry_mode = str(body.get("dry_mode", "pass")).strip() or "pass"
             backend: Any = DryRunBackend(simulate_mode=dry_mode)
@@ -3183,28 +3199,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         elif mode in ("local", "gpu", "cpu", "auto") and active_route != "tier3_cloud":
             active_route, backend = _local_backend(mode, route_rec, cfg)
         else:
-            # tier3_cloud or no local route available
-            if not route_rec.get("available", True):
-                self.server.pulse_event(
-                    route=active_route,
-                    status="backend_offline",
-                    ticket_id=ticket.id,
-                )
-                self._send_json(
-                    200,
-                    {
-                        "ticket_id": ticket.id,
-                        "status": "backend_offline",
-                        "reason": route_rec.get("reason", "no local route available"),
-                        "route": active_route,
-                        "route_recommendation": route_rec,
-                        "complexity": route_rec.get("complexity", ""),
-                        "task_type": route_rec.get("task_type", ""),
-                        "estimated_tokens": route_rec.get("estimated_tokens", 0),
-                    },
-                )
-                return
-            # Fallback to configured endpoint
+            # The engine validates and records the policy escalation.
             role = "cpu" if mode == "cpu" else "gpu"
             backend = LocalGatewayBackend(
                 endpoint=cfg["cpu_endpoint" if role == "cpu" else "endpoint"],

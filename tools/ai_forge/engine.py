@@ -23,8 +23,10 @@ from .governor_client import preview as governor_preview
 from .ledger import Ledger
 from .policy import (
     COMPLEXITY_CRITICAL,
+    CPU_MODEL_ID,
     DEFAULT_BASELINE_CLOUD_TOKENS,
     GPU_DEFAULT_ENDPOINT,
+    GPU_MODEL_ID,
     LOCAL_MAX_OUTPUT_TOKENS,
     LOCAL_TICKET_TOKEN_BUDGET,
     LOCAL_TICKET_WALL_BUDGET_MS,
@@ -438,12 +440,21 @@ class ForgeEngine:
         # Use provided backend or create one from route_info
         if backend is None:
             route = str(route_info.get("route", "gpu_gateway"))
-            model_id = str(route_info.get("model_id", "qwen3.5-4b-mtp@q4_k_m"))
-            endpoint = str(route_info.get("endpoint", GPU_DEFAULT_ENDPOINT))
+            if not route_info.get("available", True):
+                return {
+                    "ticket_id": ticket_id,
+                    "status": "backend_offline",
+                    "reason": route_info.get("reason", "no local route available"),
+                    "route": route,
+                }
             role = "cpu" if route == "cpu_router" else "gpu"
+            default_model, default_endpoint = (
+                (CPU_MODEL_ID, CPU_DEFAULT_ENDPOINT) if role == "cpu"
+                else (GPU_MODEL_ID, GPU_DEFAULT_ENDPOINT)
+            )
             backend = LocalGatewayBackend(
-                endpoint=endpoint,
-                model=model_id,
+                endpoint=str(route_info.get("endpoint", default_endpoint)),
+                model=str(route_info.get("model_id", default_model)),
                 role=role,
                 reasoning_effort="none",
                 max_tokens=max_output_tokens_for_target(
@@ -1635,13 +1646,13 @@ class SupervisionEngine:
         elif route == "cpu_router":
             route_info = {
                 "route": "cpu_router",
-                "model_id": "LFM3-1.7B-Q4_K_M",
+                "model_id": CPU_MODEL_ID,
                 "endpoint": CPU_DEFAULT_ENDPOINT,
             }
         else:
             route_info = {
                 "route": "gpu_gateway",
-                "model_id": "qwen3.5-4b-mtp@q4_k_m",
+                "model_id": GPU_MODEL_ID,
                 "endpoint": GPU_DEFAULT_ENDPOINT,
             }
 
