@@ -1247,3 +1247,56 @@ proof; if inconclusive, a separately pinned and authorized diagnostic-only
 observer is required, not a broader write allowance or unrestricted retry.
 PIR: verify.sandbox = HOLD, observed host.ram/host.vram as above; hosted
 inference, quota and actual model calls remain UNMEASURED.
+
+### Native startup diagnostic: narrower HOLD (checkpoint 157)
+
+One separately authorized offline diagnostic VM at `e474e1907ea3` ran for
+167.719 s, exited its owned wrapper, and reported guest cleanup 0; base and
+seed hashes were unchanged. Host peak RAM 13,041.87 MiB and VRAM 821 MiB
+stayed under 13,500 / 4,800 MiB external-display limits. The guest retained
+two CPUs, loopback only, no GPU, read-only seed and local mounts. Test exit
+1 occurred during initialize, with zero synthetic connections, empty
+stdout, 1,052 stderr bytes (19 lines, SHA-256
+`22995ff00ead184831c6ef8fa75e7c9c4a5673c2f8d853d00255f31fb324d891`),
+zero memory/PID-limit events and 74,969,088 cgroup peak bytes.
+The new diagnostic reported EACCES, Bun virtual filesystem and fixture
+executable mentions; no operation was identified. These are message
+mentions, not evidence that a specific path was denied. No real model or
+provider request, no permission relaxation, no dispatch.
+
+**Parallel next steps, all still candidates:**
+
+- Native startup: Bun documents `BUN_TMPDIR` for temporary materialization
+  of embedded native addons ([compiler executables](https://github.com/oven-sh/bun/blob/main/docs/compiler/executables.mdx)).
+  Existing fixture already routes TMPDIR into its private writable root.
+  A Bun-specific temporary path is a hypothesis, not a confirmed cause.
+  Do not create or grant access to the virtual `/$bunfs` path or widen
+  Landlock based on the message. Prefer an independently pinned official
+  tracer package (absent from the existing guest package manifest);
+  verify its provenance and dependencies before staging, with separate
+  authorization for any native observer test. Observe initialization only,
+  exact retained worker and descendants, with unchanged UID, Landlock,
+  canaries, resource limits and isolation. Bound trace time, bytes and
+  complete records, emit fixed syscall/errno/path-category counts only,
+  reject incomplete/truncated records, and verify tracer/worker cleanup.
+  No prompt, listener, provider, injection, broad path allowance or
+  performance/security proof from a traced run.
+- Local CPU pilot: reconcile the ignored F11 pilot guest with the existing
+  tracked READY/DONE/ACK and retained pidfd control protocol. Host receipt
+  parsing must require counter_scope, wrapper_acknowledged and
+  child_pidfd_exit_verified. Do not remove trusted admission HOLD or
+  reinterpret the zero-inference control as model execution permission.
+- Hosted route: existing ChatGPT OAuth plus GPT-6 Luna Low is a candidate,
+  pending verified app allowance, account binding, credit-spending state,
+  effective per-request bounds and no fallback. The existing provider-wire
+  and shared-quota contracts should be reused; no provider is authorized.
+- Boot latency: a previous 166.5 s run spent approximately 120 s waiting
+  for network readiness in the intentionally offline guest. Treat this
+  as measured setup overhead, not model latency. A future matched
+  disposable-boot experiment may optimize the wait only after confirming
+  exact supported offline settings and preserving all independent guards,
+  pinned inputs and resource limits.
+
+PIR: verify.sandbox = HOLD; host.ram and host.vram peaks observed as above.
+Boot timing is one historical observation; optimized speed, actual model
+usage, provider quota and verified task throughput remain UNMEASURED.
