@@ -208,6 +208,58 @@ _ERROR_TAGS = {
 }
 
 
+# Fixed vocabulary only. A stack/error message can mention unrelated paths;
+# these are leads for a later exact syscall probe, never a denial finding.
+_STARTUP_ERRNOS = ('EACCES', 'EPERM', 'EXDEV', 'EROFS', 'ENOENT')
+_STARTUP_OPERATIONS = ('open', 'openat', 'openat2', 'mkdir', 'mkdirat',
+                       'rename', 'renameat', 'renameat2', 'unlink', 'unlinkat',
+                       'truncate', 'ftruncate', 'bind', 'socket', 'mkfifo',
+                       'symlink', 'symlinkat', 'link', 'linkat', 'execve')
+_PATH_MENTION = re.compile(rb"(?<![A-Za-z0-9_./])/(?:[A-Za-z0-9_.$@%+~/-]+)")
+_PRIVATE_ROOT = re.compile(rb'/tmp/eaa-acp-[0-9a-f]{16}(?:/|$)')
+_PRIVATE_FOLDERS = {
+    b'home': 'fixture_home', b'config': 'fixture_config',
+    b'xdg-config': 'fixture_config', b'xdg-data': 'fixture_data',
+    b'xdg-cache': 'fixture_cache', b'xdg-state': 'fixture_state',
+    b'xdg-runtime': 'fixture_runtime', b'tmp': 'fixture_tmp',
+    b'work': 'fixture_work', b'opencode': 'fixture_executable',
+}
+
+
+def _startup_hints(data):
+    """Classify bounded message mentions without outputting path or error text."""
+    if type(data) is not bytes or len(data)>native.MAX_OUTPUT:
+        return None
+    locations=set()
+    for match in _PATH_MENTION.finditer(data):
+        path=match.group()
+        root=_PRIVATE_ROOT.match(path)
+        if root:
+            folder=path[root.end():].split(b'/',1)[0]
+            locations.add(_PRIVATE_FOLDERS.get(folder,'fixture_other'))
+        elif path==b'/dev/null':
+            locations.add('dev_null')
+        elif path==b'/dev/shm' or path.startswith(b'/dev/shm/'):
+            locations.add('dev_shm')
+        elif path==b'/tmp' or path.startswith(b'/tmp/'):
+            locations.add('other_tmp')
+        elif path.startswith(b'/$bunfs/'):
+            locations.add('bun_virtual_fs')
+        elif path==b'/proc' or path.startswith(b'/proc/'):
+            locations.add('proc')
+        elif path==b'/dev' or path.startswith(b'/dev/'):
+            locations.add('other_dev')
+        else:
+            locations.add('other_absolute')
+    lower=data.lower()
+    def contains(word):
+        return re.search(rb'(?<![a-z0-9_])'+word.encode('ascii')+rb'(?![a-z0-9_])',lower) is not None
+    return {'scope':'message_mentions_only',
+            'errno_mentions':[word for word in _STARTUP_ERRNOS if contains(word.lower())],
+            'operation_mentions':[word for word in _STARTUP_OPERATIONS if contains(word)],
+            'path_categories':sorted(locations)}
+
+
 def _stream_diagnostic(data):
     """Only bounded shape, hash and fixed vocabulary; never return raw output."""
     if type(data) is not bytes:
@@ -218,7 +270,8 @@ def _stream_diagnostic(data):
     return {'available':True,'bytes':len(data),'over_limit':False,
             'sha256':hashlib.sha256(data).hexdigest(),'newlines':data.count(b'\n'),
             'ends_newline':data.endswith(b'\n'),'starts_json_object':data.startswith(b'{'),
-            'error_tags':[tag for tag,tokens in _ERROR_TAGS.items() if any(token in lower for token in tokens)]}
+            'error_tags':[tag for tag,tokens in _ERROR_TAGS.items() if any(token in lower for token in tokens)],
+            'startup_hints':_startup_hints(data)}
 
 
 def _counter_diagnostic(cg,filename,keys):
@@ -511,6 +564,27 @@ class OfferControllerTests(unittest.TestCase):
                     b'POST / HTTP/1.1\r\nContent-Length: 999999\r\n\r\n{}'):
             with self.assertRaises((ValueError,TimeoutError)):
                 parse(bad)
+
+    def test_startup_hints_redact_paths_and_separate_categories(self):
+        raw=(b"EACCES: permission denied, open '/dev/null'\n"
+             b"EXDEV rename '/tmp/eaa-acp-0123456789abcdef/xdg-cache/private-value'\n"
+             b"path: '/tmp/unknown-secret'; '/dev/shm/private-token'\n"
+             b"at /$bunfs/root/opencode; '/dev/nullish'; /private/secret-key\n")
+        result=_stream_diagnostic(raw)['startup_hints']
+        self.assertEqual(result,{'scope':'message_mentions_only',
+            'errno_mentions':['EACCES','EXDEV'], 'operation_mentions':['open','rename'],
+            'path_categories':['bun_virtual_fs','dev_null','dev_shm','fixture_cache',
+                               'other_absolute','other_dev','other_tmp']})
+        report=json.dumps(result)
+        for secret in ('0123456789abcdef','private-value','unknown-secret','private-token','secret-key','/dev/null'):
+            self.assertNotIn(secret,report)
+        self.assertIsNone(_startup_hints(b'x'*(native.MAX_OUTPUT+1)))
+        self.assertIsNone(_startup_hints(None))
+        self.assertEqual(_startup_hints(b'not disclosed\n'),{'scope':'message_mentions_only',
+            'errno_mentions':[], 'operation_mentions':[], 'path_categories':[]})
+        self.assertEqual(_startup_hints(b'openat EACCESfoo /dev/nullish')['errno_mentions'],[])
+        self.assertEqual(_startup_hints(b'openat EACCESfoo /dev/nullish')['operation_mentions'],['openat'])
+        self.assertEqual(_startup_hints(b'openat EACCESfoo /dev/nullish')['path_categories'],['other_dev'])
 
     def test_initialize_failure_diagnostic_is_bounded_and_never_licenses_retry(self):
         # Fake private bytes must never appear in the diagnostic, even if they

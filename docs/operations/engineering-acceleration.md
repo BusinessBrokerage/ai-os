@@ -1221,3 +1221,29 @@ control, or dispatch authority. No guest launch in these source tests; native
 retry requires a fresh pinned seed, separately authorized offline test and
 rechecked host resource limits. PIR: verify.command; verify.sandbox, host.ram,
 host.vram native execution UNMEASURED.
+
+### Native deny-text canary: initialization HOLD (checkpoint 156)
+
+The separately approved fresh offline VM at `05509f75026d` exited after
+166.5 s, with owned wrapper exit confirmed, guest cleanup exit 0, and unchanged
+base/seed hashes. Host peak RAM 12,807.29 MiB and VRAM 941 MiB were below
+13,500 / 4,800 MiB limits (external display). Independent guest observations
+confirmed two CPUs, loopback only, no GPU, read-only seed and local mounts.
+Native guest test exit 1: initialization stopped with zero stdout, rc 1,
+1,052 stderr bytes (19 lines; SHA-256
+`28b2d93d8ffbf0f14a42c2b64ca8a5e8a424d7e941dd3b6c1b3b0233ad1d55ad`),
+fixed tags permission_denied/runtime, zero synthetic connections, and no
+memory or PID limit events. Observed cgroup peak 70,864,896 bytes. No prompt,
+model or provider request completed; no real dispatch authority.
+
+The previous no-prompt session passed without inherited Landlock; the offer
+and deny-text fixtures both failed after the pre-exec write scope. The strongest
+candidate is a denied startup operation, but the message hash and tags cannot
+identify the exact syscall/path. Keep the existing rules, canaries, process
+identity and no-new-privileges gates. A new source-only diagnostic classifies
+bounded message mentions into fixed errno, operation and path categories;
+no raw output or concrete private path is retained. Mentions are not syscall
+proof; if inconclusive, a separately pinned and authorized diagnostic-only
+observer is required, not a broader write allowance or unrestricted retry.
+PIR: verify.sandbox = HOLD, observed host.ram/host.vram as above; hosted
+inference, quota and actual model calls remain UNMEASURED.
