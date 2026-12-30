@@ -1431,6 +1431,29 @@ L0/L2 Linux-VM boot/rollback remains BLOCKED. PIR: verify.command; host.ram,
 host.vram, task.route dispatch and model latency remain UNMEASURED. Readiness
 stays 38/100, release HOLD, approval AWAITING_HUMAN.
 
+### Fast-local Forge routing and first boot/recovery slice (offline)
+
+Forge tier overrides now move the model, endpoint and resource metadata
+together. Automatic selection respects a supplied VRAM cap, falls back to CPU
+when available and returns an unavailable result when neither route fits.
+The optimized runner and legacy Forge API honor that unavailable result.
+Explicit CPU/GPU API selections use the configured model and endpoint for
+the requested role. The default local model IDs match the checked-in
+single-model profiles; explicit saved configuration still wins.
+
+PIR `task.route`, `verify.command`: offline Forge regression covers tier
+overrides, the VRAM-cap fallback, no backend for an over-cap GPU with CPU
+offline, and forced model/endpoint pairing. `model.ttft`, `model.tokens`,
+`host.ram` and `host.vram` are unmeasured for this change.
+
+The [L0/L2 integration slice](ai-os-layers.md#first-integration-slice-l0-boot-and-l2-hardware-recovery)
+defines evidence for the model-free good boot, hardware probe and bad-boot
+rollback on the Bazzite reference. The pre-boot fixture now runs the shipped
+first-boot check under the Greenboot script with disposable stand-ins.
+Live local and cloud dispatch, candidate builds and target Linux experiments
+remain blocked pending separate authorization. Readiness is 38/100,
+release HOLD, approval AWAITING_HUMAN.
+
 ### Studio readiness sequence
 
 1. Integrate and independently verify the CPU pilot's pre-exec GO handshake,

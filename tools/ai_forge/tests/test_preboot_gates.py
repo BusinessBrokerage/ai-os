@@ -43,8 +43,8 @@ class PrebootGateTests(unittest.TestCase):
                 self.assertEqual(json.loads(r.stdout)["ok"],expected)
 
     def test_greenboot_fixture_matrix(self):
-        # On Windows the socket predicate is substituted with an ordinary
-        # fixture-file predicate. Linux CI still tests actual syntax and dry run.
+        # Compose the two shipped checks without touching host services or routers.
+        # A file stands in for the Unix socket, including on Windows.
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             src=(ROOT/"os/greenboot/20-ai-os-health.sh").read_text()
@@ -52,13 +52,28 @@ class PrebootGateTests(unittest.TestCase):
             functions='sleep(){ :; }\ncurl(){ [[ "$*" == *-fsS* ]] && [[ -f ./router_ok ]]; }\njq(){ local receipt; receipt=$(cat); [[ "$receipt" == *\'"ok":true\'* && "$receipt" == *\'"dry_run":false\'* ]]; }\n'
             src=src.replace("set -euo pipefail\n","set -euo pipefail\n"+functions)
             (p/"gate.sh").write_bytes(src.encode())
-            (p/"first").write_bytes(b'#!/usr/bin/env bash\nprintf \'{"ok":true,"dry_run":false}\\n\'\n')
-            (p/"first").chmod(0o755)
+            first_boot_check = (ROOT / "os/scripts/ai-os-first-boot-check.sh").read_text()
+            first_boot_check = first_boot_check.replace("/usr/bin/ai-os-", "./ai-os-")
+            first_boot_check = first_boot_check.replace("-S /run/ai-os/ai-osd.sock", "-e ./sock")
+            (p / "first").write_bytes(first_boot_check.encode())
+            (p / "first").chmod(0o755)
+            for helper in ("ai-os-boot-verify", "ai-os-ebpf-check", "ai-os-zram-check"):
+                fixture = p / helper
+                fixture.write_bytes(b"#!/bin/bash\nexit 99\n")
+                fixture.chmod(0o755)
             (p/"models").mkdir()
             (p/"sock").touch()
             r=self.shell("gate.sh",cwd=p)
             self.assertEqual(r.returncode,0,r.stderr)
             self.assertEqual(json.loads(r.stdout)["router_status"],"skipped_no_models")
+            missing_helper = p / "ai-os-ebpf-check"
+            missing_helper.rename(p / "held-helper")
+            r = self.shell("gate.sh", cwd=p)
+            self.assertEqual(r.returncode, 1)
+            receipt = json.loads(r.stdout)
+            self.assertFalse(receipt["first_boot_ok"])
+            self.assertEqual(receipt["router_status"], "skipped_no_models")
+            (p / "held-helper").rename(missing_helper)
             (p/"models"/"model.gguf").touch()
             r=self.shell("gate.sh",cwd=p)
             self.assertEqual(r.returncode,1)
@@ -70,10 +85,6 @@ class PrebootGateTests(unittest.TestCase):
             r=self.shell("gate.sh",cwd=p)
             self.assertEqual(r.returncode,1)
             self.assertFalse(json.loads(r.stdout)["socket_ok"])
-            (p/"sock").touch()
-            (p/"first").write_bytes(b'#!/usr/bin/env bash\nprintf \'{"ok":false,"dry_run":false}\\n\'\n')
-            r=self.shell("gate.sh",cwd=p)
-            self.assertEqual(r.returncode,1)
             self.assertFalse(json.loads(r.stdout)["first_boot_ok"])
 
     def test_shader_baker_fails_closed(self):

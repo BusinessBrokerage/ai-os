@@ -109,11 +109,31 @@ authorized by a fit result; L0/L2 Linux-VM boot/rollback evidence remains
 **BLOCKED**, readiness **38/100**, release **HOLD**, approval
 **AWAITING_HUMAN**.
 
-Likely next concept steps (none authorized by this page): layer-scoped recovery
-runbooks mapped to existing units and RPCs without adding a second control
-plane, disposable-VM boot/rollback fixtures for L0/L2 when Linux validation is
-authorized, and a reviewed JSON adapter only if a future wire change is
-explicitly approved.
+## First integration slice: L0 boot and L2 hardware recovery
+
+Start with a model-free Bazzite reference guest. Use the existing bootc and
+Greenboot path, `ai-hw-probe.service` and the `ai-osd` socket. This slice
+requires no Studio deployment. It is an acceptance runbook for a separately
+authorized disposable Linux VM.
+
+| Stage | What to verify | Evidence to retain |
+| :--- | :--- | :--- |
+| **L0: known-good boot** | Pin and verify the signed known-good digest; record the candidate digest separately. Boot with an empty model directory. Confirm first-boot state is initialized, `ai-osd` responds through its Unix socket, and the Greenboot required check returns `ok: true`, `dry_run: false`, `router_status: "skipped_no_models"`. | Source revision, VM and bootloader/Greenboot versions, image signatures and digests, boot ID, `bootc status --json`, required-check exit and output, socket status. |
+| **L2: probe and profile** | Confirm `ai-hw-probe.service` succeeded in the same boot. Capture `/run/ai-os/hardware.json` and router enable markers. Compare probe output against the guest's observed CPU topology, RAM, display and power state. Under the Tier 0 floor, verify autonomous routers remain disabled. If the probe fails or evidence is stale, hold model work; any reprobe uses the existing operator path under separate authorization. | Boot-correlated service result, hardware profile and marker state. First-boot defaults or `simulated: true` cannot establish device fit. A VM without dGPU passthrough cannot prove the desktop VRAM caps or D3cold. |
+| **L0: bad boot and recovery** | After recording a fixture under `/var/lib/ai-os`, boot a distinct disposable candidate with a controlled required-check failure. Retain the actual Greenboot result and boot attempts. Verify that the next selected known-good deployment is the pinned digest and that the fixture content and permissions survived. Record any manual recovery as manual. | Failing check and journal, attempted and recovered boot IDs and deployment digests, before/after fixture digest and metadata. Shell exit alone does not demonstrate automatic rollback. |
+
+[`ai-os-first-boot-check.sh`](../../os/scripts/ai-os-first-boot-check.sh)
+checks for installed helpers and socket presence. It does not execute the
+boot verification, eBPF or zram helpers. Capture Linux enforcement evidence
+separately. The [pre-boot fixture matrix](../../tools/ai_forge/tests/test_preboot_gates.py)
+now composes that check with the actual Greenboot check using temporary paths
+and fake socket/router state. It verifies the model-free branch and rejection
+of a missing helper, missing socket or unhealthy required router.
+
+PIR `verify.command`: offline pre-boot fixture coverage; no timing claim.
+PIR `build.artifact`, `host.ram` and `host.vram`: no current candidate build or
+guest measurement for this slice. Target Linux boot and rollback are
+**BLOCKED** pending an authorized isolated run against pinned artifacts.
 
 ## Verification (offline, zero-token)
 
