@@ -30,6 +30,25 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
                                     text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_native_disposable_first_pipe_flags_and_acl(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        with tempfile.TemporaryDirectory(prefix="aios-w3b-pipe-unit-") as temp:
+            binary = Path(temp) / "sampling-pipe.unit.exe"
+            built = subprocess.run(
+                [str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc",
+                 "/MT", "/guard:cf", "/DUNICODE", "/D_UNICODE",
+                 str(fixtures / "test_w3b_native_sampling_pipe.cpp"), f"/Fe:{binary}",
+                 "/link", "/DEPENDENTLOADFLAG:0x800", "/DYNAMICBASE", "/NXCOMPAT", "/Brepro"],
+                cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            # Unit only: random local pipe, no peer, no UAC, immediate close.
+            result = subprocess.run([str(binary)], cwd=temp, capture_output=True,
+                                    text=True, timeout=5)
+            if result.returncode == 77:
+                self.skipTest("filtered-medium token unavailable; no native role evidence")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_native_parent_compile_imports_and_pure_protocol(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"

@@ -2721,3 +2721,21 @@ query/synchronize self handle returned matching PID, process birth and live
 wait status. Retain the genuine handle for all self checks without weakening
 the guard. A fresh reviewed package and distinct authorization are required
 for any corrected canary. W3-B/C, W4 and real local dispatch remain HOLD.
+
+Run c62336d33b074b7aab751928dce84295 at checkpoint 147 had verified
+protected staging, then exited 47 after 0.094 s before a completed consent
+exchange. No matching process or pipe remained, and TEMP was empty. RAM
+10,660.1 / 10,683.4 MiB and VRAM 491 / 491 MiB before/after are snapshots,
+not peaks. Preserve the staged evidence; do not replay this run.
+
+Read-only native checks confirmed system drive, ancestors, four exact pins,
+manifest parse/digests, inventory, current filtered-medium self identity and
+RAM margin. Separate disposable same-descriptor, single-instance pipe unit
+reproduced Win32 error 87 with READ_CONTROL in dwOpenMode; documented duplex
+mode already includes read-control access. Removing only that flag preserves
+owner/DACL and the first-instance, local-only, bounded message-mode contract.
+The tracked native unit verifies the failed old flag, corrected actual helper
+including ACL/mode readback, immediate close and exact absence. No client,
+UAC, actor or protected directory mutation in the unit. This is native pipe
+primitive evidence, not completed startup handshake or dispatch evidence.
+Fresh corrected package and separate authorization are still required.

@@ -88,7 +88,9 @@ static handle new_sampling_server(const fixed_scope& s,const identity& own){
     PSECURITY_DESCRIPTOR sd=nullptr;wstring sddl=sampling_sddl(own);
     req(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,&sd,nullptr));
     local_ptr free_sd{reinterpret_cast<HLOCAL>(sd)};SECURITY_ATTRIBUTES sa{sizeof(sa),sd,FALSE};
-    handle pipe(CreateNamedPipeW(sampling_pipe_name(s).c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE|READ_CONTROL,
+    // Duplex includes READ_CONTROL by definition; READ_CONTROL is not a
+    // separately supported dwOpenMode flag for CreateNamedPipeW.
+    handle pipe(CreateNamedPipeW(sampling_pipe_name(s).c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,1,512,512,0,&sa));
     req(good(pipe.h));sampling_acl(pipe.h,own);return pipe;
 }
