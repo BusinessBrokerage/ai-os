@@ -10,6 +10,10 @@
 
 namespace w3b_sampling_protocol {
 using namespace w3b_startup;
+inline bool normal_temp_path(const fixed_scope& scope,wstring& out){
+    out.clear();if(!scope.valid())return false;
+    out=scope.drive+L"\\Program Files\\AIOSGovernorStartupTemp-"+scope.run;return true;
+}
 inline bool ascii_frame(const std::string& s){
     if(s.empty()||s.size()>512||s.back()!='\n')return false;
     for(size_t i=0;i+1<s.size();++i)if(s[i]<32||s[i]>126)return false;

@@ -94,7 +94,7 @@ static handle new_sampling_server(const fixed_scope& s,const identity& own){
 static std::vector<wchar_t> sampling_environment(const fixed_scope& s){
     req(s.valid());const wstring win=s.drive+L"\\Windows";
     const std::vector<wstring> entries={L"PATH="+win+L"\\System32",L"ProgramFiles="+s.drive+L"\\Program Files",
-        L"SystemDrive="+s.drive,L"SystemRoot="+win,L"TEMP="+s.temp(),L"TMP="+s.temp(),L"windir="+win};
+        L"SystemDrive="+s.drive,L"SystemRoot="+win,L"TEMP="+sampling_temp(s),L"TMP="+sampling_temp(s),L"windir="+win};
     std::vector<wchar_t> env;for(const auto& item:entries){env.insert(env.end(),item.begin(),item.end());env.push_back(0);}env.push_back(0);return env;
 }
 // No arbitrary image or caller command. Process is always ordinary same-user

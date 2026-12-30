@@ -38,6 +38,9 @@ static void bad_pre(const std::string& frame,uint64_t round=10){auto p=protocol(
 static void bad_uac(const std::string& frame,uint64_t round=10){auto p=protocol();enter_uac(p);check(!p.accept_post_uac(frame,round));held(p);}
 static void bad_final(const std::string& frame,uint64_t round=10){auto p=protocol();enter_final(p);check(!p.accept_final(frame,round));held(p);}
 int main(){
+    wstring temp;auto good_scope=scope();
+    check(normal_temp_path(good_scope,temp)&&temp==L"C:\\Program Files\\AIOSGovernorStartupTemp-"+good_scope.run&&temp!=good_scope.temp());
+    auto bad_scope=good_scope;bad_scope.run=L"..";check(!normal_temp_path(bad_scope,temp)&&temp.empty());
     auto p=protocol();sample s{};uint64_t n=0;std::string out;
     enter_final(p);check(p.accept_final(final_frame(),10)&&p.matched_shape()&&!p.failed()&&!p.authorizes_dispatch());
     check(p.final_observation(s,n)&&n==5&&s.sequence==5&&s.started==4050&&s.age==150);

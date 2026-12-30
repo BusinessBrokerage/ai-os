@@ -2691,6 +2691,11 @@ one-use expiry immediately before UAC or consent. Final close and exact exit
 46 are intentional observation-only HOLD, never authorization. Setup limits
 are 12,732 MiB RAM used, 768 MiB available/commit, 4,800 MiB VRAM, with
 missing/stale observations failing closed. No activation or dispatch path.
+The native preflight observed an existing ProgramData Users grant 0x116
+(overlap 0x110), incompatible with the required ancestor mask. The dedicated
+canary therefore pins an empty, separately protected run-specific TEMP sibling
+under the verified Program Files ancestor. Its ACL remains Users read/execute;
+no system ACL repair or generic startup path change is permitted.
 
 The normal-sampling candidate is compiled (never executed by CI) with hardened
 x64 native imports and separate C# actor entrypoint. Four pure harnesses

@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <utility>
 #include "windows_service_w3b_startup_contract.hpp"
+#include "windows_service_w3b_normal_sampling_protocol.hpp"
 #pragma comment(lib,"advapi32.lib")
 #pragma comment(lib,"bcrypt.lib")
 #pragma comment(lib,"shell32.lib")
@@ -65,8 +66,8 @@ static void acl(HANDLE h,bool exact,bool pf){
             else if(principal==L"S-1-5-18"&&!system&&ace->Mask==0x1f01ff)system=true;
             else if(principal==L"S-1-5-32-545"&&!users&&ace->Mask==0x1200a9)users=true;else req(false);
         }else if(header->AceType==ACCESS_ALLOWED_ACE_TYPE&&!(header->AceFlags&INHERIT_ONLY_ACE)&&!trusted(principal)){
-            // ProgramData allows ordinary creation, not replacement of existing
-            // protected children. Program Files disallows child creation too.
+            // Ancestor protection remains unchanged; Program Files also
+            // disallows ordinary child creation.
             req(!(ace->Mask&(0x500d0150u|(pf?0x6u:0u))));
         }
     }
@@ -111,19 +112,22 @@ static wstring system_drive(){
     std::array<wchar_t,4096> b{};UINT n=GetSystemDirectoryW(b.data(),static_cast<UINT>(b.size()));req(n>0&&n<b.size());wstring path(b.data(),n);req(path.size()>=2);wstring d=path.substr(0,2);req(canonical_drive(d)&&same_path(path,d+L"\\Windows\\System32"));
     wstring volume=d+L"\\";std::array<wchar_t,32> fs{};req(GetDriveTypeW(volume.c_str())==DRIVE_FIXED&&GetVolumeInformationW(volume.c_str(),nullptr,0,nullptr,nullptr,nullptr,fs.data(),static_cast<DWORD>(fs.size()))&&wstring(fs.data())==L"NTFS");return d;
 }
+// Sampling canary only: keep empty protected TEMP under the same retained
+// Program Files ancestor, never weaken ProgramData ACL requirements.
+static wstring sampling_temp(const fixed_scope& s){wstring out;req(w3b_sampling_protocol::normal_temp_path(s,out));return out;}
 class prepared_bundle {
     fixed_scope scope;std::vector<pin> ancestors;pin manifest,controller,fixture,boot,temp;
     static fixed_scope initial(const wstring &run,const wstring &manifest,const wstring &boot){fixed_scope s{};s.drive=system_drive();s.run=run;s.manifest_sha=manifest;s.bootstrap_sha=boot;s.controller_sha=wstring(64,L'a');s.fixture_sha=wstring(64,L'b');req(s.valid());return s;}
-    static std::vector<pin> roots(const fixed_scope &s){std::vector<pin> v;v.emplace_back(s.drive+L"\\",true,false,false);v.emplace_back(s.drive+L"\\Program Files",true,false,true);v.emplace_back(s.directory(),true,true,false);v.emplace_back(s.drive+L"\\ProgramData",true,false,false);return v;}
+    static std::vector<pin> roots(const fixed_scope &s){std::vector<pin> v;v.emplace_back(s.drive+L"\\",true,false,false);v.emplace_back(s.drive+L"\\Program Files",true,false,true);v.emplace_back(s.directory(),true,true,false);return v;}
 public:
-    prepared_bundle(const wstring &run,const wstring &manifest_hash,const wstring &bootstrap_hash):scope(initial(run,manifest_hash,bootstrap_hash)),ancestors(roots(scope)),manifest(scope.directory()+L"\\approved-run.txt",false,true,false),controller(scope.controller(),false,true,false),fixture(scope.directory()+L"\\fixture.exe",false,true,false),boot(scope.bootstrap(),false,true,false),temp(scope.temp(),true,true,false){
+    prepared_bundle(const wstring &run,const wstring &manifest_hash,const wstring &bootstrap_hash):scope(initial(run,manifest_hash,bootstrap_hash)),ancestors(roots(scope)),manifest(scope.directory()+L"\\approved-run.txt",false,true,false),controller(scope.controller(),false,true,false),fixture(scope.directory()+L"\\fixture.exe",false,true,false),boot(scope.bootstrap(),false,true,false),temp(sampling_temp(scope),true,true,false){
         req(digest(manifest.lease.h,512)==manifest_hash);scope=parse_manifest(ascii_manifest(manifest.lease.h),scope.drive,run,manifest_hash,bootstrap_hash);
         std::array<wchar_t,4096> path{};DWORD n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));req(n>0&&n<path.size()&&same_path(wstring(path.data(),n),scope.bootstrap()));verify();
     }
     const fixed_scope& pins() const{return scope;}
     void verify() const {
         for(const auto &a:ancestors)a.verify();manifest.verify();controller.verify();fixture.verify();boot.verify();temp.verify();
-        exact_inventory(scope.directory(),{L"approved-run.txt",L"stage-control.exe",L"fixture.exe",L"startup-bootstrap.exe"});exact_inventory(scope.temp(),{});
+        exact_inventory(scope.directory(),{L"approved-run.txt",L"stage-control.exe",L"fixture.exe",L"startup-bootstrap.exe"});exact_inventory(sampling_temp(scope),{});
         req(digest(manifest.lease.h,512)==scope.manifest_sha&&digest(controller.lease.h,64u*1024u*1024u)==scope.controller_sha&&digest(fixture.lease.h,4u*1024u*1024u)==scope.fixture_sha&&digest(boot.lease.h,4u*1024u*1024u)==scope.bootstrap_sha);
         for(const auto &a:ancestors)a.verify();manifest.verify();controller.verify();fixture.verify();boot.verify();temp.verify();
     }
