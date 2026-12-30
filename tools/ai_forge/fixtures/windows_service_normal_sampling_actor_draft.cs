@@ -10,6 +10,19 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
     readonly FixtureW3BManifestV2 manifest;readonly string run,expectedActorSha,expectedSid;
     readonly FixtureW3BParentConsent.Pin self;readonly NormalSamplingWatchdog watchdog;
     int sequence;long started=-1;bool stopped,disposed,failed,watchdogDisposeAttempted;
+    // Future stage transport needs the real actor-clock cutoff, not a value
+    // reconstructed from the later sample. This immutable, nonauthorizing
+    // pair validates the same bounded request that existing canary uses.
+    internal sealed class RequestSnapshot {
+        internal readonly long RequestCutoffMs;
+        internal readonly NormalSamplingLiveSnapshot Snapshot;
+        internal readonly string Decision="HOLD";
+        internal readonly bool AuthorizesDispatch=false,InventoryVerified=false,NativeEvidence=false;
+        internal RequestSnapshot(NormalSamplingLiveSnapshot snapshot,int previousSequence,long previousStartedMs,long transferElapsedMs,long requestCutoffMs){
+            NormalSamplingLiveSnapshot.RequireRequestFresh(snapshot,previousSequence,previousStartedMs,transferElapsedMs,requestCutoffMs);
+            Snapshot=snapshot;RequestCutoffMs=requestCutoffMs;
+        }
+    }
     static void Check(bool ok){if(!ok)throw new InvalidOperationException("normal-only sampling HOLD");}
     void RequirePin(){
         Check(!disposed&&!stopped&&!failed&&manifest.Run==run&&manifest.ImageSha256==expectedActorSha);manifest.Verify();
@@ -38,14 +51,19 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
     internal void RequireSamplingHealthy(){try{Check(!failed&&!disposed&&!stopped);watchdog.RequireHealthy();}catch(Exception){LatchFailure();throw;}}
     internal NormalSamplingLiveSnapshot ReadLive(){return WaitForFreshLive(sequence,4000);}
     internal NormalSamplingLiveSnapshot WaitForFreshLive(int requestedPrevious,int maxWaitMs){
+        // Preserve the deployed canary frame/API shape; future stage-only
+        // consumers can take the bound pair instead of losing its cutoff.
+        return WaitForFreshRequest(requestedPrevious,maxWaitMs).Snapshot;
+    }
+    internal RequestSnapshot WaitForFreshRequest(int requestedPrevious,int maxWaitMs){
         try{Check(requestedPrevious==sequence&&maxWaitMs>0&&maxWaitMs<=4000);var clock=Stopwatch.StartNew();
             long cutoff=watchdog.CaptureRequestCutoff();RequirePin();int seen=sequence;long seenStart=started;
             for(;;){Check(clock.ElapsedMilliseconds<maxWaitMs);var snapshot=watchdog.ReadLive();
                 Check(snapshot.Sequence>=seen&&(snapshot.Sequence==seen?snapshot.StartedMs==seenStart:snapshot.StartedMs>seenStart));
                 seen=snapshot.Sequence;seenStart=snapshot.StartedMs;
                 if(snapshot.Sequence>sequence&&snapshot.StartedMs>=cutoff){RequirePin();Check(clock.ElapsedMilliseconds<maxWaitMs);
-                    NormalSamplingLiveSnapshot.RequireRequestFresh(snapshot,sequence,started,clock.ElapsedMilliseconds,cutoff);
-                    sequence=snapshot.Sequence;started=snapshot.StartedMs;return snapshot;}
+                    var receipt=new RequestSnapshot(snapshot,sequence,started,clock.ElapsedMilliseconds,cutoff);
+                    sequence=snapshot.Sequence;started=snapshot.StartedMs;return receipt;}
                 // A sample begun before accepted GET is never relabelled;
                 // wait for next genuine watchdog sample, no additional query.
                 Thread.Sleep(25);

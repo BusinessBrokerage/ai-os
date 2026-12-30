@@ -13,6 +13,15 @@ class NormalSamplingLivePure {
         Reject(()=>NormalSamplingLiveSnapshot.RequireRequestFresh(good,1,1000,100,-1));
         Reject(()=>NormalSamplingLiveSnapshot.RequireRequestFresh(good,1,1000,100,2101));
         Reject(()=>NormalSamplingLiveSnapshot.RequireRequestFresh(good,2,2000,0,2000));
+        // Keep the genuine captured cutoff separate from sample start/age.
+        // This pure constructor proves shape only, never actor provenance.
+        var bound=new NormalSamplingActorDraft.RequestSnapshot(good,1,1000,100,1900);
+        Check(Object.ReferenceEquals(bound.Snapshot,good)&&bound.RequestCutoffMs==1900&&bound.Snapshot.StartedMs==2000&&bound.Snapshot.AgeMs==100&&bound.Decision=="HOLD"&&!bound.AuthorizesDispatch&&!bound.InventoryVerified&&!bound.NativeEvidence);
+        Check(new NormalSamplingActorDraft.RequestSnapshot(good,1,1000,4899,2000).RequestCutoffMs==2000);
+        foreach(var bad in new[]{null,S(fail:true),S(seq:1),S(age:101),S(vram:4801)})Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(bad,1,1000,100,1900));
+        foreach(long badCutoff in new[]{-1L,2001L,2101L,Int64.MaxValue})Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,1,1000,100,badCutoff));
+        Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,1,1000,4900,2000));
+        Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,2,2000,0,2000));
         return 0;
     }
 }
