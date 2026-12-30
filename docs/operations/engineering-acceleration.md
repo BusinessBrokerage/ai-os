@@ -1322,3 +1322,54 @@ The 2026-12-30 F11 DATA control stopped at preflight because a restricted
 NVML query omitted ProgramFiles. Native read-only A/B proved that adding
 only the verified path restored sensor access; no model/VM ran. Treat
 this as a readiness-gate failure, not a Linux or model failure.
+
+### F11 native offline DATA/ACK control (passed, model qualification HOLD)
+
+Run `fc69de00cab84e8f881e52f268adf9ec`, source revision
+`86bc1b7e5857d030886312e928bb7de0231e2b45`, completed the separately
+approved offline no-model control. The retained DATA receipt SHA-256 is
+`7622a3a3a5c79cd969d79a4c360530b08fec56cc62e707cde40fddd708ed5e73`;
+linked host receipt SHA-256 is
+`b205a970d6f10ed901468f93e663cd70bee40016e8fc87fb508bb41080e0bb35`.
+The guest verified fixed DATA, retention, child pidfd exit and wrapper ACK;
+all memory/PID-limit event counters were zero. Guest control elapsed 3.115 s
+and cgroup memory peak was 8,847,360 bytes. The host retained 309 observations,
+peak RAM 9,837.902 MiB and VRAM 720 MiB; both owned Jobs were empty, QEMU
+and wrapper exited, and elapsed time was 167.375 s. No GPU/NIC/share was
+attached to the guest and model invocation count was zero. This is native
+fixture evidence, not proof of model fit, protected host admission, complete
+active-job inventory, or permission to dispatch. The receipt decision is HOLD.
+
+The run's successful lock remains retained pending independently reviewed,
+separately approved no-replace archival; an unexpected run-local literal
+`%SystemDrive%` cache directory is retained, not silently deleted. Its writer
+is unverified. A root-derived SYSTEMDRIVE environment contract is a future
+candidate, not proof of host-write isolation. Historical serial shows the
+intentional offline network wait dominated setup; do not attach a NIC or
+weaken isolation to improve that time. A future matched offline boot control
+must preserve the evidence and security gates. PIR verify.sandbox (native
+no-model fixture), host.ram, host.vram: measured above; model inference,
+verified coding throughput and native admission remain UNMEASURED/HOLD.
+
+### Studio readiness sequence
+
+1. Integrate and independently verify the CPU pilot's pre-exec GO handshake,
+   exact extracted runtime provenance and strict bounded receipt validation;
+   verify retained control evidence, known Windows roots and lock disposition.
+2. Finish native Windows protected staging, authenticated controller/peer,
+   never-started service lifecycle, actual shared admission, process identity,
+   atomic claim consumption and crash recovery evidence. Synthetic contracts
+   may not confer authority.
+3. Run only a separately authorized bounded offline CPU pilot after all
+   admission/containment/resource/identity preconditions. Record independently
+   verified correctness, wall time, model/runtime pins, RAM and VRAM. A false
+   or missing result holds; never reinterpret the DATA control as inference.
+4. Exercise routed bounded coding on matched public/synthetic tasks with real
+   account/token constraints where applicable, one controller, one GPU model,
+   independent verification and measured outcomes. Offline lane/proposal
+   shape tests are preliminary; cloud remains optional and unverified routes
+   are excluded.
+5. Rehearse the full Studio task-to-review workflow with scoped independent
+   candidates and deterministic verification, evidence lineage and clean
+   exit/reconciliation. No real release, OS build or deployment until its
+   separate gates are satisfied. Native evidence, not task count, decides.

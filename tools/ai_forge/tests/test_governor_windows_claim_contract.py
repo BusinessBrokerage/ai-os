@@ -330,6 +330,69 @@ class ProtectedClaimContractTests(unittest.TestCase):
         self.check(self.consume(token), "HOLD")
         self.check(self.claim(job_id="new"), "HOLD")
 
+    def test_restart_cutpoints_preserve_claim_capacity_and_never_replay(self):
+        """All committed pre-dispatch cutpoints lose retained handle authority."""
+        from unittest.mock import patch
+
+        def state():
+            with closing(sqlite3.connect(self.store.path)) as db:
+                return (
+                    db.execute("SELECT job_id,state,ram_mib,vram_mib,gpu FROM managed_jobs").fetchall(),
+                    db.execute("SELECT * FROM protected_claims").fetchall(),
+                    db.execute("SELECT * FROM released_jobs").fetchall(),
+                    db.execute("SELECT state,reason FROM events ORDER BY id").fetchall(),
+                )
+
+        for stage in ("pending", "bound", "consumed"):
+            with self.subTest(stage=stage):
+                self.store = ProtectedClaimRehearsal.create_rehearsal(
+                    self.store.path.parent / (stage + ".sqlite")
+                )
+                token = self.check(self.claim(ram_mib=256, vram_mib=64, gpu=True), "SHADOW_RESERVED")["token"]
+                if stage != "pending":
+                    self.check(self.bind(token), "SHADOW_BOUND")
+                if stage == "consumed":
+                    evidence = self._occupied_evidence()
+                    evidence = replace(evidence, scan=replace(evidence.scan, gpu_owners=(self.worker,)), reports=tuple(
+                        replace(r, jobs=(replace(r.jobs[0], gpu=True),))
+                        if r.source == self.source else r for r in evidence.reports
+                    ))
+                    self.check(self.consume(token, evidence=evidence), "SHADOW_REQUEST_CONSUMED")
+                before = state()
+                self.assertEqual(before[0][0][2:], (256, 64, 1))
+                self.assertEqual(before[1][0][-1], int(stage == "consumed"))
+                self.store = ProtectedClaimRehearsal(self.store.path, expected_store_id=self.store.store_id)
+                original_check = self.store._check_store
+
+                def reject_final(db):
+                    original_check(db)
+                    if db.execute("SELECT state FROM managed_jobs").fetchone()[0] == "UNCERTAIN":
+                        raise sqlite3.DatabaseError("injected final restart check failure")
+
+                with patch.object(self.store, "_check_store", side_effect=reject_final):
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        self.store.reconcile_fixture()
+                self.assertEqual(state(), before)  # Atomic rollback, including events.
+
+                def forbidden_pid_probe(_pid):
+                    self.fail("restart must not recover native handle trust from a PID probe")
+
+                expected = [{"job_id": self.job, "state": "UNCERTAIN", "authorizes_dispatch": False,
+                             "releases_resources": False, "inventory_verified": False}]
+                self.assertEqual(self.store.reconcile_fixture(probe=forbidden_pid_probe), expected)
+                reconciled = state()
+                self.assertEqual(reconciled[0], [(self.job, "UNCERTAIN", 256, 64, 1)])
+                self.assertEqual(reconciled[1], before[1])  # Consumption/binding durable.
+                self.assertEqual(reconciled[2], [])
+                self.assertEqual(reconciled[3], before[3] + [("UNCERTAIN", "restart_or_identity_unverified")])
+                self.assertEqual(self.store.reconcile_fixture(probe=forbidden_pid_probe), expected)
+                self.assertEqual(state(), reconciled)  # Repeated restart is idempotent.
+                self.check(self.bind(token), "HOLD")
+                self.check(self.consume(token), "HOLD")
+                self.check(self.release(token), "HOLD")
+                self.check(self.claim(job_id="different", request_sha256="f" * 64), "HOLD")
+                self.assertEqual(state(), reconciled)
+
     def test_gpu_release_and_changed_owner(self):
         token = self.check(self.claim(gpu=True, vram_mib=1), "SHADOW_RESERVED")["token"]
         self.check(

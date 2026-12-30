@@ -112,6 +112,32 @@ class ActualFixtureTests(unittest.TestCase):
         self.commit()
         with self.assertRaises(ValueError):
             c.finish(self.cto,scope,self.manifest,*self.result(scope))
+    def test_receipt_digest_cannot_rebind_exact_edit_scope(self):
+        scope, _ = self.prepare()
+        admit, observed, raw = self.result(scope)
+        edit = json.loads(raw)
+        # A self-consistent synthetic output digest must not excuse a different
+        # target, base, old text or function signature. Nothing is ever applied.
+        for changes in (
+            {"commit": "0" * 40},
+            {"path": "tools/ai_forge/model_manager.py"},
+            {"base_sha256": "0" * 64},
+            {"old": "    return 99\n"},
+            {"first_line": 1, "last_line": 1, "old": "def work():\n", "new": "def changed():\n"},
+            {"new": "    return 41\n\ndef second():\n    return 0\n"},
+        ):
+            with self.subTest(changes=changes):
+                candidate = c.canonical(edit | changes)
+                with self.assertRaises(ValueError):
+                    c.finish(self.cto, scope, self.manifest, admit,
+                             observed | {"output_sha256": c.sha(candidate)}, candidate)
+        # The exact manifest byte pin is independent of semantic JSON equality.
+        with self.assertRaises(ValueError):
+            c.finish(self.cto, scope, self.manifest + b"\n", admit, observed, raw)
+        self.assertEqual((self.root / self.path).read_bytes(), b"def work():\n    return 40\n")
+        self.assertEqual(self.git("status", "--short"), "")
+        self.assertEqual(self.git("rev-parse", "HEAD"), scope.revision)
+
     def test_strict_queue_numeric_types(self):
         for field,value in (("attempts",False),("max_attempts",True),("vram_req_mb",False),("estimated_tokens","0")):
             original=self.row[field]
