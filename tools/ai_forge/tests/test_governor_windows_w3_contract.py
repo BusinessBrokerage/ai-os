@@ -38,7 +38,47 @@ internal static class W3AccountContractProbe {
     }
     static void Reject(Row[] rows){Check(!FixtureW3Contract.MatchesAccountOnly(Sid,rows));}
     static void Replace(int index,Row row){Row[] rows=Complete(Sid);rows[index]=row;Reject(rows);}
+    sealed class FakeOps : FixtureW3AccountControl.Operations {
+        internal int Calls, Removes, Archives, AbsenceChecks;
+        internal readonly System.Collections.Generic.List<string> Trace=new System.Collections.Generic.List<string>();
+        internal int FailAt, FailAgain;
+        void Step(string name){Trace.Add(name);Calls++;if(Calls==FailAt||Calls==FailAgain)throw new InvalidOperationException("synthetic");}
+        public void RequireFreshPreflight(){Step("preflight");}
+        public void CreateRecoveryRoot(){Step("root");}
+        public void CreateAccount(){Step("create");}
+        public void VerifyAccount(){Step("verify");}
+        public void VerifyNoLaunchAndRecordCleanup(){Step("cleanup");}
+        public void RemoveOwnedAccount(){Removes++;Step("remove");}
+        public void VerifyAccountAndFixtureAbsent(){AbsenceChecks++;Step("absence");}
+        public void ArchiveExactAccountOnly(){Archives++;Step("archive");}
+        public void VerifyArchiveAndSourceAbsent(){Step("final");}
+    }
+    static void CheckControl(){
+        var good=new FakeOps();var passed=FixtureW3AccountControl.Run(good);
+        Check(passed.Complete&&passed.AccountAbsenceVerified&&!passed.AuthorizesDispatch&&good.Removes==1&&good.Archives==1);
+        Check(String.Join(",",good.Trace.ToArray())=="preflight,root,preflight,create,verify,cleanup,remove,absence,preflight,archive,final");
+        var stages=new[]{FixtureW3AccountControl.Stage.Preflight,FixtureW3AccountControl.Stage.RecoveryRoot,
+            FixtureW3AccountControl.Stage.Preflight,FixtureW3AccountControl.Stage.AccountCreate,
+            FixtureW3AccountControl.Stage.AccountVerify,FixtureW3AccountControl.Stage.NoLaunchCleanup,
+            FixtureW3AccountControl.Stage.AccountRemove,FixtureW3AccountControl.Stage.AbsenceVerify,
+            FixtureW3AccountControl.Stage.Preflight,FixtureW3AccountControl.Stage.Archive,FixtureW3AccountControl.Stage.FinalVerify};
+        for(int i=1;i<=stages.Length;i++){
+            var fake=new FakeOps{FailAt=i};var result=FixtureW3AccountControl.Run(fake);
+            Check(!result.Complete&&!result.AuthorizesDispatch&&result.PrimaryFailure==stages[i-1]);
+            Check(fake.Removes<=1&&fake.Archives<=(i>=10?1:0));
+            if(i<=4||i==6)Check(fake.Removes==0&&!result.AccountAbsenceVerified);
+            if(i==5)Check(fake.Removes==1&&result.AccountAbsenceVerified&&fake.Archives==0);
+            if(i==7||i==8)Check(fake.Removes==1&&!result.AccountAbsenceVerified);
+            if(i>=9)Check(result.AccountAbsenceVerified&&fake.Removes==1);
+        }
+        var doubleFailure=new FakeOps{FailAt=5,FailAgain=6};
+        var held=FixtureW3AccountControl.Run(doubleFailure);
+        Check(held.PrimaryFailure==FixtureW3AccountControl.Stage.AccountVerify&&held.CleanupFailure==FixtureW3AccountControl.Stage.NoLaunchCleanup&&doubleFailure.Removes==0&&!held.Complete);
+        doubleFailure=new FakeOps{FailAt=5,FailAgain=7};held=FixtureW3AccountControl.Run(doubleFailure);
+        Check(held.PrimaryFailure==FixtureW3AccountControl.Stage.AccountVerify&&held.CleanupFailure==FixtureW3AccountControl.Stage.AccountRemove&&doubleFailure.Removes==1&&doubleFailure.Archives==0);
+    }
     static int Main(){
+        CheckControl();
         Row[] good=Complete(Sid);
         Check(FixtureW3Contract.MatchesAccountOnly(Sid,good));
         Check(!FixtureW3Contract.MatchesAccountOnly(null,good));

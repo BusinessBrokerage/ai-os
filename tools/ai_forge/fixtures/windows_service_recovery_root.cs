@@ -68,7 +68,15 @@ public sealed class RecoveryRootDraft : IDisposable {
         string[] names=Directory.GetFileSystemEntries(root);Check(names.Length>=6&&names.Length<=Order.Length,"incomplete or unexpected journal");HashSet<string> set=new HashSet<string>(StringComparer.Ordinal);foreach(string p in names)Check(set.Add(Path.GetFileName(p)),"duplicate journal entry");List<Receipt> list=new List<Receipt>();Receipt prev=null;
         foreach(string state in Order){string filename=state+".json";if(!set.Remove(filename))continue;IntPtr h=Open(Path.Combine(root,filename),false,ReadData,1);using(FileStream f=new FileStream(new SafeFileHandle(h,true),FileAccess.Read)){Receipt r=Parse(state,ReadBounded(f),Id(h,false),expectedSid,controllerPid,controllerBirth);Check(DisposableDeniedAccount.ValidReceiptTransition(prev==null?null:prev.State,prev==null?null:prev.Sid,prev==null?0:prev.Pid,prev==null?0:prev.Birth,r.State,r.Sid,r.Pid,r.Birth),"invalid journal state sequence");list.Add(r);prev=r;}}
         Check(set.Count==0&&prev!=null&&prev.State=="account-removed"&&prev.Pid==deniedPid&&prev.Birth==deniedBirth,"journal removal or process pin incomplete");
-        if(deniedPid!=0)Check(list.Exists(r=>r.State=="launch-pinned"&&r.Pid==deniedPid&&r.Birth==deniedBirth),"owned launch evidence missing");return list;
+        if(deniedPid!=0)Check(list.Exists(r=>r.State=="launch-pinned"&&r.Pid==deniedPid&&r.Birth==deniedBirth),"owned launch evidence missing");
+        else{
+            Check(list.Count==6,"account-only archive requires six exact receipts");
+            for(int i=0;i<list.Count;i++){
+                Receipt r=list[i];
+                Check(DisposableDeniedAccount.ValidAccountOnlyReceiptAt(i,expectedSid,r.State,r.Sid,r.Pid,r.Birth),"account-only archive forbids launch attempt");
+            }
+        }
+        return list;
     }
     static void AccountAbsent(string run){IntPtr b;uint rc=NetUserGetInfo(null,"AGF"+run.Substring(0,16),1,out b);if(b!=IntPtr.Zero)NetApiBufferFree(b);Check(rc==2221,"local fixture account absence unknown or false");}
     static string WriteNew(string path,byte[] bytes){Check(bytes.Length>0&&bytes.Length<=16384,"archive size invalid");IntPtr sd;uint size;Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(FileAcl,1,out sd,out size),"archive file ACL unavailable");try{SA sa=new SA{size=Marshal.SizeOf(typeof(SA)),sd=sd,inherit=0};IntPtr h=CreateFileWithSecurity(path,0xc0020080,1,ref sa,1,Direct|WriteThrough,IntPtr.Zero);Check(h!=Invalid&&h!=IntPtr.Zero,"exclusive archive file creation failed");using(FileStream f=new FileStream(new SafeFileHandle(h,true),FileAccess.ReadWrite)){Acl(h,FileAcl);string id=Id(h,false);f.Write(bytes,0,bytes.Length);f.Flush(true);f.Position=0;byte[] check=new byte[bytes.Length];int n=0;while(n<check.Length){int got=f.Read(check,n,check.Length-n);Check(got>0,"archive readback failed");n+=got;}Check(f.ReadByte()==-1&&Digest(check)==Digest(bytes),"archive readback mismatch");return id;}}finally{LocalFree(sd);}}

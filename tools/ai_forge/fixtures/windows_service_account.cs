@@ -111,6 +111,13 @@ public sealed class DisposableDeniedAccount : IDisposable {
         if(previous=="account-remove-intent")return (previousPid==0)==(previousBirth==0)&&next=="account-removed"&&nextPid==previousPid&&nextBirth==previousBirth;
         return false;
     }
+    // Account-only archive acceptance is distinct from a failed launch with no
+    // PID. Keep the same canonical receipt validator for all callers.
+    internal static bool ValidAccountOnlyReceiptAt(int index,string expectedSid,string state,string sid,uint pid,ulong birth){
+        string[] order={"account-intent","account-added","account-pinned","process-cleaned","account-remove-intent","account-removed"};
+        if(index<0||index>=order.Length||expectedSid==null||state!=order[index]||pid!=0||birth!=0||sid!=(index<2?null:expectedSid))return false;
+        return ValidReceiptTransition(index==0?null:order[index-1],index<3?null:expectedSid,0,0,state,sid,pid,birth);
+    }
     sealed class RecoveryJournal : IDisposable {
         readonly string run,path,identity;IntPtr directory;readonly Dictionary<string,string> files=new Dictionary<string,string>();string state,lastSid;uint lastPid;ulong lastBirth;internal readonly uint ControllerPid;internal readonly ulong ControllerBirth;
         internal RecoveryJournal(string r,string expected){run=r;path=JournalRoot(r);Check(Regex.IsMatch(expected??"","\\A[0-9a-f]{8}:[0-9a-f]{16}\\z"),"explicit journal identity pin required");directory=OpenJournalDirectory(r);try{identity=ObjectIdentity(directory,true);Check(identity==expected&&Directory.GetFileSystemEntries(path).Length==0,"journal pin mismatch or existing recovery evidence");using(Process self=Process.GetCurrentProcess()){ControllerPid=(uint)self.Id;FT c=new FT(),e=new FT(),k=new FT(),u=new FT();Check(GetProcessId(self.Handle)==ControllerPid&&GetProcessTimes(self.Handle,out c,out e,out k,out u)&&c.Value!=0,"controller identity unavailable");ControllerBirth=c.Value;}}catch{CloseHandle(directory);directory=IntPtr.Zero;throw;}}

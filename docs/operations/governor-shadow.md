@@ -2307,3 +2307,27 @@ unmeasured; the control does not export numerical evidence. W2 control PASS
 only; W3 native components require fresh design/review and explicit approval.
 W4 circuit remains locked; release, dispatch, inventory and automatic recovery
 remain HOLD. No local model workload was launched.
+
+### W3-A account-only preparation: strict archive and failure sequence
+
+The W3-A source-only sequence now tests all eleven operation boundaries with
+injected failures, including failed cleanup after an earlier error. No native
+adapter or elevated entrypoint is wired. The sequence never guesses ownership
+if account creation throws, never retries a failed removal, preserves the first
+failure, and never archives a failed run. Exact owned cleanup may proceed after
+an earlier verification failure; the real adapter must independently recheck
+ownership before touching the account. A simulated complete result is not
+native evidence or authorization.
+
+The existing protected recovery archive now requires the exact six account-only
+receipts whenever process pins are zero, both before copying and before source
+deletion. A failed launch with no pinned process is not account-only evidence.
+The W4 cross-archive matcher still requires positive process pins. The canonical
+receipt-transition predicate is shared rather than duplicated. No W3 native
+operations, UAC, services, model dispatch or recovery occurred. PIR `verify.command`,
+`host.ram` and `host.vram` native component measurements remain UNMEASURED.
+
+Next: bind the sequence to the existing protected account/recovery primitives
+with independent pre/post absence and authenticated parent checks, then prepare
+a separately reviewed, hash-pinned launcher. Native account operations require
+separate operator authorization; W4 circuit and release remain HOLD.
