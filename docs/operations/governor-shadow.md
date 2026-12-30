@@ -2628,3 +2628,32 @@ from this entrypoint. Pure C++ rejection tests and PE direct-import/hardening
 checks pass; transitive loader security, parent-side authentication, protected
 journal lifecycle, child control, cleanup and native runtime evidence are not
 established. No elevated or native bootstrap was invoked. W3-B remains HOLD.
+
+#### W3-B prepare-only parent and protected V2 package (compiled source only)
+
+The parent consent counterpart binds a fresh nonce and exact run/manifest,
+retained parent/shim process identity and kernel pipe peer to strict one-shot
+frames. The V2 manifest verifier checks exactly four pinned protected artifacts,
+retained file identities, ACLs and hashes; it is not pre-CLR loader evidence.
+The retained exit observer checks the original caller-owned handle, exact PID
+and birth, a bounded wait and intentional exit 46 (HOLD). Exit 46 alone is not
+consent, cleanup, child, native evidence or dispatch authorization. Pure parser,
+ACL and synthetic exit tests compile and run without a native launch. No normal
+parent launcher or protected native execution is enabled; independently verified
+loader/environment, consent, retained exit and absence/cleanup observations and
+separate scoped human authorization are prerequisites for a native control.
+
+#### Protected empty-store initialization rehearsal (source and disposable SQLite)
+
+An existing empty single-link file may be initialized once in place with SQLite
+mode=rw, an explicit transaction, exact stat identity and five ordered lease
+observations. Ordinary existing-store lease checks remain positive-size strict;
+empty initialization requires a separate private, currently unarmed lease state.
+WAL/SHM are rejected throughout; the dirty phase requires a nonempty rollback
+journal and the terminal phases require a positive database with no sidecars.
+The genuine future provisioner must independently bind held native and stat
+identities, and close/poison the lease on any initializer exception. No native
+provisioner activation or protected database initialization was exercised. The
+47 focused regressions are disposable/pure evidence, not proof of actual native
+ACL/share behavior or reservation authority. W3-B/C, W4 and real local dispatch
+remain HOLD; native PIR measurements remain UNMEASURED.

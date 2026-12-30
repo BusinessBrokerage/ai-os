@@ -163,3 +163,5 @@
 
 | P2 | W3-C native journal boundary could retry after initial authentication or transition failure | Initial checks were outside the failure latch | Permanently latch initial rejection and attempt before authentication; no native retry | Linked pure harness failure-latch rejection; native SCM HOLD |
 | P2 | Protected-store lease could be reused after a failed observation | Observation failures did not poison the retained lease | Permanently poison on observation failure, reject subsequent observations and preserve close | Pure transient failure then valid observation regression; native lease HOLD |
+
+| P2 | Protected empty database initializer could not satisfy the existing positive-size lease; dirty callback alone could miss WAL/SHM | Empty provisioning and existing-store phase assumptions differed | Private five-phase empty initialization observer, existing-file mode=rw, independent identity and nonempty rollback journal; reject WAL/SHM throughout, poison on phase failure; native arming remains HOLD | 47 focused disposable/pure storage regressions |

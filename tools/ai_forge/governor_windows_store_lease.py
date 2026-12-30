@@ -15,6 +15,7 @@ import ntpath
 import os
 import re
 import struct
+import stat
 import uuid
 
 from .governor_jobs import ProcessIdentity, windows_identity
@@ -310,7 +311,7 @@ class WindowsProtectedStoreLease:
         _check(os.name=="nt" and type(pins) is StorePins and
                os.environ.get("AIOS_GOVERNOR_V4_STORE_FIXTURE")==pins.run,
                "explicit reviewed fixture opt-in required")
-        self=object.__new__(cls); self.pins=pins; self._api=_LeaseApi();self.handles=[];self.ancestors=[];self.closed=False;self.poisoned=False
+        self=object.__new__(cls); self.pins=pins; self._api=_LeaseApi();self.handles=[];self.ancestors=[];self.closed=False;self.poisoned=False;self._empty_init_state=None
         try:
             self._require_broker()
             common=self._api.known_common();_check(pins.root.startswith(common+"\\"),"known-folder root mismatch")
@@ -340,14 +341,17 @@ class WindowsProtectedStoreLease:
                _thread_token_absent(self._api) and self._api.user_sid()==self.pins.service_sid,
                "exact current service identity unavailable")
 
-    def _fixed(self):
+    def _fixed(self, *, database_size="positive"):
         self._require_broker(); p=self.pins
         for path,h,ident in self.ancestors:
             observed=self._api.metadata(h);validate_ancestor(observed,path)
             _check(observed.identity==ident,"retained ancestor changed")
         validate_member(self._api.metadata(self.root),p.root,p.service_sid,p.root_id,directory=True)
         validate_member(self._api.metadata(self.lock),ntpath.join(p.root,"broker.lock"),p.service_sid,p.lock_id)
-        validate_member(self._api.metadata(self.db),ntpath.join(p.root,"managed.sqlite"),p.service_sid,p.database_id,positive=True)
+        db = self._api.metadata(self.db)
+        _check(database_size in ("positive", "empty", "either"), "unknown DB size phase")
+        validate_member(db,ntpath.join(p.root,"managed.sqlite"),p.service_sid,p.database_id,positive=database_size=="positive")
+        _check(database_size != "empty" or db.size == 0, "fresh DB not empty")
 
     def _names(self):
         names=[]
@@ -360,13 +364,19 @@ class WindowsProtectedStoreLease:
     def _observe(self,phase):
         _check(not self.closed and not self.poisoned,"protected lease closed or poisoned")
         try:
+            _check(getattr(self, "_empty_init_state", None) in (None, 5), "empty initialization not completed")
             return self._observe_once(phase)
         except BaseException:
             self.poisoned=True
             raise
 
-    def _observe_once(self,phase):
-        self._fixed();p=self.pins;before=self._names();present=validate_inventory(before)
+    def _observe_once(self,phase, *, database_size="positive"):
+        def fixed():
+            if database_size == "positive":
+                self._fixed()
+            else:
+                self._fixed(database_size=database_size)
+        fixed();p=self.pins;before=self._names();present=validate_inventory(before)
         path=ntpath.join(p.root,"managed.sqlite-journal");ident=None
         def journal_observation():
             if not present:
@@ -388,9 +398,41 @@ class WindowsProtectedStoreLease:
         _check(phase!="dirty" or present,"dirty rollback journal unavailable")
         _check(phase!="clean" or not present,"rollback journal remains after clean phase")
         _check(self._names()==before,"protected inventory changed")
-        self._fixed()
+        fixed()
         _check(journal_observation()==first,"journal metadata changed during observation")
         return LeaseObservation(p.store_id,p.root_id,p.database_id,p.lock_id,ident,phase)
+
+    def _observe_empty_init(self, phase, expected_file_id):
+        """Private bootstrap protocol for future retained provision handles only.
+
+        Normal open never arms this mode. Provisioner must bind independently
+        obtained stat identity to the retained DB and arm state 0 only after
+        exclusive creation/readback. This observer never initializes SQLite.
+        """
+        _check(not self.closed and not self.poisoned, "protected lease closed or poisoned")
+        try:
+            phases = (("preopen", "clean", "empty"), ("opened_empty", "clean", "empty"),
+                      ("dirty_precommit", "dirty", "either"), ("committed_clean", "clean", "positive"),
+                      ("readback_clean", "clean", "positive"))
+            state = self._empty_init_state
+            _check(type(state) is int and 0 <= state < len(phases) and phase == phases[state][0] and
+                   type(expected_file_id) is tuple and len(expected_file_id) == 2 and
+                   all(type(n) is int and n >= 0 for n in expected_file_id) and expected_file_id[1] > 0 and
+                   expected_file_id == self._empty_init_file_id, "invalid empty init phase or file pin")
+            path = ntpath.join(self.pins.root, "managed.sqlite")
+            def check_file():
+                info = os.lstat(path)
+                _check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                       (info.st_dev, info.st_ino) == expected_file_id, "empty init DB identity changed")
+            check_file()
+            observed = self._observe_once(phases[state][1], database_size=phases[state][2])
+            _check((observed.journal_id is not None) == (state == 2), "empty init journal phase mismatch")
+            check_file()
+            self._empty_init_state = state + 1
+            return True
+        except BaseException:
+            self.poisoned = True
+            raise
 
     def observe_preopen(self):return self._observe("preopen")
     def observe_dirty(self):return self._observe("dirty")

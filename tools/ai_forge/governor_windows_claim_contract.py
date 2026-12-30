@@ -14,12 +14,14 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 
 from .governor import Snapshot, _number
 from .governor_inventory import SOURCES, _compare, _compare_owner_pins, _identity
 from .governor_managed import (ShadowManagedStore, _APP_ID, _check_owner,
-                               _inventory_rows, _owner_from_row, _budget_hold_reason)
+                               _inventory_rows, _owner_from_row, _budget_hold_reason,
+                               _initialize_managed_schema)
 from .governor_jobs import ProcessIdentity
 
 _HEX32 = re.compile(r"[0-9a-f]{32}")
@@ -154,6 +156,79 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
                 db.rollback()
                 raise
         return cls(path, expected_store_id=original.store_id)
+
+    @classmethod
+    def _initialize_pinned_empty_rehearsal(cls, path, *, expected_store_id, expected_file_id, observe_lease):
+        """Private fresh initialization only. Synthetic callbacks are not native proof.
+
+        The future protected service must keep its exclusive lock and retained
+        root/DB handles throughout, supply independent stat identity, prove the
+        named object at every callback, and reject journal/sidecars pre-open.
+        Never creates or replaces the file, migrates, recovers or dispatches.
+        A failure after commit preserves evidence and is not retryable here.
+        """
+        _check(_hex(expected_store_id) and expected_store_id != "0" * 32 and
+               type(expected_file_id) is tuple and len(expected_file_id) == 2 and
+               all(type(n) is int and n >= 0 for n in expected_file_id) and expected_file_id[1] > 0 and
+               callable(observe_lease))
+        path = Path(path).absolute()
+        _check(path == path.resolve())
+
+        def verify(phase, *, empty=False):
+            info = path.lstat()
+            _check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                   (info.st_dev, info.st_ino) == expected_file_id and
+                   (not empty or info.st_size == 0))
+            def check_clean_sidecars():
+                # lstat rejects even a dangling sidecar or unexpected reparse object.
+                clean = phase != "dirty_precommit"
+                for suffix in (("-journal", "-wal", "-shm") if clean else ("-wal", "-shm")):
+                    try:
+                        Path(str(path) + suffix).lstat()
+                    except FileNotFoundError:
+                        continue
+                    raise sqlite3.DatabaseError("unexpected SQLite sidecar")
+                if not clean:
+                    journal = Path(str(path) + "-journal").lstat()
+                    _check(stat.S_ISREG(journal.st_mode) and journal.st_nlink == 1 and journal.st_size > 0)
+            check_clean_sidecars()
+            _check(observe_lease(phase) is True)
+            observed = path.lstat()
+            _check(stat.S_ISREG(observed.st_mode) and observed.st_nlink == 1 and
+                   (observed.st_dev, observed.st_ino) == expected_file_id and
+                   (not empty or observed.st_size == 0))
+            check_clean_sidecars()
+
+        verify("preopen", empty=True)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True,
+                                     timeout=1, isolation_level=None)) as db:
+            verify("opened_empty", empty=True)
+            _check(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                _check(db.execute("PRAGMA application_id").fetchone()[0] == 0 and
+                       db.execute("PRAGMA user_version").fetchone()[0] == 0 and
+                       not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone())
+                _initialize_managed_schema(db, expected_store_id)
+                for sql in (_CLAIMS, _TERMINAL, _NO_REPLAY, _NO_REQUEST_REPLAY):
+                    db.execute(sql)
+                db.execute("PRAGMA user_version=4")
+                _check(cls._read_store_id(db) == expected_store_id and
+                       db.execute("PRAGMA integrity_check").fetchall() == [("ok",)] and
+                       not db.execute("PRAGMA foreign_key_check").fetchone())
+                verify("dirty_precommit")
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+        verify("committed_clean")
+        # Readback through the existing v4 fixture checks, never retry on failure.
+        store = cls(path, expected_store_id=expected_store_id)
+        _check(store._file_id == expected_file_id)
+        verify("readback_clean")
+        return store
 
     def _check_store(self, db):
         super()._check_store(db)

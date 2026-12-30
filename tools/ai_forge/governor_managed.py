@@ -149,6 +149,28 @@ def _inventory_rows(db: sqlite3.Connection) -> list[tuple]:
         owner_epoch,owner_birth,platform,pid,epoch,birth FROM managed_jobs
         LIMIT 4096""").fetchall()
 
+def _initialize_managed_schema(db, store_id):
+    """Shared fresh-schema statements; caller owns transaction."""
+    db.execute("""CREATE TABLE fixture_identity (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        store_id TEXT NOT NULL)""")
+    db.execute("INSERT INTO fixture_identity VALUES(1,?)", (store_id,))
+    db.execute("""CREATE TABLE managed_jobs (
+        job_id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('PENDING','OBSERVED','UNCERTAIN')),
+        ram_mib INTEGER NOT NULL CHECK(ram_mib>=0),
+        vram_mib INTEGER NOT NULL CHECK(vram_mib>=0),
+        gpu INTEGER NOT NULL CHECK(gpu IN (0,1)),
+        platform TEXT, pid INTEGER, epoch TEXT, birth TEXT,
+        owner_platform TEXT, owner_pid INTEGER, owner_epoch TEXT, owner_birth TEXT,
+        created REAL NOT NULL, updated REAL NOT NULL)""")
+    db.execute("""CREATE TABLE events (
+        id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES managed_jobs(job_id),
+        state TEXT NOT NULL, reason TEXT NOT NULL, ts REAL NOT NULL)""")
+    db.execute(f"PRAGMA application_id={_APP_ID}")
+    db.execute("PRAGMA user_version=3")
+
+
 class ShadowManagedStore:
     """One fixture DB row is both the job and its indivisible reservation."""
 
@@ -208,24 +230,7 @@ class ShadowManagedStore:
             pass
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
-            db.execute("""CREATE TABLE fixture_identity (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                store_id TEXT NOT NULL)""")
-            db.execute("INSERT INTO fixture_identity VALUES(1,?)", (store_id,))
-            db.execute("""CREATE TABLE managed_jobs (
-                job_id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL,
-                state TEXT NOT NULL CHECK(state IN ('PENDING','OBSERVED','UNCERTAIN')),
-                ram_mib INTEGER NOT NULL CHECK(ram_mib>=0),
-                vram_mib INTEGER NOT NULL CHECK(vram_mib>=0),
-                gpu INTEGER NOT NULL CHECK(gpu IN (0,1)),
-                platform TEXT, pid INTEGER, epoch TEXT, birth TEXT,
-                owner_platform TEXT, owner_pid INTEGER, owner_epoch TEXT, owner_birth TEXT,
-                created REAL NOT NULL, updated REAL NOT NULL)""")
-            db.execute("""CREATE TABLE events (
-                id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES managed_jobs(job_id),
-                state TEXT NOT NULL, reason TEXT NOT NULL, ts REAL NOT NULL)""")
-            db.execute(f"PRAGMA application_id={_APP_ID}")
-            db.execute("PRAGMA user_version=3")
+            _initialize_managed_schema(db, store_id)
         return cls(path, expected_store_id=store_id)
 
     def _connect(self):
