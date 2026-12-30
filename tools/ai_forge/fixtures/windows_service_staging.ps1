@@ -27,6 +27,8 @@ public static class AiosGovernorStageNativeV1 {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true, EntryPoint="CreateFileW")]
     static extern SafeFileHandle OpenFile(string path, uint access, uint share, IntPtr attrs, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out FileInfo info);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern uint GetFileAttributesW(string path);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int kind, ref byte disposition, uint size);
     static SA Security(string sddl) {
         IntPtr d;
@@ -62,6 +64,11 @@ public static class AiosGovernorStageNativeV1 {
     }
     public static string Pin(string path,bool directory) {
         using(SafeFileHandle h=OpenFile(path,0x80,7,IntPtr.Zero,3,0x00200000|(directory?0x02000000u:0u),IntPtr.Zero)) return Identity(h,directory);
+    }
+    public static bool IsExactAbsence(uint attrs,int error) {return attrs==UInt32.MaxValue && error==2;}
+    public static void RequireAbsent(string path) {
+        uint attrs=GetFileAttributesW(path);int error=Marshal.GetLastWin32Error();
+        if(!IsExactAbsence(attrs,error)) throw new IOException("exact fixture path absence unverified");
     }
     public static void RemovePinned(string path,bool directory,string expected) {
         using(SafeFileHandle h=OpenFile(path,0x10080,7,IntPtr.Zero,3,0x00200000|(directory?0x02000000u:0u),IntPtr.Zero)) {
@@ -217,13 +224,61 @@ function New-AiosServiceFixtureStage {
         Add-AiosStageOwned $journal $plan.control $true $plan.control_acl
         [AiosGovernorStageNativeV1]::DirectoryNew($plan.observation,$plan.observation_acl)
         Add-AiosStageOwned $journal $plan.observation $true $plan.observation_acl
-        if(Test-Path -LiteralPath $plan.protected){throw 'Protected store must be created by actual service'}
+        [AiosGovernorStageNativeV1]::RequireAbsent($plan.protected)
         return [ordered]@{scope='staging_only';decision='HOLD';authorizes_dispatch=$false;model_invoked=$false;run=$Run;binary_sha256=$BinarySHA256;protected_absent=$true;owned_objects=$journal.ToArray()}
     } catch {
         $original=$_
         try { Undo-AiosStageOwned $Run $journal } catch { throw "Stage failed; owned partial rollback HOLD: $($_.Exception.Message)" }
         throw $original
     }
+}
+function Assert-AiosStageOwnedSnapshot($Plan,[string]$BinarySHA256,[object[]]$OwnedObjects) {
+    $keys=@('root','executable','control','observation')
+    if($null -eq $OwnedObjects -or $OwnedObjects.Count -ne $keys.Count){throw 'Complete retained creation journal required'}
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    for($i=0;$i -lt $keys.Count;$i++){
+        $key=$keys[$i];$entry=$OwnedObjects[$i]
+        if($null -eq $entry -or $entry.path -cne $Plan[$key] -or $entry.acl -cne $Plan[$key+'_acl'] -or
+           $entry.directory -isnot [bool] -or $entry.directory -ne ($key -ne 'executable') -or
+           $entry.identity -isnot [string] -or $entry.identity -cnotmatch '\A[0-9a-f]{8}:[0-9a-f]{16}:[0-9a-f]{16}\z' -or
+           -not $seen.Add($entry.identity)) {throw 'Creation journal does not match exact fixture plan'}
+        # Re-open every direct object before relying on any snapshot facts.
+        if([AiosGovernorStageNativeV1]::Pin($entry.path,$entry.directory) -cne $entry.identity){throw 'Retained stage identity changed'}
+    }
+    Assert-AiosStageAcl $Plan.root $Plan.root_acl $true
+    Assert-AiosStageAcl $Plan.executable $Plan.executable_acl $false
+    $null=Read-AiosStagePinned $Plan.executable $BinarySHA256
+    Assert-AiosStageAcl $Plan.control $Plan.control_acl $true
+    Assert-AiosStageAcl $Plan.observation $Plan.observation_acl $true
+    $expected=@('control','fixture.exe','observation')
+    $actual=@(Get-ChildItem -LiteralPath $Plan.root -Force -ErrorAction Stop | ForEach-Object Name | Sort-Object -CaseSensitive)
+    if(($actual -join '|') -cne ($expected -join '|')){throw 'Unexpected root entries or protected store remains'}
+    [AiosGovernorStageNativeV1]::RequireAbsent($Plan.protected)
+    # W3-B verification and W4 cleanup both require no active control/store
+    # contents. Controller-owned receipts must already be separately archived.
+    foreach($dir in @($Plan.control,$Plan.observation)){
+        if(@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop).Count){throw 'Unexpected control/observation contents'}
+    }
+    # Re-observe the entire retained identity set after ACL/hash/inventory.
+    # This is bounded read-only observation, not an atomic filesystem lock.
+    foreach($entry in $OwnedObjects){
+        if([AiosGovernorStageNativeV1]::Pin($entry.path,$entry.directory) -cne $entry.identity){throw 'Retained stage identity changed during observation'}
+    }
+}
+function Test-AiosServiceFixtureStage {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][string]$BrokerSid,
+          [Parameter(Mandatory)][string]$ClientSid,[Parameter(Mandatory)][string]$DeniedSid,
+          [Parameter(Mandatory)][string]$BinarySHA256,
+          [Parameter(Mandatory)][object[]]$OwnedObjects)
+    $ErrorActionPreference='Stop'
+    Assert-AiosStageAdmin
+    $plan=Get-AiosStagePlan $Run $BrokerSid $ClientSid $DeniedSid
+    Initialize-AiosStageNative
+    Assert-AiosStageServiceAbsent $Run
+    Assert-AiosStageOwnedSnapshot $plan $BinarySHA256 $OwnedObjects
+    Assert-AiosStageServiceAbsent $Run
+    return [ordered]@{scope='staging_verify_only';decision='HOLD';authorizes_dispatch=$false;model_invoked=$false;run=$Run;binary_sha256=$BinarySHA256;protected_absent=$true;service_absent=$true;control_empty=$true;observation_empty=$true;owned_objects=$OwnedObjects}
 }
 function Remove-AiosServiceFixtureStage {
     [CmdletBinding()]
@@ -238,29 +293,10 @@ function Remove-AiosServiceFixtureStage {
     # Only cleanup after independently verified service absence; this helper
     # makes no claims about client/account/process/pipe lifecycle.
     Assert-AiosStageServiceAbsent $Run
-    $keys=@('root','executable','control','observation')
-    if($OwnedObjects.Count -ne $keys.Count){throw 'Complete retained creation journal required'}
-    for($i=0;$i -lt $keys.Count;$i++){
-        $key=$keys[$i];$entry=$OwnedObjects[$i]
-        if($entry.path -cne $plan[$key] -or $entry.acl -cne $plan[$key+'_acl'] -or
-           $entry.directory -ne ($key -ne 'executable') -or $entry.identity -cnotmatch '\A[0-9a-f]{8}:[0-9a-f]{16}:[0-9a-f]{16}\z') {throw 'Creation journal does not match exact fixture plan'}
-    }
-    Assert-AiosStageAcl $plan.root $plan.root_acl $true
-    Assert-AiosStageAcl $plan.executable $plan.executable_acl $false
-    $null=Read-AiosStagePinned $plan.executable $BinarySHA256
-    Assert-AiosStageAcl $plan.control $plan.control_acl $true
-    Assert-AiosStageAcl $plan.observation $plan.observation_acl $true
-    $expected=@('control','fixture.exe','observation')
-    $actual=@(Get-ChildItem -LiteralPath $plan.root -Force -ErrorAction Stop | ForEach-Object Name | Sort-Object -CaseSensitive)
-    if(($actual -join '|') -cne ($expected -join '|')){throw 'Unexpected root entries or protected store remains; refuse cleanup'}
-    # Receipts and pins must first be retained/verified by the separate
-    # controller; this helper refuses to delete any of them or unknown files.
-    foreach($dir in @($plan.control,$plan.observation)){
-        if(@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop).Count){throw 'Controller must archive verified exact receipts/pins first'}
-    }
+    Assert-AiosStageOwnedSnapshot $plan $BinarySHA256 $OwnedObjects
     # No recursion, no takeover, no permission widening. Nonempty directory
     # deletion fails if an object appears after the enumeration.
     Undo-AiosStageOwned $Run $OwnedObjects
-    if(Test-Path -LiteralPath $plan.root){throw 'Fixture root remains'}
+    [AiosGovernorStageNativeV1]::RequireAbsent($plan.root)
     return [ordered]@{scope='staging_cleanup_only';decision='HOLD';authorizes_dispatch=$false;model_invoked=$false;run=$Run;root_absent=$true}
 }

@@ -16,11 +16,12 @@ using System.Text.RegularExpressions;
 
 internal sealed class FixedStageHost : IDisposable {
     const string ResourceName="Aios.Governor.Stage.ps1";
-    const string ScriptHash="db05aed29ea606e2e12b0e72097f1361720203de3c618c0272718adf066cdb98";
+    const string ScriptHash="6a492dc09e8c69b36cc462a6b5a62eb2c62fc66d3332712adb70b7753788b1e8";
     readonly string run,broker,client,denied,binary,binaryHash;
     Runspace runspace;
     object[] owned;
-    bool attempted, cleaned, disposed;
+    StagePin[] creationPins;
+    bool attempted, staged, cleanupAttempted, cleaned, disposed;
 
     static void Check(bool value,string message) {
         if(!value)throw new InvalidOperationException(message);
@@ -171,18 +172,112 @@ internal sealed class FixedStageHost : IDisposable {
         string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                                  "AIOSGovernorFixture-"+run);
         string[] paths={root,Path.Combine(root,"fixture.exe"),Path.Combine(root,"control"),Path.Combine(root,"observation")};
+        StagePin[] snapshots=new StagePin[4];
         for(int i=0;i<entries.Length;i++){
             IDictionary item=Map(entries[i]);
             Check(Text(item,"path",paths[i]) && Flag(item,"directory",i!=1)
                   && item["identity"] is string
                   && Regex.IsMatch((string)item["identity"],@"\A[0-9a-f]{8}:[0-9a-f]{16}:[0-9a-f]{16}\z"),
                   "stage ownership journal differs");
+            // Keep separately immutable values for W3-B verification. The
+            // existing W4 Stage/Cleanup ownership objects are not replaced.
+            snapshots[i]=new StagePin(paths[i],i!=1,(string)item["identity"],item["acl"] as string);
+        }
+        creationPins=snapshots;staged=true;
+    }
+    internal sealed class StagePin {
+        internal readonly string Path,Identity,Acl;
+        internal readonly bool Directory;
+        internal StagePin(string path,bool directory,string identity,string acl) {
+            Path=path;Directory=directory;Identity=identity;Acl=acl;
+        }
+    }
+    internal sealed class StageVerification {
+        internal readonly string Run,Root,BinarySha256;
+        internal readonly bool ProtectedAbsent=true,ServiceAbsent=true,ControlEmpty=true,ObservationEmpty=true;
+        internal readonly bool AuthorizesDispatch=false,ModelInvoked=false;
+        readonly StagePin[] pins;
+        internal StageVerification(string run,string root,string hash,StagePin[] rows) {
+            Run=run;Root=root;BinarySha256=hash;pins=(StagePin[])rows.Clone();
+        }
+        internal StagePin[] Pins {get{return (StagePin[])pins.Clone();}}
+    }
+    static void ExactKeys(IDictionary row,params string[] names) {
+        Check(row!=null&&row.Count==names.Length,"unexpected stage verification receipt fields");
+        var expected=new HashSet<string>(names,StringComparer.Ordinal);
+        foreach(object key in row.Keys)Check(key is string&&expected.Remove((string)key),"unexpected stage verification key");
+        Check(expected.Count==0,"missing stage verification receipt field");
+    }
+    static bool Identity(string value) {
+        return value!=null&&Regex.IsMatch(value,@"\A[0-9a-f]{8}:[0-9a-f]{16}:[0-9a-f]{16}\z")&&
+            value.Substring(9,16)!="0000000000000000"&&value.Substring(26,16)!="0000000000000000";
+    }
+    static string[] ExactStageAcls(string brokerSid,string clientSid,string deniedSid){
+        string b=ExactSid(brokerSid,true),c=ExactSid(clientSid,false),d=ExactSid(deniedSid,false);
+        Check(c!=d,"distinct stage principals required");
+        const string prefix="O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+        const string inherited="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+        return new[]{
+            prefix+"(A;;0x001200ad;;;"+b+")(A;;0x001000a0;;;"+c+")(A;;0x001000a0;;;"+d+")",
+            prefix+"(A;;FRFX;;;"+b+")(A;;FRFX;;;"+c+")(A;;FRFX;;;"+d+")",
+            inherited+"(A;OICI;FRFX;;;"+b+")(A;;0x001000a0;;;"+c+")",
+            inherited+"(A;;0x001200ab;;;"+b+")(A;OIIO;0x001301bf;;;"+b+")"
+        };
+    }
+    // Pure closed receipt validator: no PowerShell invocation, filesystem or
+    // native observation. Match actual returned receipt to the independent
+    // run/principal/artifact pins and immutable creation snapshots.
+    internal static StageVerification ValidateVerificationReceipt(IDictionary receipt,StagePin[] original,
+        string run,string root,string binaryHash,string brokerSid,string clientSid,string deniedSid) {
+        Check(run!=null&&Regex.IsMatch(run,@"\A[0-9a-f]{32}\z")&&run!=new string('0',32)&&
+            binaryHash!=null&&Regex.IsMatch(binaryHash,@"\A[0-9a-f]{64}\z"),"invalid stage verification run/artifact pin");
+        Check(root!=null&&root.Length<=260&&Regex.IsMatch(root,@"\A[A-Za-z]:\\")&&
+            root==Path.GetFullPath(root)&&Path.GetFileName(root)=="AIOSGovernorFixture-"+run,"invalid stage verification root pin");
+        Check(original!=null&&original.Length==4,"original four-object stage pin required");
+        ExactKeys(receipt,"scope","decision","authorizes_dispatch","model_invoked","run","binary_sha256",
+            "protected_absent","service_absent","control_empty","observation_empty","owned_objects");
+        Check(Text(receipt,"scope","staging_verify_only")&&Text(receipt,"run",run)&&Text(receipt,"decision","HOLD")&&
+            Text(receipt,"binary_sha256",binaryHash)&&Flag(receipt,"authorizes_dispatch",false)&&Flag(receipt,"model_invoked",false)&&
+            Flag(receipt,"protected_absent",true)&&Flag(receipt,"service_absent",true)&&Flag(receipt,"control_empty",true)&&
+            Flag(receipt,"observation_empty",true),"stage verification receipt mismatch");
+        object[] entries=receipt["owned_objects"] as object[];
+        Check(entries!=null&&entries.Length==4,"four verified stage objects required");
+        string[] paths={root,Path.Combine(root,"fixture.exe"),Path.Combine(root,"control"),Path.Combine(root,"observation")};
+        string[] acls=ExactStageAcls(brokerSid,clientSid,deniedSid);
+        StagePin[] verified=new StagePin[4];var seen=new HashSet<string>(StringComparer.Ordinal);
+        for(int i=0;i<4;i++){
+            StagePin pin=original[i];IDictionary row=Map(entries[i]);
+            ExactKeys(row,"path","directory","identity","acl");
+            Check(pin!=null&&pin.Path==paths[i]&&pin.Directory==(i!=1)&&pin.Acl==acls[i]&&
+                Identity(pin.Identity)&&seen.Add(pin.Identity),"invalid or duplicated original stage pin");
+            Check(Text(row,"path",paths[i])&&Flag(row,"directory",i!=1)&&Text(row,"identity",pin.Identity)&&Text(row,"acl",acls[i]),
+                "verified stage identity or ACL differs");
+            verified[i]=new StagePin(paths[i],i!=1,pin.Identity,acls[i]);
+        }
+        return new StageVerification(run,root,binaryHash,verified);
+    }
+    // W3-B opt-in component operation only. No replacement of Stage/Cleanup,
+    // command name or arbitrary script arguments. A successful response is
+    // a bounded observation, not dispatch authority or W4 evidence.
+    internal StageVerification VerifyStage() {
+        Check(staged&&!cleanupAttempted&&!cleaned&&!disposed&&runspace!=null&&owned!=null&&owned.Length==4&&creationPins!=null,
+            "successful retained stage required for verification");
+        using(PowerShell ps=PowerShell.Create()){
+            ps.Runspace=runspace;
+            ps.AddCommand("Test-AiosServiceFixtureStage").AddParameter("Run",run).AddParameter("BrokerSid",broker)
+                .AddParameter("ClientSid",client).AddParameter("DeniedSid",denied).AddParameter("BinarySHA256",binaryHash)
+                .AddParameter("OwnedObjects",owned);
+            Collection<PSObject> output=ps.Invoke();
+            Check(!ps.HadErrors&&ps.Streams.Error.Count==0&&output.Count==1,"fixed stage verification failed");
+            string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"AIOSGovernorFixture-"+run);
+            return ValidateVerificationReceipt(Map(output[0]),creationPins,run,root,binaryHash,broker,client,denied);
         }
     }
     // Controller may call only after independently proving its owned service,
     // processes and accounts absent and archiving exact receipts/pins.
     public void Cleanup() {
-        Check(attempted && !cleaned && owned!=null && owned.Length==4,"retained stage journal required");
+        Check(attempted && !cleanupAttempted && !cleaned && !disposed && owned!=null && owned.Length==4,"retained stage journal required");
+        cleanupAttempted=true;
         IDictionary receipt=InvokeFixed(true);
         Check(Flag(receipt,"root_absent",true),"stage root absence not observed");
         cleaned=true;

@@ -2497,3 +2497,22 @@ UNMEASURED. W3-A account-only control PASS; W3-B/C and W4 remain HOLD.
 No service was registered or started, no model dispatched, no circuit
 reset, release or authority change. W3-B/C native phases require their own
 review and explicit authorization; readiness remains 38/100 and release HOLD.
+
+#### W3-B read-only stage verification component (source only)
+
+The embedded staging helper now reopens the four exact creation-pinned
+objects before and after ACL/hash/empty-root checks, checks protected-store
+absence using Win32 error 2 only, and brackets verification with SCM 1060.
+The C# host checks the closed eleven-field receipt against independently
+derived ACLs and immutable original object pins; verification and retry are
+unavailable after cleanup begins. Cleanup shares the stronger pre-delete
+snapshot, with nonrecursive owned deletion and exact root absence. The
+snapshot is bounded observation, not a continuous filesystem lease or
+atomic lock.
+Pure regression tests reject changed identities, paths, ACLs, flags and
+malformed receipts and distinguish inaccessible paths from exact absence.
+No privileged stage, actual account, SCM registration, model or dispatch
+operation was performed. Durable protected evidence, independent native
+readback and fresh authorized W3-B staging remain required. W3-C and W4
+remain HOLD. PIR verify.command: deterministic regression/CI only; native
+verify.command, host.ram and host.vram UNMEASURED.

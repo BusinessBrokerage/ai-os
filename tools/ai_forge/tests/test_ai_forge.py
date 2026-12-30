@@ -1206,6 +1206,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_governor_windows_w3_guards.py",
                 "tests/test_governor_windows_w3a_launcher.py",
                 "tests/test_governor_windows_w3b_contract.py",
+                "tests/test_governor_windows_w3b_stage_receipt.py",
                 "tests/test_governor_windows_w3c_contract.py",
                 "tests/test_layers.py",
                 "tests/test_judge.py",
