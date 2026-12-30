@@ -18,7 +18,7 @@ using Pin=FixedStageHost.StagePin;
 internal static class StageReceiptProbe {
     static readonly string Run=new string('a',32), Hash=new string('b',64);
     static readonly string Root=@"C:\ProgramData\AIOSGovernorFixture-"+Run;
-    const string Broker="S-1-5-80-11-22-33-44-55", Client="S-1-5-21-1-2-3-1001", Denied="S-1-5-21-1-2-3-1002";
+    const string Broker="S-1-5-80-278864509-716417496-437406818-2088614628-1978329724", Client="S-1-5-21-1-2-3-1001", Denied="S-1-5-21-1-2-3-1002";
     static readonly string[] Paths={Root,Path.Combine(Root,"fixture.exe"),Path.Combine(Root,"control"),Path.Combine(Root,"observation")};
     const string Prefix="O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
     const string Inherited="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
@@ -65,7 +65,88 @@ internal static class StageReceiptProbe {
         ((Hashtable)((object[])receipt["owned_objects"])[index])[key]=value;
         Reject(()=>Validate(receipt,pins));
     }
+
+    sealed class FakeDurable : FixtureW3BStageEvidence.Boundary {
+        internal readonly FixtureW3BStageEvidence.Binding Expected;
+        internal readonly System.Collections.Generic.List<FixtureW3BStageEvidence.FileObservation> Files=
+            new System.Collections.Generic.List<FixtureW3BStageEvidence.FileObservation>();
+        internal string RootId="12345678:0000000000000010", Acl=FixtureW3BStageEvidence.RootAcl;
+        internal string ArchiveHash=new string('d',64);
+        internal uint AccountStatus=2221;
+        internal int ServiceError=1060,PipeError=2,PathError=2;
+        internal bool NoProcesses=true,Fresh=true,FaultWrite=false,Corrupt=false,Direct=true;
+        internal int Writes,Reads,Absences,Archives,Creates,StageReads,ChangeAtStageRead;
+        internal bool ExistingRoot,UnknownCreate,WrongCreatedId,ChangedStage;
+        public string CreateNewProtectedRoot(FixtureW3BStageEvidence.Binding b){
+            Check(b==Expected);Creates++;
+            if(ExistingRoot)throw new InvalidOperationException("collision");
+            return UnknownCreate?null:WrongCreatedId?"12345678:0000000000000090":RootId;
+        }
+        public FixedStageHost.StageVerification ObserveVerifiedStage(FixtureW3BStageEvidence.Binding b){
+            Check(b==Expected);StageReads++;var pins=Original();
+            if(ChangedStage||(ChangeAtStageRead>0&&StageReads>=ChangeAtStageRead))pins[1]=new Pin(pins[1].Path,false,"12345678:0000000000000070:0102030405060708",pins[1].Acl);
+            return Validate(Receipt(pins),pins);
+        }
+        internal FakeDurable(FixtureW3BStageEvidence.Binding expected){Expected=expected;}
+        public void RequireFreshAuthenticatedBinding(FixtureW3BStageEvidence.Binding b){Check(b==Expected&&Fresh);}
+        public FixtureW3BStageEvidence.Snapshot ReadProtected(FixtureW3BStageEvidence.Binding b){
+            Check(b==Expected);Reads++;
+            return new FixtureW3BStageEvidence.Snapshot(b.ArchiveRoot,RootId,Acl,Direct,Files.ToArray());
+        }
+        public void WriteNewAndFlush(FixtureW3BStageEvidence.Binding b,string name,byte[] content){
+            Check(b==Expected);Writes++;if(Corrupt)content[0]^=1;
+            Files.Add(new FixtureW3BStageEvidence.FileObservation(name,"12345678:"+((ulong)Writes+32).ToString("x16"),FixtureW3BStageEvidence.FileAcl,true,1,content));
+            if(FaultWrite)throw new InvalidOperationException("partial durable write");
+        }
+        public FixtureW3BStageEvidence.Absence ObserveFinalAbsence(FixtureW3BStageEvidence.Binding b){
+            Check(b==Expected);Absences++;
+            return new FixtureW3BStageEvidence.Absence(AccountStatus,ServiceError,PipeError,new uint[]{uint.MaxValue,uint.MaxValue,uint.MaxValue},new[]{2,2,PathError},NoProcesses);
+        }
+        public string VerifyAccountOnlyArchive(FixtureW3BStageEvidence.Binding b){Check(b==Expected);Archives++;return ArchiveHash;}
+    }
+    static FixtureW3BStageEvidence.Binding EvidenceBinding(){
+        return new FixtureW3BStageEvidence.Binding(Run,@"C:\ProgramData","12345678:0000000000000011",Client,Denied,Broker,101,102,new string('c',64),Hash);
+    }
+    static FixtureW3BStageEvidence Evidence(FakeDurable fake){return FixtureW3BStageEvidence.Prepare(fake.Expected,fake);}
+    static void EvidenceTests(){
+        var binding=EvidenceBinding();var fake=new FakeDurable(binding);var evidence=Evidence(fake);
+        Reject(()=>evidence.FinalizeAfterCleanup());Reject(()=>evidence.VerifyFinalEvidence());
+        evidence.RecordBeforeCleanup();Check(fake.Writes==1&&fake.Reads==3&&fake.Creates==1&&fake.StageReads==3);
+        Reject(()=>evidence.FinalizeAfterCleanup());evidence.VerifyReadyForCleanup();Check(fake.StageReads==4);
+        Reject(()=>evidence.RecordBeforeCleanup());evidence.FinalizeAfterCleanup();evidence.VerifyFinalEvidence();
+        Check(fake.Writes==2&&fake.Absences>=3&&fake.Archives>=3);
+        var obs=System.Text.Encoding.UTF8.GetString(fake.Files[0].Content);
+        var final=System.Text.Encoding.UTF8.GetString(fake.Files[1].Content);
+        Check(obs.Contains("denied_sid "+Denied+"\n")&&obs.Contains("journal_identity "+binding.JournalId+"\n")&&
+            obs.Contains("fixture_sha256 "+Hash+"\n")&&final.Contains("decision HOLD\nauthorizes_dispatch false\ninventory_verified false\nmodel_invoked false\n"));
+        fake.ArchiveHash=new string('e',64);Reject(()=>evidence.VerifyFinalEvidence());
+        fake=new FakeDurable(binding);evidence=Evidence(fake);fake.FaultWrite=true;Reject(()=>evidence.RecordBeforeCleanup());
+        Check(fake.Writes==1&&fake.Files.Count==1);Reject(()=>evidence.RecordBeforeCleanup());Reject(()=>evidence.FinalizeAfterCleanup());
+        fake=new FakeDurable(binding);evidence=Evidence(fake);fake.Corrupt=true;Reject(()=>evidence.RecordBeforeCleanup());Reject(()=>evidence.FinalizeAfterCleanup());
+        fake=new FakeDurable(binding);evidence=Evidence(fake);fake.Acl+="(A;;FA;;;WD)";Reject(()=>evidence.RecordBeforeCleanup());Check(fake.Writes==0);
+        fake=new FakeDurable(binding);evidence=Evidence(fake);fake.Direct=false;Reject(()=>evidence.RecordBeforeCleanup());Check(fake.Writes==0);
+        fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();evidence.VerifyReadyForCleanup();fake.RootId="12345678:0000000000000020";
+        Reject(()=>evidence.FinalizeAfterCleanup());Check(fake.Writes==1);
+        fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();
+        evidence.VerifyReadyForCleanup();var original=fake.Files[0];fake.Files[0]=new FixtureW3BStageEvidence.FileObservation(original.Name,"12345678:0000000000000041",original.Acl,true,1,original.Content);
+        Reject(()=>evidence.FinalizeAfterCleanup());Check(fake.Writes==1);
+        Reject(()=>new FixtureW3BStageEvidence.Binding(Run,@"C:\ProgramData",binding.JournalId,Client,Denied,"S-1-5-80-11-22-33-44-55",101,102,binding.ManifestHash,Hash));
+        foreach(Action<FakeDurable> badCreate in new Action<FakeDurable>[]{x=>x.ExistingRoot=true,x=>x.UnknownCreate=true,x=>x.WrongCreatedId=true}){
+            fake=new FakeDurable(binding);evidence=Evidence(fake);badCreate(fake);Reject(()=>evidence.RecordBeforeCleanup());
+            Check(fake.Creates==1&&fake.Writes==0);Reject(()=>evidence.RecordBeforeCleanup());
+        }
+        fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();fake.ChangedStage=true;
+        Reject(()=>evidence.VerifyReadyForCleanup());fake.ChangedStage=false;Reject(()=>evidence.VerifyReadyForCleanup());Reject(()=>evidence.FinalizeAfterCleanup());Check(fake.Writes==1);
+        foreach(int changeAt in new[]{2,3}){fake=new FakeDurable(binding);evidence=Evidence(fake);fake.ChangeAtStageRead=changeAt;Reject(()=>evidence.RecordBeforeCleanup());Check(fake.Writes==changeAt-2);Reject(()=>evidence.RecordBeforeCleanup());}
+        foreach(Action<FakeDurable> breakAbsence in new Action<FakeDurable>[]{
+            x=>x.AccountStatus=5,x=>x.ServiceError=5,x=>x.PipeError=121,x=>x.PathError=3,x=>x.NoProcesses=false,x=>x.ArchiveHash="bad"}){
+            fake=new FakeDurable(binding);evidence=Evidence(fake);evidence.RecordBeforeCleanup();evidence.VerifyReadyForCleanup();breakAbsence(fake);
+            Reject(()=>evidence.FinalizeAfterCleanup());Check(fake.Writes==1);Reject(()=>evidence.FinalizeAfterCleanup());
+        }
+    }
+
     static int Main(){
+        EvidenceTests();
         TestExactAbsence();
         Pin[] original=Original();Hashtable valid=Receipt(original);
         var observed=Validate(valid,original);
@@ -113,7 +194,7 @@ internal static class StageReceiptProbe {
             [str(compiler), "/nologo", "/target:exe", "/platform:x64",
              "/warnaserror+", "/main:StageReceiptProbe", f"/out:{output}",
              f"/resource:{stage},Aios.Governor.Stage.ps1",
-             *[f"/reference:{p}" for p in assemblies], str(host), str(native), str(probe)],
+             *[f"/reference:{p}" for p in assemblies], str(host), str(native), str(probe), str(host.with_name("windows_service_w3b_evidence.cs"))],
             cwd=temp, capture_output=True, text=True, timeout=30, check=False)
         if built.returncode != 0:
             raise AssertionError(built.stdout + built.stderr)

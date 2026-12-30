@@ -2516,3 +2516,22 @@ operation was performed. Durable protected evidence, independent native
 readback and fresh authorized W3-B staging remain required. W3-C and W4
 remain HOLD. PIR verify.command: deterministic regression/CI only; native
 verify.command, host.ram and host.vram UNMEASURED.
+
+#### W3-B durable evidence boundary (source only)
+
+The separate W3-B evidence state machine binds exact run, controller
+PID/birth, account and service SIDs (including deterministic run-derived
+service SID), journal identity, manifest and fixture hashes. It requires
+exclusive protected archive creation, retained unique root and file
+identities, byte-exact readback and fresh repeated stage verification.
+The pre-cleanup check is one-shot. Final evidence requires independent
+account/SCM/pipe/path absence and run-scoped process observations plus
+verified account archive digest, bound to the initial observation. Failure
+leaves evidence for review; no retry or deletion is authorized.
+Boundary methods are not native evidence: concrete authenticated controller,
+protected handle-based archive I/O, fresh native absence and account archive
+verification and separately durable stage ownership/recovery remain needed.
+The pure test exercises identity, byte, ACL, root creation, SID, freshness
+and absence rejection. No fixture stage, account, SCM, or model launched.
+PIR verify.command deterministic test only; native latency, host.ram and
+host.vram UNMEASURED. W3-B/C and W4 remain HOLD.
