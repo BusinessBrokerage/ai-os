@@ -1386,6 +1386,31 @@ model latency/token counts and live provider eligibility remain UNMEASURED;
 readiness stays 38/100, release HOLD, approval AWAITING_HUMAN. PIR:
 task.route, verify.command; host.ram/host.vram and model.tokens unmeasured.
 
+### A04/A05: AI-OS layer contract and recovery boundaries (2026-12-31, offline)
+
+The ADR-005 eight-layer map now exists as a pure-`std` contract in
+`crates/ai-osd-core/src/layers.rs` instead of documentation only. `LayerId`
+encodes `L0_firmware_and_boot` through `L7_display_shell_and_apps` with strict
+parsing and fixed order; `RecoveryMode` and `RecoveryGate` state each layer's
+intended recovery boundary and authority; `LAYER_CONTRACTS` pins anchors to
+real repository paths plus the frozen invariant. `render_layers_json()` backs
+the new read-only `ai-ctl layers` command and is explicitly
+`"advisory_only": true`, `"runtime_enforced": false` and
+`"target_linux_evidence": "BLOCKED"`.
+
+Design and limits are recorded in
+[the layer contract note](ai-os-layers.md). This adds no service, crate
+dependency, RPC method, SDK change, systemd unit, Containerfile change or
+routing/approval authority; layer labels do not enforce anything. Tests verify
+id/order round-trips, that every anchor exists in the repository, the per-layer
+recovery/gate mapping, deterministic advisory JSON and escaping; `ai-ctl` has a
+renderer test, and `scripts/smoke-linux.sh` adds a future in-image assertion
+(syntax-checked only; executing it remains BLOCKED). A04 portable-capability
+record vectors and L0/L2 disposable-VM boot/rollback evidence remain future
+work; no live dispatch, model load, VM or provider request was performed. PIR:
+task.route, verify.command; Linux boot/rollback and model/latency metrics stay
+UNMEASURED. Readiness stays 38/100, release HOLD, approval AWAITING_HUMAN.
+
 ### Studio readiness sequence
 
 1. Integrate and independently verify the CPU pilot's pre-exec GO handshake,

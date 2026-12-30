@@ -11,6 +11,7 @@ echo "=== Release binaries ==="
 /usr/bin/ai-ctl thermal --battery | grep SUSPEND_GPU_TO_D3COLD >/dev/null
 /usr/bin/ai-ctl plan-inference --difficulty architectural --context rust | grep rust-systems >/dev/null
 /usr/bin/ai-ctl plan-inference --difficulty long --context bash --external-monitor | grep long-context >/dev/null
+/usr/bin/ai-ctl layers | jq -e '.advisory_only == true and .runtime_enforced == false and (.layers | length) == 8' >/dev/null
 /usr/bin/ai-hw-probe --simulate-rtx3060 >/dev/null
 test -x /usr/bin/llama-server
 test -x /usr/bin/llama-bench

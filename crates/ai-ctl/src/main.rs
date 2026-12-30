@@ -4,6 +4,7 @@ use ai_osd_core::hardware::{
     render_hardware_json, HardwareProbeInput, HardwareProfile, TaskDifficulty, ThermalReading,
 };
 use ai_osd_core::intent::{IntentGate, IntentRequest, IntentVerb, TrustLevel};
+use ai_osd_core::layers::render_layers_json;
 use ai_osd_core::protocol::{format_response_json, RpcMethod, DEFAULT_SOCKET_PATH};
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
@@ -293,6 +294,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "psi" => run_psi(&args),
         "thermal" => run_thermal(&args),
         "plan-inference" => run_plan_inference(&args),
+        "layers" => print!("{}", render_layers_json()),
         "eval" => run_eval(&args),
         "system-status" => print_daemon_response(RpcMethod::SystemStatus.as_str(), "{}"),
         "control-service" => run_control_service(&args),
@@ -308,7 +310,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "hud-state" => print_daemon_response(RpcMethod::HudState.as_str(), "{}"),
         "hud-watch" => return run_hud_watch(),
         other => {
-            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | thermal [--cpu <c>] [--gpu <c>] [--battery] | plan-inference [--difficulty reflex|standard|architectural|long] [--context <hint>] [--external-monitor] [--battery] | eval <verb> <target> [--tainted] | system-status | upgrade-bootc [--tainted] | control-service <verb> <unit> [--tainted] | list-containers | inspect-container <name-or-id> | scoped-read <path> | scoped-write <path> <content> | hud-state | hud-watch");
+            eprintln!("unknown command: {other}\ncommands: status | probe [--external-monitor] [--battery] | preset [--external-monitor] [--battery] | psi [--sample <text>] | thermal [--cpu <c>] [--gpu <c>] [--battery] | plan-inference [--difficulty reflex|standard|architectural|long] [--context <hint>] [--external-monitor] [--battery] | layers | eval <verb> <target> [--tainted] | system-status | upgrade-bootc [--tainted] | control-service <verb> <unit> [--tainted] | list-containers | inspect-container <name-or-id> | scoped-read <path> | scoped-write <path> <content> | hud-state | hud-watch");
             std::process::exit(2);
         }
     }
@@ -500,5 +502,27 @@ mod tests {
         );
         assert!(battery.contains("\"preset\":\"battery-cpu\""));
         assert!(battery.contains("\"kv_32k_q4_mb\":0"));
+    }
+
+    #[test]
+    fn layers_report_is_deterministic_advisory_and_lists_all_layers() {
+        let out = render_layers_json();
+        assert!(out.contains("\"schema_version\": 1"));
+        assert!(out.contains("\"advisory_only\": true"));
+        assert!(out.contains("\"runtime_enforced\": false"));
+        assert!(out.contains("\"target_linux_evidence\": \"BLOCKED\""));
+        for id in [
+            "L0_firmware_and_boot",
+            "L1_core_kernel",
+            "L2_drivers_and_hal",
+            "L3_system_services_and_ipc",
+            "L4_ai_inference_and_compiler_plane",
+            "L5_semantic_context_and_memory_plane",
+            "L6_agent_control_plane_and_desktop_perception",
+            "L7_display_shell_and_apps",
+        ] {
+            assert!(out.contains(id), "{id}");
+        }
+        assert_eq!(out, render_layers_json());
     }
 }

@@ -1,0 +1,92 @@
+# AI-OS layer contract and recovery boundaries (provisional, advisory)
+
+Date: 2026-12-31. Status: **PROVISIONAL / advisory contract**. This page and
+`crates/ai-osd-core/src/layers.rs` are the shared vocabulary for starting
+concrete AI-OS layer work. They add no services, crates, dependencies, runtime
+enforcement, authority or evidence. The accepted bounds remain
+[`llms.txt`](../../llms.txt), [`AGENTS.md`](../../AGENTS.md),
+[`ARCHITECTURE.md`](../ARCHITECTURE.md),
+[ADR-005](../adr/005-enterprise-os-reference-architecture.md) and the
+[product separation](../ARCHITECTURE_SEPARATION.md). Where this page conflicts
+with those contracts, they win.
+
+Why this exists: ADR-005 names eight layers (`L0`–`L7`) but the map existed
+only in documentation, so CLI, future adapters and review could drift on layer
+names, owners and recovery expectations. The pure-`std` module now encodes the
+map once:
+
+- `LayerId` — canonical ADR-005 ids `L0_firmware_and_boot` …
+  `L7_display_shell_and_apps`, strict case-sensitive parsing, fixed order.
+- `RecoveryMode` / `RecoveryGate` — the intended recovery boundary and who may
+  authorize it.
+- `LAYER_CONTRACTS` — anchors into real repository paths, recovery boundary,
+  gate and the frozen invariant for each layer.
+- `render_layers_json()` — deterministic JSON for `ai-ctl layers`, explicitly
+  marked `"advisory_only": true`, `"runtime_enforced": false` and
+  `"target_linux_evidence": "BLOCKED"`.
+
+The module and CLI renderer are read-only: they do not call the daemon socket,
+probe hardware, start or stop units, touch `/var/lib/ai-os`, load models,
+contact providers or change any routing/approval decision. They are an
+implementation of the layer *concept*, not a new enforcement plane.
+
+## Layer map with anchors and recovery boundaries
+
+| Layer ID | Repository anchors | Recovery boundary | Gate |
+| :--- | :--- | :--- | :--- |
+| `L0_firmware_and_boot` | `os/Containerfile`, `tools/ai_forge/layers.py`, `os/bootc/20-ai-os-kargs.toml`, `os/greenboot/20-ai-os-health.sh` | `pinned_image_rollback`: keep the previous signed deployment pinned; Greenboot is installed in the image but good-boot/bad-boot rollback is **BLOCKED** until recorded on a disposable VM | `named_human_approval` for promotion/rollback |
+| `L1_core_kernel` | `docs/adr/001-kernel-and-os-base.md`, `os/bootc/20-ai-os-kargs.toml`, `os/sysctl/99-ai-os-vm.conf` | `stock_kernel_baseline`: stay on the stock Bazzite NVIDIA Open kernel; no `cache_ext` or out-of-tree `gpu_ext` in production | `named_human_approval` for kernel/ADR changes |
+| `L2_drivers_and_hal` | `crates/ai-hw-probe/src/main.rs`, `crates/ai-osd-core/src/hardware.rs`, `os/udev/99-ai-os-hardware.rules` | `hardware_reprobe`: re-run the read-only probe; missing/stale telemetry or inventory holds | `local_operator_or_safety_action` for read-only reprobe |
+| `L3_system_services_and_ipc` | `crates/ai-osd/src/main.rs`, `crates/ai-osd-core/src/protocol.rs`, `os/systemd/ai-osd.service`, `os/nftables/ai-os-airgap.nft` | `service_restart`: restart the hardened unit; IPC stays newline-delimited JSON-RPC over `/run/ai-os/ai-osd.sock` | `taint_gated_intent` (mutating/privileged control inherits IntentGate) |
+| `L4_ai_inference_and_compiler_plane` | `os/systemd/ai-gpu-router.service`, `os/systemd/ai-cpu-router.service`, `benchmarks/models.manifest.json`, `crates/ai-osd-core/src/hardware.rs` | `unload_resident_model`: `POST http://127.0.0.1:8080/models/unload` (500 ms timeout) → `systemctl stop ai-gpu-router.service` → verify 0 MB AI VRAM | `local_operator_or_safety_action` for yield/unload; admission still required to load |
+| `L5_semantic_context_and_memory_plane` | `crates/ai-osd-core/src/memory.rs`, `knowledge/packs.manifest.json`, `docs/research/source-packet-template.md` | `state_preserving_rebuild`: preserve `/var/lib/ai-os` state and provenance, rebuild derived indexes from source records | `taint_gated_intent` |
+| `L6_agent_control_plane_and_desktop_perception` | `crates/ai-osd-core/src/intent.rs`, `crates/ai-osd-core/src/security.rs`, `crates/ai-osd-core/src/subagent.rs`, `hud/IntentApprovalModal.qml` | `human_circuit_reset`: three consecutive failures lock autonomous execution; reset only through named-human `ResetCircuitBreaker` | `named_human_approval` |
+| `L7_display_shell_and_apps` | `hud/MorphogenicShell.qml`, `studio/server.js`, `tools/ai_forge/webapp.py` | `replaceable_porcelain`: restart or omit Studio/HUD without blocking OS semantics; Studio and `tools/` never enter the OS image | `local_operator_or_safety_action` |
+
+Layer invariants in the contract mirror existing frozen rules and add no new
+ones: 5,300 MiB internal / 4,800 MiB external VRAM caps, 13,500 MiB host RAM
+ceiling, one resident GPU model, dynamic `core_cpus_list` affinity, D3cold only
+on battery without an external dGPU display, server-derived taint, no raw shell
+passthrough, models never self-approving, and `TAINTED_EXTERNAL` pack content
+never treated as instructions or executable config.
+
+## What this is not, and how to use it
+
+- **Not runtime enforcement.** `runtime_enforced: false` is literal. Existing
+  code (`hardware.rs::plan_inference`, `intent.rs::IntentGate`, daemon RPC,
+  systemd units) remains the only enforcement. No RPC method, wire frame, SDK
+  call or daemon handler was added, so `protocol.rs` and Studio bridge parity
+  are unchanged.
+- **Not evidence.** Target Linux/VM boot, Greenboot rollback, state
+  preservation, `systemd-analyze verify`, kernel enforcement and live GPU
+  yield remain **BLOCKED**; release remains **HOLD**, approval
+  **AWAITING_HUMAN**, readiness **38/100**.
+- **Not an ADR.** ADR-005 is unchanged. Starting implementation on any layer
+  still needs a reviewed ADR/scoped ticket plus separate orientation and
+  authorization for live model, VM, build or deployment work.
+- **Use it as the shared vocabulary.** When proposing a change, name the layer
+  id, its anchors and its recovery boundary; if a proposal needs a new
+  recovery mode or gate, update the contract, tests and this page together
+  rather than inventing a second map. Note that `tools/ai_forge/layers.py` is
+  the container image layer generator (L0 delivery), not this runtime layer
+  map.
+
+Likely next concept steps (none authorized by this page): pure contract test
+vectors for the portable device capability record in
+[device portability and scale](../research/2026-12-30-device-portability-and-scale.md)
+(A04 follow-on), layer-scoped recovery runbooks mapped to existing units and
+RPCs without adding a second control plane, and disposable-VM boot/rollback
+fixtures for L0/L2 when Linux validation is authorized.
+
+## Verification (offline, zero-token)
+
+- `cargo test -p ai-osd-core --locked layers` — id/order round-trips, anchor
+  existence on disk, per-layer recovery/gate mapping, deterministic advisory
+  JSON and escaping.
+- `cargo test -p ai-ctl --locked layers_report` — CLI renderer lists all eight
+  layers and stays advisory.
+- `cargo run --locked -q -p ai-ctl -- layers` — prints the contract JSON; it
+  does not contact `ai-osd`, the network or any model endpoint.
+- `bash -n scripts/smoke-linux.sh` — syntax check only; the added `ai-ctl
+  layers` assertion runs only when the Linux smoke is executed in a built
+  image, which remains **BLOCKED** here.
