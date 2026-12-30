@@ -14,6 +14,12 @@ existing canonical records rather than copying instructions or raw knowledge.
 | 3. Persistent references | `knowledge/lessons.jsonl`, `docs/ERROR_LEDGER.md`, `docs/research/`, `knowledge/packs.manifest.json`, `knowledge/packs/` | Exact ticket/error/domain match; preserve trust and source |
 | 4. Per-run evidence and working artifacts | `tools/ai_forge/state/`, CTO checkpoints, Git commits/diffs, R4 receipts, model-comparison register | Exact task/revision; metadata first, relevant artifacts only |
 
+## Final OS runtime research
+
+Use the [final AI-OS runtime research registry](../docs/research/AI-OS-RUNTIME-RESEARCH-INDEX.md)
+for shipping OS architecture, separately from Studio build plans. It maps
+existing packets and records new findings as advisory, evidence-scoped research.
+
 ## Current start-to-finish path
 
 Research (untrusted inputs) -> structured findings and decisions -> scoped CTO
