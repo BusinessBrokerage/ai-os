@@ -336,7 +336,8 @@ class ShadowManagedStore:
     def _begin_fixture(self, *, job_id: str, ram_mib: float, vram_mib: float,
                        gpu: bool, sample: Callable[[], Snapshot], owner: ProcessIdentity | None,
                        verify_owner: Callable | None, inventory_check: Callable | None = None,
-                       record_claim: Callable | None = None) -> dict:
+                       record_claim: Callable | None = None,
+                       before_commit: Callable | None = None) -> dict:
         if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200:
             raise ValueError("invalid job identity")
         if not _number(ram_mib) or not _number(vram_mib) or type(gpu) is not bool:
@@ -399,6 +400,10 @@ class ShadowManagedStore:
                         db.rollback()
                         return {"decision": "HOLD", "reason": reason, "authorizes_dispatch": False}
                     self._check_store(db)
+                # Private fixture callback only: final monotonic deadline check
+                # after all storage verification, immediately before commit.
+                if before_commit is not None:
+                    before_commit()
                 db.commit()
                 return {"decision": "SHADOW_RESERVED", "token": token,
                         "authorizes_dispatch": False, "releases_resources": False}

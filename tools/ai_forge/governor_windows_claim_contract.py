@@ -33,6 +33,8 @@ _CLAIMS = """CREATE TABLE protected_claims (
 _TERMINAL = """CREATE TABLE released_jobs (
     job_id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, request_sha256 TEXT UNIQUE NOT NULL, payload TEXT NOT NULL,
     payload_sha256 TEXT NOT NULL)"""
+_ROUNDS = """CREATE TABLE collector_round_claims (
+    round_sha256 TEXT PRIMARY KEY, generation TEXT UNIQUE NOT NULL, job_id TEXT UNIQUE NOT NULL, request_sha256 TEXT UNIQUE NOT NULL)"""
 _NO_REPLAY = """CREATE TRIGGER reject_released_reuse BEFORE INSERT ON managed_jobs
 WHEN EXISTS(SELECT 1 FROM released_jobs WHERE job_id=NEW.job_id OR token=NEW.token)
 BEGIN SELECT RAISE(ABORT,'released identity'); END"""
@@ -148,6 +150,7 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
                 _check(not db.execute("SELECT 1 FROM managed_jobs LIMIT 1").fetchone())
                 db.execute(_CLAIMS)
                 db.execute(_TERMINAL)
+                db.execute(_ROUNDS)
                 db.execute(_NO_REPLAY)
                 db.execute(_NO_REQUEST_REPLAY)
                 db.execute("PRAGMA user_version=4")
@@ -212,7 +215,7 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
                        db.execute("PRAGMA user_version").fetchone()[0] == 0 and
                        not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone())
                 _initialize_managed_schema(db, expected_store_id)
-                for sql in (_CLAIMS, _TERMINAL, _NO_REPLAY, _NO_REQUEST_REPLAY):
+                for sql in (_CLAIMS, _TERMINAL, _ROUNDS, _NO_REPLAY, _NO_REQUEST_REPLAY):
                     db.execute(sql)
                 db.execute("PRAGMA user_version=4")
                 _check(cls._read_store_id(db) == expected_store_id and
@@ -233,15 +236,21 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
     def _check_store(self, db):
         super()._check_store(db)
         expected = {"protected_claims": _CLAIMS, "released_jobs": _TERMINAL,
-                    "reject_released_reuse": _NO_REPLAY,"reject_released_request":_NO_REQUEST_REPLAY}
-        actual = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?)", tuple(expected)))
+                    "reject_released_reuse": _NO_REPLAY,"reject_released_request":_NO_REQUEST_REPLAY,
+                    "collector_round_claims":_ROUNDS}
+        actual = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?,?)", tuple(expected)))
         _check(actual == expected)
+        triggers=dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' LIMIT 3"))
+        _check(triggers=={"reject_released_reuse":_NO_REPLAY,"reject_released_request":_NO_REQUEST_REPLAY})
         _check(not db.execute("SELECT 1 FROM protected_claims LIMIT 1 OFFSET 4096").fetchone() and
-               not db.execute("SELECT 1 FROM released_jobs LIMIT 1 OFFSET 4096").fetchone())
+               not db.execute("SELECT 1 FROM released_jobs LIMIT 1 OFFSET 4096").fetchone() and
+               not db.execute("SELECT 1 FROM collector_round_claims LIMIT 1 OFFSET 4096").fetchone())
         active = db.execute("""SELECT j.job_id,j.state,c.generation,c.source,c.request_sha256,c.binding_id,c.request_consumed
             FROM managed_jobs j LEFT JOIN protected_claims c ON c.job_id=j.job_id LIMIT 4097""").fetchall()
         _check(len(active) <= 4096 and len(active) == db.execute("SELECT COUNT(*) FROM protected_claims").fetchone()[0])
+        generations={}
         for job, state, generation, source, digest, binding, consumed in active:
+            generations[generation]=generations.get(generation,0)+1
             _check(_hex(generation) and source in SOURCES and _hex(digest, _HEX64) and
                    (binding is None or _hex(binding)) and
                    type(consumed) is int and consumed in (0,1) and (not consumed or binding is not None) and
@@ -255,7 +264,17 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
                    type(body) is str and 0 < len(body) <= 16384 and body.isascii() and _hash(body) == digest)
             row = json.loads(body)
             _check(type(row) is dict and set(row) == {"job", "claim", "events", "exit"} and
-                   row["job"][0] == job and row["job"][1] == token and row["job"][2] == "OBSERVED" and row["claim"][2]==request)
+                   row["job"][0] == job and row["job"][1] == token and row["job"][2] == "OBSERVED" and row["claim"][2]==request and _hex(row["claim"][0]))
+            generation=row["claim"][0]
+            generations[generation]=generations.get(generation,0)+1
+        for digest,generation,job,request in db.execute("SELECT round_sha256,generation,job_id,request_sha256 FROM collector_round_claims"):
+            _check(_hex(digest,_HEX64) and _hex(generation) and generation!="0"*32 and
+                   _hex(request,_HEX64) and type(job) is str and 0<len(job)<=200 and generations.get(generation)==1)
+            active=db.execute("SELECT generation,request_sha256 FROM protected_claims WHERE job_id=?",(job,)).fetchall()
+            terminal=db.execute("SELECT request_sha256,payload FROM released_jobs WHERE job_id=?",(job,)).fetchall()
+            _check(len(active)+len(terminal)==1)
+            if active: _check(active==[(generation,request)])
+            else: _check(terminal[0][0]==request and json.loads(terminal[0][1])["claim"][0]==generation)
         self._check_path()
 
     # Do NOT expose these inherited methods as IPC endpoints. Reject direct
@@ -288,18 +307,69 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
                                  evidence.scan, evidence.snapshot, evidence.source_pins.copy(),
                                  evidence.source_owner_pins.copy())
 
+    def claim_round_rehearsal(self, *, expected_store_id, job_id, generation, source, request_sha256,
+                              owner, verify_owner, round_evidence, expected_round_sha256, ram_mib, vram_mib, gpu):
+        """Consume a pinned retained collector rehearsal exactly once; no real authority."""
+        from .governor_collectors import FixtureRound
+        try:
+            _check(type(round_evidence) is FixtureRound and _hex(expected_round_sha256,_HEX64)
+                   and round_evidence.digest()==expected_round_sha256
+                   and round_evidence.store_id==expected_store_id and round_evidence.generation==generation
+                   and _number(round_evidence.deadline) and time.monotonic()<round_evidence.deadline)
+            facts=InventoryEvidence(generation,round_evidence.started_at,round_evidence.reports,
+                round_evidence.scan,round_evidence.snapshot,dict(round_evidence.source_pins),
+                dict(round_evidence.source_owner_pins))
+            _check(tuple(s for s,_,_ in round_evidence.frame_pins)==SOURCES and
+                   len({nonce for _,nonce,_ in round_evidence.frame_pins})==len(SOURCES) and
+                   all(_hex(nonce) and _hex(digest,_HEX64) for _,nonce,digest in round_evidence.frame_pins))
+            return self._claim_rehearsal(expected_store_id=expected_store_id,job_id=job_id,generation=generation,
+                source=source,request_sha256=request_sha256,owner=owner,verify_owner=verify_owner,evidence=facts,
+                ram_mib=ram_mib,vram_mib=vram_mib,gpu=gpu,round_pin=(expected_round_sha256,round_evidence.deadline))
+        except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError,RuntimeError,LookupError,AttributeError):
+            return _hold("round rejected")
+
     def claim_rehearsal(self, *, expected_store_id, job_id, generation, source, request_sha256,
                         owner, verify_owner, evidence, ram_mib, vram_mib, gpu):
+        return self._claim_rehearsal(expected_store_id=expected_store_id,job_id=job_id,generation=generation,
+            source=source,request_sha256=request_sha256,owner=owner,verify_owner=verify_owner,evidence=evidence,
+            ram_mib=ram_mib,vram_mib=vram_mib,gpu=gpu,round_pin=None)
+
+    def _claim_rehearsal(self, *, expected_store_id, job_id, generation, source, request_sha256,
+                        owner, verify_owner, evidence, ram_mib, vram_mib, gpu, round_pin):
         try:
             self._check_expected(expected_store_id, generation, owner)
             _check(source in SOURCES and _hex(request_sha256, _HEX64) and callable(verify_owner))
             facts = self._freeze(evidence)
             _check(facts.generation == generation)
+            def check_inventory(rows, snap, now):
+                if round_pin is not None and time.monotonic()>=round_pin[1]:
+                    return "expired collector round"
+                return self._inventory_check(rows,facts,now,source,owner)
+
+            def record_claim(db):
+                # Legacy-to-legacy rehearsal remains compatible. A retained
+                # generation cannot mix with legacy claims or any other round.
+                _check(not db.execute("SELECT 1 FROM collector_round_claims WHERE generation=?",(generation,)).fetchone())
+                if round_pin is not None:
+                    _check(not db.execute("SELECT 1 FROM protected_claims WHERE generation=? LIMIT 1",(generation,)).fetchone())
+                    for (body,) in db.execute("SELECT payload FROM released_jobs"):
+                        _check(json.loads(body)["claim"][0]!=generation)
+                    _check(time.monotonic()<round_pin[1])
+                claim=(job_id,generation,source,request_sha256,None,0)
+                db.execute("INSERT INTO protected_claims VALUES(?,?,?,?,NULL,0)",claim[:4])
+                _check(db.execute("SELECT job_id,generation,source,request_sha256,binding_id,request_consumed FROM protected_claims WHERE job_id=?",(job_id,)).fetchone()==claim)
+                if round_pin is not None:
+                    pin=(round_pin[0],generation,job_id,request_sha256)
+                    db.execute("INSERT INTO collector_round_claims VALUES(?,?,?,?)",pin)
+                    _check(db.execute("SELECT round_sha256,generation,job_id,request_sha256 FROM collector_round_claims WHERE round_sha256=?",(round_pin[0],)).fetchone()==pin)
+
+            def check_final_round_deadline():
+                _check(time.monotonic()<round_pin[1])
+
             result = self._begin_fixture(job_id=job_id, ram_mib=ram_mib, vram_mib=vram_mib, gpu=gpu,
                 sample=lambda: facts.snapshot, owner=owner, verify_owner=verify_owner,
-                inventory_check=lambda rows, snap, now: self._inventory_check(rows, facts, now, source, owner),
-                record_claim=lambda db: db.execute("INSERT INTO protected_claims VALUES(?,?,?,?,NULL,0)",
-                                                   (job_id, generation, source, request_sha256)))
+                inventory_check=check_inventory,record_claim=record_claim,
+                before_commit=check_final_round_deadline if round_pin is not None else None)
             return {**result, "authorizes_dispatch": False, "releases_resources": False, "inventory_verified": False}
         except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, RuntimeError, LookupError, AttributeError):
             return _hold("claim rejected")

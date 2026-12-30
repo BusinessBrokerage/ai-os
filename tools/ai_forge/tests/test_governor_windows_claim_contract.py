@@ -128,6 +128,115 @@ class ProtectedClaimContractTests(unittest.TestCase):
                 db.execute("SELECT job_id FROM released_jobs ORDER BY job_id").fetchall(),
             )
 
+    def test_old_v4_schema_rejected_without_migration(self):
+        path=self.store.path; identity=self.store.store_id
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("DROP TABLE collector_round_claims")
+            db.commit()
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],4)
+        before=path.read_bytes()
+        with self.assertRaises((ValueError,RuntimeError,sqlite3.Error)):
+            ProtectedClaimRehearsal(path,expected_store_id=identity)
+        self.assertEqual(path.read_bytes(),before)
+
+    def _occupied_evidence(self):
+        facts=self.evidence(); job=Job(self.job,self.owner,self.worker,False)
+        reports=tuple(replace(r,jobs=(job,)) if r.source==self.source else r for r in facts.reports)
+        return replace(facts,reports=reports,scan=replace(facts.scan,processes=(self.owner,self.worker)),source_pins={self.job:self.source})
+
+    def test_round_pin_expiry_replay_and_atomic_rollback(self):
+        from tools.ai_forge.governor_collectors import FixtureRound
+        facts=self.evidence()
+        round_evidence=FixtureRound(self.store.store_id,self.generation,facts.started_at,time.monotonic()+5,
+            facts.reports,facts.scan,facts.snapshot,tuple(facts.source_pins.items()),tuple(facts.source_owner_pins.items()),
+            tuple((source,format(i,"032x"),format(i,"064x")) for i,source in enumerate(SOURCES,1)))
+        def claim_round(**changes):
+            kwargs=dict(**self.common(),source=self.source,round_evidence=round_evidence,
+                        expected_round_sha256=round_evidence.digest(),ram_mib=1,vram_mib=0,gpu=False)
+            return self.store.claim_round_rehearsal(**{**kwargs,**changes})
+        def count_rounds():
+            with closing(sqlite3.connect(self.store.path)) as db:
+                return db.execute("SELECT COUNT(*) FROM collector_round_claims").fetchone()[0]
+        self.check(claim_round(expected_round_sha256="d"*64),"HOLD")
+        expired=replace(round_evidence,deadline=time.monotonic()-1)
+        self.check(claim_round(round_evidence=expired,expected_round_sha256=expired.digest()),"HOLD")
+        bad=replace(round_evidence,store_id="f"*32)
+        self.check(claim_round(round_evidence=bad,expected_round_sha256=bad.digest()),"HOLD")
+        self.assertEqual(count_rounds(),0)
+        owners=iter((self.owner,replace(self.owner,birth="999")))
+        self.check(claim_round(verify_owner=lambda:next(owners)),"HOLD")
+        self.assertEqual(count_rounds(),0);self.assertEqual(self.rows(),([],[]))
+        from unittest.mock import patch
+        # First deadline accepted; expiration is observed under the atomic lock.
+        with patch("tools.ai_forge.governor_windows_claim_contract.time.monotonic",side_effect=[round_evidence.deadline-1,round_evidence.deadline+1]):
+            self.check(claim_round(),"HOLD")
+        self.assertEqual(count_rounds(),0);self.assertEqual(self.rows(),([],[]))
+        token=self.check(claim_round(),"SHADOW_RESERVED")["token"]
+        self.assertEqual(count_rounds(),1)
+        self.check(self.bind(token),"SHADOW_BOUND")
+        self.check(self.claim(job_id="legacy-active",request_sha256="f"*64,evidence=self._occupied_evidence()),"HOLD")
+        self.check(self.consume(token),"SHADOW_REQUEST_CONSUMED")
+        self.check(self.release(token),"SHADOW_RELEASED")
+        self.store=ProtectedClaimRehearsal(self.store.path,expected_store_id=self.store.store_id)
+        # Same exact round + different request and job is still a durable replay.
+        self.check(claim_round(job_id="different",request_sha256="d"*64),"HOLD")
+        changed=replace(round_evidence,frame_pins=tuple((s,n,"f"*64) for s,n,_ in round_evidence.frame_pins))
+        self.assertNotEqual(changed.digest(),round_evidence.digest())
+        self.check(claim_round(job_id="different2",request_sha256="e"*64,round_evidence=changed,
+                               expected_round_sha256=changed.digest()),"HOLD")
+        self.check(self.claim(job_id="legacy-after-round",request_sha256="f"*64),"HOLD")
+        self.assertEqual(count_rounds(),1);self.assertEqual(self.rows(),([],[(self.job,)]))
+
+    def test_round_expiry_after_final_store_verification_rolls_back(self):
+        from tools.ai_forge.governor_collectors import FixtureRound
+        from unittest.mock import patch
+        facts=self.evidence(); now=time.monotonic(); deadline=now+5
+        round_evidence=FixtureRound(self.store.store_id,self.generation,facts.started_at,deadline,
+            facts.reports,facts.scan,facts.snapshot,tuple(facts.source_pins.items()),tuple(facts.source_owner_pins.items()),
+            tuple((source,format(i,"032x"),format(i,"064x")) for i,source in enumerate(SOURCES,1)))
+        checks=[0]; original=self.store._check_store
+        def checked(db):
+            original(db)
+            if db.execute("SELECT 1 FROM collector_round_claims").fetchone():checks[0]+=1
+        def clock():
+            return deadline+1 if checks[0]>=2 else now
+        with patch.object(self.store,"_check_store",side_effect=checked),patch("tools.ai_forge.governor_windows_claim_contract.time.monotonic",side_effect=clock):
+            result=self.store.claim_round_rehearsal(**self.common(),source=self.source,
+                round_evidence=round_evidence,expected_round_sha256=round_evidence.digest(),ram_mib=1,vram_mib=0,gpu=False)
+        self.check(result,"HOLD");self.assertEqual(checks[0],2);self.assertEqual(self.rows(),([],[]))
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM collector_round_claims").fetchone()[0],0)
+
+    def test_legacy_generation_cannot_mix_with_round_and_trigger_rejected(self):
+        from tools.ai_forge.governor_collectors import FixtureRound
+        token=self.check(self.claim(),"SHADOW_RESERVED")["token"]
+        self.check(self.bind(token),"SHADOW_BOUND")
+        active_facts=self._occupied_evidence()
+        active_round=FixtureRound(self.store.store_id,self.generation,active_facts.started_at,time.monotonic()+5,
+            active_facts.reports,active_facts.scan,active_facts.snapshot,tuple(active_facts.source_pins.items()),tuple(active_facts.source_owner_pins.items()),
+            tuple((source,format(i,"032x"),format(i,"064x")) for i,source in enumerate(SOURCES,1)))
+        self.check(self.store.claim_round_rehearsal(**{**self.common(),"job_id":"active-round","request_sha256":"d"*64},
+            source=self.source,round_evidence=active_round,expected_round_sha256=active_round.digest(),ram_mib=1,vram_mib=0,gpu=False),"HOLD")
+        self.check(self.consume(token),"SHADOW_REQUEST_CONSUMED")
+        self.check(self.release(token),"SHADOW_RELEASED")
+        self.store=ProtectedClaimRehearsal(self.store.path,expected_store_id=self.store.store_id)
+        facts=self.evidence()
+        round_evidence=FixtureRound(self.store.store_id,self.generation,facts.started_at,time.monotonic()+5,
+            facts.reports,facts.scan,facts.snapshot,tuple(facts.source_pins.items()),tuple(facts.source_owner_pins.items()),
+            tuple((source,format(i,"032x"),format(i,"064x")) for i,source in enumerate(SOURCES,1)))
+        self.check(self.store.claim_round_rehearsal(**{**self.common(),"job_id":"new-round","request_sha256":"d"*64},
+            source=self.source,round_evidence=round_evidence,expected_round_sha256=round_evidence.digest(),ram_mib=1,vram_mib=0,gpu=False),"HOLD")
+        # Same generation remains valid for legacy-only claims.
+        self.check(self.claim(job_id="legacy-next",request_sha256="e"*64),"SHADOW_RESERVED")
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("CREATE TRIGGER unexpected_delete AFTER INSERT ON collector_round_claims BEGIN DELETE FROM collector_round_claims WHERE round_sha256=NEW.round_sha256; END")
+            db.commit()
+            before=db.execute("SELECT job_id,state FROM managed_jobs").fetchall()
+        self.check(self.claim(job_id="legacy-trigger",request_sha256="f"*64),"HOLD")
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT job_id,state FROM managed_jobs").fetchall(),before)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM collector_round_claims").fetchone()[0],0)
+
     def test_exact_claim_bind_release_and_replay(self):
         token = self.check(self.claim(), "SHADOW_RESERVED")["token"]
         # Stale complete inventory must not claim twice even with headroom.

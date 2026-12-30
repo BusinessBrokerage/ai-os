@@ -1,5 +1,6 @@
 """Read-only, one-shot collector rounds. No listener, key storage or admission."""
 from dataclasses import asdict, dataclass, field
+import hashlib
 import hmac
 import json
 import secrets
@@ -8,7 +9,7 @@ import time
 
 from .governor import _number
 from .governor_inventory import (
-    CLOCK_SKEW_SECONDS, Job, Report, SOURCES, _identity, reconcile_inventory,
+    CLOCK_SKEW_SECONDS, Job, Report, SOURCES, _compare, _identity, reconcile_inventory,
 )
 from .governor_ipc import MAX_FRAME, _object_no_duplicates
 from .governor_jobs import ProcessIdentity
@@ -63,6 +64,29 @@ def _decode(frame, pin, source, generation, challenge, issued):
     return Report(source, generation, data["captured_at"], True, tuple(jobs))
 
 
+@dataclass(frozen=True)
+class FixtureRound:
+    """Immutable rehearsal evidence only; no native/authenticated authority.
+
+    No keys, channel handles or raw frames are retained. Digest binding is
+    checked by a separate explicitly pinned consumer, never a request parser.
+    """
+    store_id: str
+    generation: str
+    started_at: float
+    deadline: float
+    reports: tuple
+    scan: object
+    snapshot: object
+    source_pins: tuple
+    source_owner_pins: tuple
+    frame_pins: tuple
+
+    def digest(self):
+        return hashlib.sha256(_json(asdict(self))).hexdigest()
+
+
+
 class CollectorBroker:
     """Fixture broker. Controller supplies independent pins and trusted IPC adapters.
 
@@ -83,6 +107,7 @@ class CollectorBroker:
         self._generation = secrets.token_hex(16)
         self._started_at = time.time()
         self._lock = threading.Lock()
+        self._round_retained = False
 
     @property
     def generation(self):
@@ -93,16 +118,31 @@ class CollectorBroker:
         return self._started_at
 
     def observe(self, channels, *, store, expected_store_id, source_pins, snapshot, scan):
+        return self._observe(channels, store=store, expected_store_id=expected_store_id,
+                             source_pins=source_pins, snapshot=snapshot, scan=scan)[0]
+
+    def collect_fixture_round(self, channels, *, store, expected_store_id, source_pins, snapshot, scan):
+        """Separate retained rehearsal path; never expose this as a live endpoint."""
+        return self._observe(channels, store=store, expected_store_id=expected_store_id,
+                             source_pins=source_pins, snapshot=snapshot, scan=scan, retain=True)
+
+    def _observe(self, channels, *, store, expected_store_id, source_pins, snapshot, scan, retain=False):
         hold = {"mode": "shadow_collectors", "decision": "HOLD", "consistent": False,
                 "inventory_verified": False, "authorizes_dispatch": False, "releases_resources": False}
         if not self._lock.acquire(blocking=False):
-            return {**hold, "reason": "round already active"}
+            return {**hold, "reason": "round already active"}, None
         try:
+            if retain and self._round_retained:
+                return {**hold,"reason":"generation already retained"},None
             if type(channels) is not dict or set(channels) != set(SOURCES):
-                return {**hold, "reason": "missing or unexpected collector"}
+                return {**hold, "reason": "missing or unexpected collector"}, None
             channels = channels.copy()
+            if type(source_pins) is not dict or len(source_pins)>4096:
+                raise ValueError("invalid source map")
+            source_pins=source_pins.copy()
             deadline = time.monotonic() + 5
             reports = []
+            frame_pins = []
             collector_pids = {pin.process.pid for pin in self._pins.values()}
             for source in SOURCES:
                 channel, pin = channels[source], self._pins[source]
@@ -115,20 +155,39 @@ class CollectorBroker:
                 if any(job.worker.pid in collector_pids for job in report.jobs):
                     raise ValueError("collector cannot also be a worker")
                 reports.append(report)
-            result = reconcile_inventory(store, expected_store_id=expected_store_id,
-                                         reports=tuple(reports), scan=scan, snapshot=snapshot,
-                                         generation=self.generation, started_at=self.started_at,
-                                         source_pins=source_pins)
+                frame_pins.append((source, challenge, hashlib.sha256(frame).hexdigest()))
+            if retain:
+                # Explicit v4 rehearsal only; ordinary advisory observe API is unchanged.
+                from .governor_windows_claim_contract import ProtectedClaimRehearsal
+                if type(store) is not ProtectedClaimRehearsal or store.store_id != expected_store_id:
+                    raise ValueError("wrong rehearsal store")
+                reason=_compare(store.inventory_rows_fixture(),tuple(reports),scan,snapshot,
+                                self.generation,self.started_at,time.time(),source_pins)
+                result={**hold,"consistent":not reason,"reason":reason}
+            else:
+                result = reconcile_inventory(store, expected_store_id=expected_store_id,
+                                             reports=tuple(reports), scan=scan, snapshot=snapshot,
+                                             generation=self.generation, started_at=self.started_at,
+                                             source_pins=source_pins)
             for source in SOURCES:
                 _check_peer(channels[source], self._pins[source], deadline)
             now = time.time()
             if any(not -CLOCK_SKEW_SECONDS <= now - sample.captured_at <= 5
                    for sample in (*reports, snapshot, scan)):
                 raise ValueError("expired collector round")
-            return {**result, "mode": "shadow_collectors"}
+            retained=None
+            if retain and result["consistent"]:
+                retained=FixtureRound(expected_store_id,self.generation,self.started_at,deadline,
+                    tuple(reports),scan,snapshot,tuple(sorted(source_pins.items())),
+                    tuple((s,self._pins[s].process) for s in SOURCES),tuple(frame_pins))
+                retained.digest()  # ensure canonical serializability before returning
+                if time.monotonic() >= deadline:
+                    raise ValueError("expired retained round")
+                self._round_retained=True
+            return {**result, "mode": "shadow_collectors"}, retained
         except Exception:
             # Transport errors may contain private payloads. Never return partial reports.
-            return {**hold, "reason": "collector round rejected"}
+            return {**hold, "reason": "collector round rejected"}, None
         finally:
             self._lock.release()
 

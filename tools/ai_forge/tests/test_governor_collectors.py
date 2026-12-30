@@ -73,6 +73,46 @@ class CollectorTests(unittest.TestCase):
         self.observe()
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_retained_round_requires_v4_and_complete_exchange(self):
+        from tools.ai_forge.governor_windows_claim_contract import ProtectedClaimRehearsal
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        store=ProtectedClaimRehearsal.create_rehearsal(Path(temp.name)/"v4.sqlite")
+        def collect(target):
+            now=time.time()
+            return self.broker.collect_fixture_round(self.channels,store=target,expected_store_id=target.store_id,
+                source_pins={},snapshot=Snapshot(now,8000,7000,6000,500,"external",True),
+                scan=HostScan(self.broker.generation,now,True,(),()))
+        result,round_evidence=collect(store)
+        self.assertTrue(result["consistent"]);self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(len(round_evidence.digest()),64)
+        self.assertEqual(tuple(s for s,_,_ in round_evidence.frame_pins),SOURCES)
+        self.assertEqual(round_evidence.source_pins,())
+        self.assertEqual(tuple(s for s,_ in round_evidence.source_owner_pins),SOURCES)
+        before=[len(ch.challenges) for ch in self.channels.values()]
+        replay,none=collect(store)
+        self.assertIsNone(none);self.assertEqual(replay["reason"],"generation already retained")
+        self.assertEqual([len(ch.challenges) for ch in self.channels.values()],before)
+        self.observe(True)  # legacy advisory round remains compatible
+        self.broker=CollectorBroker(self.pins)
+        self.assertIsNone(collect(self.store)[1])
+        self.channels["forge"].changes={"complete":False}
+        self.assertIsNone(collect(store)[1])
+
+    def test_round_expired_after_digest_is_not_retained(self):
+        from tools.ai_forge.governor_collectors import FixtureRound
+        from tools.ai_forge.governor_windows_claim_contract import ProtectedClaimRehearsal
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        store=ProtectedClaimRehearsal.create_rehearsal(Path(temp.name)/"v4.sqlite")
+        original=FixtureRound.digest; monotonic=time.monotonic; expired=[False]
+        def digest(round_evidence):
+            value=original(round_evidence);expired[0]=True;return value
+        now=time.time()
+        with patch.object(FixtureRound,"digest",digest),patch("tools.ai_forge.governor_collectors.time.monotonic",side_effect=lambda:monotonic()+(100 if expired[0] else 0)):
+            result,retained=self.broker.collect_fixture_round(self.channels,store=store,expected_store_id=store.store_id,
+                source_pins={},snapshot=Snapshot(now,8000,7000,6000,500,"external",True),
+                scan=HostScan(self.broker.generation,now,True,(),()))
+        self.assertFalse(result["consistent"]);self.assertIsNone(retained);self.assertFalse(self.broker._round_retained)
+
     def test_signed_report_cannot_claim_another_collector_owner_or_worker(self):
         # A valid signature authenticates the source, not a foreign process.
         owner = self.pins["forge"].process
