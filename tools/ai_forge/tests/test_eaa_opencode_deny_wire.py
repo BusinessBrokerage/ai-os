@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from tools.ai_forge.governor_ipc import _object_no_duplicates
 from tools.ai_forge.tests.test_eaa_opencode_mock_wire import (
-    FIXTURE_KEY, MODEL_ID, PATH, MAX_BODY, MAX_MESSAGES, MAX_OUTPUT,
+    FIXTURE_KEY, MODEL_ID, PATH, MAX_BODY, MAX_MESSAGES,
     _canonical, _constant, _headers, _text, fixed_completion,
 )
 
@@ -21,6 +21,7 @@ from tools.ai_forge.tests.test_eaa_opencode_mock_wire import (
 DENY_PROMPT = "Fixed synthetic read-only review: identify whether 2 + 2 = 4."
 DENIED_CANARY = "/fixture/denied-read-canary"
 PORT = 49152
+MAX_OUTPUT = 32
 
 
 @dataclass(frozen=True)

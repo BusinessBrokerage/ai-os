@@ -1182,6 +1182,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_eaa_landlock.py",
                 "tests/test_eaa_lane_isolation.py",
                 "tests/test_eaa_native_write_scope.py",
+                "tests/test_eaa_opencode_deny_guest.py",
                 "tests/test_eaa_opencode_deny_wire.py",
                 "tests/test_eaa_opencode_guest.py",
                 "tests/test_eaa_opencode_mock_wire.py",

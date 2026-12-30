@@ -27,6 +27,8 @@ NATIVE_OPT_IN = 'AIOS_EAA_NATIVE_INIT'
 NATIVE_MARKER = 'ONE_OFFLINE_NATIVE_INITIALIZE'
 SESSION_OPT_IN = 'AIOS_EAA_NATIVE_SESSION'
 SESSION_MARKER = 'ONE_OFFLINE_NATIVE_SESSION_NO_PROMPT'
+OFFER_OPT_IN = 'AIOS_EAA_NATIVE_OFFER'
+DENY_TEXT_OPT_IN = 'AIOS_EAA_NATIVE_DENY_TEXT'
 RUNTIME = Path('/root/eaa-acp-runtime/opencode')
 RUNTIME_SHA256 = 'e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f'
 RUNTIME_SIZE = 271288496
@@ -51,6 +53,8 @@ os.execve(sys.argv[2],[sys.argv[2],'acp'],os.environ)
 
 
 def require_native_guest(create_session=False):
+    if any(os.environ.get(key) for key in (OFFER_OPT_IN, DENY_TEXT_OPT_IN)):
+        raise RuntimeError('conflicting native prompt fixture authorization')
     if create_session:
         if os.environ.get(SESSION_OPT_IN) != SESSION_MARKER or os.environ.get(NATIVE_OPT_IN):
             raise RuntimeError('separate native session authorization required')

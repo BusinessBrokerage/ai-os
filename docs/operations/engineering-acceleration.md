@@ -1205,3 +1205,19 @@ provider request or dispatch was launched. Native deny behavior, fallback,
 quota and process/permission enforcement remain HOLD. PIR verify.command:
 deterministic fixture tests only; actual hosted inference and native sandbox
 measurements remain UNMEASURED.
+
+### Deny-text ACP fixture (source-only)
+
+A separate exclusively opted-in offline fixture reuses the bounded ACP parser,
+private config, Landlock proof, pinned process tree, cgroup cleanup and pidfd
+exit checks. The fixed mock response is text only, with one request, no offered
+tools, no provider and a hard synthetic wire cap of 32 output tokens. Native
+initialize/session, offer-only and deny-text modes reject conflicting
+authorizations before guest/runtime/socket work. Pure regressions verify
+guards, closed configuration and completion/diagnostic parsing. Even a future
+native text success only establishes the captured exchange, not effective
+adversarial runtime tool denial, subscription quota, live provider/fallback
+control, or dispatch authority. No guest launch in these source tests; native
+retry requires a fresh pinned seed, separately authorized offline test and
+rechecked host resource limits. PIR: verify.command; verify.sandbox, host.ram,
+host.vram native execution UNMEASURED.

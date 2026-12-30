@@ -29,14 +29,14 @@ from tools.ai_forge.tests.test_eaa_opencode_mock_wire import (
     OfferOnlyMockWire,
 )
 
-OPT_IN = 'AIOS_EAA_NATIVE_OFFER'
+OPT_IN = native.OFFER_OPT_IN
 MARKER = 'ONE_OFFLINE_MOCK_WIRE_OFFER_ONLY'
 DEADLINE = 35
 
 
 def require_offer_guest():
     if (os.environ.get(OPT_IN) != MARKER or os.environ.get(native.NATIVE_OPT_IN)
-            or os.environ.get(native.SESSION_OPT_IN)):
+            or os.environ.get(native.SESSION_OPT_IN) or os.environ.get(native.DENY_TEXT_OPT_IN)):
         raise RuntimeError('separate exclusive native offer-only authorization required')
     if os.environ.get(write_scope.OPT_IN) != write_scope.MARKER:
         raise RuntimeError('separate native write-scope authorization required')
