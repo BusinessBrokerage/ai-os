@@ -3,6 +3,8 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import stat
+import ctypes
+import os
 from pathlib import Path
 from dataclasses import replace
 from unittest.mock import patch
@@ -74,5 +76,45 @@ class Fresh(unittest.TestCase):
                     with self.assertRaises(PermissionError):p._initialize_retained_empty(lease,identity,path)
                     self.assertTrue(lease.closed);self.assertTrue(lease.poisoned);self.assertTrue(path.exists())
                     if fault=='committed_clean':self.assertGreater(path.stat().st_size,0)
+
+@unittest.skipUnless(os.name == "nt", "Windows duplicate handle unit test")
+class NativeDuplicateStat(unittest.TestCase):
+    def test_readonly_disposable_handle_stat_and_ownership(self):
+        """Ordinary temp file only; no protected roots or provisioning."""
+        import msvcrt
+        from ctypes import wintypes as w
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ordinary-empty.bin"
+            path.touch(exist_ok=False)
+            api = p._ProvisionApi()
+            original = api.open(str(path))  # OPEN_EXISTING, read-only, no delete sharing
+            try:
+                before = p._stat_pin(path.lstat(), empty=True)
+                original_info = m._FI()
+                api.check(api.GetFileInformationByHandle(original, ctypes.byref(original_info)))
+                real_open = msvcrt.open_osfhandle
+                for _ in range(2):
+                    # Observe the actual duplicate handed to CRT without replacing
+                    # DuplicateHandle, fstat, or close behavior.
+                    with patch.object(msvcrt, "open_osfhandle", wraps=real_open) as transfer:
+                        duplicate_info = api.stat_duplicate(original)
+                    transfer.assert_called_once()
+                    duplicate = transfer.call_args.args[0]
+                    self.assertNotEqual(duplicate, original)
+                    flags = w.DWORD()
+                    self.assertFalse(api.GetHandleInformation(duplicate, ctypes.byref(flags)))
+                    self.assertEqual(ctypes.get_last_error(), 6)  # ERROR_INVALID_HANDLE
+                    api.check(api.GetHandleInformation(original, ctypes.byref(flags)))
+                    self.assertEqual(flags.value & 1, 0)  # still noninheritable
+                    self.assertEqual(p._stat_pin(duplicate_info, empty=True), before)
+                    self.assertEqual(p._stat_pin(path.lstat(), empty=True), before)
+                    current_info = m._FI()
+                    api.check(api.GetFileInformationByHandle(original, ctypes.byref(current_info)))
+                    self.assertEqual((current_info.volume, current_info.index_high, current_info.index_low),
+                                     (original_info.volume, original_info.index_high, original_info.index_low))
+            finally:
+                api.check(api.CloseHandle(original))
+
 
 if __name__=='__main__':unittest.main()

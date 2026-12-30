@@ -2669,3 +2669,10 @@ without deletion, retry or recovery. Both native entrypoints remain disabled.
 The focused 51-test storage suite uses pure metadata and disposable SQLite only;
 actual Windows fstat identity, native ACL/handle sharing and the protected
 provisioning lifecycle require separate verification. No dispatch authority.
+
+A Windows-only ordinary disposable-file regression confirms two actual
+DuplicateHandle-to-CRT stat handoffs match independent path identity. The
+retained original handle remains noninheritable and usable; each duplicate
+is closed (ERROR_INVALID_HANDLE). This is native ABI/ownership evidence for an
+ordinary file only, not protected-root provisioning, ACL, SQLite-share, broker
+or dispatch authority evidence.
