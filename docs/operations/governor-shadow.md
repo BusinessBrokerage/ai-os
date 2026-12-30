@@ -2535,3 +2535,20 @@ The pure test exercises identity, byte, ACL, root creation, SID, freshness
 and absence rejection. No fixture stage, account, SCM, or model launched.
 PIR verify.command deterministic test only; native latency, host.ram and
 host.vram UNMEASURED. W3-B/C and W4 remain HOLD.
+
+#### Studio bounded local proposal contract (source only)
+
+`scripts/eaa_studio_proposal.py` reconstructs a one-attempt single-file
+manifest and exact typed Git-pinned queue row, builds a bounded canonical
+public model prompt without the private verify command or full capsule,
+and checks route, request, resource-receipt shape, deadline, token accounting,
+zero external requests/cost, absence of fallback/application, and output hash.
+The exact candidate validator checks a confined function-body edit without
+applying it. Synthetic receipts remain HOLD, never proof of authentication,
+reservation, release or success. Real tokenizer/template measurement,
+independent public-content review, one-shot authenticated protected broker
+claim, process/job ownership, fresh telemetry and reconciled release are
+mandatory before a real local request. The existing apply-and-fallback
+Studio handler is not used. No route, queue, endpoint or model execution
+was activated. PIR verify.command deterministic test only; inference,
+actual token usage and host resource evidence UNMEASURED.
