@@ -2786,3 +2786,22 @@ cleanup remains independent of admission freshness. No IPC, stage mutation,
 service, model or workload has been launched by this source-only increment.
 PIR: stage-operation latency, host telemetry and transfer overhead remain
 UNMEASURED; the pure harness is not native stage throughput evidence.
+
+### Pure W3-B stage-observation bridge (candidate)
+
+The isolated synthetic bridge maps all six existing preflight values plus
+explicit StageRemove and FinalVerify to the phase gate. Each phase requests
+one synthetic nonce and receipt; subsequent checks consume the existing
+window and direct RAM facts, without relabeling or renewing it. Provider or
+clock exceptions, missing data and invalid phase mapping permanently poison
+the bridge. Native activation is explicitly rejected. The fake Operations
+harness exercises the complete shape and provider failures in every phase,
+including exact owned-account cleanup independently of admission freshness,
+and no uncertain stage removal or retry. This is not a native adapter,
+authenticated peer or telemetry proof, launch permission, or release evidence.
+The real adapter must independently bracket observations with retained peer
+and controller checks, use direct RAM-only capture on a conservative receiver
+clock, and verify remaining freshness after identity overhead. If the five-
+second window expires, HOLD and preserve exact ownership evidence; do not
+silently extend it. PIR transport latency, native stage timing and resource
+measurements remain UNMEASURED.
