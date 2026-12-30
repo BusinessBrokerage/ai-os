@@ -1217,6 +1217,8 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_governor_windows_w3b_stage_observation_bridge.py",
                 "tests/test_governor_windows_w3b_stage_observation_gate.py",
                 "tests/test_governor_windows_w3b_stage_frame.py",
+                "tests/test_governor_windows_w3b_stage_frame_csharp.py",
+                "tests/test_governor_windows_w3b_stage_frame_cpp.py",
                 "tests/w3b_stage_frame_reference.py",
                 "tests/test_governor_windows_w3b_stage_receipt.py",
                 "tests/test_governor_windows_w3b_startup.py",

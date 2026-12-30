@@ -2824,3 +2824,13 @@ the same vectors and independently verify retained identities, direction,
 full transfer deadlines, stage and final close/exit evidence. No native
 activation, service/account changes or model calls. PIR verify.command
 only; native stage/relay measurements and trust remain UNMEASURED/HOLD.
+
+The C# and C++17 pure fixtures now consume the same tracked JSON vector
+source through generated deterministic harnesses, with warnings treated as
+errors. Cross-language conformance tests exercise byte-for-byte canonical
+frames, bounded decimal parsing, nonces, freshness and explicit synthetic
+final verification. These test-only classes expose no native transport,
+peer authentication, permission or telemetry interfaces. Successful
+conformance does not authorize or certify the future native relay or close
+lifecycle. No model calls, no account/service launch. PIR verify.compile
+and verify.command are deterministic fixture checks only.
