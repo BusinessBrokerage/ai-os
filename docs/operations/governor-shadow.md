@@ -2677,7 +2677,7 @@ is closed (ERROR_INVALID_HANDLE). This is native ABI/ownership evidence for an
 ordinary file only, not protected-root provisioning, ACL, SQLite-share, broker
 or dispatch authority evidence.
 
-#### Normal-sampling / native-consent canary (compile and pure evidence only)
+#### Normal-sampling / native-consent canary (bounded native evidence below)
 
 The NVIDIA System32 NVML entry is a hard-linked loader. No exemption to the
 generic protected file pin is granted; the high branch does not load it,
@@ -2700,9 +2700,9 @@ no system ACL repair or generic startup path change is permitted.
 The normal-sampling candidate is compiled (never executed by CI) with hardened
 x64 native imports and separate C# actor entrypoint. Four pure harnesses
 exercise phase, identity/frame shape, expiry, malformed inputs and close
-classification. Native IPC behavior, exact protected staging and cleanup
-remain unmeasured; separate human authorization and an actual canary are
-required. This is not W3-B stage lifecycle evidence, W3-C or W4 evidence,
+classification. The initial CI evidence did not measure native IPC behavior or
+protected staging. The separately authorized bounded native canary is recorded
+below. This is not W3-B stage lifecycle evidence, W3-C or W4 evidence,
 performance improvement, or local dispatch authority.
 
 ### Native observation canary attempt (2026-12-30)
@@ -2739,3 +2739,30 @@ including ACL/mode readback, immediate close and exact absence. No client,
 UAC, actor or protected directory mutation in the unit. This is native pipe
 primitive evidence, not completed startup handshake or dispatch evidence.
 Fresh corrected package and separate authorization are still required.
+
+### Corrected native observation canary completed (2026-12-30)
+
+At checkpoint 148 (`af3a687`), fresh run
+`c12a42b19da94617bd3ebe71931b05cf` was separately authorized for staging
+and for one native execution. Independent checks verified exact owner and
+protected DACLs, trusted ancestors, four SHA-256 pins, direct retained file
+identities and single links, and an empty dedicated TEMP. The parent ran under
+the filtered-medium token and exited with expected observation-only HOLD 46
+after 19.734 s. The pinned success path requires PRE, POST-UAC and POST-SHIM
+fresh samples, authenticated consent exchange, retained actor/shim identities
+and exact exits, pipe absence, and final bundle/memory verification; error
+paths cannot return 46. Independent post-run census found zero matching
+processes and pipes and zero TEMP entries. No model, account, service or
+real workload was dispatched. Before/after RAM 10,428.9 / 10,701.5 MiB,
+VRAM 491 / 491 MiB; these are snapshots, not peak or performance evidence.
+
+Ordinary local receipt `NATIVE-CANARY-RESULT.json` in the run's review
+directory has SHA-256
+`2f190bb666b024d37b7d760af6d7169720ecda652b915ce4eff02618bd8d2e59`.
+Parent SHA-256 `b97f173e5c372ff87c0ae933b3f880b1e2ae39ac18729533fb092550425dd045`;
+manifest SHA-256 `d9333ab68623fac4c8fcf25f5304f1cc41a00bb431030460b6dce4eff92af91d`.
+Preserve the two protected roots and earlier failed runs, do not replay or
+clean them without specific authorization. This supports only the bounded
+native consent/sampling canary. W3-B protected lifecycle, W3-C SCM lifecycle,
+protected shared reservation store, W4 and real local dispatch remain HOLD.
+Readiness 38/100, release HOLD, approval AWAITING_HUMAN are unchanged.
