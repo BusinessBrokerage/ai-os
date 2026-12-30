@@ -2423,7 +2423,7 @@ independent normal-shell account enumeration and direct SAM status 2221
 confirmed absence. The original failed journal and launch package are
 retained; no removal receipt or successful archive was manufactured.
 The original executable must not be replayed. A corrected native run requires
-fresh staging, review and authorization. W3-A and W4 remain HOLD; no service,
+fresh staging, review and authorization. At that point W3-A and W4 remained HOLD; no service,
 model dispatch, inventory, release promotion or automatic recovery authority.
 PIR verify.command/host.ram/host.vram native component evidence remains
 UNMEASURED; the failed attempt's point observations are not peak measurements.
@@ -2445,7 +2445,7 @@ SID/ACL interpretation after account removal, and retain four exact object
 identities and hashes. The stage evidence namespace must be protected and
 separate from the six-state account journal; these are not implemented
 native receipts. A pure result never authorizes dispatch or proves complete
-inventory. W3-A native corrected test and W4 remain HOLD. PIR
+inventory. At contract preparation W3-A native corrected test and W4 remained HOLD. PIR
 verify.command deterministic test only, native verify.command, host.ram
 and host.vram UNMEASURED.
 
@@ -2464,6 +2464,36 @@ precede lease release. The existing native lifecycle class has start/stop
 rights and is unsuitable unchanged; a separate narrow adapter and actual
 OS-known path/identity and query proofs are required. Synthetic match
 remains HOLD and proves no native service, inventory or dispatch. Native
-W3-A, W3-B, W3-C and W4 remain separately gated. PIR verify.command
+W3-B, W3-C and W4 remain separately gated. PIR verify.command
 deterministic test only; native verify.command, host.ram and host.vram
 UNMEASURED.
+
+
+#### W3-A corrected native account-only control (2026-12-30)
+
+One fresh separately authorized run `cab417647ec444b0967c44cf1018bf84`
+used the corrected account-only executable built at `1988d6b` (all ten
+source pins unchanged at `0d6fdcd`). The protected two-file stage matched
+its pinned hashes, exact ACLs and single-link direct paths. The original
+failed run was not replayed. Native parent exit 0 in 12.48 s:
+`W3A_CONTROL_PASS account_only=true dispatch=false inventory=false native_service=false numerical_evidence=false`.
+The separately elevated read-only inspection matched exact six receipt
+names plus archive manifest, protected ACLs, receipt SHA-256 values,
+consistent account/controller/journal fields and all zero process pins.
+A normal-shell direct SAM observation returned 2221, SCM 1060, original
+journal and fixture paths error 2, both pipes error 2; only the protected
+account evidence archive and executable stage remain. The original failed
+journal is retained separately. The archive inspection did not independently
+re-observe native file IDs; do not broaden its evidence beyond its checks.
+
+Local ignored receipts: `native-control-receipt.json` SHA-256
+`5bd45a4f0166d4e6c3c8bc902db636196fadd39c466b4b3e2dee8650bd7bffea`,
+`independent-archive-readback.json` SHA-256
+`9788f4acbbd071edb9b7b2c6342875f4c1b552e73a4008d52fe52f6ad92d6ae7`
+under `state/governor-principal-test/w3a-account-cab417647ec444b0967c44cf1018bf84/`.
+The before/after host samples (RAM 10816.3/11205.9 MiB, VRAM 494/494 MiB)
+are not peaks or trusted inventory; native numerical evidence stays
+UNMEASURED. W3-A account-only control PASS; W3-B/C and W4 remain HOLD.
+No service was registered or started, no model dispatched, no circuit
+reset, release or authority change. W3-B/C native phases require their own
+review and explicit authorization; readiness remains 38/100 and release HOLD.
