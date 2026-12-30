@@ -13,8 +13,21 @@ class W3CNeverStartedJournalTests(unittest.TestCase):
                     "v4.0.30319" / "csc.exe")
         if not compiler.is_file():
             self.skipTest("Windows Framework x64 compiler unavailable")
-        source = (Path(__file__).resolve().parents[1] / "fixtures" /
-                  "windows_service_w3c_contract.cs")
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        gac = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "assembly" / "GAC_MSIL"
+        assembly_names = ("System.Management.Automation", "Microsoft.PowerShell.Commands.Management",
+                          "Microsoft.PowerShell.Security", "Microsoft.PowerShell.Commands.Utility")
+        assemblies = [gac / n / "v4.0_3.0.0.0__31bf3856ad364e35" / (n + ".dll")
+                      for n in assembly_names]
+        if not all(p.is_file() for p in assemblies):
+            self.skipTest("Inbox Windows PowerShell Framework dependencies unavailable")
+        sources = [fixtures / f"windows_service_{name}.cs" for name in (
+            "stage_host", "host_guard", "host_watchdog", "token_groups", "elevated_telemetry",
+            "account", "recovery_root", "w3b_contract", "w3b_evidence", "w3b_native_boundary",
+            "w3b_stage_journal", "w3b_outer", "w3c_contract", "w3c_journal",
+            "w3c_native_journal_boundary", "w3c_scm",
+        )]
+        stage = fixtures / "windows_service_staging.ps1"
         harness = r'''using System;
 using C=FixtureW3CNeverStartedService;
 class W3CPure {
@@ -124,18 +137,38 @@ class W3CPure {
         s.Registered.Images.Candidates=3;s.Registered.Images.Inspected=3;RejectJournal(()=>j.Finalize(s));Check(fake.Writes==6,"substituted past census accepted");
     }
 
-    static int Main(){JournalTests();return 0;}
+    static void NativeBoundaryLatchPure(){
+        var b=Binding(); var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var t=typeof(W3BProtectedBoundaryDraft).GetNestedType("W3CJournalBoundary",System.Reflection.BindingFlags.NonPublic);
+        var ctor=t.GetConstructor(flags,null,new[]{typeof(W3CNeverStartedJournalDraft.Binding),typeof(Action<W3CNeverStartedJournalDraft.Binding,bool>)},null);
+        Action<W3CNeverStartedJournalDraft.Binding,bool> never=(binding,create)=>{throw new Exception("must not reach callback");};
+        foreach(bool root in new[]{true,false}){
+            object o=ctor.Invoke(new object[]{b,never});var io=(W3CNeverStartedJournalDraft.Boundary)o;
+            // Null binding short-circuits Same() before any host/native check.
+            if(root)RejectJournal(()=>io.CreateNewRoot(null));else RejectJournal(()=>io.WriteNewAndFlush(null,"invalid",new byte[]{1}));
+            Check((bool)t.GetField("failed",flags).GetValue(o),"failure not latched");
+            if(root)Check((bool)t.GetField("rootAttempted",flags).GetValue(o),"root attempt not latched");
+            RejectJournal(()=>io.CreateNewRoot(null));
+            ((IDisposable)o).Dispose();
+        }
+    }
+    static int Main(){JournalTests();NativeBoundaryLatchPure();return 0;}
 }'''
         with tempfile.TemporaryDirectory(prefix="aios-w3c-pure-") as directory:
             test = Path(directory) / "W3CPure.cs"
             test.write_text(harness, encoding="utf-8")
             exe = Path(directory) / "pure.exe"
             built = subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64",
-                                    "/warnaserror+", f"/out:{exe}", str(test), str(source), str(source.with_name("windows_service_w3c_journal.cs"))],
+                                    "/warnaserror+", "/main:W3CPure", f"/out:{exe}",
+                                    f"/resource:{stage},Aios.Governor.Stage.ps1",
+                                    *[f"/reference:{p}" for p in assemblies],
+                                    str(test), *map(str, sources)],
                                    cwd=directory, capture_output=True, text=True, timeout=30)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            # This assembly links only the pure comparator, journal and synthetic
-            # harness: no P/Invoke, account/SCM, launcher, or native fixture.
+            # The only entry point is the pure regression harness. The
+            # private boundary receives deliberately null binding, and the
+            # guard short-circuits before any native/host operation. SCM
+            # adapter and stage/account methods are linked, never invoked.
             checked = subprocess.run([str(exe)], cwd=directory, capture_output=True,
                                      text=True, timeout=5)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)

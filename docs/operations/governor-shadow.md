@@ -2600,3 +2600,31 @@ exclusive broker lock, independent six-source observations, authenticated
 process and retained job handles still require native implementation and
 verification. W4 and Studio dispatch remain HOLD; no model invoked and
 native PIR measurements remain UNMEASURED.
+
+
+#### W3-C native journal-bound SCM adapter and protected store lease (source only)
+
+The W3-C adapter links the seven-record journal to a private, retained-handle
+protected journal boundary and a never-started service adapter. Authentication
+and transition failures latch permanently; the native boundary has no accepted
+controller/launcher route. Compilation and pure harness testing do not prove
+SCM registration, deletion, authorization or cleanup on Windows. The separate
+Windows protected-store lease prepares existing-file-only observation of the
+run-derived service identity, exact root/DB/lock pins, exclusive lock and sidecar
+metadata. Any observation failure permanently poisons the lease; close remains
+available. No SQLite recovery, store creation, IPC, or real dispatch is enabled.
+Independent provisioning, native ACL/share verification, protected startup,
+trusted telemetry and reconciled ownership remain mandatory. PIR verify.command
+is compile/pure test evidence only; native latency, host RAM and VRAM remain
+UNMEASURED. W3-B/C, W4 and Studio local dispatch remain HOLD.
+
+#### W3-B native startup bootstrap (compiled HOLD-only source)
+
+The x64 bootstrap source rejects absent independent pins, requires a fresh
+normal-parent consent handshake and retains the exact parent identity. Its
+entrypoint remains HOLD-only. Child ownership journal and atomic Job Object
+assignment primitives are compiled, but process creation/resume is unreachable
+from this entrypoint. Pure C++ rejection tests and PE direct-import/hardening
+checks pass; transitive loader security, parent-side authentication, protected
+journal lifecycle, child control, cleanup and native runtime evidence are not
+established. No elevated or native bootstrap was invoked. W3-B remains HOLD.
