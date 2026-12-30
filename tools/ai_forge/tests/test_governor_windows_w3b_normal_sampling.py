@@ -11,6 +11,25 @@ from tools.ai_forge.tests import test_governor_windows_w3b_startup as startup
 
 @unittest.skipUnless(os.name == "nt", "Windows MSVC x64 compiler required")
 class W3BNormalSamplingNativeTests(unittest.TestCase):
+    def test_native_self_handle_read_only(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        parent = (fixtures / "windows_service_w3b_native_sampling_parent.hpp").read_text(encoding="utf-8")
+        self.assertNotRegex(parent, r"(?:process_birth|exact_role_process)\(GetCurrentProcess\(")
+        with tempfile.TemporaryDirectory(prefix="aios-w3b-self-handle-") as temp:
+            binary = Path(temp) / "self-handle.read-only.exe"
+            built = subprocess.run(
+                [str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc",
+                 "/MT", "/guard:cf", "/DUNICODE", "/D_UNICODE",
+                 str(fixtures / "test_w3b_native_self_handle.cpp"), f"/Fe:{binary}",
+                 "/link", "/DEPENDENTLOADFLAG:0x800", "/DYNAMICBASE", "/NXCOMPAT", "/Brepro"],
+                cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            # Entry executes only self-query/synchronize, not the canary.
+            result = subprocess.run([str(binary)], cwd=temp, capture_output=True,
+                                    text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_native_parent_compile_imports_and_pure_protocol(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"

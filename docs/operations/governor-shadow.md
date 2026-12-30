@@ -2704,3 +2704,20 @@ classification. Native IPC behavior, exact protected staging and cleanup
 remain unmeasured; separate human authorization and an actual canary are
 required. This is not W3-B stage lifecycle evidence, W3-C or W4 evidence,
 performance improvement, or local dispatch authority.
+
+### Native observation canary attempt (2026-12-30)
+
+Run ddc3f6e8d2b84bf08bc9892354037fec at checkpoint 146 was staged
+and independently verified (protected ACL, four pinned files, single links,
+empty dedicated TEMP). The one authorized parent exited 47 after 0.094 s;
+post-run census found no matching processes or pipes; TEMP remained empty.
+RAM 10,681.4 MiB before / 10,683.2 MiB after; VRAM 498 MiB before and after.
+These are snapshots, not peaks. No completed consent exchange, stage lifecycle
+or dispatch evidence. The failed staged package is preserved, not replayed.
+
+An independent read-only native probe confirmed the self process pseudo-handle
+is the invalid sentinel rejected by the existing guard. A genuine minimal
+query/synchronize self handle returned matching PID, process birth and live
+wait status. Retain the genuine handle for all self checks without weakening
+the guard. A fresh reviewed package and distinct authorization are required
+for any corrected canary. W3-B/C, W4 and real local dispatch remain HOLD.

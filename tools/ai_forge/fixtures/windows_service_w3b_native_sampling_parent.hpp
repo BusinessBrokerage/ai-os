@@ -6,18 +6,21 @@
 #include <cstring>
 namespace startup_native {
 static uint64_t number(const wchar_t* text){uint64_t n=0;req(text&&canonical_number(text,n));return n;}
-static identity self_pin(const fixed_scope& scope,bool high){identity p{};p.pid=GetCurrentProcessId();p.birth=process_birth(GetCurrentProcess(),p.pid);DWORD session=0;req(ProcessIdToSessionId(p.pid,&session)&&session>0);p.session=session;
-    HANDLE raw=nullptr;req(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&raw));handle token(raw);auto user=token_blob(token.h,TokenUser);req(user.size()>=sizeof(TOKEN_USER));p.user=sid_text(bound_sid(user,reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid));
-    p.path=scope.bootstrap();p.sha=scope.bootstrap_sha;p.elevated=high;p.limited=!high;p.admin_enabled=high;p.integrity=high?12288u:8192u;req(role(p,scope.bootstrap(),scope.bootstrap_sha,high));exact_role_process(GetCurrentProcess(),p);return p;}
+// GetCurrentProcess() is the -1 pseudo-handle, intentionally rejected by
+// good(). Retain a genuine exact-self query/synchronize handle instead.
+static handle open_self_process(){DWORD pid=GetCurrentProcessId();handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));req(pid&&good(h.h)&&GetProcessId(h.h)==pid);return h;}
+static identity self_pin(const fixed_scope& scope,bool high,HANDLE self_handle){identity p{};p.pid=GetCurrentProcessId();req(good(self_handle)&&GetProcessId(self_handle)==p.pid);p.birth=process_birth(self_handle,p.pid);DWORD session=0;req(ProcessIdToSessionId(p.pid,&session)&&session>0);p.session=session;
+    HANDLE raw=nullptr;req(OpenProcessToken(self_handle,TOKEN_QUERY,&raw));handle token(raw);auto user=token_blob(token.h,TokenUser);req(user.size()>=sizeof(TOKEN_USER));p.user=sid_text(bound_sid(user,reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid));
+    p.path=scope.bootstrap();p.sha=scope.bootstrap_sha;p.elevated=high;p.limited=!high;p.admin_enabled=high;p.integrity=high?12288u:8192u;req(role(p,scope.bootstrap(),scope.bootstrap_sha,high));exact_role_process(self_handle,p);return p;}
 static identity peer_pin(HANDLE process,const fixed_scope& scope,const identity& own,bool high){identity p=own;p.pid=GetProcessId(process);p.birth=process_birth(process,p.pid);p.path=scope.bootstrap();p.sha=scope.bootstrap_sha;p.elevated=high;p.limited=!high;p.admin_enabled=high;p.integrity=high?12288u:8192u;req(p.pid!=own.pid);exact_role_process(process,p);return p;}
 static void memory_margin(){MEMORYSTATUSEX m{};m.dwLength=sizeof(m);constexpr uint64_t MiB=1048576;req(GlobalMemoryStatusEx(&m)&&m.ullTotalPhys>=8192*MiB&&m.ullAvailPhys<=m.ullTotalPhys&&m.ullAvailPageFile<=m.ullTotalPageFile&&m.ullTotalPageFile>0&&m.dwMemoryLoad<=100);
     req(m.ullTotalPhys-m.ullAvailPhys<=12732*MiB&&m.ullAvailPhys>=768*MiB&&m.ullAvailPageFile>=768*MiB);}
 static std::string nonce(){std::array<unsigned char,32> bytes{};req(BCryptGenRandom(nullptr,bytes.data(),static_cast<ULONG>(bytes.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0);std::string value;const char *h="0123456789abcdef";for(auto b:bytes){value.push_back(h[b>>4]);value.push_back(h[b&15]);}return value;}
 static std::string fixed_prefix(const fixed_scope& s,const identity& shim,const identity& parent){std::string out;req(native_prepare_protocol::prefix(s,shim,parent,out));return out;}
 class prepare_pipe {
-    const fixed_scope scope;const identity own,peer;const HANDLE peer_handle;const bool server;handle pipe;
+    const fixed_scope scope;const identity own,peer;const HANDLE self_handle,peer_handle;const bool server;handle pipe;
     ULONGLONG deadline=0;bool attempted=false;
-    void check(){exact_role_process(GetCurrentProcess(),own);exact_role_process(peer_handle,peer);ULONG pid=0;req((server?GetNamedPipeClientProcessId(pipe.h,&pid):GetNamedPipeServerProcessId(pipe.h,&pid))&&pid==peer.pid);}
+    void check(){exact_role_process(self_handle,own);exact_role_process(peer_handle,peer);ULONG pid=0;req((server?GetNamedPipeClientProcessId(pipe.h,&pid):GetNamedPipeServerProcessId(pipe.h,&pid))&&pid==peer.pid);}
     std::string read(){std::array<char,512> b{};DWORD n=0;for(;;){check();req(GetTickCount64()<deadline);if(ReadFile(pipe.h,b.data(),static_cast<DWORD>(b.size()),&n,nullptr))break;req(GetLastError()==ERROR_NO_DATA);Sleep(10);}req(n>0&&n<=512);check();if(server){effective_role(pipe.h,peer);check();}return std::string(b.data(),n);}
         void write(const std::string &text,bool final,const std::function<void()>& immediately_before={}){
         check();DWORD n=0;req(GetTickCount64()<deadline&&text.size()<=512);
@@ -26,7 +29,7 @@ class prepare_pipe {
         if(!final)check();
     }
 public:
-    prepare_pipe(const fixed_scope& s,const identity& self,const identity& other,HANDLE retained,bool high):scope(s),own(self),peer(other),peer_handle(retained),server(high){}
+    prepare_pipe(const fixed_scope& s,const identity& self,const identity& other,HANDLE retained_self,HANDLE retained,bool high):scope(s),own(self),peer(other),self_handle(retained_self),peer_handle(retained),server(high){}
     void exchange(const std::function<void()>& before_consent={},const std::function<void()>& immediately_before_consent={}){req(!attempted);attempted=true;deadline=GetTickCount64()+15000;wstring name=L"\\\\.\\pipe\\aios-w3b-native-prepare-"+scope.run;
         if(server){req(!before_consent&&!immediately_before_consent);PSECURITY_DESCRIPTOR sd=nullptr;wstring sddl=L"O:BAD:P(A;;0x1f01ff;;;SY)(A;;0x1f01ff;;;BA)(A;;0x00100183;;;"+peer.user+L")";req(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,&sd,nullptr));local_ptr free_sd{reinterpret_cast<HLOCAL>(sd)};SECURITY_ATTRIBUTES sa{sizeof(sa),sd,FALSE};
             pipe=handle(CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,1,512,512,0,&sa));req(good(pipe.h));for(;;){req(GetTickCount64()<deadline);if(ConnectNamedPipe(pipe.h,nullptr))break;DWORD error=GetLastError();if(error==ERROR_PIPE_CONNECTED)break;req(error==ERROR_PIPE_LISTENING);Sleep(10);}
@@ -99,8 +102,8 @@ static std::vector<wchar_t> sampling_environment(const fixed_scope& s){
 }
 // No arbitrary image or caller command. Process is always ordinary same-user
 // current token, never elevated, and actor contains sampling code only.
-static BOOL create_normal_sampling_actor(const prepared_bundle& p,const identity& own,PROCESS_INFORMATION& pi){
-    const auto& s=p.pins();req(role(own,s.bootstrap(),s.bootstrap_sha,false));exact_role_process(GetCurrentProcess(),own);p.verify();memory_margin();
+static BOOL create_normal_sampling_actor(const prepared_bundle& p,const identity& own,HANDLE self_handle,PROCESS_INFORMATION& pi){
+    const auto& s=p.pins();req(role(own,s.bootstrap(),s.bootstrap_sha,false));exact_role_process(self_handle,own);p.verify();memory_margin();
     const wstring image=s.controller(),directory=s.directory();
     wstring command=L"\""+image+L"\" --normal-sampling "+s.run+L" "+s.manifest_sha+L" "+s.controller_sha+L" "+s.bootstrap_sha+L" "+
         std::to_wstring(own.pid)+L" "+std::to_wstring(own.birth)+L" "+std::to_wstring(own.session)+L" "+own.user;
@@ -127,17 +130,17 @@ static sampling_time sampling_now(){
 }
 static bool sampling_within(uint64_t start){const uint64_t now=sampling_now().ceil_ms;return now>=start&&now-start<5000;}
 class sampling_server {
-    const prepared_bundle& bundle;const identity own,actor;const HANDLE actor_handle;handle& server;
+    const prepared_bundle& bundle;const identity own,actor;const HANDLE self_handle,actor_handle;handle& server;
     w3b_sampling_protocol::parent_protocol protocol;
     ULONGLONG born=GetTickCount64(),transfer_end=0;
     void check(){
         req(good(server.h)&&GetTickCount64()-born<240000);
-        bundle.verify();exact_role_process(GetCurrentProcess(),own);exact_role_process(actor_handle,actor);
+        bundle.verify();exact_role_process(self_handle,own);exact_role_process(actor_handle,actor);
         ULONG pid=0;DWORD flags=0,max_instances=0,mode=0;
         req(GetNamedPipeClientProcessId(server.h,&pid)&&pid==actor.pid&&GetNamedPipeInfo(server.h,&flags,nullptr,nullptr,&max_instances)&&
             (flags&(PIPE_SERVER_END|PIPE_TYPE_MESSAGE))==(PIPE_SERVER_END|PIPE_TYPE_MESSAGE)&&max_instances==1&&
             GetNamedPipeHandleStateW(server.h,&mode,nullptr,nullptr,nullptr,nullptr,0)&&(mode&(PIPE_READMODE_MESSAGE|PIPE_NOWAIT))==(PIPE_READMODE_MESSAGE|PIPE_NOWAIT));
-        sampling_acl(server.h,own);bundle.verify();exact_role_process(GetCurrentProcess(),own);exact_role_process(actor_handle,actor);
+        sampling_acl(server.h,own);bundle.verify();exact_role_process(self_handle,own);exact_role_process(actor_handle,actor);
         req(GetNamedPipeClientProcessId(server.h,&pid)&&pid==actor.pid);
     }
     void empty(){DWORD n=0,a=0,l=0;req(PeekNamedPipe(server.h,nullptr,0,&n,&a,&l)&&n==0&&a==0&&l==0);check();}
@@ -152,8 +155,8 @@ class sampling_server {
         const auto finish=sampling_now();transfer_end=finish.floor_ms;req(transfer_end>=start);elapsed=finish.ceil_ms-start;req(elapsed<5000);return std::string(b.data(),n);
     }
 public:
-    sampling_server(const prepared_bundle& p,const identity& normal,const identity& medium_actor,HANDLE retained,handle& pipe):
-        bundle(p),own(normal),actor(medium_actor),actor_handle(retained),server(pipe),protocol(p.pins(),normal,medium_actor,nonce()){}
+    sampling_server(const prepared_bundle& p,const identity& normal,const identity& medium_actor,HANDLE retained_self,HANDLE retained,handle& pipe):
+        bundle(p),own(normal),actor(medium_actor),self_handle(retained_self),actor_handle(retained),server(pipe),protocol(p.pins(),normal,medium_actor,nonce()){}
     void establish(){
         const ULONGLONG start=GetTickCount64();for(;;){bundle.verify();exact_role_process(actor_handle,actor);req(GetTickCount64()-start<5000);
             if(ConnectNamedPipe(server.h,nullptr))break;DWORD error=GetLastError();if(error==ERROR_PIPE_CONNECTED)break;req(error==ERROR_PIPE_LISTENING);Sleep(10);}
@@ -175,18 +178,18 @@ static bool exact_close(handle& h){
     if(!good(h.h))return false;HANDLE original=h.h;h.h=INVALID_HANDLE_VALUE;return CloseHandle(original)!=0;
 }
 static int run_native_parent(prepared_bundle& p){
-    auto scope=p.pins();auto own=self_pin(scope,false);std::array<wchar_t,64> opt{};DWORD n=GetEnvironmentVariableW(L"AIOS_GOVERNOR_W3B_NATIVE_PREPARE",opt.data(),static_cast<DWORD>(opt.size()));req(n==32&&wstring(opt.data(),n)==scope.run);
+    auto scope=p.pins();handle self=open_self_process();auto own=self_pin(scope,false,self.h);std::array<wchar_t,64> opt{};DWORD n=GetEnvironmentVariableW(L"AIOS_GOVERNOR_W3B_NATIVE_PREPARE",opt.data(),static_cast<DWORD>(opt.size()));req(n==32&&wstring(opt.data(),n)==scope.run);
     // Source-only prepared canary; no native inference or elevated sensor.
     memory_margin();p.verify();handle sampling_pipe=new_sampling_server(scope,own);
     handle actor_process,actor_thread,shim_process;identity actor{},shim{};
     bool actor_pinned=false,shim_pinned=false,actor_waited=false,shim_waited=false;
     int actor_result=generic_hold,shim_result=generic_hold;
     try{
-        PROCESS_INFORMATION pi{};BOOL launched=create_normal_sampling_actor(p,own,pi);
+        PROCESS_INFORMATION pi{};BOOL launched=create_normal_sampling_actor(p,own,self.h,pi);
         actor_process=handle(pi.hProcess);actor_thread=handle(pi.hThread);
         req(launched&&good(actor_process.h)&&good(actor_thread.h)&&pi.dwProcessId>0&&pi.dwThreadId>0);
         actor=actor_pin(actor_process.h,scope,own,pi.dwProcessId);actor_pinned=true;
-        req(exact_close(actor_thread));sampling_server samples(p,own,actor,actor_process.h,sampling_pipe);
+        req(exact_close(actor_thread));sampling_server samples(p,own,actor,self.h,actor_process.h,sampling_pipe);
         samples.establish();samples.pre();memory_margin();p.verify();
         wstring params=L"native-prepare-only "+scope.run+L" "+scope.manifest_sha+L" "+scope.bootstrap_sha+L" "+std::to_wstring(own.pid)+L" "+std::to_wstring(own.birth)+L" "+std::to_wstring(own.session)+L" "+own.user;
         SHELLEXECUTEINFOW se{};se.cbSize=sizeof(se);se.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;se.lpVerb=L"runas";auto image=scope.bootstrap(),directory=scope.directory();se.lpFile=image.c_str();se.lpParameters=params.c_str();se.lpDirectory=directory.c_str();se.nShow=SW_HIDE;
@@ -194,7 +197,7 @@ static int run_native_parent(prepared_bundle& p){
         req(elevated&&good(shim_process.h));shim=peer_pin(shim_process.h,scope,own,true);shim_pinned=true;
         // Exact fresh medium sample immediately before sending authenticated
         // consent; high shim never calls a GPU sensor.
-        prepare_pipe exchange(scope,own,shim,shim_process.h,false);
+        prepare_pipe exchange(scope,own,shim,self.h,shim_process.h,false);
         exchange.exchange([&](){samples.post_uac();memory_margin();p.verify();},[&](){samples.require_action_window(2);});
         shim_result=retained_exit_once(shim_process.h,&shim,shim_waited);req(shim_result==intentional_hold);req(exact_close(shim_process));
         p.verify();memory_margin();samples.post_shim();samples.stop();
@@ -221,10 +224,10 @@ static int run_native_parent(prepared_bundle& p){
     }
 }
 static int run_native_shim(prepared_bundle& p,const wchar_t* pidText,const wchar_t* birthText,const wchar_t* sessionText,const wchar_t* user){
-    auto scope=p.pins();auto own=self_pin(scope,true);uint64_t pid=number(pidText),birth=number(birthText),session=number(sessionText);
+    auto scope=p.pins();handle self=open_self_process();auto own=self_pin(scope,true,self.h);uint64_t pid=number(pidText),birth=number(birthText),session=number(sessionText);
     req(pid<=UINT32_MAX&&session<=UINT32_MAX&&session==own.session&&user&&own.user==user);
     handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,static_cast<DWORD>(pid)));auto parent=peer_pin(process.h,scope,own,false);req(parent.pid==pid&&parent.birth==birth);
     // High shim performs only bounded direct memory readback and consent.
-    memory_margin();p.verify();prepare_pipe exchange(scope,own,parent,process.h,true);exchange.exchange();p.verify();memory_margin();return 46;
+    memory_margin();p.verify();prepare_pipe exchange(scope,own,parent,self.h,process.h,true);exchange.exchange();p.verify();memory_margin();return 46;
 }
 }
