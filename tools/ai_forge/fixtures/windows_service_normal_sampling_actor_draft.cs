@@ -49,6 +49,11 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
     internal FixtureW3BParentConsent.Pin Identity {get{return self;}}
     internal void AbortObservation(){LatchFailure();}
     internal void RequireSamplingHealthy(){try{Check(!failed&&!disposed&&!stopped);watchdog.RequireHealthy();}catch(Exception){LatchFailure();throw;}}
+    // OBS8 only: separate cutoff before accepting its GET, not a sample or sequence mutation.
+    internal long CaptureStageRequestCutoff(){
+        try{Check(manifest.IsObs8);RequirePin();return watchdog.CaptureRequestCutoff();}
+        catch(Exception){LatchFailure();throw;}
+    }
     internal NormalSamplingLiveSnapshot ReadLive(){return WaitForFreshLive(sequence,4000);}
     internal NormalSamplingLiveSnapshot WaitForFreshLive(int requestedPrevious,int maxWaitMs){
         // Preserve the deployed canary frame/API shape; future stage-only

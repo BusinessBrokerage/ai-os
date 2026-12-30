@@ -27,7 +27,8 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
     [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
     [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid folder,uint flags,IntPtr token,out IntPtr path);
     const string BA="S-1-5-32-544", SY="S-1-5-18", BU="S-1-5-32-545", AU="S-1-5-11", TI="S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-    const string LaunchPrefix="AIOSGovernorW3B-";
+    const string LaunchPrefix="AIOSGovernorW3B-", Obs8LaunchPrefix="AIOSGovernorW3BOBS8-";
+    internal readonly bool IsObs8;
     readonly List<DirectoryPin> directories=new List<DirectoryPin>();
     FilePin manifest,controllerImage,fixtureImage,bootstrapImage;
     bool disposed;
@@ -138,30 +139,33 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
         foreach(byte v in b)Check(v==10||(v>=32&&v<=126),"manifest must be strict ASCII LF");
         f.Position=0;return b;
     }
-    internal static string[] ParsePins(byte[] bytes) {
+    internal static string[] ParsePins(byte[] bytes) {return ParsePurposePins(bytes,false);}
+    internal static string[] ParseObs8Pins(byte[] bytes) {return ParsePurposePins(bytes,true);}
+    static string[] ParsePurposePins(byte[] bytes,bool obs8) {
         Check(bytes!=null&&bytes.Length>0&&bytes.Length<=512,"manifest size outside bound");
         foreach(byte v in bytes)Check(v==10||(v>=32&&v<=126),"manifest must be strict ASCII LF");
         Match m=Regex.Match(Encoding.ASCII.GetString(bytes),
-            @"\AAIOS_GOVERNOR_W3B_STAGE_ONLY_V2\nrun ([0-9a-f]{32})\nstage_control_sha256 ([0-9a-f]{64})\nfixture_sha256 ([0-9a-f]{64})\nbootstrap_sha256 ([0-9a-f]{64})\n\z");
+            @"\A"+(obs8?"AIOS_GOVERNOR_W3B_OBS8_V1":"AIOS_GOVERNOR_W3B_STAGE_ONLY_V2")+@"\nrun ([0-9a-f]{32})\nstage_control_sha256 ([0-9a-f]{64})\nfixture_sha256 ([0-9a-f]{64})\nbootstrap_sha256 ([0-9a-f]{64})\n\z");
         Check(m.Success&&m.Groups[1].Value!=new string('0',32)&&Digest(m.Groups[2].Value)&&Digest(m.Groups[3].Value)&&Digest(m.Groups[4].Value),"exact W3-B manifest required");
         return new[]{m.Groups[1].Value,m.Groups[2].Value,m.Groups[3].Value,m.Groups[4].Value};
     }
-    FixtureW3BManifestV2(string expectedManifestHash,string expectedBootstrapHash){
+    FixtureW3BManifestV2(string expectedManifestHash,string expectedBootstrapHash,bool obs8){
+        IsObs8=obs8;string prefix=obs8?Obs8LaunchPrefix:LaunchPrefix;
         Check(Digest(expectedManifestHash)&&Digest(expectedBootstrapHash),"independent manifest and bootstrap digests required");
         string image=Assembly.GetExecutingAssembly().Location;
         Check(image==Path.GetFullPath(image)&&Regex.IsMatch(image,@"\A[A-Za-z]:\\")&&!image.Substring(2).Contains(":")&&
             new DriveInfo(Path.GetPathRoot(image)).DriveType==DriveType.Fixed&&new DriveInfo(Path.GetPathRoot(image)).DriveFormat=="NTFS","fixed local NTFS controller executable required");
         string directory=Path.GetDirectoryName(image),programFiles=ProgramFilesRoot();
-        Check(Path.GetFileName(image)=="stage-control.exe"&&String.Equals(Path.GetDirectoryName(directory),programFiles,StringComparison.Ordinal)&&Regex.IsMatch(Path.GetFileName(directory),@"\AAIOSGovernorW3B-[0-9a-f]{32}\z"),"exact run-scoped protected Program Files launch directory required");
+        Check(Path.GetFileName(image)=="stage-control.exe"&&String.Equals(Path.GetDirectoryName(directory),programFiles,StringComparison.Ordinal)&&Regex.IsMatch(Path.GetFileName(directory),@"\A"+prefix+@"[0-9a-f]{32}\z"),"exact run-scoped protected Program Files launch directory required");
         try{
             Stack<string> stack=new Stack<string>();for(DirectoryInfo d=new DirectoryInfo(directory);d!=null;d=d.Parent)stack.Push(d.FullName);
             while(stack.Count>0){string path=stack.Pop();directories.Add(new DirectoryPin(path,path==directory,path==programFiles));}
             VerifyDirectories();ExactLaunchSet(directory);
             manifest=new FilePin(Path.Combine(directory,"approved-run.txt"),512);
             byte[] bytes=ReadExact(manifest.Stream,512);using(SHA256 sha=SHA256.Create())ManifestSha256=Hex(sha.ComputeHash(bytes));
-            Check(ManifestSha256==expectedManifestHash,"reviewed manifest digest mismatch");string[] pins=ParsePins(bytes);
+            Check(ManifestSha256==expectedManifestHash,"reviewed manifest digest mismatch");string[] pins=ParsePurposePins(bytes,obs8);
             Run=pins[0];ImageSha256=pins[1];FixtureSha256=pins[2];BootstrapSha256=pins[3];Image=image;BootstrapImage=Path.Combine(directory,"startup-bootstrap.exe");
-            Check(BootstrapSha256==expectedBootstrapHash&&Path.GetFileName(directory)==LaunchPrefix+Run,"independent bootstrap/manifest run mismatch");
+            Check(BootstrapSha256==expectedBootstrapHash&&Path.GetFileName(directory)==prefix+Run,"independent bootstrap/manifest run mismatch");
             controllerImage=new FilePin(Image,64*1024*1024);fixtureImage=new FilePin(Path.Combine(directory,"fixture.exe"),4194304);bootstrapImage=new FilePin(BootstrapImage,4194304);Verify();
         }catch{Dispose();throw;}
     }
@@ -171,7 +175,9 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
         manifest.Verify(ManifestSha256);controllerImage.Verify(ImageSha256);fixtureImage.Verify(FixtureSha256);bootstrapImage.Verify(BootstrapSha256);
         ExactLaunchSet(directory);VerifyDirectories();
     }
-    internal static FixtureW3BManifestV2 Open(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest);}
+    internal static FixtureW3BManifestV2 Open(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,false);}
+    // Separate purpose and protected root; source-only until an approved entry exists.
+    internal static FixtureW3BManifestV2 OpenObs8(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,true);}
     public void Dispose(){if(disposed)return;disposed=true;
         if(bootstrapImage!=null)bootstrapImage.Dispose();if(fixtureImage!=null)fixtureImage.Dispose();if(controllerImage!=null)controllerImage.Dispose();if(manifest!=null)manifest.Dispose();
         for(int i=directories.Count-1;i>=0;i--)directories[i].Dispose();directories.Clear();

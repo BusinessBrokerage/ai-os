@@ -50,6 +50,32 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
                 self.skipTest("filtered-medium token unavailable; no native role evidence")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_obs8_native_transport_compile_only(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        with tempfile.TemporaryDirectory(prefix="aios-w3b-obs8-compile-") as temp:
+            unit = Path(temp) / "obs8.compile.cpp"
+            unit.write_text('#include "test_w3b_obs8_native_transport_compile.cpp"\n'
+                            '#include "windows_service_w3b_obs8_high_controller.hpp"\n'
+                            'int compile_obs8_high(const obs8_native::Pins& pins,const startup_native::obs8_bundle& bundle){'
+                            'obs8_native::HighControllerObservation high(pins,bundle);return high.run();}\n', encoding="ascii")
+            target = Path(temp) / "obs8.compile.obj"
+            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                                    "/DUNICODE", "/D_UNICODE", f"/I{fixtures}", "/c", str(unit), f"/Fo{target}"],
+                                   cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            self.assertTrue(target.is_file())
+            # No executable is linked or run; no native transport evidence.
+            self.assertFalse(any(Path(temp).glob("*.exe")))
+            # Explicit pure main, legacy wmain renamed, no native API reached.
+            pure = Path(temp) / "obs8-high.pure.exe"
+            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                                    "/DUNICODE", "/D_UNICODE", str(fixtures / "test_w3b_obs8_high_pure.cpp"), f"/Fe:{pure}"],
+                                   cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            checked = subprocess.run([str(pure)], cwd=temp, capture_output=True, text=True, timeout=5)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr + f" pure exit={checked.returncode}")
+
     def test_native_parent_compile_imports_and_pure_protocol(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
@@ -136,13 +162,14 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
             # synthetic snapshots/results and invalid input before native APIs.
             for filename, main in (("test_normal_sampling_actor_ipc_pure.cs", "NormalSamplingActorIpcPure"),
                                    ("test_normal_sampling_entry_pure.cs", "NormalSamplingEntryPure"),
-                                   ("test_normal_sampling_live_pure.cs", "NormalSamplingLivePure")):
+                                   ("test_normal_sampling_live_pure.cs", "NormalSamplingLivePure"),
+                                   ("test_w3b_obs8_actor_ipc_pure.cs", "W3BObs8ActorIpcPure")):
                 with self.subTest(main=main):
                     source = fixtures / filename
                     self.assertTrue(source.is_file(), filename)
                     pure = Path(temp) / (main + ".pure.exe")
                     extra = []
-                    if main == "NormalSamplingLivePure":
+                    if main in ("NormalSamplingLivePure", "W3BObs8ActorIpcPure"):
                         # The actor-side stage draft is only in the pure harness;
                         # the proven normal canary candidate is unchanged.
                         vectors = json.loads((fixtures / "windows_service_w3b_stage_frame_vectors.json").read_text(encoding="utf-8"))
@@ -154,6 +181,8 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
                             "windows_service_w3b_stage_frame_codec.cs",
                             "windows_service_w3b_stage_observation_gate.cs",
                         ))]
+                        if main == "W3BObs8ActorIpcPure":
+                            extra.append(str(fixtures / "windows_service_w3b_obs8_actor_ipc_draft.cs"))
                     built = subprocess.run([*common, f"/main:{main}", f"/out:{pure}", str(source), *sources, *extra],
                                            cwd=temp, capture_output=True, text=True, timeout=30)
                     self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

@@ -25,6 +25,11 @@ class W3BV2Pure {
         string run=new string('a',32),controller=new string('b',64),fixture=new string('c',64),bootstrap=new string('d',64);
         string text="AIOS_GOVERNOR_W3B_STAGE_ONLY_V2\nrun "+run+"\nstage_control_sha256 "+controller+"\nfixture_sha256 "+fixture+"\nbootstrap_sha256 "+bootstrap+"\n";
         string[] pins=M.ParsePins(Bytes(text));Check(pins.Length==4&&pins[0]==run&&pins[1]==controller&&pins[2]==fixture&&pins[3]==bootstrap);
+        string obs8=text.Replace("AIOS_GOVERNOR_W3B_STAGE_ONLY_V2","AIOS_GOVERNOR_W3B_OBS8_V1");
+        string[] obs=M.ParseObs8Pins(Bytes(obs8));Check(obs.Length==4&&obs[0]==run&&obs[1]==controller&&obs[2]==fixture&&obs[3]==bootstrap);
+        Reject(()=>M.ParsePins(Bytes(obs8)));Reject(()=>M.ParseObs8Pins(Bytes(text)));
+        Reject(()=>M.ParseObs8Pins(Bytes(obs8.Replace("OBS8_V1","OBS8_V2"))));Reject(()=>M.ParseObs8Pins(Bytes(obs8+"extra\n")));
+        Reject(()=>M.ParseObs8Pins(Bytes(obs8.Replace(run,new string('0',32)))));
         Reject(()=>M.ParsePins(null));Reject(()=>M.ParsePins(new byte[0]));Reject(()=>M.ParsePins(new byte[513]));
         foreach(string bad in new[]{text.Replace("V2","V1"),text+"extra\n",text.Replace("\n","\r\n"),text.Substring(0,text.Length-1),text.Replace(run,new string('0',32)),text.Replace(run,new string('A',32)),text.Replace(controller,new string('0',64)),text.Replace(fixture,new string('0',64)),text.Replace(bootstrap,new string('0',64)),text.Replace(bootstrap,new string('D',64)),text.Replace("bootstrap_sha256 "+bootstrap+"\n",""),text.Replace("bootstrap_sha256","fixture_sha256"),text.Replace("fixture_sha256","unknown_sha256"),text.Replace("fixture_sha256 "+fixture,"bootstrap_sha256 "+bootstrap).Replace("bootstrap_sha256 "+bootstrap+"\nbootstrap_sha256 "+bootstrap,"bootstrap_sha256 "+bootstrap+"\nfixture_sha256 "+fixture),text+"bootstrap_sha256 "+bootstrap+"\n"})Reject(()=>M.ParsePins(Bytes(bad)));
         byte[] nonAscii=Bytes(text);nonAscii[0]=255;Reject(()=>M.ParsePins(nonAscii));byte[] nul=Bytes(text);nul[0]=0;Reject(()=>M.ParsePins(nul));

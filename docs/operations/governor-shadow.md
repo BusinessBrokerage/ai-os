@@ -2921,3 +2921,33 @@ legacy GPU watchdog, caller timestamp or dispatch authority is introduced.
 Actual capture is unmeasured; the future transport must immediately recheck
 the retained identities and the same tick, fail closed on expiry and never
 retry or restamp. None of these source-only primitives enable a canary.
+
+### OBS8 integrated source sprint (2026-12-31)
+
+The dedicated source paths now share an exact OBS8 V1 purpose envelope. The
+old V2 entry and four-file layout are unchanged. OBS8 uses a distinct protected
+`AIOSGovernorW3BOBS8-<run>` directory, exact manifest header and independent
+artifact pins, plus an empty protected `AIOSGovernorW3BOBS8Temp-<run>` sibling.
+The C# actor is the medium `stage-control.exe`; the parent and high controller
+are independently retained roles of the same reviewed `startup-bootstrap.exe`.
+The C++ bundle verifier uses retained, direct, non-reparse leases and the
+existing exact ACL/hash/inventory primitives. No staging invocation exists.
+
+The uncalled actor IPC, medium relay, and high controller source integrate
+canonical challenge/READY, eight GET/LIVE phases, STOP/FINAL, actual peer and
+retained identity checks, independent direct RAM-only checks, and terminal
+close ordering. The high role remains alive until the exact actor exit;
+a late or unknown observation stays HOLD. No account, service, stage action,
+model request, or dispatch is wired into the OBS8 transport. Source compilation
+and pure protocol/arithmetic tests are distinct from actual Windows evidence.
+The same-tick direct read may fail on real hardware if identity revalidation
+crosses the tick; no retry, restamp, or policy relaxation is allowed.
+
+Remaining activation gates: an exact origin/entry and protected native launch
+package for the distinct roles, independent high handle acquisition by the
+medium actor, a sequence-neutral pre-UAC resource check and explicit environment
+(including the known NVIDIA ProgramFiles dependency), protected loader chain,
+resource remeasurement, exact retained exit and independent absence census,
+and separately authorized staging and one controlled canary. Do not treat
+this source as native readiness or permission to launch. Cloud/model dispatch
+continues HOLD pending independent admission and qualification.
