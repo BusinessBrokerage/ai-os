@@ -1865,6 +1865,58 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(gpu_ep, "http://127.0.0.1:9999/v1/chat/completions")
             self.assertEqual(gpu_model, "cli-model")
 
+    def test_cli_auto_run_and_batch_stop_before_backend_when_unavailable(self) -> None:
+        import contextlib
+        import io
+
+        from ai_forge.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as td:
+            engine = self._make_engine(pathlib.Path(td))
+            for ticket_id in ("T-CLI-OFFLINE", "T-CLI-NEXT"):
+                engine.queue.add(TaskTicket(
+                    id=ticket_id,
+                    title="Offline route fixture",
+                    tier="tier2_builder",
+                    target_files=["fixture.txt"],
+                    goal="Update fixture",
+                    verify_cmd="echo ok",
+                ))
+
+            for command in (["run", "T-CLI-OFFLINE"], ["batch", "--limit", "2"]):
+                with self.subTest(command=command):
+                    output = io.StringIO()
+                    with (
+                        patch("ai_forge.cli.ForgeEngine", return_value=engine),
+                        patch("ai_forge.cli.probe_gateway_pair", return_value={
+                            "gpu": {"healthy": False}, "cpu": {"healthy": False},
+                        }) as probe,
+                        patch("ai_forge.cli.LocalGatewayBackend") as cli_backend,
+                        patch("ai_forge.engine.LocalGatewayBackend") as engine_backend,
+                        patch.object(engine, "_execute_with_backend") as execute,
+                        contextlib.redirect_stdout(output),
+                    ):
+                        status = cli_main([
+                            *command, "--route", "auto",
+                            "--endpoint", "http://127.0.0.1:19090/v1/chat/completions",
+                            "--cpu-endpoint", "http://127.0.0.1:19091/v1/chat/completions",
+                        ])
+                    probe.assert_called_once()
+                    cli_backend.assert_not_called()
+                    engine_backend.assert_not_called()
+                    execute.assert_not_called()
+                    self.assertEqual(status, 1)
+                    result = json.loads(output.getvalue())
+                    expected = {
+                        "ticket_id": "T-CLI-OFFLINE",
+                        "status": "backend_offline",
+                        "reason": "tier2_builder prefers gpu_gateway but both GPU and CPU offline",
+                        "route": "gpu_gateway",
+                    }
+                    self.assertEqual(result, expected if command[0] == "run" else [expected])
+                    for ticket in engine.queue.list_tickets():
+                        self.assertEqual((ticket.status, ticket.attempts), ("pending", 0))
+
     def test_local_routes_stay_coherent_and_match_pinned_runtime_models(self) -> None:
         profiles_dir = pathlib.Path(__file__).resolve().parents[1] / "profiles"
         lfm_profile = json.loads((profiles_dir / "lfm3-1.7b-single.json").read_text(encoding="utf-8"))

@@ -8,6 +8,7 @@ import os
 import pathlib
 import sys
 import time
+from typing import Any
 
 from .backends import (
     DryRunBackend,
@@ -82,19 +83,31 @@ def _resolve_gateway_config(
     return gpu_endpoint, gpu_model, cpu_endpoint, cpu_model
 
 
-def _build_backend(args: argparse.Namespace, route_override: str | None = None):
+def _build_backend(args: argparse.Namespace):
     if args.backend == "dry-run":
         return DryRunBackend(simulate_mode=args.dry_mode)
     gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
-    if route_override is None and getattr(args, "route", "gpu") == "auto":
-        pair = probe_gateway_pair(gpu_ep, gpu_model, cpu_ep, cpu_model)
-        gpu_healthy = bool(pair["gpu"]["healthy"])
-        cpu_healthy = bool(pair["cpu"]["healthy"])
-        route_override = "cpu" if (cpu_healthy and not gpu_healthy) else "gpu"
-    route = route_override or getattr(args, "route", "gpu")
-    if route == "cpu":
+    if getattr(args, "route", "gpu") == "cpu":
         return LocalGatewayBackend(endpoint=cpu_ep, model=cpu_model, role="cpu")
     return LocalGatewayBackend(endpoint=gpu_ep, model=gpu_model, role="gpu")
+
+
+def _run_auto_ticket(
+    engine: ForgeEngine,
+    ticket_id: str,
+    recommendation: dict[str, Any],
+    gateway_config: tuple[str, str, str, str],
+) -> dict[str, Any]:
+    route = recommendation["route"]
+    if not recommendation.get("available", True) or route in ("tier0_local", "tier3_cloud"):
+        return engine.run_ticket_optimized(ticket_id, recommendation)
+
+    gpu_ep, gpu_model, cpu_ep, cpu_model = gateway_config
+    if route == "cpu_router":
+        backend = LocalGatewayBackend(endpoint=cpu_ep, model=cpu_model, role="cpu")
+    else:
+        backend = LocalGatewayBackend(endpoint=gpu_ep, model=gpu_model, role="gpu")
+    return engine.run_ticket(ticket_id, backend)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -541,10 +554,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "run":
         try:
             if args.backend == "local" and args.route == "auto":
-                gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
-                validate_endpoint(gpu_ep)
-                validate_endpoint(cpu_ep)
-                pair = probe_gateway_pair(gpu_ep, gpu_model, cpu_ep, cpu_model)
+                config = _resolve_gateway_config(args)
+                gpu_endpoint, _, cpu_endpoint, _ = config
+                validate_endpoint(gpu_endpoint)
+                validate_endpoint(cpu_endpoint)
+                pair = probe_gateway_pair(*config)
                 ticket = engine.queue.get(args.ticket_id)
                 rec = recommend_route_for_ticket(
                     ticket.to_dict(),
@@ -552,14 +566,12 @@ def main(argv: list[str] | None = None) -> int:
                     cpu_healthy=bool(pair["cpu"]["healthy"]),
                     route_stats=engine.ledger.learning_summary().get("route_stats"),
                 )
-                chosen = "cpu" if rec["route"] == "cpu_router" else "gpu"
-                backend = _build_backend(args, route_override=chosen)
+                result = _run_auto_ticket(engine, ticket.id, rec, config)
             else:
-                backend = _build_backend(args)
+                result = engine.run_ticket(args.ticket_id, _build_backend(args))
         except ValueError as exc:
             print(f"[POLICY ERROR] {exc}", file=sys.stderr)
             return 2
-        result = engine.run_ticket(args.ticket_id, backend)
         print(json.dumps(result, indent=2))
         return 0 if result["status"] == "passed" else 1
 
@@ -570,10 +582,11 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError(
                         f"batch limit must be between 1 and {MAX_BATCH_SIZE}, got {args.limit}"
                     )
-                gpu_ep, gpu_model, cpu_ep, cpu_model = _resolve_gateway_config(args)
-                gpu_gw = LocalGatewayBackend(endpoint=gpu_ep, model=gpu_model, role="gpu")
-                cpu_gw = LocalGatewayBackend(endpoint=cpu_ep, model=cpu_model, role="cpu")
-                pair = probe_gateway_pair(gpu_ep, gpu_model, cpu_ep, cpu_model)
+                config = _resolve_gateway_config(args)
+                gpu_endpoint, _, cpu_endpoint, _ = config
+                validate_endpoint(gpu_endpoint)
+                validate_endpoint(cpu_endpoint)
+                pair = probe_gateway_pair(*config)
                 route_stats = engine.ledger.learning_summary().get("route_stats")
                 results = []
                 for t in engine.queue.next_local_pending(args.limit):
@@ -583,8 +596,7 @@ def main(argv: list[str] | None = None) -> int:
                         cpu_healthy=bool(pair["cpu"]["healthy"]),
                         route_stats=route_stats,
                     )
-                    selected = cpu_gw if rec["route"] == "cpu_router" else gpu_gw
-                    outcome = engine.run_ticket(t.id, selected)
+                    outcome = _run_auto_ticket(engine, t.id, rec, config)
                     results.append(outcome)
                     if outcome.get("status") == "backend_offline":
                         break
