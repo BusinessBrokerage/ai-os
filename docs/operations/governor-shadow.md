@@ -2286,3 +2286,24 @@ W4 rejects those pins. No accounts, services or privileged operations were
 performed by these tests. Separate reviewed hash-pinned staging and explicit
 human authorization are required before any W2 elevated run. W4 remains HOLD;
 no service retry, model dispatch, automatic recovery or promotion is enabled.
+
+### W2 native telemetry control (2026-12-30)
+
+One separately operator-authorized telemetry-only native run at commit
+`a4dc1e6bd5b7f92164a33272ea593d914c5ea200` completed with exit 0 and
+`W2_CONTROL_PASS dispatch=false inventory=false numerical_evidence=false`.
+The normal parent independently verified both protected file pins, ACLs,
+fixed NTFS ancestry, single links and medium token before the launch.
+The elevated bounded handshake, observation acceptance and retained exit
+control passed; no matching telemetry process was observed afterward.
+The protected two-file launch directory is retained, not reused.
+
+Local run ID `ef7a32d1290c403ca577ade76c11091a`; native control receipt SHA-256
+`9398c6fda6b3d7d3eb8088706e2e2ac3ecd2cc396b5059dbea13ec2157fdcb85`.
+Independent normal-shell observations before/after were 10,237.4/10,546.6 MiB
+RAM and 493/493 MiB VRAM. These are point observations, not elevated samples,
+peak measurements, complete inventory, or performance claims. PIR timing is
+unmeasured; the control does not export numerical evidence. W2 control PASS
+only; W3 native components require fresh design/review and explicit approval.
+W4 circuit remains locked; release, dispatch, inventory and automatic recovery
+remain HOLD. No local model workload was launched.
