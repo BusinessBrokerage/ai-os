@@ -8,7 +8,7 @@ from tools.ai_forge.provider_quota import collect_account, project_account, proj
 
 from tools.ai_forge.provider_advice import (PoolObservation, RouteObservation, advise, project_snapshot,
     project_catalog, advise_catalog_request, RequestRequirements, QuotaKey, QuotaWindow,
-    FreeRouteContract, LocalRouteHint, advise_multi_quota, plan_free_first)
+    FreeRouteContract, LocalRouteHint, advise_multi_quota, plan_free_first, plan_local_first)
 
 NOW = datetime(2026, 12, 29, 16, tzinfo=timezone.utc)
 POOL = PoolObservation("example", "shared", "requests", 50, 50, NOW,
@@ -331,6 +331,15 @@ class MultiQuotaTests(unittest.TestCase):
         self.assertTrue(all(x.dispatch_allowed is False for x in result))
         return result
 
+    def local_plan(self, free=None, local=None, windows=None, requests=None, raw=None):
+        result = plan_local_first(self.raw if raw is None else raw, observed_at=NOW, now=NOW,
+                                  free=(self.contract,) if free is None else free,
+                                  local=(self.local,) if local is None else local,
+                                  windows=self.windows if windows is None else windows,
+                                  requests=(self.requirements,) if requests is None else requests)
+        self.assertTrue(all(x.dispatch_allowed is False for x in result))
+        return result
+
     def test_serial_batch_shares_quota_across_models_and_accounts(self):
         second = replace(self.contract, route=replace(self.route, model="vendor/second:free"))
         # The second model has the same account quota. Do not sum two model entries.
@@ -411,10 +420,38 @@ class MultiQuotaTests(unittest.TestCase):
             result = self.plan(free=(), local=(bad,))
             self.assertEqual(result[0].kind, "hold")
             self.assertIn("paid_review_required", result[0].reason)
+            self.assertEqual(self.local_plan(free=(), local=(bad,))[0].kind, "hold")
         self.assertEqual(self.plan(free=(), raw=b"invalid")[0].kind, "hold")
         self.assertEqual(self.plan(free=(), requests=(RequestRequirements(300,100,structured_output=True),))[0].kind, "hold")
         self.assertEqual(self.plan(windows=self.windows+self.windows[:1])[0].reason, "invalid_quota_inventory")
         self.assertEqual(self.plan(requests=(self.requirements,)*65)[0].reason, "invalid_plan")
+
+    def test_local_first_mixes_local_and_cloud_without_local_quota_debit(self):
+        cloud_row = CatalogContractTests().row()
+        local_row = dict(cloud_row, providerID="lmstudio", id="local/model",
+                         package="@opencode/ai/providers/openai-compatible",
+                         limit={"context": 500, "input": 400, "output": 200})
+        raw = json.dumps({"data": [cloud_row, local_row]}).encode()
+        small, large = RequestRequirements(300, 100), RequestRequirements(450, 100)
+        windows = (replace(self.windows[0], limit=2, remaining=2),
+                   replace(self.windows[1], limit=1000, remaining=1000), self.windows[2])
+        # Small fits the resident local model and does not debit hosted quota.
+        # Large exceeds the local model's input cap, so it uses the verified
+        # zero-cost hosted candidate until shared quota is exhausted. The next
+        # large request holds; paid routes and stale/unproven local are never selected.
+        result = self.local_plan(windows=windows, raw=raw, requests=(small, large, large))
+        self.assertEqual([(x.kind, x.provider) for x in result],
+                         [("local", "lmstudio"), ("free", "openrouter"), ("hold", None)])
+        self.assertTrue(all(x.dispatch_allowed is False for x in result))
+
+    def test_local_first_falls_back_to_cloud_when_local_is_stale_or_unproven(self):
+        for bad in (replace(self.local, observed_at=NOW - timedelta(minutes=6)),
+                    replace(self.local, data_scope_allowed=False),
+                    replace(self.local, observed_at=NOW + timedelta(seconds=1))):
+            result = self.local_plan(local=(bad,))
+            self.assertEqual(result[0].kind, "free")
+            self.assertEqual(result[0].model, self.route.model)
+            self.assertIs(result[0].dispatch_allowed, False)
 
 
 

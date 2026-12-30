@@ -573,15 +573,41 @@ def advise_multi_quota(contract: FreeRouteContract, windows: tuple[QuotaWindow, 
     return _multi_quota(contract, index, {}, now, requirements)[0]
 
 
-def plan_free_first(raw: bytes, *, observed_at: datetime, now: datetime,
-                    free: tuple[FreeRouteContract, ...], local: tuple[LocalRouteHint, ...],
-                    windows: tuple[QuotaWindow, ...], requests: tuple[RequestRequirements, ...]) -> tuple[Proposal, ...]:
-    """Simulate a bounded ordered batch; shared quota is debited once per choice.
+def _local_proposal(view: dict, catalog: dict, local: tuple[LocalRouteHint, ...],
+                    req: RequestRequirements, now: datetime) -> Proposal | None:
+    for hint in local:
+        # Local hints must refer to exact native local model metadata;
+        # a preview is advisory and never a trusted reservation.
+        if (hint.provider not in ("lmstudio", "ollama") or not _catalog_id(hint.model)
+                or not _fresh(hint.observed_at, now)
+                or not all(v is True for v in (hint.policy_eligible, hint.data_scope_allowed,
+                                               hint.resident_ready, hint.resource_preview_fits))):
+            continue
+        if _catalog_advice(view, catalog, hint.provider, hint.model, req).candidate:
+            return Proposal("local", hint.provider, hint.model, "resource_preview_only")
+    return None
 
-    Serial scenario only; caller order within a tier is preserved. Existing Forge policy comes first.
-    No actual account is debited, no local resource is reserved, and paid routes
-    always require separate review. Proposals are not safe for live dispatch.
-    """
+
+def _free_proposal(view: dict, catalog: dict, free: tuple[FreeRouteContract, ...],
+                   index: dict, consumed: dict, now: datetime,
+                   req: RequestRequirements) -> Proposal | None:
+    for contract in free:
+        route = contract.route
+        quota, debits = _multi_quota(contract, index, consumed, now, req)
+        if not quota.candidate:
+            continue
+        if not _catalog_advice(view, catalog, route.provider, route.model, req).candidate:
+            continue
+        for key, debit in debits.items():
+            consumed[key] = consumed.get(key, 0) + debit
+        return Proposal("free", route.provider, route.model, "simulated_quota_candidate_only")
+    return None
+
+
+def _plan_free_or_local(raw: bytes, *, observed_at: datetime, now: datetime,
+                        free: tuple[FreeRouteContract, ...], local: tuple[LocalRouteHint, ...],
+                        windows: tuple[QuotaWindow, ...], requests: tuple[RequestRequirements, ...],
+                        local_first: bool) -> tuple[Proposal, ...]:
     if (not isinstance(requests, tuple) or not 1 <= len(requests) <= 64
             or not isinstance(free, tuple) or len(free) > 128
             or not isinstance(local, tuple) or len(local) > 32
@@ -601,32 +627,46 @@ def plan_free_first(raw: bytes, *, observed_at: datetime, now: datetime,
     consumed = {}
     result = []
     for req in requests:
-        chosen = None
-        for contract in free:
-            route = contract.route
-            quota, debits = _multi_quota(contract, index, consumed, now, req)
-            if not quota.candidate:
-                continue
-            if not _catalog_advice(view, catalog, route.provider, route.model, req).candidate:
-                continue
-            for key, debit in debits.items():
-                consumed[key] = consumed.get(key, 0) + debit
-            chosen = Proposal("free", route.provider, route.model, "simulated_quota_candidate_only")
-            break
-        if chosen is None:
-            for hint in local:
-                # Local hints must refer to exact native local model metadata;
-                # a preview is advisory and never a trusted reservation.
-                if (hint.provider not in ("lmstudio", "ollama") or not _catalog_id(hint.model)
-                        or not _fresh(hint.observed_at, now)
-                        or not all(v is True for v in (hint.policy_eligible, hint.data_scope_allowed,
-                                                       hint.resident_ready, hint.resource_preview_fits))):
-                    continue
-                if _catalog_advice(view, catalog, hint.provider, hint.model, req).candidate:
-                    chosen = Proposal("local", hint.provider, hint.model, "resource_preview_only")
-                    break
+        if local_first:
+            chosen = _local_proposal(view, catalog, local, req, now)
+            if chosen is None:
+                chosen = _free_proposal(view, catalog, free, index, consumed, now, req)
+        else:
+            chosen = _free_proposal(view, catalog, free, index, consumed, now, req)
+            if chosen is None:
+                chosen = _local_proposal(view, catalog, local, req, now)
         result.append(chosen or Proposal("hold", None, None, "no_free_or_local_candidate_paid_review_required"))
     return tuple(result)
+
+
+def plan_free_first(raw: bytes, *, observed_at: datetime, now: datetime,
+                    free: tuple[FreeRouteContract, ...], local: tuple[LocalRouteHint, ...],
+                    windows: tuple[QuotaWindow, ...], requests: tuple[RequestRequirements, ...]) -> tuple[Proposal, ...]:
+    """Simulate a bounded ordered batch; shared quota is debited once per choice.
+
+    Serial scenario only; caller order within a tier is preserved. Eligible
+    zero-cost hosted routes are tried before local candidates. Existing Forge
+    policy comes first. No actual account is debited, no local resource is
+    reserved, and paid routes always require separate review. Proposals are not
+    safe for live dispatch.
+    """
+    return _plan_free_or_local(raw, observed_at=observed_at, now=now, free=free, local=local,
+                               windows=windows, requests=requests, local_first=False)
+
+
+def plan_local_first(raw: bytes, *, observed_at: datetime, now: datetime,
+                     free: tuple[FreeRouteContract, ...], local: tuple[LocalRouteHint, ...],
+                     windows: tuple[QuotaWindow, ...], requests: tuple[RequestRequirements, ...]) -> tuple[Proposal, ...]:
+    """Prefer eligible resident local candidates, then zero-cost hosted routes.
+
+    Applies the v3.0 local-first tier order for bounded work while retaining
+    eligible zero-cost hosted review. Shares all catalog, freshness, privacy,
+    shared-quota, and no-paid-fallback checks with plan_free_first. Local
+    candidates do not consume simulated hosted quota and never reserve RAM/VRAM
+    or grant dispatch authority.
+    """
+    return _plan_free_or_local(raw, observed_at=observed_at, now=now, free=free, local=local,
+                               windows=windows, requests=requests, local_first=True)
 
 
 def main() -> int:

@@ -341,6 +341,18 @@ no live latency, token, throughput or savings claim. Next: read-only per-provide
 quota collectors and contract mappings, then independently authorized synthetic
 wire probes; no dispatch until trusted admission and request controls exist.
 
+`plan_local_first` (2026-12-31) adds the matching v3.0 local-first route order
+for bounded work: eligible, fresh, resident local candidates with a resource
+preview are proposed before zero-cost hosted routes. Local selections do not
+debit simulated hosted quota; stale, oversized, privacy-ineligible or
+unadmitted local candidates fall through to eligible hosted routes, and
+missing/unknown candidates HOLD for paid review. Both policies share catalog,
+capability, quota, and no-dispatch checks. They remain advisory previews only:
+no live local model call, hosted request, GPU/RAM reservation, or routing
+promotion is performed or authorized. PIR task.route/verify.command;
+local-versus-cloud quality, latency and token-savings comparisons remain
+UNMEASURED until separately approved trusted-admission experiments.
+
 ### Read-only account quota evidence
 
 The manual collector `tools.ai_forge.provider_quota` permits exactly one
