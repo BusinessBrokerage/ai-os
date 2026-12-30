@@ -934,6 +934,86 @@ fn preset_geometry_respects_runtime_manifest_and_qwen_floor() {
     assert_eq!(preset_kv_32k_mb("deep-architect", &stale), floor);
 }
 
+/// Shared inference plan emitted by both `ai-ctl plan-inference` and the
+/// daemon's `SelectInferencePlan` RPC. Keeping geometry, KV estimation, LoRA,
+/// speculative mode and offload advisory in one place prevents surface drift.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InferencePlan {
+    pub preset: &'static str,
+    pub model_est_mb: u64,
+    pub kv_32k_q4_mb: u64,
+    pub margin_mb: u64,
+    pub lora: Option<&'static LoraAdapterSpec>,
+    pub spec_mode: SpeculativeMode,
+    pub offload: OffloadEstimate,
+}
+
+/// Computes the advisory inference plan for a hardware profile and task.
+///
+/// `manifest` is the raw `models.manifest.json` text; an empty or stale
+/// manifest falls back to the compiled Qwen 256-dimension KV floor.
+pub fn plan_inference(
+    profile: &HardwareProfile,
+    difficulty: TaskDifficulty,
+    context_hint: &str,
+    external_dgpu_display: bool,
+    manifest: &str,
+) -> InferencePlan {
+    let preset = select_quant_preset(profile, difficulty);
+    let model_est_mb = match preset {
+        "deep-architect" => if external_dgpu_display { 4_200 } else { 3_700 },
+        "battery-cpu" => 0,
+        _ => 2_600,
+    };
+    let kv_32k_q4_mb = preset_kv_32k_mb(preset, manifest);
+    let margin_mb = profile
+        .vram_cap_mb
+        .saturating_sub(model_est_mb)
+        .saturating_sub(kv_32k_q4_mb);
+    let lora = select_lora_for_context(context_hint, margin_mb);
+    let spec_mode = select_speculative_mode(preset == "daily-flow", None, margin_mb, false);
+    let offload = estimate_offload_advisory(model_est_mb, kv_32k_q4_mb, profile.vram_cap_mb, 34.0);
+    InferencePlan {
+        preset,
+        model_est_mb,
+        kv_32k_q4_mb,
+        margin_mb,
+        lora,
+        spec_mode,
+        offload,
+    }
+}
+
+#[test]
+fn shared_inference_plan_uses_manifest_kv_geometry_and_battery_zero() {
+    let manifest = include_str!("../../../benchmarks/models.manifest.json");
+    let entries = [
+        "0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15",
+    ];
+    let profile = compute_profile(&HardwareProbeInput {
+        total_ram_mb: 16_384,
+        uma_carveout_mb: 0,
+        discrete_vram_mb: Some(6_144),
+        physical_core_ids: parse_core_cpus_list(&entries),
+        external_dgpu_display: false,
+        on_ac_power: true,
+        bar1_total_mb: None,
+    });
+    let daily = plan_inference(&profile, TaskDifficulty::Standard, "", false, manifest);
+    assert_eq!(daily.preset, "daily-flow");
+    assert_eq!(daily.kv_32k_q4_mb, 288);
+    assert_eq!(daily.margin_mb, profile.vram_cap_mb - daily.model_est_mb - 288);
+    let larger = manifest.replacen("\"head_dim\": 256", "\"head_dim\": 512", 1);
+    let daily_larger = plan_inference(&profile, TaskDifficulty::Standard, "", false, &larger);
+    assert_eq!(daily_larger.kv_32k_q4_mb, 576);
+    let mut battery_profile = profile;
+    battery_profile.on_ac_power = false;
+    let battery = plan_inference(&battery_profile, TaskDifficulty::LongContext, "rust cargo", false, "");
+    assert_eq!(battery.preset, "battery-cpu");
+    assert_eq!(battery.kv_32k_q4_mb, 0);
+    assert_eq!(battery.model_est_mb, 0);
+}
+
 /// Bandwidth-reality-checked estimate for VRAM residency vs DDR4 spill on `batch=1` decode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffloadEstimate {

@@ -536,10 +536,9 @@ mod taint;
 mod worker;
 
 use ai_osd_core::hardware::{
-    compute_profile, preset_kv_32k_mb, estimate_offload_advisory, evaluate_memory_pressure,
-    evaluate_thermal_policy, parse_core_cpus_list, parse_psi_memory, render_hardware_json,
-    select_lora_for_context, select_quant_preset, select_speculative_mode, HardwareProfile,
-    HardwareProbeInput, MemoryTopology, TaskDifficulty, ThermalReading,
+    compute_profile, evaluate_memory_pressure, evaluate_thermal_policy, parse_core_cpus_list,
+    parse_psi_memory, plan_inference, render_hardware_json, HardwareProfile, HardwareProbeInput,
+    MemoryTopology, TaskDifficulty, ThermalReading,
 };
 use ai_osd_core::intent::{
     is_allowed_container, is_allowed_service, is_safe_target, is_sensitive_path,
@@ -2260,33 +2259,23 @@ fn handle_select_inference_plan(trimmed: &str, runtime_dir: &str) -> String {
 
     let profile = read_hardware_profile(runtime_dir)
         .unwrap_or_else(|| simulated_profile(external, on_ac));
-    let preset = select_quant_preset(&profile, difficulty);
-    let model_est_mb = match preset {
-        "deep-architect" => if external { 4_200 } else { 3_700 },
-        "battery-cpu" => 0,
-        _ => 2_600,
-    };
     let manifest = std::fs::read_to_string("/usr/share/ai-os/models.manifest.json")
         .or_else(|_| std::fs::read_to_string("benchmarks/models.manifest.json"))
         .unwrap_or_default();
-    let kv_32k_q4_mb = preset_kv_32k_mb(preset, &manifest);
-    let margin_mb = profile.vram_cap_mb.saturating_sub(model_est_mb).saturating_sub(kv_32k_q4_mb);
-    let lora = select_lora_for_context(&ctx, margin_mb);
-    let (lora_id_json, lora_name_json) = match lora {
+    let plan = plan_inference(&profile, difficulty, &ctx, external, &manifest);
+    let (lora_id_json, lora_name_json) = match plan.lora {
         Some(selected) => (selected.id.to_string(), format!("\"{}\"", selected.name)),
         None => ("null".to_string(), "null".to_string()),
     };
-    let spec = select_speculative_mode(preset == "daily-flow", None, margin_mb, false);
-    let offload = estimate_offload_advisory(model_est_mb, kv_32k_q4_mb, profile.vram_cap_mb, 34.0);
     let payload = format!(
         "{{\"preset\":\"{}\",\"vram_cap_mb\":{},\"lora_id\":{},\"lora_name\":{},\"spec_mode\":\"{}\",\"kv_32k_q4_mb\":{},\"offload_advisory\":\"{}\",\"hardware_profile\":\"{}\"}}",
-        preset,
+        plan.preset,
         profile.vram_cap_mb,
         lora_id_json,
         lora_name_json,
-        spec.as_str(),
-        kv_32k_q4_mb,
-        offload.advisory,
+        plan.spec_mode.as_str(),
+        plan.kv_32k_q4_mb,
+        plan.offload.advisory,
         topology_label(profile.topology)
     );
     format_response_json(RpcMethod::SelectInferencePlan, true, &payload)
@@ -3206,6 +3195,7 @@ mod tests {
         assert!(arch.contains("\"preset\":\"deep-architect\""));
         assert!(arch.contains("\"lora_name\":\"rust-systems\""));
         assert!(arch.contains("\"offload_advisory\":\"VRAM_RESIDENT\""));
+        assert!(arch.contains("\"kv_32k_q4_mb\":288"));
 
         let long_bat = handle_rpc_line(
             "{\"method\":\"org.aios.Engine.SelectInferencePlan\",\"priority\":2,\"params\":{\"difficulty\":\"long\",\"context\":\"bash script\",\"external_display\":false,\"on_ac_power\":false}}",
@@ -3213,6 +3203,7 @@ mod tests {
             DEFAULT_RUNTIME_DIR,
         );
         assert!(long_bat.contains("\"preset\":\"battery-cpu\""));
+        assert!(long_bat.contains("\"kv_32k_q4_mb\":0"));
     }
 
     // ── New RPC tests ──
