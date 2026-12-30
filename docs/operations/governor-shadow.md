@@ -2657,3 +2657,15 @@ provisioner activation or protected database initialization was exercised. The
 47 focused regressions are disposable/pure evidence, not proof of actual native
 ACL/share behavior or reservation authority. W3-B/C, W4 and real local dispatch
 remain HOLD; native PIR measurements remain UNMEASURED.
+
+#### Protected provisioner-to-initializer binding (source only)
+
+The disabled provisioner candidate provides a separate exclusive-create path,
+retained root/DB/lock identities, and duplicate-handle CRT stat verification
+against the exact independent path stat and native metadata. Its private
+initializer bridge arms the lease only after matching empty, single-link pins;
+checks the terminal phase and store identity; and poisons/closes on any failure,
+without deletion, retry or recovery. Both native entrypoints remain disabled.
+The focused 51-test storage suite uses pure metadata and disposable SQLite only;
+actual Windows fstat identity, native ACL/handle sharing and the protected
+provisioning lifecycle require separate verification. No dispatch authority.

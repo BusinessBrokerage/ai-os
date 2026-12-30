@@ -1,0 +1,261 @@
+"""Source-only protected-store provisioning and initialization rehearsal.
+
+Native creation entrypoints are hard-disabled; never invoked by runtime.
+The private handoff can initialize disposable SQLite files with synthetic
+observations in tests only. No native provisioning, recovery, deletion or
+runtime dispatch is enabled. Future authorized native use must retain and
+independently verify the exact root, DB and exclusive broker-lock handles.
+"""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes as w
+import ntpath
+import os
+import stat
+from pathlib import Path
+from dataclasses import dataclass
+
+from . import governor_windows_store_lease as m
+from .governor_windows_claim_contract import ProtectedClaimRehearsal
+
+
+@dataclass(frozen=True)
+class FreshStoreRequest:
+    run: str
+    store_id: str
+    broker: m.ProcessIdentity
+    stage_id: str
+
+    def root(self, common):
+        m._check(m._hex(self.run) and m._hex(self.store_id) and self.run != self.store_id
+                 and m._identity(self.stage_id), "invalid independently pinned fresh-store request")
+        root = ntpath.join(common, "AIOSGovernorFixture-" + self.run, "protected")
+        # Reuse the exact existing pin/broker/path constraints before any mutation.
+        volume = self.stage_id.split(":")[0]
+        placeholder = tuple(f"{volume}:{n:016x}:0000000000000001" for n in (1, 2, 3))
+        m.StorePins(self.run, m.service_sid(self.run), self.store_id, root, *placeholder, self.broker)
+        return root
+
+
+def pin_fresh(request, root, stage, directory, database, lock, names):
+    """Derive pins from actual retained handles in caller, never path stat."""
+    sid = m.service_sid(request.run)
+    m.validate_ancestor(stage, ntpath.dirname(root))
+    m._check(stage.identity == request.stage_id, "stage identity changed")
+    m.validate_member(directory, root, sid, directory=True)
+    m.validate_member(database, ntpath.join(root, "managed.sqlite"), sid)
+    m.validate_member(lock, ntpath.join(root, "broker.lock"), sid)
+    m._check(database.size == lock.size == 0 and not m.validate_inventory(names),
+             "fresh protected members must be empty and journal-free")
+    pins = m.StorePins(request.run, sid, request.store_id, root, directory.identity,
+                       database.identity, lock.identity, request.broker)
+    m._check(stage.identity.split(":")[0] == pins.root_id.split(":")[0] and
+             stage.identity not in (pins.root_id, pins.database_id, pins.lock_id), "stage/member identity mismatch")
+    return pins
+
+
+def _stat_pin(info, *, empty=False):
+    m._check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+             type(info.st_dev) is int and info.st_dev >= 0 and
+             type(info.st_ino) is int and info.st_ino > 0 and
+             (not empty or info.st_size == 0), "invalid pinned DB stat identity")
+    return info.st_dev, info.st_ino
+
+
+def _bind_existing_handle(api, handle, pins):
+    """Independently observe stat through a duplicate of the actual retained
+    DB handle, then compare with the exact path and native metadata. Do not
+    assume Python st_ino/st_dev encoding equals Win32 file-index/volume fields.
+    """
+    path = ntpath.join(pins.root, "managed.sqlite")
+    def native():
+        value = api.metadata(handle)
+        m.validate_member(value, path, pins.service_sid, pins.database_id)
+        m._check(value.size == 0, "fresh retained handle nonempty")
+        return value
+    before = native()
+    handle_pin = _stat_pin(api.stat_duplicate(handle), empty=True)
+    m._check(_stat_pin(os.lstat(path), empty=True) == handle_pin, "named DB differs from retained handle")
+    m._check(native() == before and _stat_pin(api.stat_duplicate(handle), empty=True) == handle_pin and
+             _stat_pin(os.lstat(path), empty=True) == handle_pin, "retained DB identity changed")
+    return handle_pin
+
+
+def _initialize_retained_empty(lease, file_id, path):
+    """Private handoff from exclusively created retained handles. No native
+    entrypoint calls this yet. Failure poisons/closes; no artifact removal.
+    The path is fixed in actual provisioner below; temp path only in tests.
+    """
+    try:
+        m._check(not lease.closed and not lease.poisoned and lease._empty_init_state is None,
+                 "fresh lease required")
+        m._check(_stat_pin(Path(path).lstat(), empty=True) == file_id, "fresh file pin mismatch")
+        lease._empty_init_file_id = file_id
+        lease._empty_init_state = 0
+        store = ProtectedClaimRehearsal._initialize_pinned_empty_rehearsal(
+            Path(path), expected_store_id=lease.pins.store_id, expected_file_id=file_id,
+            observe_lease=lambda phase: lease._observe_empty_init(phase, file_id))
+        m._check(lease._empty_init_state == 5 and not lease.poisoned and not lease.closed and
+                 store.store_id == lease.pins.store_id and store._file_id == file_id,
+                 "incomplete retained empty initialization")
+        return store
+    except BaseException as original:
+        lease.poisoned = True
+        try:
+            lease.close()
+        except BaseException as cleanup:
+            raise PermissionError("initialization failed; retained-handle closure unverified") from cleanup
+        raise original
+
+
+class _ProvisionApi(m._LeaseApi):
+    """Two fixed creation primitives; no existing-object adoption or delete."""
+    def __init__(self):
+        super().__init__()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        self.CreateDirectoryW = kernel.CreateDirectoryW
+        self.CreateDirectoryW.argtypes = [w.LPCWSTR, ctypes.c_void_p]
+        self.CreateDirectoryW.restype = w.BOOL
+        self.ConvertSD = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        self.ConvertSD.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.DWORD)]
+        self.ConvertSD.restype = w.BOOL
+
+    def stat_duplicate(self, retained):
+        # Duplicate only, noninheritable; CRT owns the duplicate after a
+        # successful conversion. Never pass the retained lease handle itself.
+        import msvcrt
+        duplicate = w.HANDLE()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        fn = kernel.DuplicateHandle
+        fn.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, ctypes.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
+        fn.restype = w.BOOL
+        current = self.GetCurrentProcess()
+        self.check(fn(current, retained, current, ctypes.byref(duplicate), 0, False, 2))
+        try:
+            fd = msvcrt.open_osfhandle(duplicate.value, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+        except BaseException:
+            self.check(self.CloseHandle(duplicate))
+            raise
+        try:
+            return os.fstat(fd)
+        finally:
+            os.close(fd)
+
+    def create_private_root(self, path, sid):
+        class SA(ctypes.Structure):
+            _fields_ = [("length", w.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", w.BOOL)]
+        sd = ctypes.c_void_p()
+        self.check(self.ConvertSD(f"O:{sid}D:P(A;OICI;FA;;;{sid})", 1, ctypes.byref(sd), None))
+        try:
+            sa = SA(ctypes.sizeof(SA), sd, False)
+            self.check(self.CreateDirectoryW(path, ctypes.byref(sa)))  # collision always fails
+        finally:
+            self.LocalFree(sd)
+
+    def create_empty_member(self, path, *, lock=False):
+        # CREATE_NEW only. Inherited root ACL; subsequent handle readback must
+        # prove owner and exact inherited DACL. DB handle shares read/write,
+        # never delete; lock handle uses exclusive sharing for entire lifetime.
+        h = self.CreateFileW(path, 0x80020080, 0 if lock else 3, None, 1, 0x00200000, None)
+        m._check(h and h != m._INVALID, "fresh file creation failed or collided")
+        try:
+            flags = w.DWORD()
+            self.check(self.GetHandleInformation(h, ctypes.byref(flags)))
+            m._check(not flags.value & 1, "fresh member handle inheritable")
+            return h
+        except BaseException:
+            self.check(self.CloseHandle(h))
+            raise
+
+
+def prepare_empty_source_only(request):
+    """Disabled on purpose pending separate native run approval and review.
+
+    The implementation is retained below solely for review, not a callable
+    native fixture entrypoint. No import/use in Studio or service code.
+    """
+    raise PermissionError("native protected-store initialization not approved or enabled")
+
+
+def _provision_reviewed_future(request):
+    # Deliberately disabled even when called directly; no reachable mutation.
+    raise PermissionError("fresh protected-store native provisioning disabled")
+    if os.name != "nt" or type(request) is not FreshStoreRequest:
+        raise PermissionError("Windows fresh fixture only")
+    m._check(os.environ.get("AIOS_GOVERNOR_V4_STORE_PROVISION") == request.run and
+                 os.environ.get("AIOS_GOVERNOR_V4_STORE_FIXTURE") == request.run,
+             "explicit separately reviewed fixture required")
+    api = _ProvisionApi()
+    root = request.root(api.known_common())
+    sid = m.service_sid(request.run)
+    lease = object.__new__(m.WindowsProtectedStoreLease)
+    lease._api = api
+    lease.handles = []
+    lease.ancestors = []
+    lease.closed = False
+    lease.poisoned = False
+    lease._empty_init_state = None
+    def broker_check():
+        m._check(os.getpid() == request.broker.pid and m.windows_identity(os.getpid()) == request.broker and
+                 m._thread_token_absent(api) and api.user_sid() == sid and
+                 os.environ.get("AIOS_GOVERNOR_V4_STORE_PROVISION") == request.run and
+                 os.environ.get("AIOS_GOVERNOR_V4_STORE_FIXTURE") == request.run,
+                 "exact service process identity unavailable")
+    def ancestors_check():
+        broker_check()
+        for path, handle, identity in lease.ancestors:
+            meta = api.metadata(handle)
+            m.validate_ancestor(meta, path)
+            m._check(meta.identity == identity, "retained ancestor changed")
+    try:
+        broker_check()
+        path = ntpath.dirname(root)
+        ancestry = []
+        while True:
+            ancestry.append(path)
+            parent = ntpath.dirname(path)
+            if parent == path:
+                break
+            path = parent
+        for path in reversed(ancestry):
+            h = lease._retain(path, directory=True)
+            meta = api.metadata(h)
+            m.validate_ancestor(meta, path)
+            lease.ancestors.append((path, h, meta.identity))
+        stage = lease.ancestors[-1][1]
+        m._check(api.metadata(stage).identity == request.stage_id, "independent stage pin mismatch")
+        ancestors_check()
+        attrs = api.GetFileAttributesW(root)
+        m._check(m.exact_absent(attrs, ctypes.get_last_error()), "root missing evidence or collision")
+        api.create_private_root(root, sid)
+        lease.root = lease._retain(root, directory=True)
+        m.validate_member(api.metadata(lease.root), root, sid, directory=True)
+        with os.scandir(root) as items:
+            m._check(next(items, None) is None, "new root unexpectedly nonempty")
+        ancestors_check()
+        lease.lock = api.create_empty_member(ntpath.join(root, "broker.lock"), lock=True)
+        lease.handles.append(lease.lock)
+        m.validate_member(api.metadata(lease.lock), ntpath.join(root, "broker.lock"), sid)
+        ancestors_check()
+        lease.db = api.create_empty_member(ntpath.join(root, "managed.sqlite"))
+        lease.handles.append(lease.db)
+        def read_pins():
+            with os.scandir(root) as items:
+                names = tuple(sorted(x.name for _, x in zip(range(4), items)))
+            return pin_fresh(request, root, api.metadata(stage), api.metadata(lease.root),
+                             api.metadata(lease.db), api.metadata(lease.lock), names)
+        first = read_pins()
+        ancestors_check()
+        m._check(read_pins() == first, "fresh retained handle evidence changed")
+        lease.pins = first
+        file_id = _bind_existing_handle(api, lease.db, first)
+        ancestors_check()
+        store = _initialize_retained_empty(lease, file_id, ntpath.join(root, "managed.sqlite"))
+        # Caller must retain lease until done; success is fixture-only.
+        return lease, store
+    except BaseException:
+        lease.poisoned = True
+        lease.close()  # close only retained handles; never remove partial objects
+        raise
