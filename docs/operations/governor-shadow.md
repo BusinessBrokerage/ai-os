@@ -2331,3 +2331,32 @@ Next: bind the sequence to the existing protected account/recovery primitives
 with independent pre/post absence and authenticated parent checks, then prepare
 a separately reviewed, hash-pinned launcher. Native account operations require
 separate operator authorization; W4 circuit and release remain HOLD.
+
+#### W3-A protected account adapter (source only)
+
+The adapter binds the pure sequence to the existing recovery and disposable
+account primitives. Before new work it checks the exact high controller SID,
+PID and birth, a future authenticated peer callback, a live watchdog and fresh
+host setup headroom. It requires the canonical fixed NTFS ProgramData root
+and exact SAM/SCM/pipe/path absence codes for fixed run names; the second and
+third preflight require the retained journal instead of expecting its absence.
+The independent read-only account verification checks direct SAM and local
+SID lookup, exact Users-only membership, no profile/hives, zero launch flags,
+handles and process pins, and the three pinned journal receipts. It never uses
+the group-mutating helper for verification. After owned removal, the account
+lease is released before archive creation. The separate W3 archive verifier
+checks the exact six filenames and zero pins against the run/SID/controller
+before reopening all retained evidence; W4 verification is unchanged.
+
+The adapter is not wired to Main, UAC, Studio or any dispatcher. Its future
+caller must supply independently authenticated protected parent/controller
+and manifest pins, retain them across the run, own the watchdog exit proof,
+and enforce one operator-authorized invocation. A callback or current token
+alone is not authority. The linked account library contains existing process
+primitives; the fixed account-only sequence does not invoke launch/resume.
+No account, service, stage, elevation or model execution was performed by
+the source-only tests. Pure guard tests compile the actual adapter, reject
+incorrect/missing PID, birth, SID and high identity and wrong or incomplete
+SAM/SCM/path absence facts. PIR verify.command/host.ram/host.vram native W3
+component measurements remain UNMEASURED. W3 native acceptance and W4 remain
+HOLD; next is a distinct, reviewed W3-A protected launcher, not a W2 replay.

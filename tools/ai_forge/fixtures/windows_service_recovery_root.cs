@@ -113,6 +113,16 @@ public sealed class RecoveryRootDraft : IDisposable {
             Check(MatchesPins(run,deniedSid,controllerPid,controllerBirth,deniedPid,deniedBirth,expectedRun,expectedSid,expectedCp,expectedCb,expectedDp,expectedDb),"cross-archive run/process pins differ");
             Verify();
         }
+        public void VerifyAccountOnlyFor(string expectedRun,string expectedSid,uint expectedCp,ulong expectedCb){
+            // W3-A is a strictly account-only archive, not a failed/aborted
+            // process launch with zero PID. Preserve the separate W4 verifier.
+            Check(Run(run)&&run==expectedRun&&deniedSid!=null&&deniedSid==expectedSid&&controllerPid!=0&&controllerBirth!=0&&
+                controllerPid==expectedCp&&controllerBirth==expectedCb&&deniedPid==0&&deniedBirth==0,"account-only run/controller/account pins differ");
+            string[] canonical={"account-intent.json","account-added.json","account-pinned.json","process-cleaned.json","account-remove-intent.json","account-removed.json"};
+            Check(names.Length==canonical.Length,"account-only archive receipt count differs");
+            for(int i=0;i<canonical.Length;i++)Check(names[i]==canonical[i],"account-only archive receipt order differs");
+            Verify();
+        }
         public void Verify(){
             // Read-only independent re-open. No mutable fixture opt-in needed;
             // original archive requires an elevated reviewed controller.
