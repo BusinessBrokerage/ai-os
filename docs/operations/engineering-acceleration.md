@@ -1405,11 +1405,31 @@ routing/approval authority; layer labels do not enforce anything. Tests verify
 id/order round-trips, that every anchor exists in the repository, the per-layer
 recovery/gate mapping, deterministic advisory JSON and escaping; `ai-ctl` has a
 renderer test, and `scripts/smoke-linux.sh` adds a future in-image assertion
-(syntax-checked only; executing it remains BLOCKED). A04 portable-capability
-record vectors and L0/L2 disposable-VM boot/rollback evidence remain future
-work; no live dispatch, model load, VM or provider request was performed. PIR:
-task.route, verify.command; Linux boot/rollback and model/latency metrics stay
-UNMEASURED. Readiness stays 38/100, release HOLD, approval AWAITING_HUMAN.
+(syntax-checked only; executing it remains BLOCKED). L0/L2 disposable-VM
+boot/rollback evidence remains future work; no live dispatch, model load, VM or
+provider request was performed. PIR: task.route, verify.command; Linux
+boot/rollback and model/latency metrics stay UNMEASURED. Readiness stays 38/100,
+release HOLD, approval AWAITING_HUMAN.
+
+### A04 follow-on: portable capability contract vectors (2026-12-31, offline)
+
+`crates/ai-osd-core/src/capability.rs` adds a pure-`std`, versioned capability
+record and workload-requirement contract that delegates envelope math to the
+existing `hardware::compute_profile` instead of duplicating VRAM/RAM policy.
+`evaluate_workload` fails closed on unknown versions/fields, incompatible
+ISA/backend/model format/quantization, context overflow, mixed unified/discrete
+memory accounting, display cap change, GPU on battery, stale/partial or
+uncorrelated telemetry, the Tier 0 floor, invalid peaks and duplicate/replayed
+worker identity via `AdvisoryIdentityLedger`. `render_fit_json` is explicitly
+`"advisory_only": true`, `"runtime_enforced": false`,
+`"authorization": "NOT_AUTHORIZATION"` and `"dispatch_allowed": false`.
+
+No dependency, RPC/ABI, CLI or daemon change was made; no hardware was probed,
+no device was certified and no work is authorized by a fit result. Nine offline
+vectors in `cargo test -p ai-osd-core --locked capability` cover the contract;
+L0/L2 Linux-VM boot/rollback remains BLOCKED. PIR: verify.command; host.ram,
+host.vram, task.route dispatch and model latency remain UNMEASURED. Readiness
+stays 38/100, release HOLD, approval AWAITING_HUMAN.
 
 ### Studio readiness sequence
 

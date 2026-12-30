@@ -71,18 +71,59 @@ never treated as instructions or executable config.
   the container image layer generator (L0 delivery), not this runtime layer
   map.
 
-Likely next concept steps (none authorized by this page): pure contract test
-vectors for the portable device capability record in
-[device portability and scale](../research/2026-12-30-device-portability-and-scale.md)
-(A04 follow-on), layer-scoped recovery runbooks mapped to existing units and
-RPCs without adding a second control plane, and disposable-VM boot/rollback
-fixtures for L0/L2 when Linux validation is authorized.
+## Portable capability contract (A04 follow-on, advisory)
+
+`crates/ai-osd-core/src/capability.rs` encodes the bounded device capability
+record and workload-fit vectors from
+[device portability and scale](../research/2026-12-30-device-portability-and-scale.md):
+
+- `CapabilityRecord` — versioned device identity/trust domain, OS/ISA, exact
+  backend id, memory kind, RAM/UMA/discrete VRAM observations, physical cores,
+  display ownership, power state, supported model formats/quantizations,
+  context cap and `Telemetry` freshness/provenance (monotonic age in its own
+  clock domain, max age, UTC correlation, source id, completeness).
+- `WorkloadRequirement` — exact task/revision/model artifact identity,
+  quantization/format, ISA/backend id, context/output caps, peak RAM/VRAM and
+  deterministic verifier id.
+- `validate_schema_keys()` — exact key validation for future JSON adapters
+  (rejects empty, duplicate, unknown and missing keys).
+- `evaluate_workload()` — fail-closed advisory fit returning
+  `FitDecision::Hold(HoldReason)` or `FitDecision::AdvisoryEligible(FitAdvisory)`
+  after delegating hardware-envelope math to the existing
+  `hardware::compute_profile` so VRAM/RAM policy is not duplicated.
+- `AdvisoryIdentityLedger` — in-memory contract vector rejecting duplicate
+  worker identity across trust domains and replay/rollback generations.
+- `render_fit_json()` — deterministic output with `advisory_only: true`,
+  `runtime_enforced: false`, `authorization: "NOT_AUTHORIZATION"` and
+  `dispatch_allowed: false`.
+
+Fail-closed vectors cover unknown schema versions/fields, incompatible ISA or
+backend, unsupported model format/quantization, context overflow, mixed
+unified/discrete memory accounting (the shared pool is never double-counted),
+display cap change (5,300 → 4,800 MiB), GPU hold on battery, stale/partial or
+uncorrelated telemetry, the Tier 0 floor, invalid peaks and duplicate/replayed
+worker identity. The module adds no dependencies, daemon RPC, SDK/wire change
+or runtime enforcement; `compute_profile` and existing control planes stay
+authoritative. No hardware was probed, no device was certified and no work was
+authorized by a fit result; L0/L2 Linux-VM boot/rollback evidence remains
+**BLOCKED**, readiness **38/100**, release **HOLD**, approval
+**AWAITING_HUMAN**.
+
+Likely next concept steps (none authorized by this page): layer-scoped recovery
+runbooks mapped to existing units and RPCs without adding a second control
+plane, disposable-VM boot/rollback fixtures for L0/L2 when Linux validation is
+authorized, and a reviewed JSON adapter only if a future wire change is
+explicitly approved.
 
 ## Verification (offline, zero-token)
 
 - `cargo test -p ai-osd-core --locked layers` — id/order round-trips, anchor
   existence on disk, per-layer recovery/gate mapping, deterministic advisory
   JSON and escaping.
+- `cargo test -p ai-osd-core --locked capability` — nine contract vectors for
+  schema keys/versions, ISA/backend/model/context holds, unified/discrete
+  accounting, display/power changes, telemetry freshness/provenance, Tier 0
+  floor, duplicate worker identity/replay and advisory JSON non-authorization.
 - `cargo test -p ai-ctl --locked layers_report` — CLI renderer lists all eight
   layers and stays advisory.
 - `cargo run --locked -q -p ai-ctl -- layers` — prints the contract JSON; it

@@ -1,4 +1,5 @@
 pub mod a2ui_protocol;
+pub mod capability;
 pub mod hardware;
 pub mod intent;
 pub mod layers;

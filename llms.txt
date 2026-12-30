@@ -51,9 +51,9 @@ KEY_PATHS:
 - docs/research/source-packet-template.md
 - docs/research/2026-12-27-enterprise-os-bazzite-comparative-review.md
 - docs/operations/enterprise-os-build-handoff.md
-- docs/operations/ai-os-layers.md (provisional advisory layer/recovery contract; `ai-ctl layers`)
+- docs/operations/ai-os-layers.md (provisional advisory layer/recovery and capability contract; `ai-ctl layers`)
 - knowledge/packs/pack-custom-drop/enterprise-os-bazzite/{README.md,findings.jsonl,compatibility.json,decisions.json,sources.json,architecture-reference.yaml,original.md}
-- crates/ai-osd-core/src/{hardware,intent,layers,memory,protocol,subagent,quantum_ising}.rs
+- crates/ai-osd-core/src/{capability,hardware,intent,layers,memory,protocol,subagent,quantum_ising}.rs
 - crates/libaios/src/lib.rs
 - crates/ai-osd-pilot/
 - studio/ (sole Node/Express Mission Control UI, :3000)
