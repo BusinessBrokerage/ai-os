@@ -2360,3 +2360,34 @@ incorrect/missing PID, birth, SID and high identity and wrong or incomplete
 SAM/SCM/path absence facts. PIR verify.command/host.ram/host.vram native W3
 component measurements remain UNMEASURED. W3 native acceptance and W4 remain
 HOLD; next is a distinct, reviewed W3-A protected launcher, not a W2 replay.
+
+#### W3-A protected launcher (source candidate)
+
+The W3-A launcher is a separate account-only executable candidate, not an
+installed controller. The package is exactly `account-control.exe` and
+`approved-run.txt` under `AIOSGovernorW3A-<run>` in fixed system Program Files
+on NTFS. Both roles require the W3-A manifest and executable hashes, exact
+protected ACLs, direct single-link artifacts and retained ancestor/image
+handles. W2 manifests, role arguments and pipe frames are rejected. The
+normal parent retains a checked high child and the authenticated channel;
+the adapter receives a callback that revalidates the live same-account
+process identities, pipe and protected package before forward account work.
+The child additionally queries the identification-level effective pipe token
+with verified reversion and requires a successful empty pipe peek; these
+new native mechanisms are unverified, not inherited W2 runtime evidence.
+The child gates the account opt-in on authenticated exchange and fresh
+watchdog observations. It verifies account-only outcome and handle cleanup,
+then verifies watchdog exit and the existing conservative setup limits.
+Failure preserves HOLD; there is no forced termination, automatic retry or
+recovery. The parent bounds exit observation; synchronous native operations
+are not preempted by observation alone.
+
+The source candidate must pass pure negative and compilation tests; native
+UAC, account/ACL behavior, pipe behavior and archive readback remain unproven.
+No privileged staging or execution is performed in CI. A separately reviewed
+package and explicit operator approval are required before one W3-A native
+component test. A future exit-only PASS cannot prove numerical telemetry,
+complete active-job inventory, service lifecycle or dispatch authority. W3-B,
+W3-C and W4 remain separate controls; the integrated circuit stays locked.
+PIR `verify.command`, `host.ram` and `host.vram` native component evidence
+remains UNMEASURED.
