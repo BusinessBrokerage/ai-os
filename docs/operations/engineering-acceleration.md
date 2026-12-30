@@ -1189,3 +1189,19 @@ stream hashes; successful capture is unchanged. No native retry, model
 request or dispatch. Native offer enforcement and resource evidence remain
 HOLD; PIR verify.command deterministic tests only, verify.sandbox, host.ram
 and host.vram native component measurements remain UNMEASURED.
+
+### Synthetic deny-only OpenCode wire contract (source-only)
+
+The bounded synthetic responder fixture rejects any nonempty tool offer,
+non-none tool choice, parallel tool requests, unexpected history/model,
+malformed frames, unbounded completion or repeat request. A separate fixed
+adversarial SSE response contains an inert forbidden read request; the
+fixture does not execute it or prove the native runtime denies it. The
+one-shot ledger records only a body hash and size, bounded output limit,
+synthetic usage and explicitly false evidence/dispatch flags. A receipt is
+only a snapshot; independently verified shutdown is required for final
+request-count evidence. No listener, subprocess, credentials, actual model,
+provider request or dispatch was launched. Native deny behavior, fallback,
+quota and process/permission enforcement remain HOLD. PIR verify.command:
+deterministic fixture tests only; actual hosted inference and native sandbox
+measurements remain UNMEASURED.
