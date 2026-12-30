@@ -1114,7 +1114,7 @@ inventory and protected admission remain unverified; real dispatch HOLD.
 ### Bounded runtime diagnostic preparation
 
 The controller-owned Windows Job Object now optionally accepts a bounded
-1â€“512 MiB committed-memory ceiling, rejects invalid values before any OS
+1Ã¢â‚¬â€œ512 MiB committed-memory ceiling, rejects invalid values before any OS
 call, and reads back the kernel limit flags and byte ceiling before assigning
 its blocked child. A native 64-bit fixture independently read back a 512 MiB
 limit and kill-on-close flag, then released and reaped a fixed Python child.
@@ -1846,7 +1846,7 @@ resources. Authentication, live collection and host protection remain separate.
 
 Five read-only calls to the new Windows advisory census at the development
 revision (before commit) took 37.064, 13.242, 13.303, 12.761 and 13.146 ms.
-Four stable calls saw 19â€“20 candidate processes; one discarded its observation
+Four stable calls saw 19Ã¢â‚¬â€œ20 candidate processes; one discarded its observation
 and returned no rows. Every call returned HOLD and incomplete inventory.
 These are local observations, not a paired benchmark or evidence of complete
 coverage. PIR: `verify.command`, `task.route`; host peaks and model throughput
@@ -2951,3 +2951,30 @@ resource remeasurement, exact retained exit and independent absence census,
 and separately authorized staging and one controlled canary. Do not treat
 this source as native readiness or permission to launch. Cloud/model dispatch
 continues HOLD pending independent admission and qualification.
+
+### OBS8 dedicated entry and preflight source (2026-12-31)
+
+Dedicated C++ parent/high entry and C# medium actor entry now select only the
+OBS8 role arguments. They use one fixed actor creation and an explicit
+run-bound opt-in on the parent, one operator elevation call, protected bundle
+pins and the explicit actor environment including ProgramFiles. PRE, the
+independently observed retained high offer, and POST traverse the same actor
+pipe before the eight inert phases. The four unique setup nonces remain
+reserved in the stage transcript. Setup sequences do not change the first
+stage wire previous=0; the actor and relay separately require new sample
+sequence/time and aggregate extrema continuity beyond POST. No native launch
+or staging was performed. These sources do not authorize any dispatch.
+
+The independent source review confirmed cross-language shapes and retained
+role bindings. The synchronous operator UAC call cannot promise a bounded
+parent lifetime: expiration is checked after return, the actor watchdog
+latches failure, and late/unknown process exit remains HOLD. The high-server
+connection window is tight relative to POST sampling. Medium-to-high query
+access, full load chain/direct paths, exact retained exits and independent
+process census are still native evidence gates. An optional ordinary
+read-only timing candidate is compile-only in CI; even if intentionally run
+later, its nine samples and six self-role checks per sample represent an
+optimistic lower bound, not a proof of successful high-trio timing. A failed
+same-tick sample must not be retried or restamped. Native package review,
+resource remeasurement, exact staging approval and one bounded controlled
+canary are required separately. Cloud/model dispatch and release stay HOLD.

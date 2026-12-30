@@ -20,10 +20,14 @@ internal sealed class FixtureW3BStageActorReceiptDraft {
     internal int PreviousSequence{get{return previous==null?0:previous.Sequence;}}
     static void Check(bool yes){if(!yes)throw new InvalidOperationException("synthetic stage actor receipt HOLD");}
     static string N(ulong n){return n.ToString(CultureInfo.InvariantCulture);}
-    internal FixtureW3BStageActorReceiptDraft(G.Binding independentPins,string syntheticChallengeNonce,long startMs){
+    internal FixtureW3BStageActorReceiptDraft(G.Binding independentPins,string syntheticChallengeNonce,long startMs):this(independentPins,syntheticChallengeNonce,startMs,null){}
+    // Dedicated OBS8 setup consumes four nonces before the stage challenge.
+    // The stage state retains them so earlier setup values cannot be replayed.
+    internal FixtureW3BStageActorReceiptDraft(G.Binding independentPins,string syntheticChallengeNonce,long startMs,IEnumerable<string> priorNonces){
         Check(independentPins!=null&&independentPins.Valid()&&C.ValidNonce(syntheticChallengeNonce)&&startMs>=0);
         expected=independentPins;wireBinding=new[]{expected.Run,expected.ManifestSha256,N(expected.Parent.Pid),N(expected.Parent.Birth),N(expected.Actor.Pid),N(expected.Actor.Birth),N(expected.Controller.Pid),N(expected.Controller.Birth)};
-        nonces.Add(syntheticChallengeNonce);first=last=startMs;
+        if(priorNonces!=null){foreach(string nonce in priorNonces)Check(nonces.Count<4&&C.ValidNonce(nonce)&&nonces.Add(nonce));Check(nonces.Count==4);}
+        Check(nonces.Add(syntheticChallengeNonce));first=last=startMs;
     }
     void RequirePinsAndClock(G.Binding observed,long now){Check(!failed&&expected.Same(observed)&&now>=last&&now-first<240000);last=now;}
     void RequireOriginalWindow(long now){Check(previous!=null&&now>=encodedAt&&now-encodedAt<remaining);}

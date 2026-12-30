@@ -67,14 +67,24 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
             self.assertTrue(target.is_file())
             # No executable is linked or run; no native transport evidence.
             self.assertFalse(any(Path(temp).glob("*.exe")))
+            # Dedicated OBS8 candidate and optional lower-bound timing helper:
+            # compile only; neither native Main is invoked here.
+            for name in ("windows_service_w3b_obs8_native_candidate.cpp", "test_w3b_obs8_ordinary_ram_timing.cpp"):
+                obj = Path(temp) / (name + ".obj")
+                built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                                        "/DUNICODE", "/D_UNICODE", "/c", str(fixtures / name), f"/Fo{obj}"],
+                                       cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                self.assertTrue(obj.is_file())
             # Explicit pure main, legacy wmain renamed, no native API reached.
-            pure = Path(temp) / "obs8-high.pure.exe"
-            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
-                                    "/DUNICODE", "/D_UNICODE", str(fixtures / "test_w3b_obs8_high_pure.cpp"), f"/Fe:{pure}"],
-                                   cwd=temp, env=env, capture_output=True, text=True, timeout=45)
-            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            checked = subprocess.run([str(pure)], cwd=temp, capture_output=True, text=True, timeout=5)
-            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr + f" pure exit={checked.returncode}")
+            for name in ("test_w3b_obs8_high_pure.cpp", "test_w3b_obs8_entry_pure.cpp"):
+                pure = Path(temp) / (name + ".pure.exe")
+                built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                                        "/DUNICODE", "/D_UNICODE", str(fixtures / name), f"/Fe:{pure}"],
+                                       cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                checked = subprocess.run([str(pure)], cwd=temp, capture_output=True, text=True, timeout=5)
+                self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr + f" pure exit={checked.returncode}")
 
     def test_native_parent_compile_imports_and_pure_protocol(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
@@ -182,7 +192,16 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
                             "windows_service_w3b_stage_observation_gate.cs",
                         ))]
                         if main == "W3BObs8ActorIpcPure":
-                            extra.append(str(fixtures / "windows_service_w3b_obs8_actor_ipc_draft.cs"))
+                            extra.extend(str(fixtures / name) for name in (
+                                "windows_service_w3b_obs8_actor_ipc_draft.cs",
+                                "windows_service_w3b_obs8_actor_setup_ipc_draft.cs",
+                                "windows_service_w3b_obs8_actor_entry_draft.cs",
+                            ))
+                            candidate = Path(temp) / "obs8-actor.compile.exe"
+                            built = subprocess.run([*common, "/main:FixtureW3BObs8ActorEntryDraft", f"/out:{candidate}", *sources, *extra],
+                                                   cwd=temp, capture_output=True, text=True, timeout=30)
+                            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                            self.assertTrue(candidate.is_file())
                     built = subprocess.run([*common, f"/main:{main}", f"/out:{pure}", str(source), *sources, *extra],
                                            cwd=temp, capture_output=True, text=True, timeout=30)
                     self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

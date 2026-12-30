@@ -14,7 +14,7 @@ using G=FixtureW3BStageObservationGate;
 using C=StageFrameCodecV2;
 using A=FixtureW3BStageActorReceiptDraft;
 
-internal static class FixtureW3BObs8ActorIpcDraft {
+internal static partial class FixtureW3BObs8ActorIpcDraft {
     const uint ClientAccess=0x00100183;static readonly IntPtr Invalid=new IntPtr(-1);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
     [DllImport("kernel32.dll",SetLastError=true)]static extern bool SetNamedPipeHandleState(SafeFileHandle pipe,ref uint mode,IntPtr max,IntPtr timeout);
@@ -74,19 +74,19 @@ internal static class FixtureW3BObs8ActorIpcDraft {
     }
     static void Empty(SafeFileHandle pipe){uint n,a,l;Check(PeekNamedPipe(pipe,IntPtr.Zero,0,out n,out a,out l)&&n==0&&a==0&&l==0);}
     sealed class Received {internal readonly byte[] Bytes;internal readonly long StartFloor;internal Received(byte[] bytes,long floor){Bytes=bytes;StartFloor=floor;}}
-    static Received Read(SafeFileHandle pipe,uint parentPid,Clock clock,Window prior,NormalSamplingActorDraft actor,Func<G.Binding> observe){
+    static Received Read(SafeFileHandle pipe,uint parentPid,Clock clock,Window prior,NormalSamplingActorDraft actor,Action observe){
         // Wait on a single nonblocking message handle. No reconnect, partial
         // message accumulation, excess data or arbitrary command handling.
-        observe();RequireWindow(prior,clock);byte[] buffer=new byte[512];
+        observe();if(prior!=null)RequireWindow(prior,clock);byte[] buffer=new byte[512];
         for(;;){
-            RequireWindow(prior,clock);actor.RequireSamplingHealthy();long floor=clock.Now(false);PipePeer(pipe,parentPid);uint n;
+            if(prior!=null)RequireWindow(prior,clock);actor.RequireSamplingHealthy();long floor=clock.Now(false);PipePeer(pipe,parentPid);uint n;
             bool ok=ReadFile(pipe,buffer,(uint)buffer.Length,out n,IntPtr.Zero);int error=ok?0:Marshal.GetLastWin32Error();
-            if(ClassifyRead(ok,n,error)==1){var raw=new byte[(int)n];Array.Copy(buffer,raw,(int)n);ExactFrame(raw);PipePeer(pipe,parentPid);Empty(pipe);observe();PipePeer(pipe,parentPid);RequireWindow(prior,clock);RequireWindow(new Window(floor,0),clock);return new Received(raw,floor);}
+            if(ClassifyRead(ok,n,error)==1){var raw=new byte[(int)n];Array.Copy(buffer,raw,(int)n);ExactFrame(raw);PipePeer(pipe,parentPid);Empty(pipe);observe();PipePeer(pipe,parentPid);if(prior!=null)RequireWindow(prior,clock);RequireWindow(new Window(floor,0),clock);return new Received(raw,floor);}
             // no data only; ERROR_MORE_DATA is HOLD, never accumulate fragments
             Thread.Sleep(10);
         }
     }
-    static void Write(SafeFileHandle pipe,uint parentPid,Clock clock,Window response,Window prior,NormalSamplingActorDraft actor,Func<G.Binding> observe,byte[] frame,bool samplerLive){
+    static void Write(SafeFileHandle pipe,uint parentPid,Clock clock,Window response,Window prior,NormalSamplingActorDraft actor,Action observe,byte[] frame,bool samplerLive){
         ExactFrame(frame);observe();PipePeer(pipe,parentPid);Empty(pipe);if(samplerLive)actor.RequireSamplingHealthy();
         if(prior!=null)RequireWindow(prior,clock);RequireWindow(response,clock);uint n;Check(WriteFile(pipe,frame,(uint)frame.Length,out n,IntPtr.Zero)&&n==frame.Length);
         // After terminal write, the parent is allowed to close immediately
@@ -95,29 +95,17 @@ internal static class FixtureW3BObs8ActorIpcDraft {
         RequireWindow(response,clock);if(samplerLive)PipePeer(pipe,parentPid);observe();if(samplerLive){PipePeer(pipe,parentPid);actor.RequireSamplingHealthy();}
         if(prior!=null)RequireWindow(prior,clock);RequireWindow(response,clock);
     }
-    // This interface is only compile-ready; no entrypoint calls it. Purpose
-    // enforcement is separate and legacy manifests must never enter OBS8.
-    internal static void Exchange(FixtureW3BManifestV2 manifest,NormalSamplingActorDraft actor,SafeWaitHandle independentParentHandle,P.Pin independentParent,SafeWaitHandle independentHighHandle,P.Pin independentHigh){
-        SafeFileHandle pipe=null;bool parentRef=false,highRef=false;A state=null;
+    // Private continuation only: the setup owner retains this exact already
+    // connected actor pipe, all process handles, and the original POST window.
+    static void ExchangeConnected(SafeFileHandle pipe,uint parentPid,Clock clock,Window initial,NormalSamplingActorDraft actor,G.Binding expected,Func<G.Binding> observe,SetupTranscript setup){
+        A state=null;Action verify=delegate{observe();};
         try{
-            Check(manifest!=null&&manifest.IsObs8&&actor!=null&&independentParentHandle!=null&&!independentParentHandle.IsInvalid&&!independentParentHandle.IsClosed&&independentHighHandle!=null&&!independentHighHandle.IsInvalid&&!independentHighHandle.IsClosed&&independentParent!=null&&independentHigh!=null);
-            P.Pin self=actor.Identity;Check(self!=null&&!self.High&&!independentParent.High&&independentHigh.High&&String.Equals(self.Image,manifest.Image,StringComparison.Ordinal)&&String.Equals(independentParent.Image,manifest.BootstrapImage,StringComparison.Ordinal)&&String.Equals(independentHigh.Image,manifest.BootstrapImage,StringComparison.Ordinal));
-            G.Binding expected=Bound(manifest,independentParent,self,independentHigh);Clock clock=new Clock();Window initial=new Window(clock.Now(false),0);
-            independentParentHandle.DangerousAddRef(ref parentRef);independentHighHandle.DangerousAddRef(ref highRef);Check(parentRef&&highRef);
-            IntPtr parent=independentParentHandle.DangerousGetHandle(),high=independentHighHandle.DangerousGetHandle();Check(parent!=IntPtr.Zero&&parent!=Invalid&&high!=IntPtr.Zero&&high!=Invalid&&parent!=high);
-            using(Process current=Process.GetCurrentProcess()){
-                IntPtr actorHandle=current.Handle;Check(actorHandle!=IntPtr.Zero&&actorHandle!=Invalid);
-                Func<G.Binding> observe=delegate{
-                    manifest.Verify();P.Pin p=P.Observe(parent,manifest.BootstrapImage,false,self.Sid),a=P.Observe(actorHandle,manifest.Image,false,self.Sid),h=P.Observe(high,manifest.BootstrapImage,true,self.Sid);
-                    Check(P.Same(p,independentParent)&&P.Same(a,self)&&P.Same(h,independentHigh));manifest.Verify();G.Binding observed=Bound(manifest,p,a,h);Check(expected.Same(observed));return observed;
-                };
-                observe();actor.RequireSamplingHealthy();RequireWindow(initial,clock);
-                pipe=CreateFileW(@"\\.\pipe\aios-w3b-obs8-actor-"+manifest.Run,ClientAccess,0,IntPtr.Zero,3,0x00110000,IntPtr.Zero);Check(pipe!=null&&!pipe.IsInvalid);uint mode=3;Check(SetNamedPipeHandleState(pipe,ref mode,IntPtr.Zero,IntPtr.Zero));PipePeer(pipe,independentParent.Pid);observe();RequireWindow(initial,clock);
-                Received challenge=Read(pipe,independentParent.Pid,clock,initial,actor,observe);string nonce=ParseChallenge(challenge.Bytes,expected);
-                Window readyWindow=new Window(challenge.StartFloor,0);state=new A(expected,nonce,clock.Now(true));Write(pipe,independentParent.Pid,clock,readyWindow,initial,actor,observe,Ready(expected,nonce),true);
+                Check(setup!=null&&setup.Complete&&expected!=null&&expected.Parent.Pid==parentPid);verify();actor.RequireSamplingHealthy();PipePeer(pipe,parentPid);RequireWindow(initial,clock);
+                Received challenge=Read(pipe,parentPid,clock,initial,actor,verify);string nonce=ParseChallenge(challenge.Bytes,expected);
+                Window readyWindow=new Window(challenge.StartFloor,0);state=new A(expected,nonce,clock.Now(true),setup.Nonces);Write(pipe,parentPid,clock,readyWindow,initial,actor,verify,Ready(expected,nonce),true);
                 Window prior=readyWindow;
                 for(int phase=1;phase<=8;phase++){
-                    Received get=Read(pipe,independentParent.Pid,clock,prior,actor,observe);Window request=new Window(get.StartFloor,0);
+                    Received get=Read(pipe,parentPid,clock,prior,actor,verify);Window request=new Window(get.StartFloor,0);
                     // Strictly parse before the genuine actor-clock cutoff;
                     // no caller-supplied timestamp or additional GPU query.
                     C.ParseGet(get.Bytes,Wire(expected),phase,state.PreviousSequence);G.Binding observed=observe();long cutoff=actor.CaptureStageRequestCutoff();
@@ -126,14 +114,14 @@ internal static class FixtureW3BObs8ActorIpcDraft {
                     var receipt=actor.WaitForFreshRequest(state.PreviousSequence,remaining);observed=observe();Window liveWindow=new Window(get.StartFloor,receipt.Snapshot.AgeMs);RequireWindow(liveWindow,clock);
                     // The preceding window was checked at GET acceptance.
                     // This is a genuine next phase, not renewal of that sample.
-                    byte[] live=state.EncodeLive(receipt,clock.Now(true),observed);Write(pipe,independentParent.Pid,clock,liveWindow,null,actor,observe,live,true);prior=liveWindow;
+                    byte[] live=state.EncodeLive(receipt,clock.Now(true),observed);Write(pipe,parentPid,clock,liveWindow,null,actor,verify,live,true);prior=liveWindow;
                 }
-                Received stop=Read(pipe,independentParent.Pid,clock,prior,actor,observe);Window stopRequest=new Window(stop.StartFloor,0);G.Binding stopPins=observe();RequireWindow(prior,clock);RequireWindow(stopRequest,clock);state.AcceptStop(stop.Bytes,clock.Now(true),stopPins);
+                Received stop=Read(pipe,parentPid,clock,prior,actor,verify);Window stopRequest=new Window(stop.StartFloor,0);G.Binding stopPins=observe();RequireWindow(prior,clock);RequireWindow(stopRequest,clock);state.AcceptStop(stop.Bytes,clock.Now(true),stopPins);
                 // Exactly one actual normal watchdog stop; a late result
                 // cannot renew the pre-existing final-phase observation.
                 var report=actor.StopAndReportNormalObservation();G.Binding finalPins=observe();Window finalWindow=new Window(stop.StartFloor,report.LastSampleAgeMs);
                 RequireWindow(prior,clock);RequireWindow(finalWindow,clock);byte[] final=state.EncodeFinal(report,clock.Now(true),finalPins);
-                Check(state.TerminalFrameEncoded);Write(pipe,independentParent.Pid,clock,finalWindow,prior,actor,observe,final,false);
+                Check(state.TerminalFrameEncoded);Write(pipe,parentPid,clock,finalWindow,prior,actor,verify,final,false);
                 // Parent closes this retained channel after high-channel
                 // close. No ACK, extra byte, reopen, or native exit claim.
                 var closeWindow=new Window(clock.Now(false),0);byte[] extra=new byte[512];
@@ -147,8 +135,6 @@ internal static class FixtureW3BObs8ActorIpcDraft {
                     observe();Thread.Sleep(10);
                 }
                 Check(state.TerminalFrameEncoded&&!state.AuthorizesDispatch&&!state.NativeEvidence&&!state.AuthenticatedTransport);
-            }
         }catch(Exception){if(state!=null)state.RejectTransport();if(actor!=null)actor.AbortObservation();throw;}
-        finally{if(pipe!=null)pipe.Dispose();if(highRef)independentHighHandle.DangerousRelease();if(parentRef)independentParentHandle.DangerousRelease();}
     }
 }

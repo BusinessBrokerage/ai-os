@@ -10,6 +10,7 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
     readonly FixtureW3BManifestV2 manifest;readonly string run,expectedActorSha,expectedSid;
     readonly FixtureW3BParentConsent.Pin self;readonly NormalSamplingWatchdog watchdog;
     int sequence;long started=-1;bool stopped,disposed,failed,watchdogDisposeAttempted;
+    int setupSequence,setupCount;long setupStarted=-1;bool setupSealed;
     // Future stage transport needs the real actor-clock cutoff, not a value
     // reconstructed from the later sample. This immutable, nonauthorizing
     // pair validates the same bounded request that existing canary uses.
@@ -51,7 +52,7 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
     internal void RequireSamplingHealthy(){try{Check(!failed&&!disposed&&!stopped);watchdog.RequireHealthy();}catch(Exception){LatchFailure();throw;}}
     // OBS8 only: separate cutoff before accepting its GET, not a sample or sequence mutation.
     internal long CaptureStageRequestCutoff(){
-        try{Check(manifest.IsObs8);RequirePin();return watchdog.CaptureRequestCutoff();}
+        try{Check(manifest.IsObs8&&setupSealed);RequirePin();return watchdog.CaptureRequestCutoff();}
         catch(Exception){LatchFailure();throw;}
     }
     internal NormalSamplingLiveSnapshot ReadLive(){return WaitForFreshLive(sequence,4000);}
@@ -60,20 +61,40 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
         // consumers can take the bound pair instead of losing its cutoff.
         return WaitForFreshRequest(requestedPrevious,maxWaitMs).Snapshot;
     }
-    internal RequestSnapshot WaitForFreshRequest(int requestedPrevious,int maxWaitMs){
-        try{Check(requestedPrevious==sequence&&maxWaitMs>0&&maxWaitMs<=4000);var clock=Stopwatch.StartNew();
-            long cutoff=watchdog.CaptureRequestCutoff();RequirePin();int seen=sequence;long seenStart=started;
-            for(;;){Check(clock.ElapsedMilliseconds<maxWaitMs);var snapshot=watchdog.ReadLive();
-                Check(snapshot.Sequence>=seen&&(snapshot.Sequence==seen?snapshot.StartedMs==seenStart:snapshot.StartedMs>seenStart));
-                seen=snapshot.Sequence;seenStart=snapshot.StartedMs;
-                if(snapshot.Sequence>sequence&&snapshot.StartedMs>=cutoff){RequirePin();Check(clock.ElapsedMilliseconds<maxWaitMs);
-                    var receipt=new RequestSnapshot(snapshot,sequence,started,clock.ElapsedMilliseconds,cutoff);
-                    sequence=snapshot.Sequence;started=snapshot.StartedMs;return receipt;}
-                // A sample begun before accepted GET is never relabelled;
-                // wait for next genuine watchdog sample, no additional query.
-                Thread.Sleep(25);
-            }
+    // Two OBS8-only setup requests (pre-UAC and post-UAC) share the
+    // existing watchdog, but never mutate the stage protocol sequence.
+    internal RequestSnapshot WaitForFreshSetupRequest(int requestedPrevious,int maxWaitMs){
+        try{Check(manifest.IsObs8&&!setupSealed&&setupCount<2&&sequence==0&&requestedPrevious==setupSequence);
+            var receipt=WaitForFreshPair(setupSequence,setupStarted,maxWaitMs);
+            setupSequence=receipt.Snapshot.Sequence;setupStarted=receipt.Snapshot.StartedMs;setupCount++;return receipt;
         }catch(Exception){LatchFailure();throw;}
+    }
+    internal int SetupPreviousSequence {get{return setupSequence;}}
+    internal void SealObs8Setup(){
+        try{Check(manifest.IsObs8&&!setupSealed&&setupCount==2&&setupSequence>=2&&setupStarted>=0&&sequence==0);RequirePin();watchdog.RequireHealthy();setupSealed=true;}
+        catch(Exception){LatchFailure();throw;}
+    }
+    internal RequestSnapshot WaitForFreshRequest(int requestedPrevious,int maxWaitMs){
+        try{Check(requestedPrevious==sequence&&(!manifest.IsObs8||setupSealed));
+            // OBS8 first stage GET still names sequence zero, but the actual
+            // sample must be strictly newer than the two setup observations.
+            int baseline=manifest.IsObs8&&sequence==0?setupSequence:sequence;
+            long baselineStart=manifest.IsObs8&&sequence==0?setupStarted:started;
+            var receipt=WaitForFreshPair(baseline,baselineStart,maxWaitMs);
+            sequence=receipt.Snapshot.Sequence;started=receipt.Snapshot.StartedMs;return receipt;
+        }catch(Exception){LatchFailure();throw;}
+    }
+    RequestSnapshot WaitForFreshPair(int baseline,long baselineStart,int maxWaitMs){
+        Check(maxWaitMs>0&&maxWaitMs<=4000);var clock=Stopwatch.StartNew();
+        long cutoff=watchdog.CaptureRequestCutoff();RequirePin();int seen=baseline;long seenStart=baselineStart;
+        for(;;){Check(clock.ElapsedMilliseconds<maxWaitMs);var snapshot=watchdog.ReadLive();
+            Check(snapshot.Sequence>=seen&&(snapshot.Sequence==seen?snapshot.StartedMs==seenStart:snapshot.StartedMs>seenStart));
+            seen=snapshot.Sequence;seenStart=snapshot.StartedMs;
+            if(snapshot.Sequence>baseline&&snapshot.StartedMs>=cutoff){RequirePin();Check(clock.ElapsedMilliseconds<maxWaitMs);
+                return new RequestSnapshot(snapshot,baseline,baselineStart,clock.ElapsedMilliseconds,cutoff);}
+            // Wait for next genuine watchdog sample, no additional query.
+            Thread.Sleep(25);
+        }
     }
     // Ends observation only. The caller must independently verify its retained
     // canary exit and cleanup; this report cannot establish either fact.

@@ -112,6 +112,17 @@ class NormalSamplingLivePure {
         foreach(long badCutoff in new[]{-1L,2001L,2101L,Int64.MaxValue})Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,1,1000,100,badCutoff));
         Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,1,1000,4900,2000));
         Reject(()=>new NormalSamplingActorDraft.RequestSnapshot(good,2,2000,0,2000));
+        // Setup samples have already advanced the watchdog to sequence 2.
+        // First stage GET is still sequence 0, but its bound pair must use a
+        // genuinely newer sample (3) and never relabel the setup sample (2).
+        var afterSetup=new R(S(3,3000,3100,100),2,2000,0,2900);
+        var firstStage=FirstGet();firstStage.EncodeLive(afterSetup,1100,binding);Check(firstStage.PreviousSequence==3);
+        Reject(()=>new R(good,2,2000,0,2000));
+        string[] setup={new string('b',64),new string('c',64),new string('d',64),new string('e',64)};
+        var seeded=new A(binding,challenge,1,setup);string replay=Get(1).Replace(Get(1).TrimEnd('\n').Split(' ')[11],setup[0]);
+        Poison(seeded,()=>seeded.AcceptGet(Raw(replay),1000,1000,binding));
+        Reject(()=>new A(binding,setup[0],1,setup));Reject(()=>new A(binding,challenge,1,new[]{setup[0]}));
+        Reject(()=>new A(binding,challenge,1,new[]{setup[0],setup[0],setup[2],setup[3]}));
         StageActorShape();
         StageActorTerminalShape();
         return 0;

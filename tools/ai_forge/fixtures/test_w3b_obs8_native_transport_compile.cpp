@@ -8,6 +8,6 @@
 static_assert(!obs8_native::MediumRelay::authorizes_dispatch,"no dispatch");
 static_assert(!obs8_native::MediumRelay::native_evidence,"source only");
 static_assert(!obs8_native::MediumRelay::inventory_verified,"no inventory");
-void compile_obs8_medium_transport(const obs8_native::Pins& p,const startup_native::obs8_bundle& bundle,obs8_native::MediumActorServer& server){
-    obs8_native::MediumRelay relay(p,bundle,server);relay.run();
+void compile_obs8_medium_transport(const obs8_native::Pins& p,const startup_native::obs8_bundle& bundle,obs8_native::SetupSession& setup){
+    obs8_native::MediumRelay relay(p,bundle,setup);relay.run();
 }

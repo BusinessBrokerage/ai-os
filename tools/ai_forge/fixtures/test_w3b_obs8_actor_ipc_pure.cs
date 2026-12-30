@@ -3,14 +3,45 @@ using System;
 using System.Text;
 using I=FixtureW3BObs8ActorIpcDraft;
 using G=FixtureW3BStageObservationGate;
+using R=NormalSamplingActorDraft.RequestSnapshot;
+using E=FixtureW3BObs8ActorEntryDraft;
 
 internal static class W3BObs8ActorIpcPure {
     static void Check(bool yes){if(!yes)throw new Exception("OBS8 IPC pure assertion failed");}
     static void Reject(Action a){try{a();}catch(InvalidOperationException){return;}throw new Exception("invalid OBS8 shape accepted");}
     static byte[] Raw(string s){return Encoding.UTF8.GetBytes(s);}
+    static string SetupFrame(string verb,string suffix,string fields){return "OBS8-SETUP-"+verb+suffix+" "+fields+"\n";}
+    static R SetupPair(int seq,long cutoff,long started,int previous,long previousStart,ulong ram=12000){return new R(new NormalSamplingLiveSnapshot(seq,started,started+100,100,ram,500,1000,1000,false),previous,previousStart,0,cutoff);}
+    static void Poison(I.SetupTranscript t,Action a){Reject(a);Check(t.Failed&&!t.Complete&&!t.AuthorizesDispatch&&!t.NativeEvidence&&!t.AuthenticatedTransport&&t.Decision=="HOLD");Reject(()=>{var n=t.Nonces;Check(n.Length==4);});}
+    static void SetupShape(G.Binding b){
+        string prefix=" "+b.Run+" "+b.ManifestSha256+" 10 100 11 101",challenge=(100).ToString("x64"),pre=(101).ToString("x64"),high=(102).ToString("x64"),post=(103).ToString("x64");
+        string challengeFrame=SetupFrame("CHALLENGE",prefix,challenge),preGet=SetupFrame("GET",prefix,"PRE "+pre+" 0"),offer=SetupFrame("HIGH",prefix,"12 102 "+high),postGet=SetupFrame("GET",prefix,"POST "+post+" 2");
+        Func<I.SetupTranscript> begin=delegate{return new I.SetupTranscript(b.Run,b.ManifestSha256,b.Parent,b.Actor);};
+        Func<I.SetupTranscript> ready=delegate{var t=begin();Check(Encoding.ASCII.GetString(t.AcceptChallenge(Raw(challengeFrame)))==SetupFrame("READY",prefix,challenge));return t;};
+        Func<I.SetupTranscript> prePending=delegate{var t=ready();t.AcceptGet(Raw(preGet),false);return t;};
+        Func<I.SetupTranscript> preDone=delegate{var t=prePending();Check(Encoding.ASCII.GetString(t.EncodeLive(SetupPair(2,1000,1100,0,-1),100))==SetupFrame("LIVE",prefix,"PRE "+pre+" 2 1000 1100 1200 100 12000 500 1000 1000 HOLD 0 0"));return t;};
+        Func<I.SetupTranscript> offered=delegate{var t=preDone();var actual=t.AcceptHigh(Raw(offer));Check(actual.Pid==12&&actual.Birth==102&&actual.Nonce==high);return t;};
+        Func<I.SetupTranscript> highReady=delegate{var t=offered();Check(Encoding.ASCII.GetString(t.ConfirmHigh(b.Controller))==SetupFrame("HIGH-READY",prefix,"12 102 "+high));return t;};
+        var good=highReady();Check(!good.Complete&&good.PreviousSequence==2);good.AcceptGet(Raw(postGet),true);
+        Check(Encoding.ASCII.GetString(good.EncodeLive(SetupPair(5,2000,2100,2,1100),100))==SetupFrame("LIVE",prefix,"POST "+post+" 5 2000 2100 2200 100 12000 500 1000 1000 HOLD 0 0")&&good.Complete&&good.PreviousSequence==5&&!good.AuthorizesDispatch);
+        string[] retained=good.Nonces;Check(retained.Length==4&&Array.IndexOf(retained,challenge)>=0&&Array.IndexOf(retained,pre)>=0&&Array.IndexOf(retained,high)>=0&&Array.IndexOf(retained,post)>=0);retained[0]="wrong";Check(Array.IndexOf(good.Nonces,"wrong")==-1);
+        Poison(good,()=>good.AcceptGet(Raw(postGet),true));
+        var bad=begin();Poison(bad,()=>bad.AcceptGet(Raw(preGet),false));bad=ready();Poison(bad,()=>bad.AcceptChallenge(Raw(challengeFrame)));
+        bad=ready();Poison(bad,()=>bad.AcceptGet(Raw(preGet.Replace(pre,challenge)),false));bad=ready();Poison(bad,()=>bad.AcceptGet(Raw(preGet.Replace("PRE","POST")),false));
+        bad=ready();Poison(bad,()=>bad.AcceptGet(Raw(preGet.Replace(" 0\n"," 00\n")),false));bad=prePending();Poison(bad,()=>bad.EncodeLive(SetupPair(2,1000,1100,0,-1),4900));
+        bad=prePending();Poison(bad,()=>bad.AcceptHigh(Raw(offer)));bad=preDone();Poison(bad,()=>bad.AcceptHigh(Raw(offer.Replace(high,pre))));
+        bad=preDone();Poison(bad,()=>bad.AcceptHigh(Raw(offer.Replace(" 12 102 "," 10 102 "))));bad=preDone();Poison(bad,()=>bad.AcceptHigh(Raw(offer.Replace(" 12 102 "," 12 99 "))));
+        bad=offered();Poison(bad,()=>bad.AcceptGet(Raw(postGet),true));
+        foreach(var changed in new[]{null,new G.Pin(13,102,2,b.Parent.Sid,b.Parent.ImageSha256,true),new G.Pin(12,103,2,b.Parent.Sid,b.Parent.ImageSha256,true),new G.Pin(12,102,2,b.Parent.Sid,b.Parent.ImageSha256,false),new G.Pin(12,102,3,b.Parent.Sid,b.Parent.ImageSha256,true),new G.Pin(12,102,2,b.Parent.Sid,new string('f',64),true)}){bad=offered();Poison(bad,()=>bad.ConfirmHigh(changed));}
+        bad=highReady();Poison(bad,()=>bad.AcceptGet(Raw(postGet.Replace(post,high)),true));bad=highReady();Poison(bad,()=>bad.AcceptGet(Raw(postGet.Replace(" 2\n"," 1\n")),true));
+        foreach(var wrong in new[]{SetupPair(3,1199,2000,2,1100),SetupPair(3,2000,2100,2,1100,11999),null}){bad=highReady();bad.AcceptGet(Raw(postGet),true);Poison(bad,()=>bad.EncodeLive(wrong,100));}
+        bad=highReady();bad.AcceptGet(Raw(postGet),true);Poison(bad,()=>bad.EncodeLive(SetupPair(5,2000,2100,2,1100),4900));
+        bad=begin();Poison(bad,()=>bad.AcceptChallenge(Raw(challengeFrame.Replace("\n","\r\n"))));bad=begin();Poison(bad,()=>bad.AcceptChallenge(Raw(challengeFrame.Replace(" 10 "," 13 "))));
+    }
+    static string[] Changed(string[] input,int index,string value){string[] other=(string[])input.Clone();other[index]=value;return other;}
     static int Main(){
         string run=new string('a',32),manifest=new string('b',64),sid="S-1-5-21-1-2-3-1001",nonce=(100).ToString("x64");
-        var binding=new G.Binding(run,manifest,new G.Pin(10,100,2,sid,new string('c',64),false),new G.Pin(11,101,2,sid,new string('d',64),false),new G.Pin(12,102,2,sid,new string('e',64),true));
+        var binding=new G.Binding(run,manifest,new G.Pin(10,100,2,sid,new string('c',64),false),new G.Pin(11,101,2,sid,new string('d',64),false),new G.Pin(12,102,2,sid,new string('c',64),true));
         string suffix=" "+run+" "+manifest+" 10 100 11 101 12 102 "+nonce+"\n",challenge="STAGE-SAMPLE-CHALLENGE"+suffix;
         Check(I.ParseChallenge(Raw(challenge),binding)==nonce&&Encoding.ASCII.GetString(I.Ready(binding,nonce))=="STAGE-SAMPLE-READY"+suffix);
         foreach(string bad in new[]{challenge.Replace("STAGE-SAMPLE-CHALLENGE","SAMPLE-CHALLENGE"), challenge.Replace(" 10 "," 010 "),challenge.Replace(" 102 "," 103 "),challenge.Replace(nonce,new string('0',64)),challenge.Replace(" 10 ","  10 "),challenge.Replace("\n","\r\n"),challenge.Replace("\n"," extra\n"),challenge.Replace("\n",new string('x',512)+"\n"),challenge+challenge,challenge.TrimEnd('\n'),challenge.Replace("STAGE","STAG\u00c9")})Reject(()=>I.ParseChallenge(Raw(bad),binding));
@@ -25,6 +56,10 @@ internal static class W3BObs8ActorIpcPure {
         Reject(()=>I.ClassifyFinalClose(true,0,0));Reject(()=>I.ClassifyFinalClose(true,1,0));Reject(()=>I.ClassifyFinalClose(false,1,109));Reject(()=>I.ClassifyFinalClose(false,0,234));Reject(()=>I.ClassifyFinalClose(false,0,233));
         Check(I.ClassifyRead(true,512,0)==1&&I.ClassifyRead(true,2,0)==1&&I.ClassifyRead(false,0,232)==0);
         Reject(()=>I.ClassifyRead(false,512,234));Reject(()=>I.ClassifyRead(false,0,234));Reject(()=>I.ClassifyRead(false,1,232));Reject(()=>I.ClassifyRead(true,513,0));Reject(()=>I.ClassifyRead(true,1,0));Reject(()=>I.ClassifyRead(false,0,109));
+        SetupShape(binding);
+        string[] args={"--obs8-actor",run,manifest,new string('d',64),new string('c',64),"10","100","2",sid};
+        var parsed=E.Parse(args);Check(parsed.Run==run&&parsed.ManifestSha==manifest&&parsed.ParentPid==10&&parsed.ParentBirth==100&&parsed.Session==2&&parsed.Sid==sid);
+        Reject(()=>E.Parse(null));Reject(()=>E.Parse(new string[10]));Reject(()=>E.Parse(Changed(args,0,"--normal-sampling")));Reject(()=>E.Parse(Changed(args,2,new string('0',64))));Reject(()=>E.Parse(Changed(args,5,"4294967296")));Reject(()=>E.Parse(Changed(args,6,"0100")));Reject(()=>E.Parse(Changed(args,7,"0")));Reject(()=>E.Parse(Changed(args,8,"S-1-5-21-1-2-3-01001")));
         return 0;
     }
 }

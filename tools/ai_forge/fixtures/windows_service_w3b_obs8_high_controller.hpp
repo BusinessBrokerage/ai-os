@@ -124,13 +124,18 @@ class HighControllerObservation {
         for(;;){transfer_deadline(start);pins_.verify();if(ConnectNamedPipe(pipe_.h,nullptr))break;
             const DWORD error=GetLastError();if(error==ERROR_PIPE_CONNECTED)break;startup_native::req(error==ERROR_PIPE_LISTENING);Sleep(10);}
         verify_channel();transfer_deadline(start);empty();
+        // Pre-CHALLENGE timing gate in the same one-shot connected fixture.
+        // No frame, nonce, Session state or resource admission is granted by
+        // this observation. It uses the original connection/whole deadlines.
+        (void)require_direct_ram(false,true);transfer_deadline(start);
     }
-    // Call once per LIVE and once after FINAL; no retry on crossed tick.
+    // Call once before CHALLENGE, per LIVE and after FINAL; no retry on crossed tick.
     // Full artifact revalidation before sampling, retained full process and
     // pipe identity revalidation afterwards. Do NOT rehash artifacts during
     // the same-tick interval: the protected immutable leases are held by the
     // outer and must already prevent replacement or writes.
-    StageU require_direct_ram(bool before_stop){
+    StageU require_direct_ram(bool before_stop,bool preflight=false){
+        startup_native::req(!preflight||(!before_stop&&!window_.active&&phases_==0));
         verify_channel();previous_window();
         const auto started=now_tick();MEMORYSTATUSEX raw{};raw.dwLength=sizeof(raw);
         const bool ok=GlobalMemoryStatusEx(&raw)!=0;const auto finished=now_tick();StageRam sample{};
@@ -138,6 +143,7 @@ class HighControllerObservation {
         // Complete retained identity check after capture may cross a tick.
         // This is intentional HOLD, not a basis for restamping or retrying.
         high_peer(pins_,pipe_.h,true);const auto checked=now_tick();whole(checked);
+        if(preflight){startup_native::req(checked==sample.tick&&now_tick()==sample.tick);return sample.tick;}
         startup_native::req(window_.fresh(checked));session_.require_current(checked,sample);last_session_tick_=checked;
         if(before_stop){const auto final_tick=now_tick();whole(final_tick);startup_native::req(final_tick==sample.tick&&phases_==8);
             // Names are inert protocol phases. The synthetic assertion is not
@@ -168,4 +174,35 @@ public:
         return startup_native::intentional_hold;
     }
 };
+
+// Concrete high-role entry helper for the dedicated OBS8 bootstrap only.
+// A separately reviewed caller must supply the strict argc11 role and exact
+// independently approved bundle. This is not a standalone executable, UAC
+// request, launch permission, or a call from the old W3-B native entrypoint.
+inline int run_obs8_high(startup_native::obs8_bundle& bundle,const wchar_t* parentPid,const wchar_t* parentBirth,
+                         const wchar_t* sessionText,const wchar_t* sidText,const wchar_t* actorPid,const wchar_t* actorBirth){
+    using namespace startup_native;
+    const auto& scope=bundle.pins();bundle.verify();
+    const auto parent_pid=number(parentPid),parent_birth=number(parentBirth),session=number(sessionText),
+        actor_pid=number(actorPid),actor_birth=number(actorBirth);
+    req(parent_pid<=UINT32_MAX&&actor_pid<=UINT32_MAX&&session<=UINT32_MAX&&parent_pid!=actor_pid&&sidText&&w3b_startup::sid(sidText));
+    handle self=open_self_process();identity high{};high.pid=GetCurrentProcessId();high.birth=process_birth(self.h,high.pid);
+    DWORD actual_session=0;req(ProcessIdToSessionId(high.pid,&actual_session)&&actual_session==session&&parent_pid!=high.pid&&actor_pid!=high.pid);
+    high.session=actual_session;HANDLE raw_token=nullptr;req(OpenProcessToken(self.h,TOKEN_QUERY,&raw_token));
+    {handle token(raw_token);auto bytes=token_blob(token.h,TokenUser);req(bytes.size()>=sizeof(TOKEN_USER));
+        high.user=sid_text(bound_sid(bytes,reinterpret_cast<const TOKEN_USER*>(bytes.data())->User.Sid));}
+    req(high.user==sidText);high.path=scope.bootstrap();high.sha=scope.bootstrap_sha;high.elevated=true;high.admin_enabled=true;high.integrity=12288;
+    req(w3b_startup::role(high,scope.bootstrap(),scope.bootstrap_sha,true));exact_role_process(self.h,high);
+    identity parent=high;parent.pid=static_cast<DWORD>(parent_pid);parent.birth=parent_birth;parent.elevated=false;parent.limited=true;parent.admin_enabled=false;parent.integrity=8192;
+    identity actor=parent;actor.pid=static_cast<DWORD>(actor_pid);actor.birth=actor_birth;actor.path=scope.controller();actor.sha=scope.controller_sha;
+    // Open only original query/synchronize handles. Independently reobserve
+    // exact PID/birth/session/SID/token/image facts; command-line IDs alone
+    // do not establish a retained peer, and no process is ever started here.
+    handle parent_process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,parent.pid));req(good(parent_process.h));
+    exact_role_process(parent_process.h,parent);
+    handle actor_process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,actor.pid));req(good(actor_process.h));
+    exact_role_process(actor_process.h,actor);exact_role_process(self.h,high);bundle.verify();
+    Pins pins(scope.run,scope.manifest_sha,parent,actor,high,parent_process.h,actor_process.h,self.h);pins.verify();
+    HighControllerObservation observation(pins,bundle);return observation.run();
+}
 } // namespace obs8_native
