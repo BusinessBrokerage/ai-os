@@ -1363,6 +1363,29 @@ must preserve the evidence and security gates. PIR verify.sandbox (native
 no-model fixture), host.ram, host.vram: measured above; model inference,
 verified coding throughput and native admission remain UNMEASURED/HOLD.
 
+### Local-first agent parity: scoped worker budgets (2026-12-31, offline)
+
+`scripts/local_worker.py` now matches the documented `LocalGatewayBackend`
+thinking-suppression behavior for bounded scout/builder JSON passes: each
+request sends `reasoning_effort: none`, with one compatibility retry that omits
+the field only when an HTTP 400/422 error body mentions `reasoning_effort`.
+Unrelated 400s are not retried, so no extra model attempt is added.
+`ROLE_CONTEXT_TOKENS` (scout 4096, builder 8192) and `ROLE_MODELS` mirror
+`tools/ai_forge/profiles/*-single.json`; `run_worker` rejects unknown roles and
+`max_input_tokens + max_output_tokens` above the role context before any POST,
+and `--max-output-tokens` is explicit on the CLI. An empty prompt without
+`--input-file` fails before endpoint discovery.
+
+New `scripts/test_local_worker.py` covers role/profile parity, payload schema,
+line-range chunking, pre-POST rejections, bounded escalation capsules, the
+single-resident and forbidden-endpoint guards, reasoning compatibility retry
+and loopback response failures. A03 (`2e66bc2`) unified CLI/daemon inference
+planning on the same manifest geometry. Neither change dispatches a model,
+loads a GPU model, reserves resources, or changes routing authority. Local
+model latency/token counts and live provider eligibility remain UNMEASURED;
+readiness stays 38/100, release HOLD, approval AWAITING_HUMAN. PIR:
+task.route, verify.command; host.ram/host.vram and model.tokens unmeasured.
+
 ### Studio readiness sequence
 
 1. Integrate and independently verify the CPU pilot's pre-exec GO handshake,

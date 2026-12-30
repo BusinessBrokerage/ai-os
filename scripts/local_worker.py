@@ -39,7 +39,19 @@ ROLE_MODELS = {
     "builder": "qwen3.5-4b-mtp@q4_k_m",
 }
 
+# Context ceilings mirrored from tools/ai_forge/profiles/*-single.json
+# (lfm3-1.7b-single.json = 4096, qwen35-4b-single.json = 8192).
+ROLE_CONTEXT_TOKENS = {
+    "scout": 4096,
+    "builder": 8192,
+}
+
 MAX_INPUT_TOKENS_DEFAULT = 3500
+MAX_OUTPUT_TOKENS_DEFAULT = 512
+# Qwen3.5/LFM thinking tokens are pure local latency for scoped JSON passes and
+# can exhaust max_tokens before any JSON content appears. Older llama-server
+# builds reject the field; one compatibility retry omits it on HTTP 400/422.
+REASONING_EFFORT = "none"
 MAX_ESCALATION_TOKENS = 1500
 REQUIRED_STATUSES = {"ok", "needs_escalation", "error"}
 DEFAULT_LESSONS_PATH = pathlib.Path(__file__).resolve().parents[1] / "knowledge" / "lessons.jsonl"
@@ -206,6 +218,29 @@ def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 60.0) ->
     return _request(req, timeout, payload.get("model", ""))
 
 
+def _http_error_snippet(exc: urllib.error.HTTPError, limit: int = 2048) -> str:
+    """Read a bounded error body from one failed HTTP attempt; never retained raw."""
+    try:
+        return exc.read(limit).decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _post_chat(url: str, payload: dict[str, Any], timeout: float = 60.0) -> dict[str, Any]:
+    """POST chat payload; retry once without reasoning_effort on 400/422 rejection."""
+    try:
+        return _http_post_json(url, payload, timeout)
+    except urllib.error.HTTPError as exc:
+        if (
+            exc.code in (400, 422)
+            and "reasoning_effort" in payload
+            and "reasoning_effort" in _http_error_snippet(exc).lower()
+        ):
+            compat = {key: value for key, value in payload.items() if key != "reasoning_effort"}
+            return _http_post_json(url, compat, timeout)
+        raise
+
+
 def _resident_keys() -> list[str]:
     try:
         lms_bin = shutil.which("lms")
@@ -294,9 +329,28 @@ def run_worker(
     *,
     endpoint: dict[str, Any],
     max_input_tokens: int = MAX_INPUT_TOKENS_DEFAULT,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS_DEFAULT,
     lessons_path: pathlib.Path = DEFAULT_LESSONS_PATH,
     escalation_out: pathlib.Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    context_tokens = ROLE_CONTEXT_TOKENS.get(role)
+    if context_tokens is None:
+        return 1, {
+            "status": "needs_escalation",
+            "reason": "unknown_role",
+            "attempts": 0,
+        }
+    if (
+        max_input_tokens < 16
+        or max_output_tokens < 1
+        or max_input_tokens + max_output_tokens > context_tokens
+    ):
+        return 1, {
+            "status": "needs_escalation",
+            "reason": "context_budget_exceeded",
+            "context_tokens": context_tokens,
+            "attempts": 0,
+        }
     chunks = chunk_with_line_ranges(prompt, max_tokens=max_input_tokens)
     if len(chunks) != 1:
         # A partial prompt is not a successful execution of the whole task.
@@ -330,10 +384,11 @@ def run_worker(
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.1,
-            "max_tokens": 512,
+            "max_tokens": max_output_tokens,
+            "reasoning_effort": REASONING_EFFORT,
         }
         try:
-            raw = _http_post_json(endpoint["chat_url"], payload)
+            raw = _post_chat(endpoint["chat_url"], payload)
             if raw.get("model") != endpoint["model"]:
                 raise ValueError("missing or mismatched response model identity")
             choice = raw["choices"][0]
@@ -398,7 +453,11 @@ def run_self_test() -> int:
             length = int(self.headers.get("Content-Length", "0"))
             req_body = json.loads(self.rfile.read(length).decode("utf-8"))
             state["calls"] += 1
+            state["last_payload"] = req_body
             state["last_prompt"] = req_body["messages"][-1]["content"]
+            if state["mode"] == "reject_reasoning" and "reasoning_effort" in req_body:
+                self._send_json(400, json.dumps({"error": {"message": "unknown field: reasoning_effort"}}).encode("utf-8"))
+                return
             if state["mode"] != "bad":
                 inner = json.dumps(
                     {
@@ -465,12 +524,29 @@ def run_self_test() -> int:
         rc, out = run_worker("scout", "complete prompt", endpoint=ep)
         case.assertEqual((rc, out["attempts"], out["chunks"]), (0, 1, 1))
         case.assertEqual(state["last_prompt"], "complete prompt")
+        case.assertEqual(state["last_payload"].get("reasoning_effort"), REASONING_EFFORT)
+        case.assertEqual(state["last_payload"].get("max_tokens"), MAX_OUTPUT_TOKENS_DEFAULT)
         for mode in ("wrong_model", "missing_model", "length", "empty", "bad", "abstain"):
             state["mode"] = mode
             before = state["calls"]
             rc, out = run_worker("scout", "complete prompt", endpoint=ep)
             case.assertEqual(rc, 1, mode)
             case.assertEqual(state["calls"] - before, 1, mode)
+
+        # 1b. Context budget, role and compatibility retry guards.
+        state["mode"] = "good"
+        before = state["calls"]
+        rc, out = run_worker("scout", "complete prompt", endpoint=ep, max_input_tokens=4000)
+        case.assertEqual((rc, out["reason"], out["attempts"]), (1, "context_budget_exceeded", 0))
+        rc, out = run_worker("ghost", "complete prompt", endpoint=ep)
+        case.assertEqual((rc, out["reason"], out["attempts"]), (1, "unknown_role", 0))
+        case.assertEqual(state["calls"], before)
+        state["mode"] = "reject_reasoning"
+        before = state["calls"]
+        rc, out = run_worker("scout", "complete prompt", endpoint=ep)
+        case.assertEqual((rc, out["attempts"]), (0, 1))
+        case.assertEqual(state["calls"] - before, 2)
+        case.assertNotIn("reasoning_effort", state["last_payload"])
 
         # 2. Two bad attempts -> lessons.jsonl lookup on retry #2 -> <= 1,500-token capsule
         state["mode"] = "bad"
@@ -501,6 +577,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt", default="")
     parser.add_argument("--input-file", type=pathlib.Path, default=None)
     parser.add_argument("--max-input-tokens", type=int, default=MAX_INPUT_TOKENS_DEFAULT)
+    parser.add_argument("--max-output-tokens", type=int, default=MAX_OUTPUT_TOKENS_DEFAULT)
     parser.add_argument("--escalation-out", type=pathlib.Path, default=None)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--live-probe", action="store_true")
@@ -508,6 +585,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.self_test:
         return run_self_test()
+
+    if args.input_file is None and not args.prompt.strip():
+        print("[OFFLINE] provide --prompt or --input-file", file=sys.stderr)
+        return 2
 
     model = ROLE_MODELS[args.role]
     try:
@@ -526,6 +607,7 @@ def main(argv: list[str] | None = None) -> int:
         text,
         endpoint=ep,
         max_input_tokens=args.max_input_tokens,
+        max_output_tokens=args.max_output_tokens,
         escalation_out=args.escalation_out,
     )
     print(json.dumps(result, indent=2))

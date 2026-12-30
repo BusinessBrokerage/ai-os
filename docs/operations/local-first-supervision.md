@@ -14,6 +14,12 @@
 - Sends `reasoning_effort: none` to suppress thinking tokens.
 - Retries once without reasoning on HTTP 400/422 responses.
 
+## Local Worker Parity (`scripts/local_worker.py`, offline-tested only)
+- Scout (`lfm3-1.7b@q4_k_m`, 4096 ctx) and builder (`qwen3.5-4b-mtp@q4_k_m`, 8192 ctx) mirror `tools/ai_forge/profiles/*-single.json`.
+- Sends `reasoning_effort: none`; retries once without it only when HTTP 400/422 mentions `reasoning_effort`.
+- Rejects `input + output` tokens above the role context or unknown roles before any POST.
+- Verify offline: `python -B scripts/local_worker.py --self-test` and `python -B -m unittest scripts.test_local_worker -v`. Loopback fixtures only; live local inference remains subject to trusted admission.
+
 ## Supervision Ladder
 1. **Tier 0 Audit**: Deterministic, 0-token checks for safety.
 2. **Tier 2 Builder**: Local gateway execution with `verify_cmd`.
