@@ -1476,3 +1476,36 @@ release HOLD, approval AWAITING_HUMAN.
    candidates and deterministic verification, evidence lineage and clean
    exit/reconciliation. No real release, OS build or deployment until its
    separate gates are satisfied. Native evidence, not task count, decides.
+
+### Owner-supplied architecture acceleration proposal: reconciliation (2026-12-31)
+
+Source: "AI-OS â€” Architecture Acceleration Strategy", user-supplied text,
+reported checkpoint 164. The proposed nine responsibility bands map onto the
+existing ADR-005 L0-L7 layer contract; they do not imply nine processes or a
+new authority plane. Keep Studio separate from the product and Bazzite as the
+reference foundation until a measured, reviewed alternative wins.
+
+- A01/A02: use existing layer anchors, ADRs and the research registry. The
+  outstanding Gemini Report B comparison remains an explicit evidence gap.
+- A03: the reported CLI 144 MiB / daemon 288 MiB discrepancy and battery
+  CPU GPU cache mismatch are already addressed in commit `2e66bc2`.
+  `format_inference_plan` and `handle_select_inference_plan` both invoke
+  `hardware::plan_inference`; the shared manifest-aware 32k Q4 floor is 288
+  MiB and the battery CPU GPU reservation is zero. These are estimates, not
+  measurements. Retain the shared helper and test parity; do not reimplement.
+- A04/A05: `f7be400` and `3373bc7` supply advisory layer/recovery and portable
+  capability contracts. `a95aee7` adds model-free preboot checks. Native
+  enforcement, boot/rollback and device support are not established.
+- A06-A09: keep the existing Studio qualification sequence, followed by
+  comparative experiments, reviewed decisions and separately gated product
+  integration. Use a dependency-driven queue, not a fixed 40/35/25 allocation;
+  parallel read-only/source work and serialize resource-intensive work.
+- The 50-70% token reduction, 30-50% cycle-time reduction and 2-3x verified
+  throughput are objectives, not achieved results. Report paired verified
+  tasks/hour, wall time including rework and verification, actual tokenizer
+  counts, costs and hardware peaks. Existing retrieval microbenchmark is
+  operation-specific and does not establish those end-to-end goals.
+
+No new runtime permissions, dispatch, foundation replacement or release
+approval follows from this proposal. Readiness 38/100; release HOLD;
+approval AWAITING_HUMAN.
