@@ -33,7 +33,28 @@ internal static class W3GuardProbe {
     }
     static uint[] Attributes(){return new[]{UInt32.MaxValue,UInt32.MaxValue,UInt32.MaxValue,UInt32.MaxValue};}
     static int[] Errors(){return new[]{2,2,2,2};}
+    static void CheckMembership(){
+        string[] empty=new string[0], users=new[]{"Users"};
+        Check(DisposableDeniedAccount.AccountMembershipMatches(0,empty,"Users",true));
+        Check(!DisposableDeniedAccount.AccountMembershipMatches(0,empty,"Users",false));
+        foreach(bool provisioning in new[]{false,true}){
+            Check(DisposableDeniedAccount.AccountMembershipMatches(1,users,"Users",provisioning));
+            Check(DisposableDeniedAccount.AccountMembershipMatches(1,new[]{"uSeRs"},"Users",provisioning));
+            Check(!DisposableDeniedAccount.AccountMembershipMatches(1,empty,"Users",provisioning));
+            Check(!DisposableDeniedAccount.AccountMembershipMatches(0,users,"Users",provisioning));
+            foreach(uint privilege in new uint[]{0,1,2,UInt32.MaxValue}){
+                foreach(string[] groups in new[]{null,new[]{"Administrators"},new[]{"Users","Administrators"},new[]{"Users","Users"},new[]{"Guests"},new string[]{null}})
+                    Check(!DisposableDeniedAccount.AccountMembershipMatches(privilege,groups,"Users",provisioning));
+            }
+            foreach(uint privilege in new uint[]{2,UInt32.MaxValue}){
+                Check(!DisposableDeniedAccount.AccountMembershipMatches(privilege,empty,"Users",provisioning));
+                Check(!DisposableDeniedAccount.AccountMembershipMatches(privilege,users,"Users",provisioning));
+            }
+            Check(!DisposableDeniedAccount.AccountMembershipMatches(1,users,null,provisioning));
+        }
+    }
     static int Main(){
+        CheckMembership();
         Check(Identity(101,10001,Sid,101,10001,Sid,true));
         Check(!Identity(101,10001,Sid,101,10001,Sid,false));
         Check(!Identity(101,10001,Sid,102,10001,Sid,true));

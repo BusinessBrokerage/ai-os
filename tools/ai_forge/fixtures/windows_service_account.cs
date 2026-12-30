@@ -75,7 +75,7 @@ public sealed class DisposableDeniedAccount : IDisposable {
     bool sidPinned,cleanupRecorded;
     SecureString password;
     string sid;
-    bool accountCreated,accountRemoved,jobAssigned,launched,resumed,processCreated,cleanupAttempted,processCleanupVerified;
+    bool accountCreated,accountRemoved,usersProvisioned,jobAssigned,launched,resumed,processCreated,cleanupAttempted,processCleanupVerified;
     IntPtr process,thread,job,outputRead;
     uint pid;
     ulong birth;
@@ -147,9 +147,31 @@ public sealed class DisposableDeniedAccount : IDisposable {
         Check(LookupAccountNameW(null,account,raw,ref size,domain,ref ds,out use)&&use==1&&String.Equals(domain.ToString(),Environment.MachineName,StringComparison.OrdinalIgnoreCase),"exact local SID unavailable");return new SecurityIdentifier(raw,0).Value;
     }
     static User1 ReadUser(string user){IntPtr b;uint rc=NetUserGetInfo(null,user,1,out b);Check(rc==0&&b!=IntPtr.Zero,"local user metadata unavailable");try{return (User1)Marshal.PtrToStructure(b,typeof(User1));}finally{NetApiBufferFree(b);}}
-    void CheckAccount(){Check(accountCreated&&!accountRemoved&&sid!=null&&LookupLocalSid(name)==sid&&DirectSamSid()==sid,"owned account SID mismatch");User1 info=ReadUser(name);Check(String.Equals(info.name,name,StringComparison.OrdinalIgnoreCase)&&info.comment==comment&&info.priv==1&&(info.flags&0x200)!=0&&(info.flags&2)==0,"owned account metadata mismatch");}
+    // A freshly created local SAM account with no groups can report privilege 0.
+    // Never interpret that state as a usable standard account.
+    internal static bool AccountMembershipMatches(uint privilege,string[] groups,string usersName,bool allowUnassigned){
+        if(groups==null||String.IsNullOrEmpty(usersName))return false;
+        if(groups.Length==0)return allowUnassigned&&privilege==0;
+        return privilege==1&&groups.Length==1&&String.Equals(groups[0],usersName,StringComparison.OrdinalIgnoreCase);
+    }
+    void CheckAccountIdentity(){Check(accountCreated&&!accountRemoved&&sidPinned&&sid!=null&&LookupLocalSid(name)==sid&&DirectSamSid()==sid,"owned account SID mismatch");}
+    string[] CheckAccount(bool allowUnassigned=false){
+        CheckAccountIdentity();User1 info=ReadUser(name);
+        Check(String.Equals(info.name,name,StringComparison.OrdinalIgnoreCase)&&info.comment==comment&&(info.flags&0x200)!=0&&(info.flags&2)==0,"owned account metadata mismatch");
+        string[] groups=Groups();Check(AccountMembershipMatches(info.priv,groups,users,allowUnassigned),"owned account privilege/group state mismatch");
+        CheckAccountIdentity();return groups;
+    }
     string[] Groups(){IntPtr b;uint count,total;uint rc=NetUserGetLocalGroups(null,name,UsersInfo,1,out b,4096,out count,out total);try{Check(rc==0&&count==total&&count<=32&&(count==0||b!=IntPtr.Zero),"local group inventory unavailable");string[] g=new string[count];for(int i=0;i<g.Length;i++){IntPtr p=Marshal.ReadIntPtr(b,i*IntPtr.Size);Check(p!=IntPtr.Zero,"local group entry unavailable");g[i]=Marshal.PtrToStringUni(p);}return g;}finally{if(b!=IntPtr.Zero)NetApiBufferFree(b);}}
-    void EnsureUsersOnly(){CheckAccount();string[] groups=Groups();foreach(string g in groups)Check(String.Equals(g,users,StringComparison.OrdinalIgnoreCase),"unexpected local group membership");if(groups.Length==0){SecurityIdentifier id=new SecurityIdentifier(sid);byte[] raw=new byte[id.BinaryLength];id.GetBinaryForm(raw,0);IntPtr p=Marshal.AllocHGlobal(raw.Length);try{Marshal.Copy(raw,0,p,raw.Length);Group0 member=new Group0{sid=p};uint rc=NetLocalGroupAddMembers(null,users,0,ref member,1);Check(rc==0||rc==MemberInAlias,"local Users membership failed");}finally{Marshal.FreeHGlobal(p);}}groups=Groups();Check(groups.Length==1&&String.Equals(groups[0],users,StringComparison.OrdinalIgnoreCase),"standard Users-only membership unverified");CheckAccount();}
+    void EnsureUsersOnly(){
+        Check(!usersProvisioned&&!launched&&!processCreated,"invalid account provisioning state");
+        journal.Verify();string[] groups=CheckAccount(true);
+        if(groups.Length==0){
+            SecurityIdentifier id=new SecurityIdentifier(sid);byte[] raw=new byte[id.BinaryLength];id.GetBinaryForm(raw,0);IntPtr p=Marshal.AllocHGlobal(raw.Length);
+            try{Marshal.Copy(raw,0,p,raw.Length);Group0 member=new Group0{sid=p};uint rc=NetLocalGroupAddMembers(null,users,0,ref member,1);Check(rc==0||rc==MemberInAlias,"local Users membership failed");}
+            finally{Marshal.FreeHGlobal(p);}
+        }
+        CheckAccount();usersProvisioned=true;
+    }
     void CheckNoProfile(){
         // Profile metadata only, not profile contents. Reject inaccessible or
         // unexpected state rather than loading/removing any profile.
@@ -186,15 +208,14 @@ public sealed class DisposableDeniedAccount : IDisposable {
             Regex.IsMatch(expectedJournalIdentity??"","\\A[0-9a-f]{8}:[0-9a-f]{16}\\z"),"independent account/journal pin required");
         RequireUnlaunchedState();
         journal.VerifyUnlaunchedPin(expectedSid,expectedJournalIdentity);
-        CheckAccount();
-        string[] groups=Groups();Check(groups.Length==1&&String.Equals(groups[0],users,StringComparison.OrdinalIgnoreCase),"exact Users-only membership unverified");
+        Check(usersProvisioned,"account provisioning incomplete");CheckAccount();
         CheckNoProfile();
         // Bracket all observations with a second identity, group, profile and
         // retained receipt check. This proves no authority or host inventory.
-        CheckAccount();groups=Groups();Check(groups.Length==1&&String.Equals(groups[0],users,StringComparison.OrdinalIgnoreCase),"Users-only membership changed");
+        CheckAccount();
         CheckNoProfile();journal.VerifyUnlaunchedPin(expectedSid,expectedJournalIdentity);RequireUnlaunchedState();
     }
-    public void LaunchDenied(string expectedSha256){Check(!launched&&!accountRemoved&&password!=null&&Regex.IsMatch(expectedSha256??"","\\A[0-9a-f]{64}\\z"),"invalid one-shot denied launch request");Check(sidPinned&&journal!=null,"durable account SID pin required");journal.Verify();CheckAccount();EnsureUsersOnly();CheckNoProfile();Record("launch-intent");launched=true;string root=Root(run),exe=Path.Combine(root,"fixture.exe");CheckAncestors(root);Check((File.GetAttributes(exe)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0,"unsafe fixture executable");
+    public void LaunchDenied(string expectedSha256){Check(!launched&&!accountRemoved&&password!=null&&Regex.IsMatch(expectedSha256??"","\\A[0-9a-f]{64}\\z"),"invalid one-shot denied launch request");Check(sidPinned&&journal!=null,"durable account SID pin required");journal.Verify();Check(usersProvisioned,"account provisioning incomplete");CheckAccount();CheckNoProfile();Record("launch-intent");launched=true;string root=Root(run),exe=Path.Combine(root,"fixture.exe");CheckAncestors(root);Check((File.GetAttributes(exe)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0,"unsafe fixture executable");
         IntPtr write=IntPtr.Zero,input=IntPtr.Zero,environment=IntPtr.Zero,plain=IntPtr.Zero;try{using(FileStream binary=new FileStream(exe,FileMode.Open,FileAccess.Read,FileShare.Read)){FileInfoNative fi;Check(GetFileInformationByHandle(binary.SafeFileHandle.DangerousGetHandle(),out fi)&&fi.links==1&&(fi.attributes&(0x400|0x10))==0&&binary.Length>0&&binary.Length<=16*1024*1024&&Hash(binary)==expectedSha256,"fixture executable pin mismatch");
             job=CreateJobObjectW(IntPtr.Zero,null);Check(job!=IntPtr.Zero,"private job unavailable");ExtendedLimits limits=new ExtendedLimits();limits.basic.flags=0x2000|0x8|0x200;limits.basic.activeLimit=1;limits.jobMemory=new UIntPtr(JobMemory);Check(SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(typeof(ExtendedLimits))),"private job limits failed");ExtendedLimits observed;uint limitBytes;Check(QueryJobLimits(job,9,out observed,(uint)Marshal.SizeOf(typeof(ExtendedLimits)),out limitBytes)&&observed.basic.flags==limits.basic.flags&&observed.basic.activeLimit==1&&observed.jobMemory.ToUInt64()==JobMemory,"private job limits not observed");
             SA sa=new SA{size=Marshal.SizeOf(typeof(SA)),inherit=1};Check(CreatePipe(out outputRead,out write,ref sa,4096)&&SetHandleInformation(outputRead,1,0),"private output pipe unavailable");input=CreateFileW("NUL",0x80000000,3,ref sa,3,0,IntPtr.Zero);Check(input!=Invalid&&input!=IntPtr.Zero,"private input unavailable");
@@ -205,6 +226,6 @@ public sealed class DisposableDeniedAccount : IDisposable {
     public string ReadReceipt(int timeoutMilliseconds){Check(resumed&&outputRead!=IntPtr.Zero&&timeoutMilliseconds>0&&timeoutMilliseconds<=30000,"invalid denied receipt deadline");Stopwatch sw=Stopwatch.StartNew();using(MemoryStream output=new MemoryStream()){byte[] b=new byte[1024];while(sw.ElapsedMilliseconds<timeoutMilliseconds){uint available;bool ok=PeekNamedPipe(outputRead,IntPtr.Zero,0,IntPtr.Zero,out available,IntPtr.Zero);if(!ok){Check(Marshal.GetLastWin32Error()==109,"denied output unavailable");break;}if(available>0){uint read=0;Check(output.Length+available<=4096&&ReadFile(outputRead,b,Math.Min(available,(uint)b.Length),out read,IntPtr.Zero)&&read>0,"denied output exceeded bound");output.Write(b,0,(int)read);continue;}if(WaitForSingleObject(process,0)==0)break;Thread.Sleep(10);}Check(WaitForSingleObject(process,0)==0,"denied process receipt timed out");uint code;Check(GetExitCodeProcess(process,out code)&&code==0&&output.Length>0&&output.Length<=4096,"denied receipt or exit failed");return new UTF8Encoding(false,true).GetString(output.ToArray());}}
     void CleanupProcess(){if(processCleanupVerified)return;Check(!cleanupAttempted,"previous owned denied process cleanup unverified");cleanupAttempted=true;bool ok=!processCreated||process!=IntPtr.Zero;try{if(process!=IntPtr.Zero){if(jobAssigned){if(WaitForSingleObject(process,0)!=0)ok=TerminateJobObject(job,1)&&ok;}else{if(WaitForSingleObject(process,0)!=0)ok=TerminateProcess(process,1)&&ok;}ok=(WaitForSingleObject(process,5000)==0)&&ok;}if(jobAssigned){Accounting a;uint returned;ok=QueryInformationJobObject(job,1,out a,(uint)Marshal.SizeOf(typeof(Accounting)),out returned)&&a.active==0&&ok;}}finally{if(thread!=IntPtr.Zero){CloseHandle(thread);thread=IntPtr.Zero;}if(process!=IntPtr.Zero){CloseHandle(process);process=IntPtr.Zero;}if(job!=IntPtr.Zero){CloseHandle(job);job=IntPtr.Zero;}if(outputRead!=IntPtr.Zero){CloseHandle(outputRead);outputRead=IntPtr.Zero;}}processCleanupVerified=ok;Check(ok,"owned denied process cleanup unverified");}
     public void CleanupOwnedProcess(){CleanupProcess();Check(!processCreated||(pid>0&&birth>0),"owned denied process identity was never pinned");if(sidPinned&&!cleanupRecorded){Record("process-cleaned");cleanupRecorded=true;}}
-    public void RemoveVerifiedAccount(){Check(processCleanupVerified&&cleanupRecorded&&sidPinned&&journal!=null,"explicit durable cleanup required before account removal");journal.Verify();CheckAccount();CheckNoProfile();Record("account-remove-intent");CheckAccount();CheckNoProfile();Check(DirectSamSid()==sid,"SAM SID changed before removal");Check(NetUserDel(null,name)==0,"owned fixture account removal failed");IntPtr p;uint rc=NetUserGetInfo(null,name,1,out p);if(p!=IntPtr.Zero)NetApiBufferFree(p);Check(rc==UserNotFound,"fixture account absence unverified");accountRemoved=true;Record("account-removed");}
+    public void RemoveVerifiedAccount(){Check(processCleanupVerified&&cleanupRecorded&&sidPinned&&journal!=null,"explicit durable cleanup required before account removal");journal.Verify();bool allowUnassigned=!usersProvisioned&&!launched&&!processCreated&&pid==0&&birth==0;CheckAccount(allowUnassigned);CheckNoProfile();Record("account-remove-intent");CheckAccount(allowUnassigned);CheckNoProfile();Check(DirectSamSid()==sid,"SAM SID changed before removal");Check(NetUserDel(null,name)==0,"owned fixture account removal failed");IntPtr p;uint rc=NetUserGetInfo(null,name,1,out p);if(p!=IntPtr.Zero)NetApiBufferFree(p);Check(rc==UserNotFound,"fixture account absence unverified");accountRemoved=true;Record("account-removed");}
     public void Dispose(){try{CleanupProcess();Check(!accountCreated||accountRemoved,"explicit verified account removal required");}finally{if(password!=null){password.Dispose();password=null;}if(journal!=null){journal.Dispose();journal=null;}}}
 }

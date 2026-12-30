@@ -2391,3 +2391,39 @@ complete active-job inventory, service lifecycle or dispatch authority. W3-B,
 W3-C and W4 remain separate controls; the integrated circuit stays locked.
 PIR `verify.command`, `host.ram` and `host.vram` native component evidence
 remains UNMEASURED.
+
+
+#### W3-A first native attempt and scoped correction (2026-12-30)
+
+The single authorized run `dcab8524cd494b1e981e5c618de34544` at
+`230dfef73dd201ab819d25eedb8e14d885538486` exited 1 with
+`W3A HOLD phase=exit child_exit=account_AccountCreate`. Native control receipt
+SHA-256 `1ceb17e865852aba7ead77c10ae17335de48c8b8243ba9d82244b0053eb63670`.
+The protected journal contains intent, added, pinned and process-cleaned
+receipts only; matching account/controller identities and zero process pins
+were observed by the operator. Read-only NetUserGetInfo level 1 returned
+privilege 0 and flags 0x201; the exact account had no local groups, logon,
+profile or loaded hives. The privilege-1 precondition was premature and
+also prevented owned cleanup. Microsoft documents the privilege categories
+in [USER_INFO_1](https://learn.microsoft.com/en-us/windows/win32/api/lmaccess/ns-lmaccess-user_info_1)
+and group-derived privilege reporting in [USER_INFO_2](https://learn.microsoft.com/en-us/windows/win32/api/lmaccess/ns-lmaccess-user_info_2).
+
+The source correction splits identity from privilege/group state: only
+privilege 0 with zero groups is accepted before provisioning or for owned
+cleanup if never provisioned/launched; privilege 1 with exactly the built-in
+Users group remains mandatory for completed provisioning, validation and
+launch. Administrative, ambiguous and unrelated memberships remain HOLD.
+There is no group repair during launch. Pure compiled negative cases exercise
+both state predicates; they do not prove native membership transitions.
+
+Following explicit separate operator approval, one hash-pinned manual
+cleanup removed only the exact disposable SID after verifying the journal,
+no membership, profile, service or process. The operator reported removal;
+independent normal-shell account enumeration and direct SAM status 2221
+confirmed absence. The original failed journal and launch package are
+retained; no removal receipt or successful archive was manufactured.
+The original executable must not be replayed. A corrected native run requires
+fresh staging, review and authorization. W3-A and W4 remain HOLD; no service,
+model dispatch, inventory, release promotion or automatic recovery authority.
+PIR verify.command/host.ram/host.vram native component evidence remains
+UNMEASURED; the failed attempt's point observations are not peak measurements.
