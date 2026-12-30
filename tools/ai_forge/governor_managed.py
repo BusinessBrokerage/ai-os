@@ -446,29 +446,35 @@ class ShadowManagedStore:
                 db.rollback()
                 raise
 
+    @staticmethod
+    def _reconcile_rows(db, probe):
+        """Reconcile within caller-owned transaction; never commit or release."""
+        _validate_journal(db)
+        rows = db.execute("SELECT job_id,state,platform,pid,epoch,birth,owner_platform,owner_pid,owner_epoch,owner_birth FROM managed_jobs ORDER BY job_id").fetchall()
+        result = []
+        for row in rows:
+            job_id, state, platform, pid, epoch, birth = row[:6]
+            owner = _owner_from_row(row[6:])
+            new_state = state
+            if state == "PENDING" or (state == "OBSERVED" and (
+                    probe(pid) != ProcessIdentity(platform, pid, epoch, birth)
+                    or (owner is not None and probe(owner.pid) != owner))):
+                new_state = "UNCERTAIN"
+            if new_state != state:
+                now = time.time()
+                db.execute("UPDATE managed_jobs SET state=?,updated=? WHERE job_id=?", (new_state, now, job_id))
+                db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,?,?,?)",
+                           (job_id, new_state, "restart_or_identity_unverified", now))
+            result.append({"job_id": job_id, "state": new_state,
+                           "authorizes_dispatch": False, "releases_resources": False})
+        return result
+
     def reconcile_fixture(self, *, probe: Callable = process_identity) -> list[dict]:
         with closing(self._connect()) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
                 self._check_store(db)
-                _validate_journal(db)
-                rows = db.execute("SELECT job_id,state,platform,pid,epoch,birth,owner_platform,owner_pid,owner_epoch,owner_birth FROM managed_jobs ORDER BY job_id").fetchall()
-                result = []
-                for row in rows:
-                    job_id, state, platform, pid, epoch, birth = row[:6]
-                    owner = _owner_from_row(row[6:])
-                    new_state = state
-                    if state == "PENDING" or (state == "OBSERVED" and (
-                            probe(pid) != ProcessIdentity(platform, pid, epoch, birth)
-                            or (owner is not None and probe(owner.pid) != owner))):
-                        new_state = "UNCERTAIN"
-                    if new_state != state:
-                        now = time.time()
-                        db.execute("UPDATE managed_jobs SET state=?,updated=? WHERE job_id=?", (new_state, now, job_id))
-                        db.execute("INSERT INTO events(job_id,state,reason,ts) VALUES(?,?,?,?)",
-                                   (job_id, new_state, "restart_or_identity_unverified", now))
-                    result.append({"job_id": job_id, "state": new_state,
-                                   "authorizes_dispatch": False, "releases_resources": False})
+                result = self._reconcile_rows(db, probe)
                 self._check_store(db)
                 db.commit()
                 return result

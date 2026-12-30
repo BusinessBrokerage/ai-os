@@ -393,6 +393,115 @@ class ProtectedClaimContractTests(unittest.TestCase):
                 self.check(self.claim(job_id="different", request_sha256="f" * 64), "HOLD")
                 self.assertEqual(state(), reconciled)
 
+    def test_retained_restart_rehearsal_binds_clean_dirty_and_readback(self):
+        from tools.ai_forge.governor_windows_store_lease import LeaseObservation
+        from unittest.mock import patch
+
+        token = self.check(self.claim(), "SHADOW_RESERVED")["token"]
+        self.check(self.bind(token), "SHADOW_BOUND")
+        self.check(self.consume(token), "SHADOW_REQUEST_CONSUMED")
+        info = self.store.path.lstat()
+        ids = tuple(f"12345678:{n:016x}:{n+10:016x}" for n in (1, 2, 3))
+        journal_id = "12345678:0000000000000004:000000000000000e"
+        journal = Path(str(self.store.path) + "-journal")
+        phases = []
+
+        def observe(phase):
+            phases.append(phase)
+            self.assertEqual(journal.exists(), phase == "dirty")
+            return LeaseObservation(self.store.store_id, *ids,
+                                    journal_id if phase == "dirty" else None, phase)
+
+        def reconcile(callback=observe, **changes):
+            kwargs = dict(expected_store_id=self.store.store_id, expected_file_id=(info.st_dev, info.st_ino),
+                          expected_lease_ids=ids, observe_lease=callback)
+            return ProtectedClaimRehearsal._reconcile_retained_rehearsal(self.store.path, **(kwargs | changes))
+
+        # Any pre-existing sidecar must block before opening SQLite, including
+        # a journal that SQLite would otherwise attempt to recover.
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = Path(str(self.store.path) + suffix)
+            sidecar.write_bytes(b"not a recovery authorization")
+            try:
+                with patch("tools.ai_forge.governor_windows_claim_contract.sqlite3.connect") as connect:
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        reconcile()
+                    connect.assert_not_called()
+                self.assertEqual(sidecar.read_bytes(), b"not a recovery authorization")
+            finally:
+                sidecar.unlink()
+        self.assertEqual(phases, [])
+        with self.assertRaises(sqlite3.DatabaseError):
+            reconcile(expected_file_id=(info.st_dev, info.st_ino + 1))
+        self.assertEqual(self.rows(), ([(self.job, "OBSERVED")], []))
+
+        def wrong_dirty(phase):
+            obs = observe(phase)
+            return replace(obs, database_id=ids[0]) if phase == "dirty" else obs
+
+        with self.assertRaises(sqlite3.DatabaseError):
+            reconcile(wrong_dirty)
+        self.assertEqual(phases, ["preopen", "preopen", "preopen", "dirty"])
+        self.assertEqual(self.rows(), ([(self.job, "OBSERVED")], []))
+        self.assertFalse(journal.exists()); phases.clear()
+        expected = [{"job_id": self.job, "state": "UNCERTAIN", "authorizes_dispatch": False,
+                     "releases_resources": False, "inventory_verified": False}]
+        # Simulate a journal replacement/change at the observer seam without
+        # altering SQLite's actual rollback journal or open file handles.
+        from types import SimpleNamespace
+        original_lstat = Path.lstat
+        for field in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_birthtime_ns", "st_file_attributes"):
+            swapped = False
+
+            def after_observe(phase):
+                nonlocal swapped
+                obs = observe(phase)
+                if phase == "dirty":
+                    swapped = True
+                return obs
+
+            def fake_lstat(target, *args, **kwargs):
+                real = original_lstat(target, *args, **kwargs)
+                if not swapped or target != journal:
+                    return real
+                fields = {k:getattr(real,k,0) for k in ("st_mode","st_nlink","st_dev","st_ino","st_size",
+                          "st_mtime_ns","st_birthtime_ns","st_file_attributes")}
+                fields[field] = 0x400 if field == "st_file_attributes" else fields[field] + 1
+                return SimpleNamespace(**fields)
+
+            with self.subTest(field=field), patch.object(Path,"lstat",fake_lstat):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    reconcile(after_observe)
+            self.assertEqual(self.rows(), ([(self.job, "OBSERVED")], []))
+            self.assertFalse(journal.exists()); phases.clear()
+
+        # Failure after commit does not pretend success or reverse uncertainty.
+        def wrong_clean(phase):
+            obs = observe(phase)
+            return replace(obs, lock_id=ids[0]) if phase == "clean" else obs
+
+        with self.assertRaises(sqlite3.DatabaseError):
+            reconcile(wrong_clean)
+        self.assertEqual(phases, ["preopen", "preopen", "preopen", "dirty", "clean"])
+        self.assertEqual(self.rows(), ([(self.job, "UNCERTAIN")], []))
+        self.assertFalse(journal.exists())
+        # A separate synthetic observation of already-uncertain state is readback
+        # only; it creates no dirty journal and does not restore authorization.
+        phases.clear()
+        self.assertEqual(reconcile(), expected)
+        self.assertEqual(phases, ["preopen", "preopen", "preopen", "clean", "clean", "clean"])
+        self.check(self.consume(token), "HOLD")
+        self.check(self.release(token), "HOLD")
+
+        self.store = ProtectedClaimRehearsal.create_rehearsal(self.store.path.parent / "clean-restart.sqlite")
+        info = self.store.path.lstat()
+        journal = Path(str(self.store.path) + "-journal")
+        self.check(self.claim(), "SHADOW_RESERVED")
+        phases.clear()
+        self.assertEqual(reconcile(), expected)
+        self.assertEqual(phases, ["preopen", "preopen", "preopen", "dirty", "clean", "clean"])
+        self.assertEqual(self.rows(), ([(self.job, "UNCERTAIN")], []))
+
     def test_gpu_release_and_changed_owner(self):
         token = self.check(self.claim(gpu=True, vram_mib=1), "SHADOW_RESERVED")["token"]
         self.check(

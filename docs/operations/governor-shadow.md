@@ -2834,3 +2834,16 @@ peer authentication, permission or telemetry interfaces. Successful
 conformance does not authorize or certify the future native relay or close
 lifecycle. No model calls, no account/service launch. PIR verify.compile
 and verify.command are deterministic fixture checks only.
+
+### Protected clean-restart rehearsal (fixture only)
+
+The managed-store transaction now shares its reconciliation body with a private
+retained-lease-shaped rehearsal. The rehearsal rejects any pre-existing SQLite
+sidecar before opening, checks independently supplied database and lease pins,
+brackets dirty journal and clean observations with exact stat identity, prevents
+rollback-journal substitution, commits uncertainty without releasing reservations,
+and checks a separate read-only reopen. A precommit error rolls back; a failed
+postcommit observation preserves durable uncertainty. The callback is synthetic:
+no native handle-to-stat provenance, protected recovery, inventory or admission
+authority is established. PIR verify.command is fixture verification only; native
+recovery latency remains UNMEASURED. No protected service, model or dispatch.

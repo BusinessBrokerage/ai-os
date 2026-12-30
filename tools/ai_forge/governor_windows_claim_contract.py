@@ -492,6 +492,92 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
         except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError,RuntimeError,LookupError,AttributeError):
             return _hold("release rejected; reservation retained")
 
+    @classmethod
+    def _reconcile_retained_rehearsal(cls, path, *, expected_store_id,
+                                      expected_file_id, expected_lease_ids, observe_lease):
+        """Private clean-restart rehearsal under a retained lease-shaped observer.
+
+        This checks callback consistency, not native provenance. There is no
+        service wiring or authority, and an existing hot journal is never
+        opened. A failed postcommit readback cannot undo committed uncertainty;
+        callers must preserve evidence, not retry or release capacity.
+        """
+        from .governor_windows_store_lease import LeaseObservation, _identity
+
+        path = Path(path).absolute()
+        _check(path.resolve(strict=True) == path and _hex(expected_store_id) and
+               type(expected_file_id) is tuple and len(expected_file_id) == 2 and
+               all(type(n) is int and n >= 0 for n in expected_file_id) and expected_file_id[1] > 0 and
+               type(expected_lease_ids) is tuple and len(expected_lease_ids) == 3 and
+               len(set(expected_lease_ids)) == 3 and all(_identity(i) for i in expected_lease_ids) and
+               len({i.split(":")[0] for i in expected_lease_ids}) == 1 and callable(observe_lease))
+
+        def direct_stat(info):
+            _check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0 and
+                   info.st_ino > 0 and not (getattr(info,"st_file_attributes",0) & 0x400))
+            return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,
+                    getattr(info,"st_birthtime_ns",None))
+
+        def path_check(dirty):
+            info = direct_stat(path.lstat())
+            _check(info[:2] == expected_file_id)
+            journal = None
+            for suffix in ("-wal", "-shm", "-journal"):
+                try:
+                    sidecar = Path(str(path) + suffix).lstat()
+                except FileNotFoundError:
+                    _check(suffix != "-journal" or not dirty)
+                else:
+                    _check(suffix == "-journal" and dirty)
+                    journal = direct_stat(sidecar)
+                    _check(journal[0] == info[0] and journal[1] != info[1])
+            return info,journal
+
+        def verify(phase):
+            dirty = phase == "dirty"
+            before = path_check(dirty)
+            obs = observe_lease(phase)
+            _check(type(obs) is LeaseObservation and obs.phase == phase and obs.store_id == expected_store_id and
+                   (obs.root_id, obs.database_id, obs.lock_id) == expected_lease_ids and
+                   all(getattr(obs,k) is False for k in ("database_store_id_verified","journal_contents_verified",
+                       "native_recovery_verified","authorizes_dispatch","releases_resources","inventory_verified")))
+            _check((dirty and _identity(obs.journal_id) and obs.journal_id not in expected_lease_ids and
+                    obs.journal_id.split(":")[0] == expected_lease_ids[0].split(":")[0]) or
+                   (not dirty and obs.journal_id is None))
+            _check(path_check(dirty) == before)
+
+        verify("preopen")  # Before constructor or SQLite can encounter hot journal.
+        store = cls(path, expected_store_id=expected_store_id)
+        _check(store._file_id == expected_file_id)
+        verify("preopen")
+        with closing(store._connect()) as db:
+            _check(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete")
+            verify("preopen")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                store._check_store(db)
+                dirty = db.execute("SELECT 1 FROM managed_jobs WHERE state!='UNCERTAIN' LIMIT 1").fetchone() is not None
+                result = store._reconcile_rows(db, lambda _: None)
+                store._check_store(db)
+                _check(all(row["state"] == "UNCERTAIN" for row in result))
+                verify("dirty" if dirty else "clean")
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+        verify("clean")
+        # Independent read-only re-open, no token or worker authority returned.
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1,
+                                     isolation_level=None)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            store._check_store(db)
+            actual = db.execute("SELECT job_id,state FROM managed_jobs ORDER BY job_id").fetchall()
+            _check(actual == [(row["job_id"],row["state"]) for row in result])
+            store._check_store(db)
+        verify("clean")
+        return [{**row, "inventory_verified": False} for row in result]
+
     def reconcile_fixture(self, *, probe=None):
         # Crash/restart destroys retained broker-owned process/job handles.
         # Even a live matching PID is not sufficient to resume or release work.
