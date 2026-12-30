@@ -2264,3 +2264,25 @@ Component archives with zero denied-process pins are not valid integrated W4
 receipts. Current normal-only controls reuse the existing receipt, token,
 controller primitive and stage-adapter compilation tests; W3 native evidence
 is unmeasured, not PASS. No architecture, dispatch or resource policy changes.
+
+### Windows W2/W3 source candidate (no elevated run)
+
+The separate W2 telemetry-only x64 launcher uses an exact two-file bundle
+(`telemetry.exe`, `approved-run.txt`) under a unique protected Program Files
+run directory. Both roles independently verify the reviewed manifest digest,
+image hash, exact inventory, protected BA-owned BA/SYSTEM full-control and BU
+read/execute ACL, and retained file/ancestor identities. The parent requires a
+medium split token; the high child must match the same account, session, image
+and retained process identity. A kernel-PID-checked local pipe exchanges exact
+READY/GO/ACK frames before the read-only telemetry control. Pure tests reject
+invalid state transitions and malformed frames; native wire behavior remains
+unverified. Connection, frame and process-exit checks are bounded; UAC consent
+is a separate human interaction. The single invocation is procedural, not
+durable replay prevention. An unresolved exit is HOLD, never forced recovery.
+A zero-exit control is not numerical telemetry evidence or dispatch authority.
+
+W3 adds a pure six-state account-only receipt contract with zero process pins;
+W4 rejects those pins. No accounts, services or privileged operations were
+performed by these tests. Separate reviewed hash-pinned staging and explicit
+human authorization are required before any W2 elevated run. W4 remains HOLD;
+no service retry, model dispatch, automatic recovery or promotion is enabled.
