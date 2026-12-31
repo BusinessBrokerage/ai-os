@@ -157,6 +157,32 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
                 self.skipTest("filtered-medium token unavailable; no native role evidence")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_scoped_observation_compile_and_link_only(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        sources = fixtures / "scoped_observation"
+        groups = {
+            "closed": ["controller", "closed_host"],
+            "review": ["approved_controller", "unprovisioned"],
+            "observer": ["test_parent", "issuer"],
+            "actor": ["actor"],
+        }
+        units = [name for group in groups.values() for name in group]
+        units.extend(["test_order", "test_exit", "test_issuer"])
+        with tempfile.TemporaryDirectory(prefix="aios-scope-build-") as temp:
+            def build(*args):
+                result = subprocess.run([str(compiler), "/nologo", *args], cwd=temp, env=env,
+                                        capture_output=True, text=True, timeout=100)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            build("/std:c++17", "/W4", "/WX", "/EHsc", "/MT", "/guard:cf", f"/I{fixtures}",
+                  "/c", *(str(sources / (name + ".cpp")) for name in units))
+            for target, group in groups.items():
+                build(*(name + ".obj" for name in group), f"/Fe:{target}.exe",
+                      "/link", "/SUBSYSTEM:CONSOLE", "/INCREMENTAL:NO", "/OPT:NOREF",
+                      "/GUARD:CF", "/DEPENDENTLOADFLAG:0x800", "/DYNAMICBASE", "/NXCOMPAT")
+                self.assertTrue((Path(temp) / (target + ".exe")).is_file())
+
     def test_inert_egress_shape_and_native_compile_only(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
