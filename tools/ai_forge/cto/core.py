@@ -92,6 +92,26 @@ TASK_ROUTING_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str
         ("npm --prefix studio run check",),
     ),
     (
+        "studio_architecture",
+        ("architecture", "pipeline", "system-map", "studio-system-map", "studio-architecture",
+         "studio-pipeline", "approval-readiness"),
+        (
+            "docs/operations/studio-opencode-map.md",
+            "docs/operations/engineering-acceleration.md",
+            "docs/operations/governor-shadow.md",
+            "docs/operations/performance-registry.md",
+            "scripts/eaa_context.py",
+            "scripts/eaa_source_links.py",
+            "scripts/eaa_parent_invocation.py",
+        ),
+        (
+            "Reuse the existing eight Studio stages, source map, evidence links and PIR; do not create a second scheduler or database.",
+            "Source declarations, reviewed wiring, test links, preview reports and authenticated terminal evidence are different maturity levels.",
+            "Complete deterministic readiness before asking for a protected action; the brief is never admission or authorization.",
+        ),
+        ("python -B -m unittest scripts.test_eaa_context scripts.test_eaa_source_links -v",),
+    ),
+    (
         "performance_registry",
         ("pir", "performance", "latency", "instrumentation", "trace", "kaizen"),
         (
@@ -214,6 +234,46 @@ _PARENT_TEST_TARGETS = {
 }
 _PARENT_KEYWORDS = frozenset().union(*(keywords for check_id, keywords, *_ in _PREVENTION_RULES
                                       if check_id in _PARENT_TEST_TARGETS))
+
+
+# Advisory prerequisite relation only; observations are caller-supplied and
+# never an authenticated admission or owner event.
+_APPROVAL_FEASIBILITY_IDS = (
+    "exact_scope_identity", "static_dependencies", "harness_self_interference",
+    "artifact_trust_boundary", "dynamic_resource_readiness", "exact_controller_route",
+    "owner_handoff_if_required",
+)
+_APPROVAL_FEASIBILITY_STATES = frozenset({
+    "UNKNOWN", "REPORTED_CLEAR", "REPORTED_ENVIRONMENT_DRIFT", "REPORTED_STRUCTURAL_CONFLICT",
+})
+
+
+def _approval_feasibility_projection(observations: dict[str, str] | None = None) -> dict[str, Any]:
+    """Closed, non-authorizing guidance for a conjunction of required predicates."""
+    if (type(observations) is not dict or set(observations) != set(_APPROVAL_FEASIBILITY_IDS)
+            or any(type(v) is not str or v not in _APPROVAL_FEASIBILITY_STATES
+                   for v in observations.values())):
+        observed = {key: "UNKNOWN" for key in _APPROVAL_FEASIBILITY_IDS}
+    else:
+        observed = observations
+    unsatisfied = [key for key in _APPROVAL_FEASIBILITY_IDS if observed[key] != "REPORTED_CLEAR"]
+    states = set(observed.values())
+    status = ("REPORTED_STRUCTURAL_CONFLICT" if "REPORTED_STRUCTURAL_CONFLICT" in states
+              else "REPORTED_ENVIRONMENT_DRIFT" if "REPORTED_ENVIRONMENT_DRIFT" in states
+              else "UNKNOWN" if unsatisfied else "REPORTED_CLEAR_NATIVE_RECHECK_REQUIRED")
+    return {
+        "trust": "CALLER_SUPPLIED_UNVERIFIED",
+        "status": status,
+        "unsatisfied_prerequisite_ids": unsatisfied,
+        "structural_conflict_ids": [key for key in unsatisfied
+                                    if observed[key] == "REPORTED_STRUCTURAL_CONFLICT"],
+        "environment_drift_ids": [key for key in unsatisfied
+                                  if observed[key] == "REPORTED_ENVIRONMENT_DRIFT"],
+        "prompt_recommended": False,
+        "alternative_route_authorized": False,
+        "retry_authorized": False,
+        "dispatch_allowed": False,
+    }
 
 
 def _fixed_test_target_present(source: str, class_name: str) -> bool:
@@ -875,16 +935,27 @@ class CTO:
 
     def _build_scoped_onboarding(self, objective: str) -> dict[str, Any]:
         tokens = _tokenize_objective(objective)
+        studio_architecture = (
+            bool(tokens.intersection({"studio-architecture", "studio-system-map", "studio-pipeline"}))
+            or ("studio" in tokens and bool(tokens.intersection(
+                {"architecture", "pipeline", "system-map", "approval-readiness", "approval"})))
+        )
+        quiet_preapproval = bool(tokens.intersection(next(
+            row[1] for row in _PREVENTION_RULES if row[0] == "quiet_host_readiness")))
         matched_topics: list[str] = []
         candidate_docs: list[str] = []
         guardrails: list[str] = []
         checks: list[str] = []
         for topic, keywords, docs, rules, verify_cmds in TASK_ROUTING_RULES:
-            if tokens.intersection(keywords):
-                matched_topics.append(topic)
-                candidate_docs.extend(docs)
-                guardrails.extend(rules)
-                checks.extend(verify_cmds)
+            if topic == "studio_architecture":
+                if not studio_architecture:
+                    continue
+            elif not tokens.intersection(keywords):
+                continue
+            matched_topics.append(topic)
+            candidate_docs.extend(docs)
+            guardrails.extend(rules)
+            checks.extend(verify_cmds)
         relevant_files: list[str] = []
         missing_expected_files: list[str] = []
         for rel in _dedupe(candidate_docs):
@@ -893,7 +964,7 @@ class CTO:
             else:
                 missing_expected_files.append(rel)
         ledger_text = self._prevention_source("docs/ERROR_LEDGER.md")
-        return {
+        result = {
             "matched_topics": matched_topics,
             "relevant_files": relevant_files,
             "missing_expected_files": missing_expected_files,
@@ -920,6 +991,41 @@ class CTO:
                 if tokens.intersection(next(row[1] for row in _PREVENTION_RULES
                                             if row[0] == _REQUEST_BUDGET_CHECK_ID)) else None),
         }
+        if studio_architecture or quiet_preapproval:
+            # Static guidance is safe in a cached brief. Never attach sampled
+            # process/resource rows, an owner event or an actual READY state.
+            result["approval_readiness_guidance"] = {
+                "scope": ("R2_STRICT_MOUNT_ONLY_PREAPPROVAL_GUIDANCE" if quiet_preapproval
+                          else "STUDIO_ARCHITECTURE_GUIDANCE"),
+                "trust": "ADVISORY_ONLY",
+                "readiness": "UNKNOWN",
+                "approval_status": "UNKNOWN",
+                "prepared": None,
+                "ready_to_ask": None,
+                "required_order": [
+                    "prepare_exact_immutable_action_scope",
+                    "verify_static_prerequisites_before_prompt",
+                    "observe_fresh_dynamic_prerequisites_before_prompt",
+                    "obtain_action_specific_owner_event",
+                    "independently_recheck_before_effect_and_consume_once",
+                    "verify_terminal_outcome_and_record_learning",
+                ],
+                "feasibility": _approval_feasibility_projection(),
+                "binding_fields": [
+                    "action", "source_revision", "manifest_and_input_identity",
+                    "run_and_attempt", "exact_outputs_and_limits", "expiry",
+                ],
+                "quiet_preapproval_check_id": "quiet_host_readiness" if quiet_preapproval else None,
+                "reuse_rule": "Only exact same still-unconsumed unexpired event if existing authority policy permits; fresh controller recheck required.",
+                "controller_rechecks_required": True,
+                "self_interference_rule": "Treat the runner and agent harness as dependencies/resource users. Distinguish structural conflict from environment drift; require independently proven alternative scope or HOLD.",
+                "authorizes_approval": False,
+                "authorizes_close": False,
+                "authorizes_launch": False,
+                "dispatch_allowed": False,
+                "release_evidence": False,
+            }
+        return result
 
     def task_briefing(
         self, objective: str, *, state: ProjectState | None = None

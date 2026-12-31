@@ -34,6 +34,20 @@ class ParentInvocationTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.check(dict(self.proposed,**changes))
 
+    def test_exact_plan_dependency_rejects_stale_candidate_or_dependency(self):
+        plan = b"current exact plan"
+        current = hashlib.sha256(plan).hexdigest()
+        stale = hashlib.sha256(b"older exact plan").hexdigest()
+        out = p.exact_plan_dependency(plan, current, current)
+        self.assertEqual(out["plan_sha256"], current)
+        self.assertFalse(out["authorizes_launch"])
+        self.assertFalse(out["dispatch_allowed"])
+        for raw, candidate, dependency in ((plan,current,stale), (plan,stale,current),
+                                            (plan,stale,stale), (plan+b" ",current,current),
+                                            (None,current,current), (plan,None,current)):
+            with self.subTest(candidate=candidate, dependency=dependency), self.assertRaises(ValueError):
+                p.exact_plan_dependency(raw,candidate,dependency)
+
     def test_roundtrip_rejects_split_space_or_missing_empty(self):
         with self.assertRaises(ValueError):self.check(parser=lambda _:('C:\\Program','Files\\Python\\python.exe')+self.argv[1:])
         with self.assertRaises(ValueError):self.check(parser=lambda _:self.argv[:5]+self.argv[6:])
@@ -98,7 +112,6 @@ class ShutdownPreflightTests(unittest.TestCase):
         with self.assertRaises(ValueError):p.closure_receipt(self.rows,[second])
 
 
-if __name__ == '__main__':unittest.main()
 
 
 class QuietHostReadinessTests(unittest.TestCase):
@@ -221,3 +234,41 @@ class QuietHostReadinessTests(unittest.TestCase):
         self.assertEqual(CTO(root).prevention_for_check_id("quiet_host_readiness",expected_identity_sha256=exact["check_identity_sha256"]),exact)
         with self.assertRaises(ValueError):
             CTO(root).prevention_for_check_id("quiet_host_readiness",expected_identity_sha256="1"*64)
+
+    def test_six_retained_workers_remain_strict_blockers(self):
+        # Actual recorded PID+FILETIME identities; synthetic image names/paths
+        # deliberately do not pretend to reproduce the protected observation.
+        retained = [(8668,"134432038837761464"), (18244,"134431963687769634"),
+                    (18344,"134431961909995707"), (21908,"134431964009362748"),
+                    (23700,"134432000185055257"), (27532,"134431962633272218")]
+        rows = {self.own:"python.exe", **dict.fromkeys(retained,"node.exe")}
+        out = self.report(rows, dict.fromkeys(retained,self.image))
+        self.assertEqual(out["candidate_count"],7)
+        self.assertEqual(out["preapproval_status"],"BLOCKED")
+        self.assertEqual([(r["pid"],r["birth_filetime"]) for r in out["blockers"]], retained)
+        self.no_authority(out)
+
+    def test_prompt_advisory_blocks_stale_unknown_or_pending(self):
+        good = self.report()
+        params = dict(observed_tick=10.25, now=10.5, closure_rehearsed=True,
+                      owner_available=True, same_scope_pending=False)
+        def check(report=good, **changes):
+            out=p.preapproval_prompt_advisory(report, **dict(params,**changes))
+            self.assertFalse(out["authorizes_approval"])
+            self.assertFalse(out["authorizes_launch"])
+            self.assertFalse(out["dispatch_allowed"])
+            self.assertTrue(out["controller_rechecks_required"])
+            return out["status"]
+        self.assertEqual(check(), "READY_FOR_SEPARATE_PROMPT_REVIEW")
+        self.assertEqual(check(same_scope_pending=True), "SUPPRESS_DUPLICATE")
+        for changed in (dict(now=11.25),dict(closure_rehearsed=False),
+                        dict(closure_rehearsed=None),dict(owner_available=False),
+                        dict(owner_available=None),dict(same_scope_pending=None)):
+            self.assertEqual(check(**changed),"DO_NOT_ASK")
+        blocked=self.report({self.own:"python.exe",self.extra:"node.exe"},
+                            {self.extra:self.image})
+        unknown=self.report(now=11)
+        for report in (blocked,unknown,{},dict(good,authorizes_approval=True)):
+            self.assertEqual(check(report),"DO_NOT_ASK")
+
+if __name__ == '__main__':unittest.main()

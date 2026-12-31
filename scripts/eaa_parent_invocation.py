@@ -50,6 +50,20 @@ def _env(mapping):
     return dict(mapping)
 
 
+def exact_plan_dependency(plan_raw, candidate_pin, environment_pin):
+    """Check all three exact plan identities before any caller preparation.
+
+    This is a pure byte check, not a complete binder rehearsal or approval.
+    The caller must independently verify the source of both expected pins.
+    """
+    require(type(plan_raw) is bytes and 0 < len(plan_raw) <= 1024*1024
+            and _pin(candidate_pin) and _pin(environment_pin)
+            and candidate_pin == environment_pin == _digest(plan_raw),
+            "launch plan dependency digest differs")
+    return {"scope": "pure_parent_plan_binding", "plan_sha256": candidate_pin,
+            "authorizes_launch": False, "dispatch_allowed": False}
+
+
 def exact_invocation(consumer_argv, consumer_env, cwd, proposed, *, parse_command_line):
     """Use the reviewed consumer's exact plan, not hand-maintained argv/env.
 
@@ -319,3 +333,30 @@ def collect_quiet_observations(api, *, own, image_query, resource_query, clock):
         pass
     return quiet_host_readiness(own, rows, images, census_tick=tick,
                                 now=clock(), resources=resources, resource_tick=resource_tick)
+
+
+def preapproval_prompt_advisory(report, *, observed_tick, now, closure_rehearsed,
+                                owner_available, same_scope_pending):
+    """Only advice for existing prompt producer; never create a prompt or grant.
+
+    Caller must bind all observations and pending status to the same exact
+    reviewed scope. No inference from user availability, a previous approval,
+    process names, or an arbitrary older green snapshot.
+    """
+    status = "DO_NOT_ASK"
+    if (type(report) is dict
+            and report.get("scope") == "R2_STRICT_MOUNT_ONLY_PREAPPROVAL_OBSERVATION"
+            and report.get("preapproval_status") == "OBSERVED_CLEAR_NATIVE_RECHECK_REQUIRED"
+            and report.get("decision") == "HOLD"
+            and report.get("authorizes_approval") is False
+            and report.get("authorizes_launch") is False
+            and report.get("dispatch_allowed") is False
+            and _fresh_readiness_sample(observed_tick, now)
+            and closure_rehearsed is True and owner_available is True):
+        if same_scope_pending is True:
+            status = "SUPPRESS_DUPLICATE"
+        elif same_scope_pending is False:
+            status = "READY_FOR_SEPARATE_PROMPT_REVIEW"
+    return {"scope": "pure_preapproval_prompt_advisory", "status": status,
+            "authorizes_approval": False, "authorizes_launch": False,
+            "dispatch_allowed": False, "controller_rechecks_required": True}

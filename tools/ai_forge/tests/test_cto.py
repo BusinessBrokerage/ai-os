@@ -634,6 +634,84 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(onboarding["error_ledger_matches"][0]["citation"], "docs/ERROR_LEDGER.md:3")
         self.assertEqual(len(onboarding["invariant_matches"]), 1)
 
+    def test_studio_architecture_brief_is_scoped_and_approval_guidance_only(self) -> None:
+        for objective in ("Studio system architecture approval readiness",
+                          "Studio pipeline", "studio-system-map", "studio-architecture"):
+            with self.subTest(objective=objective):
+                code, brief = self.run_cli("brief", objective)
+                self.assertEqual(code, 0)
+                row = brief["onboarding"]
+                self.assertIn("studio_architecture", row["matched_topics"])
+                expected = set(row["relevant_files"]) | set(row["missing_expected_files"])
+                self.assertIn("docs/operations/studio-opencode-map.md", expected)
+                self.assertIn("scripts/eaa_source_links.py", expected)
+                guide = row["approval_readiness_guidance"]
+                self.assertEqual(guide["scope"], "STUDIO_ARCHITECTURE_GUIDANCE")
+                self.assertEqual(guide["readiness"], "UNKNOWN")
+                self.assertEqual(guide["approval_status"], "UNKNOWN")
+                self.assertIsNone(guide["prepared"])
+                self.assertIsNone(guide["ready_to_ask"])
+                self.assertIsNone(guide["quiet_preapproval_check_id"])
+                for key in ("authorizes_approval", "authorizes_close", "authorizes_launch",
+                            "dispatch_allowed", "release_evidence"):
+                    self.assertIs(guide[key], False)
+                self.assertTrue(guide["controller_rechecks_required"])
+        _, unrelated = self.run_cli("brief", "Final OS architecture")
+        self.assertNotIn("studio_architecture", unrelated["onboarding"]["matched_topics"])
+        self.assertNotIn("approval_readiness_guidance", unrelated["onboarding"])
+
+    def test_approval_feasibility_self_interference_and_artifact_trust_fail_closed(self) -> None:
+        from tools.ai_forge.cto.core import _approval_feasibility_projection, _APPROVAL_FEASIBILITY_IDS
+        clear = {key: "REPORTED_CLEAR" for key in _APPROVAL_FEASIBILITY_IDS}
+        # A required harness remaining alive conflicts with an exclusive route;
+        # same-user writable artifacts cannot satisfy protected creator identity.
+        # These are caller-reported hypothetical facts, never actual evidence.
+        for key in ("harness_self_interference", "artifact_trust_boundary"):
+            with self.subTest(key=key):
+                row = _approval_feasibility_projection({
+                    **clear, key: "REPORTED_STRUCTURAL_CONFLICT"})
+                self.assertEqual(row["status"], "REPORTED_STRUCTURAL_CONFLICT")
+                self.assertEqual(row["unsatisfied_prerequisite_ids"], [key])
+                self.assertEqual(row["structural_conflict_ids"], [key])
+                self.assertEqual(row["environment_drift_ids"], [])
+                self.assertFalse(row["prompt_recommended"])
+                self.assertFalse(row["alternative_route_authorized"])
+                self.assertFalse(row["retry_authorized"])
+                self.assertFalse(row["dispatch_allowed"])
+        drift = _approval_feasibility_projection({
+            **clear, "dynamic_resource_readiness": "REPORTED_ENVIRONMENT_DRIFT"})
+        self.assertEqual(drift["environment_drift_ids"], ["dynamic_resource_readiness"])
+        self.assertEqual(drift["structural_conflict_ids"], [])
+        self.assertFalse(drift["prompt_recommended"])
+        unknown = _approval_feasibility_projection({"harness_self_interference": "REPORTED_CLEAR"})
+        self.assertEqual(unknown["status"], "UNKNOWN")
+        self.assertEqual(set(unknown["unsatisfied_prerequisite_ids"]), set(clear))
+        reported = _approval_feasibility_projection(clear)
+        self.assertEqual(reported["status"], "REPORTED_CLEAR_NATIVE_RECHECK_REQUIRED")
+        self.assertEqual(reported["unsatisfied_prerequisite_ids"], [])
+        self.assertFalse(reported["prompt_recommended"])
+        self.assertFalse(reported["alternative_route_authorized"])
+
+    def test_quiet_approval_brief_reuses_l152_and_cache_never_claims_ready(self) -> None:
+        for cache_hit in (False, True):
+            code, brief = self.run_cli("brief", "quiet-host pre-approval-census", "--cache")
+            self.assertEqual(code, 0)
+            self.assertIs(brief["cache_hit"], cache_hit)
+            row = brief["onboarding"]
+            guide = row["approval_readiness_guidance"]
+            self.assertEqual(guide["scope"], "R2_STRICT_MOUNT_ONLY_PREAPPROVAL_GUIDANCE")
+            self.assertEqual(guide["quiet_preapproval_check_id"], "quiet_host_readiness")
+            checks = [c for c in row["preventive_checks"] if c["check_id"] == "quiet_host_readiness"]
+            self.assertEqual(len(checks), 1)
+            self.assertEqual(checks[0]["status"], "NOT_RUN")
+            self.assertIsNone(guide["ready_to_ask"])
+            self.assertEqual(guide["readiness"], "UNKNOWN")
+            self.assertFalse(guide["authorizes_approval"])
+            self.assertFalse(guide["authorizes_launch"])
+            self.assertFalse(guide["dispatch_allowed"])
+            self.assertLess(guide["required_order"].index("observe_fresh_dynamic_prerequisites_before_prompt"),
+                            guide["required_order"].index("obtain_action_specific_owner_event"))
+
     def test_kaizen_card_for_all_briefs_keeps_unknown_and_no_authority(self) -> None:
         expected = {
             "baseline": None, "target": None, "acceptance": None,
