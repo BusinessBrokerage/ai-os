@@ -96,7 +96,9 @@ static wstring ascii_manifest(HANDLE h){
     std::array<unsigned char,513> buf{};DWORD n=0;req(ReadFile(h,buf.data(),static_cast<DWORD>(buf.size()),&n,nullptr)&&n==static_cast<DWORD>(size.QuadPart));wstring text;
     for(DWORD i=0;i<n;++i){req(buf[i]==10||(buf[i]>=32&&buf[i]<=126));text.push_back(static_cast<wchar_t>(buf[i]));}return text;
 }
-static wstring field(const wstring &text,size_t &pos,const wchar_t *prefix,size_t length){
+// OBS8/legacy manifests use this parser; inert artifact-only uses its exact
+// closed manifest comparator and intentionally does not reference it.
+[[maybe_unused]] static wstring field(const wstring &text,size_t &pos,const wchar_t *prefix,size_t length){
     const wstring label(prefix);req(text.compare(pos,label.size(),label)==0);pos+=label.size();req(pos+length<text.size()&&text[pos+length]==L'\n');wstring value=text.substr(pos,length);req(lower_hex(value,length));pos+=length+1;return value;
 }
 #if !defined(AIOS_W3B_NO_LEGACY_ENTRY) && !defined(AIOS_W3B_ARTIFACT_PRIMITIVES_ONLY)

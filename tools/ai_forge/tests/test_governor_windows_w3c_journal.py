@@ -139,6 +139,18 @@ class W3CPure {
         s.Registered.Images.Candidates=3;s.Registered.Images.Inspected=3;RejectJournal(()=>j.Finalize(s));Check(fake.Writes==6,"substituted past census accepted");
     }
 
+    static void NativeActivationAndDirectPathPure(){
+        Check(!W3CStoppedServiceDraft.NativeActivationEnabled,"native activation must remain disabled");
+        var b=Binding();var fake=new FakeJournal(b);var j=W3CNeverStartedJournalDraft.Prepare(b,fake);int called=0;
+        RejectJournal(()=>W3CStoppedServiceDraft.Prepare(b,j,()=>called++));Check(called==0&&fake.Creates==0&&fake.Writes==0,"activation reached fake native prerequisites");
+        Check(W3CStoppedServiceDraft.ExactDirectPath(@"C:\",@"\\?\C:\")&&
+            W3CStoppedServiceDraft.ExactDirectPath(@"C:\ProgramData\exact\fixture.exe",@"\\?\c:\programdata\EXACT\fixture.exe"),"exact direct path rejected");
+        foreach(var bad in new[]{@"C:\ProgramData\exact\fixture.exe",@"\\?\D:\ProgramData\exact\fixture.exe",@"\\?\C:\ProgramData\other\fixture.exe",
+            @"\\?\C:\ProgramData\exact\fixture.exe:other",@"\\?\UNC\server\share\fixture.exe",null})
+            Check(!W3CStoppedServiceDraft.ExactDirectPath(@"C:\ProgramData\exact\fixture.exe",bad),"wrong named path accepted");
+        foreach(var bad in new[]{@"C:\ProgramData\..\fixture.exe",@"C:\ProgramData\x.\fixture.exe",@"C:\ProgramData\x \\fixture.exe",@"\\server\share\fixture.exe",@"C:\x:ads",null})
+            Check(!W3CStoppedServiceDraft.ExactDirectPath(bad,@"\\?\"+bad),"noncanonical expected path accepted");
+    }
     static void NativeBoundaryLatchPure(){
         var b=Binding(); var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
         var t=typeof(W3BProtectedBoundaryDraft).GetNestedType("W3CJournalBoundary",System.Reflection.BindingFlags.NonPublic);
@@ -146,15 +158,16 @@ class W3CPure {
         Action<W3CNeverStartedJournalDraft.Binding,bool> never=(binding,create)=>{throw new Exception("must not reach callback");};
         foreach(bool root in new[]{true,false}){
             object o=ctor.Invoke(new object[]{b,never});var io=(W3CNeverStartedJournalDraft.Boundary)o;
-            // Null binding short-circuits Same() before any host/native check.
-            if(root)RejectJournal(()=>io.CreateNewRoot(null));else RejectJournal(()=>io.WriteNewAndFlush(null,"invalid",new byte[]{1}));
+            // Even valid binding + callback must hit activation latch before
+            // any host/native check or callback, not just malformed arguments.
+            if(root)RejectJournal(()=>io.CreateNewRoot(b));else RejectJournal(()=>io.WriteNewAndFlush(b,"invalid",new byte[]{1}));
             Check((bool)t.GetField("failed",flags).GetValue(o),"failure not latched");
             if(root)Check((bool)t.GetField("rootAttempted",flags).GetValue(o),"root attempt not latched");
             RejectJournal(()=>io.CreateNewRoot(null));
             ((IDisposable)o).Dispose();
         }
     }
-    static int Main(){JournalTests();NativeBoundaryLatchPure();return 0;}
+    static int Main(){JournalTests();NativeActivationAndDirectPathPure();NativeBoundaryLatchPure();return 0;}
 }'''
         with tempfile.TemporaryDirectory(prefix="aios-w3c-pure-") as directory:
             test = Path(directory) / "W3CPure.cs"
@@ -168,7 +181,7 @@ class W3CPure {
                                    cwd=directory, capture_output=True, text=True, timeout=30)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             # The only entry point is the pure regression harness. The
-            # private boundary receives deliberately null binding, and the
+            # private boundary receives valid binding and the hard-disabled
             # guard short-circuits before any native/host operation. SCM
             # adapter and stage/account methods are linked, never invoked.
             checked = subprocess.run([str(exe)], cwd=directory, capture_output=True,

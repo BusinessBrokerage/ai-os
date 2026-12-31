@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -112,6 +113,64 @@ TASK_ROUTING_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str
         ("python -m unittest tools.ai_forge.tests.test_cto -v",),
     ),
 )
+
+
+# Reviewed prevention rules, not executable instructions taken from a ledger.
+# A matching history entry only cites the reason for a check; it never
+# demonstrates that the check passed on the current checkout or host.
+_PREVENTION_RULES = (
+    ("forge_inventory", frozenset({"ci", "inventory", "forge", "build", "python"}), "L140",
+     "Ignored Forge compile helper discovered late in full CI",
+     "Full CI discovered an ignored OBS8 compile helper as an unexpected Python module",
+     ("python", "-B", "scripts/validate.py", "--preflight")),
+    ("cloud_account", frozenset({"cloud", "openrouter", "provider", "quota", "catalog"}), "L130",
+     "OpenRouter advice accepted daily-only quota coverage",
+     "OpenRouter advisory could propose a free lane with daily quota alone",
+     ("python", "-B", "tools/ai-forge.py", "cto", "cloud-preflight")),
+    ("offline_auto_route", frozenset({"forge", "backend", "dispatch", "batch"}), "L137",
+     "Forge CLI auto run and batch could enter backend execution when no local route was available",
+     "Forge CLI `run --route auto` and `batch --route auto` could enter backend execution after an unavailable recommendation",
+     ("python", "-B", "-m", "unittest", "tools.ai_forge.tests.test_ai_forge.TestAiForge.test_cli_auto_run_and_batch_stop_before_backend_when_unavailable")),
+    ("optimization_catalog", frozenset({"optimization", "opt", "catalog"}), "L141",
+     "Catalog design mistaken for implementation evidence",
+     "Optimization catalog could imply client implementation where no wiring was found",
+     ("python", "-B", "-m", "unittest", "tools.ai_forge.tests.test_ai_forge.TestAiForge.test_optimization_catalog_structure_and_dimensions")),
+)
+
+
+def _prevention_checks(tokens: set[str], ledger: str, lessons: str) -> list[dict[str, Any]]:
+    """Pure fixed check suggestions; no input text is executed or echoed."""
+    rows: dict[str, list[tuple[int, str]]] = {}
+    for number, line in enumerate(lessons.splitlines(), 1):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict) and isinstance(row.get("id"), str):
+            rows.setdefault(row["id"], []).append((number, row.get("signature")))
+    issues = {}
+    for number, line in enumerate(ledger.splitlines(), 1):
+        fields = line.strip().split("|")
+        if len(fields) >= 4 and fields[1].strip() == "P2":
+            issues.setdefault(fields[2].strip(), []).append(number)
+    result = []
+    for check_id, keywords, lesson_id, signature, issue, argv in _PREVENTION_RULES:
+        if not tokens.intersection(keywords):
+            continue
+        source = rows.get(lesson_id, [])
+        ledger_lines = issues.get(issue, [])
+        linked = len(source) == 1 and source[0][1] == signature and len(ledger_lines) == 1
+        result.append({
+            "check_id": check_id,
+            "suggested_argv": list(argv),
+            "status": "NOT_RUN",
+            "source_status": "HISTORICAL_MATCH" if linked else "UNKNOWN",
+            "lesson_id": lesson_id,
+            "citations": [f"knowledge/lessons.jsonl:{source[0][0]}",
+                          f"docs/ERROR_LEDGER.md:{ledger_lines[0]}"] if linked else [],
+            "dispatch_allowed": False,
+        })
+    return result
 
 
 class CTOError(Exception):
@@ -345,15 +404,14 @@ class CTO:
             worktrees=worktrees,
         )
 
-    def _match_error_ledger(self, tokens: set[str], limit: int = 5) -> list[dict[str, Any]]:
-        ledger = self.repo_root / "docs" / "ERROR_LEDGER.md"
-        if not ledger.is_file():
-            return []
+    def _match_error_ledger(self, tokens: set[str], limit: int = 5, *, ledger: str | None = None) -> list[dict[str, Any]]:
+        if ledger is None:
+            ledger = self._prevention_source("docs/ERROR_LEDGER.md")
         significant = {tok for tok in tokens if len(tok) >= 4 and tok not in STOPWORDS}
         if not significant:
             return []
         scored: list[tuple[int, int, str]] = []
-        for line_no, raw in enumerate(ledger.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+        for line_no, raw in enumerate(ledger.splitlines(), start=1):
             stripped = raw.strip()
             if not stripped.startswith("|") or stripped.startswith(("| ---", "| Sev")):
                 continue
@@ -386,6 +444,47 @@ class CTO:
         matches.sort(key=lambda item: -item[0])
         return [text for _score, text in matches[:limit]]
 
+    def _prevention_source(self, relative: str) -> str:
+        # Fixed source locations. Inspect ancestors root-to-leaf before
+        # opening a child. This is best-effort advisory identity, not trust.
+        path = self.repo_root / relative
+        limit = 1024 * 1024
+        try:
+            if os.name == "nt":
+                import ctypes
+                if re.fullmatch(r"[A-Za-z]:\\", path.anchor) is None:
+                    return ""
+                if ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(path.anchor)) != 3:
+                    return ""
+            def parents():
+                identities = []
+                for parent in reversed(path.parents):
+                    info = parent.lstat()
+                    if (not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0
+                            or getattr(info, "st_file_attributes", 0) & 0x400):
+                        raise ValueError("unsafe source ancestor")
+                    identities.append((info.st_dev, info.st_ino))
+                return identities
+            def pin(info):
+                if (not stat.S_ISREG(info.st_mode) or info.st_size > limit
+                        or info.st_ino <= 0 or info.st_nlink != 1
+                        or getattr(info, "st_file_attributes", 0) & 0x400):
+                    raise ValueError("unsafe source file")
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+            ancestors = parents()
+            before = pin(path.lstat())
+            with path.open("rb") as stream:
+                if pin(os.fstat(stream.fileno())) != before:
+                    return ""
+                raw = stream.read(limit + 1)
+                if pin(os.fstat(stream.fileno())) != before:
+                    return ""
+            if parents() != ancestors or pin(path.lstat()) != before or len(raw) != before[2]:
+                return ""
+            return raw.decode("utf-8")
+        except (OSError, UnicodeError, ValueError):
+            return ""
+
     def _build_scoped_onboarding(self, objective: str) -> dict[str, Any]:
         tokens = _tokenize_objective(objective)
         matched_topics: list[str] = []
@@ -405,14 +504,18 @@ class CTO:
                 relevant_files.append(rel)
             else:
                 missing_expected_files.append(rel)
+        ledger_text = self._prevention_source("docs/ERROR_LEDGER.md")
         return {
             "matched_topics": matched_topics,
             "relevant_files": relevant_files,
             "missing_expected_files": missing_expected_files,
             "domain_guardrails": _dedupe(guardrails),
             "suggested_checks": _dedupe(checks),
-            "error_ledger_matches": self._match_error_ledger(tokens),
+            "error_ledger_matches": self._match_error_ledger(tokens, ledger=ledger_text),
             "invariant_matches": self._match_llms_invariants(tokens),
+            "preventive_checks": _prevention_checks(
+                tokens, ledger_text,
+                self._prevention_source("knowledge/lessons.jsonl")),
         }
 
     def task_briefing(

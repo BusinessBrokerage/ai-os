@@ -187,6 +187,40 @@ class ProtectedClaimContractTests(unittest.TestCase):
         self.check(self.claim(job_id="legacy-after-round",request_sha256="f"*64),"HOLD")
         self.assertEqual(count_rounds(),1);self.assertEqual(self.rows(),([],[(self.job,)]))
 
+    def test_round_noncanonical_pin_shape_rejected_before_hash_or_claim(self):
+        from tools.ai_forge.governor_collectors import FixtureRound
+        from unittest.mock import patch
+        facts=self.evidence()
+        round_evidence=FixtureRound(self.store.store_id,self.generation,facts.started_at,time.monotonic()+5,
+            facts.reports,facts.scan,facts.snapshot,tuple(facts.source_pins.items()),tuple(facts.source_owner_pins.items()),
+            tuple((source,format(i,"032x"),format(i,"064x")) for i,source in enumerate(SOURCES,1)))
+        self.assertTrue(round_evidence.valid_pin_shape())
+        owners=round_evidence.source_owner_pins
+        frames=round_evidence.frame_pins
+        for malformed in (
+                replace(round_evidence,source_owner_pins=owners+(owners[0],)),
+                replace(round_evidence,source_owner_pins=((owners[0][0],replace(owners[0][1],birth="999")),)+owners),
+                replace(round_evidence,source_owner_pins=tuple(reversed(owners))),
+                replace(round_evidence,source_owner_pins=list(owners)),
+                replace(round_evidence,source_pins=(("same","forge"),("same","studio"))),
+                replace(round_evidence,source_pins=[]),
+                replace(round_evidence,frame_pins=tuple((s,n,frames[0][2]) for s,n,_ in frames)),
+                replace(round_evidence,frame_pins=((frames[0][0],"0"*32,frames[0][2]),)+frames[1:]),
+                replace(round_evidence,frame_pins=((frames[0][0],frames[1][1],frames[0][2]),)+frames[1:]),
+                replace(round_evidence,frame_pins=list(frames)),
+                replace(round_evidence,reports=tuple(reversed(round_evidence.reports))),
+                replace(round_evidence,scan=replace(facts.scan,processes=(self.owner,)*8193))):
+            with self.subTest(malformed=type(malformed.source_owner_pins).__name__):
+                self.assertFalse(malformed.valid_pin_shape())
+                digest=malformed.digest()  # even a matching external digest is insufficient
+                with patch.object(FixtureRound,"digest",side_effect=AssertionError("invalid shape must not be hashed")),\
+                     patch.object(self.store,"_claim_rehearsal",side_effect=AssertionError("invalid shape must not start a transaction")):
+                    self.check(self.store.claim_round_rehearsal(**self.common(),source=self.source,
+                        round_evidence=malformed,expected_round_sha256=digest,ram_mib=1,vram_mib=0,gpu=False),"HOLD")
+                self.assertEqual(self.rows(),([],[]))
+        self.check(self.store.claim_round_rehearsal(**self.common(),source=self.source,
+            round_evidence=round_evidence,expected_round_sha256=round_evidence.digest(),ram_mib=1,vram_mib=0,gpu=False),"SHADOW_RESERVED")
+
     def test_round_expiry_after_final_store_verification_rolls_back(self):
         from tools.ai_forge.governor_collectors import FixtureRound
         from unittest.mock import patch

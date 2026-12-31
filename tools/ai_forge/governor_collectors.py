@@ -3,13 +3,14 @@ from dataclasses import asdict, dataclass, field
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
 
-from .governor import _number
+from .governor import Snapshot, VRAM_CAPS_MIB, _number
 from .governor_inventory import (
-    CLOCK_SKEW_SECONDS, Job, Report, SOURCES, _compare, _identity, reconcile_inventory,
+    CLOCK_SKEW_SECONDS, HostScan, Job, Report, SOURCES, _compare, _identity, reconcile_inventory,
 )
 from .governor_ipc import MAX_FRAME, _object_no_duplicates
 from .governor_jobs import ProcessIdentity
@@ -81,6 +82,61 @@ class FixtureRound:
     source_pins: tuple
     source_owner_pins: tuple
     frame_pins: tuple
+
+    def valid_pin_shape(self):
+        """Closed canonical retained-round shape, before hashing or map conversion.
+
+        Digest equality cannot establish native provenance or cure ambiguous
+        duplicate keys. Actual broker emits these exact ordered tuples. Bounds
+        also avoid serializing oversized synthetic fixture inputs.
+        """
+        def hex_pin(value,length):
+            return type(value) is str and len(value)==length and re.fullmatch("[0-9a-f]+",value) is not None and value!="0"*length
+        def identity(value):
+            return (type(value) is ProcessIdentity and type(value.platform) is str and
+                    type(value.epoch) is str and type(value.birth) is str and _identity(value))
+        def job_id(value):
+            return type(value) is str and 0<len(value)<=200 and bool(value.strip())
+        if (not hex_pin(self.store_id,32) or not hex_pin(self.generation,32) or
+                not _number(self.started_at) or self.started_at<=0 or not _number(self.deadline) or self.deadline<=0 or
+                type(self.reports) is not tuple or len(self.reports)!=len(SOURCES) or
+                type(self.source_pins) is not tuple or len(self.source_pins)>4096 or
+                type(self.source_owner_pins) is not tuple or len(self.source_owner_pins)!=len(SOURCES) or
+                type(self.frame_pins) is not tuple or len(self.frame_pins)!=len(SOURCES)):
+            return False
+        owner_pids=set(); epochs=set(); nonces=set(); digests=set(); reported={}
+        for source,owner_pin,frame_pin,report in zip(SOURCES,self.source_owner_pins,self.frame_pins,self.reports):
+            if (type(owner_pin) is not tuple or len(owner_pin)!=2 or type(owner_pin[0]) is not str or owner_pin[0]!=source or
+                    not identity(owner_pin[1]) or owner_pin[1].pid in owner_pids or
+                    type(frame_pin) is not tuple or len(frame_pin)!=3 or type(frame_pin[0]) is not str or frame_pin[0]!=source or
+                    not hex_pin(frame_pin[1],32) or not hex_pin(frame_pin[2],64) or frame_pin[1] in nonces or frame_pin[2] in digests or
+                    type(report) is not Report or type(report.source) is not str or report.source!=source or
+                    type(report.generation) is not str or report.generation!=self.generation or report.complete is not True or
+                    not _number(report.captured_at) or type(report.jobs) is not tuple or len(reported)+len(report.jobs)>4096):
+                return False
+            owner=owner_pin[1];owner_pids.add(owner.pid);epochs.add((owner.platform,owner.epoch))
+            nonces.add(frame_pin[1]);digests.add(frame_pin[2])
+            for job in report.jobs:
+                if (type(job) is not Job or not job_id(job.job_id) or job.job_id in reported or
+                        not identity(job.owner) or job.owner!=owner or not identity(job.worker) or type(job.gpu) is not bool):
+                    return False
+                reported[job.job_id]=source
+        if len(epochs)!=1 or any(job.worker.pid in owner_pids for report in self.reports for job in report.jobs):
+            return False
+        # Compare tuples directly, never dict() normalization. Exactly one pin
+        # per reported job, sorted in the same canonical order emitted by broker.
+        if (any(type(pin) is not tuple or len(pin)!=2 or not job_id(pin[0]) or
+                type(pin[1]) is not str or pin[1] not in SOURCES for pin in self.source_pins) or
+                self.source_pins!=tuple(sorted(reported.items()))):
+            return False
+        scan=self.scan;snapshot=self.snapshot
+        return (type(scan) is HostScan and type(scan.generation) is str and scan.generation==self.generation and
+                scan.complete is True and _number(scan.captured_at) and type(scan.processes) is tuple and len(scan.processes)<=8192 and
+                type(scan.gpu_owners) is tuple and len(scan.gpu_owners)<=1 and
+                all(identity(p) for p in scan.processes+scan.gpu_owners) and type(snapshot) is Snapshot and
+                snapshot.active_jobs_known is True and type(snapshot.display) is str and snapshot.display in VRAM_CAPS_MIB and
+                all(_number(v) for v in (snapshot.captured_at,snapshot.ram_used_mib,snapshot.ram_available_mib,
+                                         snapshot.commit_headroom_mib,snapshot.vram_used_mib)))
 
     def digest(self):
         return hashlib.sha256(_json(asdict(self))).hexdigest()
@@ -180,6 +236,8 @@ class CollectorBroker:
                 retained=FixtureRound(expected_store_id,self.generation,self.started_at,deadline,
                     tuple(reports),scan,snapshot,tuple(sorted(source_pins.items())),
                     tuple((s,self._pins[s].process) for s in SOURCES),tuple(frame_pins))
+                if not retained.valid_pin_shape():
+                    raise ValueError("retained round shape rejected")
                 retained.digest()  # ensure canonical serializability before returning
                 if time.monotonic() >= deadline:
                     raise ValueError("expired retained round")

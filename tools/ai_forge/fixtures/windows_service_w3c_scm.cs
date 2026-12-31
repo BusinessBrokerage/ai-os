@@ -20,6 +20,10 @@ using C=FixtureW3CNeverStartedService;
 using J=W3CNeverStartedJournalDraft;
 
 internal sealed class W3CStoppedServiceDraft : IDisposable {
+    // There is no concrete authenticated W3-C lifecycle entry or independently
+    // approved fresh retained-stage run. Reject even fake journal/guard inputs
+    // before native reads or mutation; do not activate from this source patch.
+    internal const bool NativeActivationEnabled=false;
     sealed class ScmHandle:SafeHandleZeroOrMinusOneIsInvalid {
         public ScmHandle():base(true){}
         protected override bool ReleaseHandle(){return CloseServiceHandle(handle);}
@@ -70,6 +74,8 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr attrs,uint disposition,uint flags,IntPtr template);
     [DllImport("kernel32.dll",SetLastError=true)]static extern bool GetFileInformationByHandle(SafeFileHandle h,out FI info);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h,StringBuilder name,uint size,uint flags);
     [DllImport("advapi32.dll")]static extern uint GetSecurityInfo(IntPtr handle,uint kind,uint info,IntPtr owner,IntPtr group,IntPtr dacl,IntPtr sacl,out IntPtr descriptor);
     [DllImport("advapi32.dll")]static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
     [DllImport("kernel32.dll")]static extern IntPtr LocalFree(IntPtr p);
@@ -78,7 +84,12 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
     readonly string root,image,rootAcl,imageAcl,name,account,command;
     readonly Action requireApprovedPeerAndResources;
     readonly J.Binding binding;readonly J journal;
-    readonly List<SafeFileHandle> ancestors=new List<SafeFileHandle>();
+    sealed class StageAncestorPin : IDisposable {
+        internal readonly string Path,Identity;internal readonly SafeFileHandle Handle;
+        internal StageAncestorPin(string path,string identity,SafeFileHandle h){Path=path;Identity=identity;Handle=h;}
+        public void Dispose(){Handle.Dispose();}
+    }
+    readonly List<StageAncestorPin> ancestors=new List<StageAncestorPin>();
     FileStream binary;
     ScmHandle manager,service;
     C.Pins pins; C.Scenario scenario=new C.Scenario();
@@ -117,6 +128,15 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
         Check((i.attrs&0x400)==0&&((i.attrs&0x10)!=0)==directory&&(!requireSingle||i.links==1)&&(i.indexHigh!=0||i.indexLow!=0)&&i.created.Value!=0,"direct object identity unavailable");
         return String.Format(CultureInfo.InvariantCulture,"{0:x8}:{1:x8}{2:x8}:{3:x8}{4:x8}",i.volume,i.indexHigh,i.indexLow,i.created.hi,i.created.lo);
     }
+    internal static bool ExactDirectPath(string expected,string observed){
+        if(expected==null||observed==null||expected.Length>4096||!Regex.IsMatch(expected,@"\A[A-Za-z]:\\(?:[^\\]+(?:\\[^\\]+)*)?\z")||
+            expected.Substring(2).Contains(":")||expected.IndexOfAny(new[]{'"','<','>','|','?','*','/','\0'})>=0)return false;
+        foreach(char ch in expected)if(ch<32)return false;
+        foreach(string part in expected.Substring(3).Split('\\'))if(part=="."||part==".."||part.EndsWith(".")||part.EndsWith(" "))return false;
+        return String.Equals(observed,@"\\?\"+expected,StringComparison.OrdinalIgnoreCase);
+    }
+    static void DirectPath(SafeFileHandle h,string expected){var path=new StringBuilder(4096);
+        uint n=GetFinalPathNameByHandleW(h,path,4096,0);Check(n>0&&n<4096&&ExactDirectPath(expected,path.ToString()),"direct retained stage path differs");}
     static string Ace(GenericAce a){byte[] b=new byte[a.BinaryLength];a.GetBinaryForm(b,0);return Convert.ToBase64String(b);}
     static void ExactAcl(SafeFileHandle h,string expected){
         IntPtr sd;uint error=GetSecurityInfo(h.DangerousGetHandle(),1,5,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,out sd);
@@ -133,35 +153,60 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
             Check(String.Join("|",first.ToArray())==String.Join("|",second.ToArray()),"exact stage DACL mismatch");
         }finally{LocalFree(sd);}
     }
+    void CheckAncestor(SafeFileHandle h,string path,string expected){
+        Check(h!=null&&!h.IsInvalid&&!h.IsClosed&&Identity(h,true,false)==expected,"stage ancestor identity changed");DirectPath(h,path);
+        if(path==root){Check(expected==rootId,"stage root pin mismatch");ExactAcl(h,rootAcl);}
+        else W3BProtectedBoundaryDraft.RequireW3CTrustedAncestor(h);
+    }
+    SafeFileHandle OpenAncestor(string path){
+        // Root-first traversal of only the canonical system ProgramData chain.
+        // Retained no-delete sharing, direct identification and trusted ACLs
+        // guard each ancestor before accessing the next fixed descendant.
+        SafeFileHandle h=CreateFileW(path,0x20080,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+        if(h.IsInvalid){int error=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(error);}return h;
+    }
+    void CheckStageImage(SafeFileHandle h){
+        Check(h!=null&&!h.IsInvalid&&!h.IsClosed&&Identity(h,false,true)==imageId,"stage image identity changed");DirectPath(h,image);ExactAcl(h,imageAcl);
+    }
+    SafeFileHandle OpenStageImage(){
+        SafeFileHandle h=CreateFileW(image,0x80000000,1,IntPtr.Zero,3,0x00200080,IntPtr.Zero);
+        if(h.IsInvalid){int error=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(error);}return h;
+    }
     void LockStage(){
         Stack<string> stack=new Stack<string>();for(DirectoryInfo d=new DirectoryInfo(root);d!=null;d=d.Parent)stack.Push(d.FullName);
         while(stack.Count>0){
-            string path=stack.Pop();bool exact=path==root;
-            SafeFileHandle h=CreateFileW(path,exact?0x20080u:0x80u,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
-            try{Native(!h.IsInvalid);string observed=Identity(h,true,false);if(exact){Check(observed==rootId,"stage root pin mismatch");ExactAcl(h,rootAcl);}ancestors.Add(h);}
+            string path=stack.Pop();SafeFileHandle h=OpenAncestor(path);
+            try{string observed=Identity(h,true,false);CheckAncestor(h,path,observed);ancestors.Add(new StageAncestorPin(path,observed,h));}
             catch{h.Dispose();throw;}
         }
-        SafeFileHandle file=CreateFileW(image,0x80000000,1,IntPtr.Zero,3,0x00200080,IntPtr.Zero);
+        SafeFileHandle file=OpenStageImage();
         try{
-            Native(!file.IsInvalid);Check(Identity(file,false,true)==imageId,"W3-B image identity mismatch");ExactAcl(file,imageAcl);
-            binary=new FileStream(file,FileAccess.Read);
+            CheckStageImage(file);binary=new FileStream(file,FileAccess.Read);
             Check(binary.Length>0&&binary.Length<=4194304,"fixture binary size invalid");
             using(SHA256 sha=SHA256.Create())Check(BitConverter.ToString(sha.ComputeHash(binary)).Replace("-","").ToLowerInvariant()==hash,"W3-B image digest mismatch");
-            binary.Position=0;
+            binary.Position=0;VerifyLease();
         }catch{file.Dispose();throw;}
     }
     void VerifyLease(){
-        Check(!disposed&&binary!=null&&binary.CanRead&&ancestors.Count>0,"retained stage lease missing");
-        SafeFileHandle h=ancestors[ancestors.Count-1];Check(Identity(h,true,false)==rootId,"stage root identity changed");ExactAcl(h,rootAcl);
-        Check(Identity(binary.SafeFileHandle,false,true)==imageId,"staged image identity changed");ExactAcl(binary.SafeFileHandle,imageAcl);
+        Check(!disposed&&binary!=null&&binary.CanRead&&ancestors.Count>0&&ancestors[ancestors.Count-1].Path==root,"retained stage lease missing");
+        Check(W3BProtectedBoundaryDraft.RequireW3CCommonRoot()==programData,"canonical system ProgramData changed");
+        foreach(StageAncestorPin pin in ancestors){
+            CheckAncestor(pin.Handle,pin.Path,pin.Identity);
+            using(SafeFileHandle named=OpenAncestor(pin.Path))CheckAncestor(named,pin.Path,pin.Identity);
+        }
+        CheckStageImage(binary.SafeFileHandle);
+        // Same named direct object and immutable retained read lease deny
+        // write/delete sharing; no arbitrary process path or repeated hashing.
+        using(SafeFileHandle named=OpenStageImage())CheckStageImage(named);
+        foreach(StageAncestorPin pin in ancestors)CheckAncestor(pin.Handle,pin.Path,pin.Identity);
+        CheckStageImage(binary.SafeFileHandle);
     }
     W3CStoppedServiceDraft(string r,string s,string expectedBroker,string expectedClient,string expectedDenied,string expectedRootIdentity,string expectedImageIdentity,string expectedHash,Action guard,J.Binding expected,J durable){
         Check(expected!=null&&durable!=null&&durable.IsBoundTo(expected),"exact durable journal binding required");binding=expected;journal=durable;
         Check(Run(r)&&Run(s)&&r!=s&&Digest(expectedHash)&&IdentityPin(expectedRootIdentity)&&IdentityPin(expectedImageIdentity)&&guard!=null,"independent W3-C pins required");
         Check(C.ServiceSid(r)==expectedBroker&&UserSid(expectedClient)&&UserSid(expectedDenied)&&expectedClient!=expectedDenied,"principal pins mismatch");
         run=r;store=s;broker=expectedBroker;client=expectedClient;denied=expectedDenied;rootId=expectedRootIdentity;imageId=expectedImageIdentity;hash=expectedHash;requireApprovedPeerAndResources=guard;
-        programData=Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-        Check(Regex.IsMatch(programData,@"\A[A-Za-z]:\\")&&Path.GetFullPath(programData)==programData&&new DriveInfo(Path.GetPathRoot(programData)).DriveType==DriveType.Fixed,"canonical system ProgramData required");
+        programData=W3BProtectedBoundaryDraft.RequireW3CCommonRoot();
         Check(programData==binding.Common,"controller ProgramData pin differs");
         name="AIOSGovernorFixture-"+run;root=Path.Combine(programData,name);image=Path.Combine(root,"fixture.exe");account=@"NT SERVICE\"+name;
         command="\""+image+"\" service "+run+" "+store+" "+broker+" "+client+" "+denied;
@@ -171,6 +216,7 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
         catch{Dispose();throw;}
     }
     internal static W3CStoppedServiceDraft Prepare(J.Binding expected,J durable,Action requireApprovedPeerAndResources){
+        Check(NativeActivationEnabled,"W3-C concrete native controller and independent retained stage evidence unavailable");
         Check(expected!=null&&durable!=null&&durable.IsBoundTo(expected),"exact durable journal binding required");
         return new W3CStoppedServiceDraft(expected.Run,expected.StoreId,expected.Broker,expected.Client,expected.Denied,
             expected.RootIdentity,expected.ImageIdentity,expected.BinaryHash,requireApprovedPeerAndResources,expected,durable);

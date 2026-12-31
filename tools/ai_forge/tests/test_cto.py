@@ -259,6 +259,49 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(onboarding["error_ledger_matches"][0]["citation"], "docs/ERROR_LEDGER.md:3")
         self.assertEqual(len(onboarding["invariant_matches"]), 1)
 
+    def test_prevention_checks_cite_history_not_commands_or_live_pass(self) -> None:
+        from tools.ai_forge.cto.core import _prevention_checks
+
+        ledger = "| P2 | OpenRouter advisory could propose a free lane with daily quota alone | text | malicious-command |"
+        row = {"id": "L130", "signature": "OpenRouter advice accepted daily-only quota coverage",
+               "regression_check": "malicious-command"}
+        lessons = json.dumps(row)
+        checks = _prevention_checks({"openrouter"}, ledger, lessons)
+        self.assertEqual(len(checks), 1)
+        check = checks[0]
+        self.assertEqual(check["check_id"], "cloud_account")
+        self.assertEqual(check["status"], "NOT_RUN")
+        self.assertEqual(check["source_status"], "HISTORICAL_MATCH")
+        self.assertEqual(check["citations"], ["knowledge/lessons.jsonl:1", "docs/ERROR_LEDGER.md:1"])
+        self.assertFalse(check["dispatch_allowed"])
+        self.assertNotIn("malicious-command", json.dumps(checks))
+        for bad in ("", lessons + "\n" + lessons, json.dumps(dict(row, signature="changed"))):
+            unknown = _prevention_checks({"openrouter"}, ledger, bad)[0]
+            self.assertEqual(unknown["source_status"], "UNKNOWN")
+            self.assertEqual(unknown["status"], "NOT_RUN")
+            self.assertEqual(unknown["citations"], [])
+        for bad in ("", ledger + "\n" + ledger):
+            unknown = _prevention_checks({"openrouter"}, bad, lessons)[0]
+            self.assertEqual(unknown["source_status"], "UNKNOWN")
+            self.assertEqual(unknown["status"], "NOT_RUN")
+            self.assertEqual(unknown["citations"], [])
+        self.assertEqual(_prevention_checks({"rendition"}, ledger, lessons), [])
+        _, result = self.run_cli("brief", "OpenRouter qualification")
+        self.assertEqual(result["onboarding"]["preventive_checks"][0]["source_status"], "UNKNOWN")
+        self.assertFalse(result["onboarding"]["preventive_checks"][0]["dispatch_allowed"])
+        self.assertEqual(result["project"]["ci_status"], "UNKNOWN")
+
+    def test_prevention_rules_link_current_repository_history(self) -> None:
+        from tools.ai_forge.cto.core import _prevention_checks
+        repo = CTO(pathlib.Path(__file__).resolve().parents[3])
+        checks = _prevention_checks({"forge", "openrouter", "optimization"},
+                                    repo._prevention_source("docs/ERROR_LEDGER.md"),
+                                    repo._prevention_source("knowledge/lessons.jsonl"))
+        self.assertEqual({row["lesson_id"] for row in checks}, {"L130", "L137", "L140", "L141"})
+        self.assertTrue(all(row["source_status"] == "HISTORICAL_MATCH"
+                            and row["status"] == "NOT_RUN"
+                            and row["dispatch_allowed"] is False for row in checks))
+
     def test_performance_brief_routes_to_scoped_registry_without_authority(self) -> None:
         doc = self.root / "docs" / "operations" / "performance-registry.md"
         doc.parent.mkdir(parents=True)

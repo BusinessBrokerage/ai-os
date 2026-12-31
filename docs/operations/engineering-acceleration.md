@@ -1620,3 +1620,34 @@ count (one per source/policy and two for queue) without substituting Git
 results. Expected reduction: 12 Git subprocesses per successful prepare (three
 immutable paths, four commands per previous repeated read). No elapsed time
 improvement claimed until measured on identical fixture inputs.
+
+
+### Studio system-map source inventory (Python only)
+
+`python -B -m scripts.eaa_context --revision <full-commit> --system-map`
+returns a bounded deterministic summary of 17 explicitly reviewed files across
+eight common engineering stages (Discover, Plan, Check, Assign, Execute,
+Verify, Review, Learn). Add `--map-stage 03 --map-detail` for one exact stage's
+metadata, definition spans and unresolved AST call expressions, or use
+`--map-path scripts/eaa_context.py --map-detail` for just one exact catalog file.
+No arbitrary path or source text is returned. Stage membership is a reviewed classification,
+not execution ordering. Each file retains the exact Git revision, blob and
+SHA-256; each detailed definition includes a statement line hash and UTF-8 byte
+column coordinates. Calls are counted once at their syntax location, including
+module/class/default/decorator/lambda contexts, and `lexical_owner_location_id`
+is lexical containment, not a runtime caller. Class/async/function definitions
+and duplicate names at distinct locations are preserved. No resolved edge is
+inferred, even for direct name calls. Definition statement spans exclude
+preceding decorators; full file provenance remains exact. Counts may differ
+from earlier exploratory pilots that walked each enclosing function separately.
+
+No new runtime, scheduler, provider, test linkage or optimization evidence.
+Keep full details local; use compact summary and exact catalog path/stage detail
+only when needed, never send the whole index to a model. Exact symbol retrieval
+is already available through the separate ticket-scoped context command;
+standalone map-symbol selection is a next criterion. Strict source/file/AST,
+definition/call/output caps fail rather than returning a partial inventory. The
+full summary is capped at 64 KiB; one detailed stage at 512 KiB. Existing pinned
+retrieval remains unchanged, with a fresh per-invocation bounded snapshot and
+no working-tree fallback. PIR `retrieval.context`, `retrieval.query`; actual
+lookup latency, caller/test linkage and token savings remain unmeasured.

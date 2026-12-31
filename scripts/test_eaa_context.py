@@ -5,6 +5,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from scripts import eaa_context as eaa
 
 from scripts.eaa_context import PinnedSnapshot, compare_capsule, pinned_text, symbol_span
 from tools.ai_forge.cto.core import CTO
@@ -158,3 +161,74 @@ class EaaContextTest(unittest.TestCase):
         self.assertEqual(span["text"], text)
         with self.assertRaises(ValueError):
             pinned_text(self.cto, rev, "scripts/link.py")
+
+    def test_system_map_counts_lexical_calls_once_and_pins_exact_source(self):
+        source = ("module_call(123)\nclass C:\n    @decorate()\n    async def meth(self):\n"
+                  "        def nested():\n            return getattr(self, 'PRIVATE_LITERAL')()\n"
+                  "        return nested() + self.other()\n"
+                  "def dup():\n    return alpha()\n"
+                  "def dup():\n    return beta()\n")
+        rev = self._commit_source(source)
+        self.target.write_bytes(b"not the pinned file")
+        paths = (("01", "scripts/sample.py"),)
+        result = eaa._system_map(self.cto, rev, paths, detail=True)
+        self.assertEqual(result, eaa._system_map(self.cto, rev, paths, detail=True))
+        self.assertEqual(result["counts"], {"files": 1, "functions": 4, "classes": 1, "unresolved_call_expressions": 8})
+        row = result["files"][0]
+        self.assertEqual(row["sha256"], hashlib.sha256(source.encode()).hexdigest())
+        self.assertEqual(row["blob"], pinned_text(self.cto, rev, "scripts/sample.py")["blob"])
+        self.assertEqual(row["commit"], rev)
+        self.assertEqual([d["symbol"] for d in row["definitions"]], ["C", "C.meth", "C.meth.nested", "dup", "dup"])
+        self.assertEqual(len({d["location_id"] for d in row["definitions"]}), 5)
+        meth = row["definitions"][1]
+        self.assertEqual((meth["first_line"], meth["last_line"], meth["kind"]), (4, 7, "async_function"))
+        expected = "\n".join(source.split("\n")[3:7]) + "\n"
+        self.assertEqual(meth["statement_line_sha256"], hashlib.sha256(expected.encode()).hexdigest())
+        edges = row["unresolved_edges"]
+        self.assertEqual(len(edges), 8)
+        self.assertTrue(all(edge["target"] is None and edge["resolution"] == "UNRESOLVED" for edge in edges))
+        self.assertIsNone(edges[0]["lexical_owner_location_id"])
+        self.assertEqual([e["callee_hint"] for e in edges if e["lexical_owner_location_id"] == "5:8"], ["getattr", None])
+        self.assertNotIn("PRIVATE_LITERAL", json.dumps(result))
+        self.assertNotIn("not the pinned file", json.dumps(result))
+        for field in ("wiring_verified", "test_linkage_verified", "runtime_verified", "authorizes_dispatch", "release_evidence"):
+            self.assertIs(result[field], False)
+        summary = eaa._system_map(self.cto, rev, paths, detail=False)
+        self.assertEqual(summary["counts"], result["counts"])
+        self.assertNotIn("definitions", summary["files"][0])
+        self.assertNotIn("unresolved_edges", summary["files"][0])
+
+    def test_system_map_bounds_and_scope_are_fail_closed(self):
+        paths = (("01", "scripts/sample.py"),)
+        for limit in ("MAX_MAP_AST_NODES", "MAX_MAP_DEFINITIONS", "MAX_MAP_SCOPE_DEPTH", "MAX_MAP_DETAIL_BYTES"):
+            with self.subTest(limit=limit), patch.object(eaa, limit, 0), self.assertRaises(ValueError):
+                eaa._system_map(self.cto, self.rev, paths, detail=True)
+        with patch.object(eaa, "MAX_MAP_SUMMARY_BYTES", 1), self.assertRaises(ValueError):
+            eaa._system_map(self.cto, self.rev, paths, detail=False)
+        rev = self._commit_source("def work():\n    return helper()\n")
+        with patch.object(eaa, "MAX_MAP_CALLS", 0), self.assertRaises(ValueError):
+            eaa._system_map(self.cto, rev, paths, detail=False)
+        for bad in (("01", "scripts/../AGENTS.md"), ("99", "scripts/sample.py"), ("01", "scripts/missing.py")):
+            with self.subTest(path=bad), self.assertRaises((ValueError, eaa.CTOError)):
+                eaa._system_map(self.cto, rev, (bad,), detail=False)
+        with self.assertRaises(ValueError):
+            eaa._system_map(self.cto, rev, paths + (("02", "SCRIPTS/SAMPLE.PY"),), detail=False)
+        with self.assertRaises(ValueError):
+            eaa._system_map(self.cto, "HEAD", paths, detail=False)
+        with self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, rev, detail=True)
+        with self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, rev, stage="unknown")
+        self.assertEqual([s[0] for s in eaa.STUDIO_PIPELINE], [f"{n:02}" for n in range(1, 9)])
+        all_paths = [path for stage in eaa.STUDIO_PIPELINE for path in stage[3]]
+        self.assertEqual(len(all_paths), 17)
+        self.assertEqual(len(set(p.casefold() for p in all_paths)), 17)
+        for selector in ("../AGENTS.md", "scripts/*.py", "SCRIPTS/EAA_CONTEXT.PY"):
+            with self.assertRaises(ValueError):
+                eaa.studio_system_map(self.cto, rev, path=selector, detail=True)
+        with self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, rev, stage="03", path="scripts/eaa_context.py", detail=True)
+        # Exact selector restricts the helper before reading any repository data.
+        with patch.object(eaa, "_system_map", return_value={}) as build:
+            eaa.studio_system_map(self.cto, rev, path="scripts/eaa_context.py", detail=True)
+        build.assert_called_once_with(self.cto, rev, (("01", "scripts/eaa_context.py"),), detail=True)

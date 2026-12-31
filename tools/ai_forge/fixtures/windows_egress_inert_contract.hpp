@@ -6,6 +6,16 @@ using stage_frame_v2::Text;using stage_frame_v2::Tokens;using stage_frame_v2::U;
 using stage_frame_v2::require;
 inline constexpr const char* ticket="fa269925eb937d78ec4c73c2ce5635bc9f657a69fb18ed6b737ab167fe2380b8";
 inline constexpr const char* purpose="SYNTHETIC-EGRESS-INERT";
+// Exact manifest is shared by the runtime role and independent read-only
+// artifact observer. It permits only a named inert ticket, never real egress.
+inline Text manifest_text(const Text& run,const Text& bootstrap){
+    stage_frame_v2::hexpin(run,32);stage_frame_v2::hexpin(bootstrap,64);
+    return Text("AIOS_GOVERNOR_EGRESS_INERT_V1\nrun ")+run+"\nbootstrap_sha256 "+bootstrap+
+        "\nticket_sha256 "+ticket+"\npurpose "+purpose+"\n";
+}
+inline bool exact_manifest(const Text& raw,const Text& run,const Text& bootstrap){
+    return raw.size()<=512&&raw==manifest_text(run,bootstrap);
+}
 struct Scope {
     const Text run,manifest;
     const U medium_pid,medium_birth,high_pid,high_birth;

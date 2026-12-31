@@ -361,16 +361,13 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
         """Consume a pinned retained collector rehearsal exactly once; no real authority."""
         from .governor_collectors import FixtureRound
         try:
-            _check(type(round_evidence) is FixtureRound and _hex(expected_round_sha256,_HEX64)
-                   and round_evidence.digest()==expected_round_sha256
+            _check(type(round_evidence) is FixtureRound and round_evidence.valid_pin_shape()
+                   and _hex(expected_round_sha256,_HEX64) and round_evidence.digest()==expected_round_sha256
                    and round_evidence.store_id==expected_store_id and round_evidence.generation==generation
                    and _number(round_evidence.deadline) and time.monotonic()<round_evidence.deadline)
             facts=InventoryEvidence(generation,round_evidence.started_at,round_evidence.reports,
                 round_evidence.scan,round_evidence.snapshot,dict(round_evidence.source_pins),
                 dict(round_evidence.source_owner_pins))
-            _check(tuple(s for s,_,_ in round_evidence.frame_pins)==SOURCES and
-                   len({nonce for _,nonce,_ in round_evidence.frame_pins})==len(SOURCES) and
-                   all(_hex(nonce) and _hex(digest,_HEX64) for _,nonce,digest in round_evidence.frame_pins))
             return self._claim_rehearsal(expected_store_id=expected_store_id,job_id=job_id,generation=generation,
                 source=source,request_sha256=request_sha256,owner=owner,verify_owner=verify_owner,evidence=facts,
                 ram_mib=ram_mib,vram_mib=vram_mib,gpu=gpu,round_pin=(expected_round_sha256,round_evidence.deadline))

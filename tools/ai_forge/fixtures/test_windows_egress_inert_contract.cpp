@@ -24,6 +24,17 @@ int main(){
     }
     Consume rejected(s,n,100);rejected.reject();try{rejected.consume(good,101);return 5;}catch(const stage_frame_v2::Rejected&){}
     require(rejected.sink_count()==0&&!Consume::authorizes_dispatch&&!Consume::network_allowed);
+    const auto boot=Text(64,'f'),manifest=manifest_text(s.run,boot);
+    require(exact_manifest(manifest,s.run,boot));
+    require(!exact_manifest(manifest,Text(32,'d'),boot)&&!exact_manifest(manifest,s.run,Text(64,'d')));
+    auto wrong_ticket=manifest;wrong_ticket.replace(wrong_ticket.find(ticket),64,Text(64,'d'));
+    auto wrong_purpose=manifest;wrong_purpose.replace(wrong_purpose.find(purpose),Text(purpose).size(),"OTHER-PURPOSE");
+    auto wrong_magic=manifest;wrong_magic.replace(0,4,"FAKE");
+    auto crlf=manifest;crlf.insert(crlf.find('\n'),"\r");
+    for(const auto& raw:{wrong_ticket,wrong_purpose,wrong_magic,crlf,manifest+"extra true\n",manifest.substr(0,manifest.size()-1)})
+        require(!exact_manifest(raw,s.run,boot));
+    try{(void)manifest_text(Text(32,'0'),boot);return 8;}catch(const stage_frame_v2::Rejected&){}
+    try{(void)manifest_text(s.run,Text(64,'A'));return 9;}catch(const stage_frame_v2::Rejected&){}
     const auto receipt=success_receipt(s,46,239999);
     const auto parsed=parse_success_receipt(s,receipt,46);
     require(parsed.high_exit==46&&parsed.parent_elapsed_ms==239999&&!Receipt::authorizes_dispatch&&!Receipt::native_evidence&&!Receipt::network_allowed);

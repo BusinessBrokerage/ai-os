@@ -78,6 +78,47 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
             symbols = linkmap.read_text(encoding="utf-8", errors="strict")
             self.assertRegex(symbols, r"\bwmain\b")
             self.assertNotRegex(symbols, r"aios_legacy_control_compile_only|run_normal_sampling_parent|run_obs8_parent|run_obs8_high")
+            # Independent artifact observer is a distinct image built from
+            # artifact primitives only. Never invoke its wmain or load its PE.
+            observer = Path(temp) / "egress-artifacts.compile.exe"
+            observer_map = Path(temp) / "egress-artifacts.map"
+            linked = subprocess.run([*common, "/guard:cf", "/Gy",
+                                     str(fixtures / "windows_egress_inert_artifact_verify.cpp"),
+                                     f"/Fe:{observer}", "/link", "/DEPENDENTLOADFLAG:0x800",
+                                     "/DYNAMICBASE", "/NXCOMPAT", "/Brepro", "/OPT:REF", f"/MAP:{observer_map}"],
+                                    cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(linked.returncode, 0, linked.stdout + linked.stderr)
+            self.assertTrue(observer.is_file())
+            dumpbin = compiler.with_name("dumpbin.exe")
+            if not dumpbin.is_file():
+                self.skipTest("dumpbin unavailable; inert artifact PE audit unobserved")
+            audit = subprocess.run([str(dumpbin), "/headers", "/imports", "/loadconfig", str(observer)],
+                                   cwd=temp, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(audit.returncode, 0, audit.stderr)
+            imports = {name.lower() for name in re.findall(r"^\s+([A-Za-z0-9._-]+\.dll)\s*$", audit.stdout, re.I | re.M)}
+            self.assertEqual(imports, {"advapi32.dll", "bcrypt.dll", "kernel32.dll"})
+            for expected in ("8664 machine (x64)", "PE32+", "Dynamic base", "NX compatible",
+                             "Control Flow Guard", "0800 Dependent Load Flag", "CF instrumented",
+                             "GetFileInformationByHandle", "GetSecurityInfo", "BCryptHashData"):
+                self.assertIn(expected, audit.stdout)
+            self.assertRegex(audit.stdout, r"0\s+\[\s*0\] RVA \[size\] of Delay Import Directory")
+            self.assertRegex(audit.stdout, r"0\s+\[\s*0\] RVA \[size\] of COM Descriptor Directory")
+            # Direct-import check; runtime/CRT self-management is not peer
+            # process access, and imports alone cannot prove all behavior.
+            forbidden = (r"CreateProcess\w*|ShellExecute\w*|WinExec|OpenProcess|OpenProcessToken|"
+                         r"QueryFullProcessImageName\w*|GetNamedPipe\w*|CreateNamedPipe\w*|ConnectNamedPipe|"
+                         r"ImpersonateNamedPipeClient|OpenSCManager\w*|OpenService\w*|CreateService\w*|"
+                         r"StartService\w*|ControlService\w*|ChangeServiceConfig\w*|DeleteService|"
+                         r"NetUser\w*|NetLocalGroup\w*|VirtualAllocEx\w*|VirtualProtectEx\w*|"
+                         r"WriteProcessMemory|CreateRemoteThread\w*|ResumeThread|WSA\w*|"
+                         r"socket|connect|send|recv|WinHttp\w*|InternetOpen\w*|HttpSendRequest\w*")
+            self.assertIsNone(re.search(r"\b(?:" + forbidden + r")\b", audit.stdout, re.I),
+                              "unexpected artifact-observer direct import")
+            observer_symbols = observer_map.read_text(encoding="utf-8", errors="strict")
+            self.assertRegex(observer_symbols, r"\bwmain\b")
+            self.assertNotRegex(observer_symbols, r"aios_legacy_control_compile_only|run_normal_sampling_parent|"
+                                r"run_obs8_parent|run_obs8_high|run_parent@inert_egress_native|run_high@inert_egress_native|"
+                                r"exchange@Endpoint@inert_egress_native")
             pure = Path(temp) / "egress-shape.pure.exe"
             built = subprocess.run([*common, str(fixtures / "test_windows_egress_inert_contract.cpp"),
                                     f"/Fe:{pure}"], cwd=temp, env=env,

@@ -139,6 +139,10 @@ internal sealed partial class W3BProtectedBoundaryDraft : E.Boundary, IDisposabl
             }
         }finally{LocalFree(sd);}
     }
+    // Reuse the exact existing trusted system ancestor policy in the separate
+    // W3-C read-only retained stage lease. This does not open or mutate SCM.
+    internal static string RequireW3CCommonRoot(){return CommonRoot();}
+    internal static void RequireW3CTrustedAncestor(SafeFileHandle h){TrustedAncestor(h);}
     static List<string> BoundedEntries(string path,int bound){
         var result=new List<string>();foreach(string item in Directory.EnumerateFileSystemEntries(path)){Check(result.Count<bound,"archive inventory exceeds bound");result.Add(item);}return result;
     }

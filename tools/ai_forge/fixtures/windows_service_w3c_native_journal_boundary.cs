@@ -40,6 +40,7 @@ internal sealed partial class W3BProtectedBoundaryDraft {
             Check(observedIds.Count==4,"source ownership collision");
         }
         void Same(J.Binding binding){
+            Check(W3CStoppedServiceDraft.NativeActivationEnabled,"W3-C native journal activation unavailable");
             Check(!disposed&&!failed&&Object.ReferenceEquals(expected,binding)&&
                 CommonRoot()==expected.Common&&binding.JournalPath==Path.Combine(CommonRoot(),"AIOSGovernorSCMJournal-"+binding.Run)&&
                 Environment.GetEnvironmentVariable("AIOS_GOVERNOR_W3C_SERVICE_FIXTURE")==binding.Run,

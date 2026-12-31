@@ -1,28 +1,10 @@
 // Uncalled compile-only Windows inert endpoint. Include after OBS8 primitives.
 // No entrypoint, no launcher, no network/credential/SCM/account operations.
 #pragma once
-#include "windows_egress_inert_contract.hpp"
+#include "windows_egress_inert_bundle.hpp"
 namespace inert_egress_native {
 using namespace startup_native;
 using inert_egress::Text;using inert_egress::U;
-struct Bundle {
-    const wstring drive,run,manifest_sha,bootstrap_sha,root,image;
-    std::vector<pin> ancestors;
-    pin manifest,bootstrap;
-    static std::vector<pin> roots(const wstring& d,const wstring& r){std::vector<pin> v;v.emplace_back(d+L"\\",true,false,false);v.emplace_back(d+L"\\Program Files",true,false,true);v.emplace_back(r,true,true,false);return v;}
-    Bundle(wstring r,wstring manifest_hash,wstring image_hash):drive(system_drive()),run(std::move(r)),manifest_sha(std::move(manifest_hash)),bootstrap_sha(std::move(image_hash)),root(drive+L"\\Program Files\\AIOSGovernorEgressInert-"+run),image(root+L"\\egress-bootstrap.exe"),ancestors(checked_roots()),manifest(root+L"\\approved-run.txt",false,true,false),bootstrap(image,false,true,false){verify();}
-    std::vector<pin> checked_roots()const{req(canonical_drive(drive)&&lower_hex(run,32)&&lower_hex(manifest_sha,64)&&lower_hex(bootstrap_sha,64));return roots(drive,root);}
-    void verify()const{
-        for(const auto& a:ancestors)a.verify();manifest.verify();bootstrap.verify();
-        exact_inventory(root,{L"approved-run.txt",L"egress-bootstrap.exe"});
-        std::array<wchar_t,4096> module{};DWORD n=GetModuleFileNameW(nullptr,module.data(),static_cast<DWORD>(module.size()));req(n>0&&n<module.size()&&same_path(wstring(module.data(),n),image));
-        wstring ticket_text;for(const char* x=inert_egress::ticket;*x;++x)ticket_text.push_back(static_cast<wchar_t>(*x));
-        const wstring expected=L"AIOS_GOVERNOR_EGRESS_INERT_V1\nrun "+run+L"\nbootstrap_sha256 "+bootstrap_sha+L"\nticket_sha256 "+ticket_text+L"\npurpose SYNTHETIC-EGRESS-INERT\n";
-        req(digest(manifest.lease.h,512)==manifest_sha&&ascii_manifest(manifest.lease.h)==expected&&digest(bootstrap.lease.h,4u*1024u*1024u)==bootstrap_sha);
-        for(const auto& a:ancestors)a.verify();manifest.verify();bootstrap.verify();
-    }
-    wstring pipe_name()const{return L"\\\\.\\pipe\\aios-egress-inert-"+run;}
-};
 struct Pair {
     const Bundle& b;const identity medium,high;const HANDLE medium_handle,high_handle;
     void verify()const{
