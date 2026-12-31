@@ -65,8 +65,8 @@ class AuthenticatedObservationOnlyDeployer final {
         const auto check=[&](ObservationPhase phase,const identity* expected=nullptr,HANDLE original=nullptr){current();a.verify();a.check_current_controller_path_and_no_job();exact_role_process(self.h,own);
             volume.verify();program_files.verify();root.verify();image.verify();program_data.verify();consent.verify();
             exact_inventory(root_path,{L"actor.exe"});exact_inventory(consent.path,{});req(digest(image.lease.h,4u*1024u*1024u)==actor_sha);
-            req((phase==ObservationPhase::active_actor)==(expected!=nullptr&&good(original)));
-            if(expected){req(phase==ObservationPhase::active_actor);exact_role_process(original,*expected);}else req(!original);
+            req(expects_controller_live(phase) && expects_actor_live(phase)==(expected!=nullptr&&good(original)));
+            if(expected){req(expects_actor_live(phase));exact_role_process(original,*expected);}else req(!original);
             startup_native::memory_margin();
             scope_v2_artifact::verify_loaded(a,a.controller_image);
             req(event.verify(phase,original,expected ? expected->pid : 0,expected ? expected->birth : 0));
@@ -113,7 +113,7 @@ class AuthenticatedObservationOnlyDeployer final {
                 observation.reset();
                 req(exact_close(high));
                 absent();
-                check(ObservationPhase::after_exit);
+                check(ObservationPhase::after_actor_exit);
                 req(exact_close(self));
                 current();
                 return true;

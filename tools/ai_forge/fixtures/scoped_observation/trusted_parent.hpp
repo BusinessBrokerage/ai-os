@@ -20,6 +20,7 @@ inline std::optional<ControllerExitReceipt> approve_and_observe(
         const auto enrollment=enrolled_owner();
         req(sid(enrollment.owner) && s.user==enrollment.owner && !enrollment.credential.id.empty());
         s.issued=GetTickCount64();
+        req(s.issued<=UINT64_MAX-240000);
         s.expires=s.issued+240000;
         ControllerExitObserver terminal(original,s);
         ArtifactPins artifacts(s.run,{s.manifest,s.controller,s.child,s.closure});
@@ -51,7 +52,7 @@ inline std::optional<ControllerExitReceipt> approve_and_observe(
                 process_birth(original,pid)==s.birth);
             artifacts.verify();
             scope_v2_artifact::verify_loaded(artifacts,pins.path);
-            verify_scope_census(s,true);
+            verify_scope_census(s,expects_controller_live(ObservationPhase::before_elevation));
             fresh(s);
         };
         check();

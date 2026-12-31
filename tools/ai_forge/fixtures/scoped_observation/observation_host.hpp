@@ -3,7 +3,12 @@
 #include <memory>
 #include <string>
 namespace scope_v2_ordinary_peer {
-enum class ObservationPhase { before_elevation, active_actor, after_exit };
+enum class ObservationPhase {
+    before_elevation,
+    active_actor,
+    after_actor_exit,
+    after_controller_exit
+};
 
 // Only the statically linked host can supply this lease. An approved host must
 // atomically consume one fresh owner decision, retain the original ordinary

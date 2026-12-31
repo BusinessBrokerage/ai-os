@@ -73,13 +73,23 @@ public:
         const auto index=step;
         step=6;
         fresh(*this); check_parent();
-        req(next_phase(index,phase,original!=nullptr));
+        bool controller_live=false;
+        const bool had_actor=(retained!=nullptr && active_pid!=0 && active_birth!=0);
+        req(lease_phase_valid(index,phase,original!=nullptr,had_actor,controller_live));
         if(original) {
             req(p && b && process_birth(original,p)==b);
             if(index==2) {retained=original; active_pid=p; active_birth=b;}
             req(original==retained && active_pid==p && active_birth==b);
-        } else req(!p && !b);
-        verify_scope_census(*this,true,p,b);
+        } else {
+            req(!p && !b);
+            if(phase==ObservationPhase::after_actor_exit) {
+                req(had_actor);
+                retained=nullptr;
+                active_pid=0;
+                active_birth=0;
+            }
+        }
+        verify_scope_census(*this,controller_live,p,b);
         fresh(*this);
         step=index+1;
         return true;

@@ -1,5 +1,6 @@
 #pragma once
 #include "observation_host.hpp"
+#include "approval_contract.hpp"
 #include "ordinary_peer.hpp"
 #include <atomic>
 #include <optional>
@@ -174,7 +175,7 @@ public:
             req(wait_for_observed_exit(process_.h,&expected_,waited,
                 static_cast<DWORD>(scope_.expires-now),&exited)==46);
             pins_.verify();
-            verify_scope_census(scope_,false);
+            verify_scope_census(scope_,expects_controller_live(ObservationPhase::after_controller_exit));
             const auto end=GetTickCount64();
             req(now<=end && end<scope_.expires);
             return ControllerExitReceipt{scope_,exited,46};
