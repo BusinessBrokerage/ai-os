@@ -10,6 +10,7 @@ import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
 import { readEaaEvidence } from './eaa-evidence.js';
 import { performanceRegistry, performanceNavigation } from './performance-registry.js';
+import { serializeMcpStatus } from './mcp-status.js';
 import {
   getEdgeStatus,
   dispatchCloudOverflow,
@@ -1642,6 +1643,17 @@ app.get('/api/overview', (req, res) => {
       auto_download: false,
     },
   });
+});
+
+// Dedicated MCP status: same public fields, one request, no full-state assembly.
+app.get('/api/mcp/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (Object.keys(req.query).length) return res.status(400).json({ error: 'Invalid status selector.' });
+  const rt = getModelsRuntime();
+  const body = serializeMcpStatus(settings.model, rt.gpu, ticketsList, sprintLive);
+  if (body === null) return res.status(503).json({ error: 'Compact status unavailable.' });
+  // Already serialized and byte-bounded; do not JSON-encode the string again.
+  return res.type('application/json').send(body);
 });
 
 app.get('/api/state', (_req, res) => {

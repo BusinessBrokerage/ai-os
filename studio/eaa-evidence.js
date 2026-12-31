@@ -60,15 +60,25 @@ function retrieval(r) {
 }
 
 function profile(r) {
-  if (r.status !== 'PASSED' || r.stable_snapshot !== true || !sha(r.before?.commit)
-      || r.before.commit !== r.after?.commit
-      || r.before.working_tree_clean !== true || r.after.working_tree_clean !== true
+  const policies = ['AGENTS.md', 'llms.txt'];
+  // Exact identity fields must be present on BOTH sides. Missing values
+  // comparing equal are not a stable source or policy observation. The local
+  // receipt is still self-reported, not independently authenticated CI proof.
+  const identity = s => s !== null && typeof s === 'object' && !Array.isArray(s)
+    && sha(s.commit) && s.working_tree_clean === true && hex64(s.worktree_fingerprint)
+    && hex64(s.pinned_tree_manifest_sha256) && count(s.pinned_tree_entry_count) && s.pinned_tree_entry_count > 0
+    && exactFields(s.policy_hashes, policies) && policies.every(k => hex64(s.policy_hashes[k]));
+  if (r.status !== 'PASSED' || r.stable_snapshot !== true || !identity(r.before) || !identity(r.after)
+      || r.before.commit !== r.after.commit
       || r.before.worktree_fingerprint !== r.after.worktree_fingerprint
-      || JSON.stringify(r.before.policy_hashes) !== JSON.stringify(r.after.policy_hashes)
+      || r.before.pinned_tree_manifest_sha256 !== r.after.pinned_tree_manifest_sha256
+      || r.before.pinned_tree_entry_count !== r.after.pinned_tree_entry_count
+      || policies.some(k => r.before.policy_hashes[k] !== r.after.policy_hashes[k])
       || ![r.tests_run, r.skipped, r.subprocess_spawns_in_test_process].every(count)
       || r.tests_run <= r.skipped || r.failures !== 0 || r.errors !== 0
       || r.unexpected_successes !== 0 || !positive(r.wall_seconds)) return unavailable();
   return { status: 'HISTORICAL_LOCAL_OBSERVATION', revision: r.before.commit,
+    identity_fields_present: true, source_verified: false,
     tests_run: r.tests_run, skipped: r.skipped, wall_seconds: r.wall_seconds,
     subprocess_spawns_in_test_process: r.subprocess_spawns_in_test_process };
 }

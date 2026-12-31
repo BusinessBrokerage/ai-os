@@ -153,16 +153,34 @@ def project_state(base_url: str | None = None) -> dict:
 
 def _studio_status(base_url: str | None = None) -> dict:
     target = STUDIO if base_url is None else base_url
-    state = project_state(target)
-    live = get_json(target + "/api/sprint/live")
     sprint_keys = ("running", "stage", "summary", "current_ticket_id", "completed_count", "total_count")
-    return {
-        "studio_url": target,
-        "model": state.get("model"),
-        "health": state.get("health"),
-        "counts": dict(Counter(t["status"] for t in state["tickets"])),
-        "sprint": {k: live.get(k) for k in sprint_keys},
-    }
+    if urlsplit(target).port == 8795:
+        # Explicit legacy endpoint retains its existing public behavior. No
+        # implicit fallback if canonical Studio compact status is unavailable.
+        state = project_state(target)
+        live = get_json(target + "/api/sprint/live")
+        return {
+            "studio_url": target,
+            "model": state.get("model"), "health": state.get("health"),
+            "counts": dict(Counter(t["status"] for t in state["tickets"])),
+            "sprint": {k: live.get(k) for k in sprint_keys},
+        }
+    data = get_json(target + "/api/mcp/status", max_bytes=MAX_NAVIGATION_BYTES)
+    if (not isinstance(data, dict) or type(data.get("schema_version")) is not int
+            or data["schema_version"] != 1 or data.get("dispatch_authorized") is not False):
+        raise ValueError("invalid compact Studio status")
+    model, health, counts, sprint = (data.get(key) for key in ("model", "health", "counts", "sprint"))
+    if (model is not None and type(model) is not str) or not isinstance(health, dict) or not isinstance(counts, dict) or not isinstance(sprint, dict):
+        raise ValueError("invalid compact Studio status fields")
+    if (type(health.get("healthy")) is not bool or health.get("detail") is not None and type(health["detail"]) is not str
+            or any(type(key) is not str or type(value) is not int or value < 0 for key, value in counts.items())
+            or type(sprint.get("running")) is not bool
+            or any(sprint.get(key) is not None and type(sprint[key]) is not str for key in ("stage", "summary", "current_ticket_id"))
+            or any(sprint.get(key) is not None and (type(sprint[key]) is not int or sprint[key] < 0) for key in ("completed_count", "total_count"))):
+        raise ValueError("invalid compact Studio status values")
+    return {"studio_url": target, "model": model,
+            "health": {key: health.get(key) for key in ("healthy", "detail")}, "counts": counts,
+            "sprint": {key: sprint.get(key) for key in sprint_keys}}
 
 
 def _studio_tasks(status: str = "open", ticket_id: str = "", base_url: str | None = None) -> dict:

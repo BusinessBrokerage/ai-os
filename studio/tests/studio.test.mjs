@@ -10,6 +10,77 @@ import { registerGithubOAuthRoutes, createOAuthState, consumeOAuthState } from '
 import { createGithubControl } from '../github-control.js';
 import { localAssistanceHandler } from '../local-assistance.js';
 import { studioFrame } from '../collector.js';
+import { projectMcpStatus, serializeMcpStatus, MAX_MCP_STATUS_BYTES } from '../mcp-status.js';
+
+test('compact MCP status matches existing public fields without full state or private data', () => {
+  const tickets = [{status: 'passed', goal: 'private'}, {status: 'pending', token: 'private'}, {status: 'pending'}];
+  const gpu = {healthy: false, detail: 'standby', endpoint: 'private'};
+  const sprint = {running: false, stage: 'idle', summary: 'ready', current_ticket_id: '', completed_count: 1, total_count: 3, events: ['private']};
+  const before = JSON.stringify({tickets, gpu, sprint});
+  assert.deepEqual(projectMcpStatus('model', gpu, tickets, sprint), {
+    schema_version: 1, dispatch_authorized: false, model: 'model', health: {healthy: false, detail: 'standby'},
+    counts: {passed: 1, pending: 2}, sprint: {running: false, stage: 'idle', summary: 'ready', current_ticket_id: '', completed_count: 1, total_count: 3},
+  });
+  assert.equal(JSON.stringify({tickets, gpu, sprint}), before);
+  assert.deepEqual(projectMcpStatus('model', gpu, [{status: '__proto__'}], sprint).counts, Object.fromEntries([['__proto__', 1]]));
+  assert.throws(() => projectMcpStatus('model', gpu, [{}], sprint), /Invalid ticket status/);
+});
+
+test('compact MCP serialization fails closed at exact UTF-8 byte budget and bounded counts', () => {
+  const gpu = {healthy: false, detail: 'standby'};
+  const sprint = {running: false, stage: 'idle', summary: 'ready', current_ticket_id: '', completed_count: 0, total_count: 1};
+  const tickets = [{status: 'pending'}];
+  const base = serializeMcpStatus('', gpu, tickets, sprint);
+  assert.notEqual(base, null);
+  const padding = MAX_MCP_STATUS_BYTES - Buffer.byteLength(base, 'utf8');
+  const exact = serializeMcpStatus('x'.repeat(padding), gpu, tickets, sprint);
+  assert.equal(Buffer.byteLength(exact, 'utf8'), MAX_MCP_STATUS_BYTES);
+  assert.equal(serializeMcpStatus('x'.repeat(padding + 1), gpu, tickets, sprint), null);
+  assert.equal(serializeMcpStatus('é'.repeat(padding), gpu, tickets, sprint), null);
+  assert.equal(serializeMcpStatus('model', gpu, [{status: 'é'.repeat(65)}], sprint), null);
+  assert.equal(serializeMcpStatus('model', gpu, Array.from({length: 65}, (_, n) => ({status: 'unique-' + n})), sprint), null);
+  assert.equal(serializeMcpStatus('model', gpu, Array(100001), sprint), null);
+  assert.equal(serializeMcpStatus({secret: 'do-not-serialize'}, gpu, tickets, sprint), null);
+  assert.equal(serializeMcpStatus('model', gpu, tickets, {...sprint, summary: {secret: 'do-not-serialize'}}), null);
+  assert.equal(serializeMcpStatus('model', gpu, tickets, {...sprint, completed_count: -1}), null);
+});
+
+test('canonical compact MCP status route is fixed read-only and no-store', async () => {
+  const { app } = await import('../server.js');
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const root = base + '/api/mcp/status';
+    const response = await fetch(root);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.match(response.headers.get('content-type'), /application\/json/);
+    const raw = await response.text();
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= MAX_MCP_STATUS_BYTES);
+    const status = JSON.parse(raw);
+    assert.deepEqual(Object.keys(status).sort(), ['counts', 'dispatch_authorized', 'health', 'model', 'schema_version', 'sprint']);
+    assert.equal(status.dispatch_authorized, false);
+    // Test only: compare prior public response fields against actual compact route.
+    const stateResponse = await fetch(base + '/api/state');
+    const liveResponse = await fetch(base + '/api/sprint/live');
+    assert.equal(stateResponse.status, 200);
+    assert.equal(liveResponse.status, 200);
+    const state = await stateResponse.json();
+    const live = await liveResponse.json();
+    const counts = new Map();
+    for (const ticket of state.tickets) counts.set(ticket.status, (counts.get(ticket.status) ?? 0) + 1);
+    const keys = ['running', 'stage', 'summary', 'current_ticket_id', 'completed_count', 'total_count'];
+    assert.deepEqual(status, {schema_version: 1, dispatch_authorized: false, model: state.model ?? null,
+      health: state.health, counts: Object.fromEntries(counts), sprint: Object.fromEntries(keys.map(key => [key, live[key] ?? null]))});
+    const rejected = await fetch(root + '?path=../AGENTS.md');
+    assert.equal(rejected.status, 400);
+    await rejected.text();
+    const post = await fetch(root, {method: 'POST'});
+    assert.equal(post.status, 501);
+    await post.text();
+  } finally { server.close(); }
+});
 
 test('native Studio requires exact worker attribution and excludes unknown activity', () => {
   const owner = { platform: 'windows', epoch: 'windows-filetime-v1', pid: process.pid, birth: '123' };
@@ -1173,6 +1244,33 @@ test('EAA display is bounded, historical and never routing or release authority'
     assert.equal(summary.retrieval.speedup, 2);
     assert.equal(summary.replay.expected_total_runs, 120);
     assert.equal(summary.replay.actual_runs, 0);
+    const profileName = 'eaa03-profile-3b0c371.json';
+    const identity = { commit: revision, working_tree_clean: true, worktree_fingerprint: 'b'.repeat(64),
+      pinned_tree_manifest_sha256: 'c'.repeat(64), pinned_tree_entry_count: 7,
+      policy_hashes: { 'AGENTS.md': 'd'.repeat(64), 'llms.txt': 'e'.repeat(64) } };
+    const profile = { status: 'PASSED', stable_snapshot: true, before: identity, after: { ...identity,
+      policy_hashes: { 'llms.txt': 'e'.repeat(64), 'AGENTS.md': 'd'.repeat(64) } },
+      tests_run: 10, skipped: 1, subprocess_spawns_in_test_process: 2, failures: 0, errors: 0,
+      unexpected_successes: 0, wall_seconds: 1 };
+    put(profileName, profile);
+    const projected = readEaaEvidence(tmp).profile;
+    assert.equal(projected.status, 'HISTORICAL_LOCAL_OBSERVATION');
+    assert.equal(projected.identity_fields_present, true);
+    assert.equal(projected.source_verified, false);
+    for (const fields of [
+      { worktree_fingerprint: undefined }, { policy_hashes: undefined }, { policy_hashes: {} },
+      { pinned_tree_manifest_sha256: undefined }, { pinned_tree_entry_count: undefined },
+      { worktree_fingerprint: '0'.repeat(64) }, { policy_hashes: { 'AGENTS.md': 'd'.repeat(64) } },
+      { policy_hashes: { ...identity.policy_hashes, extra: 'f'.repeat(64) } }, { pinned_tree_entry_count: 0 },
+    ]) {
+      put(profileName, { ...profile, before: { ...identity, ...fields }, after: { ...identity, ...fields } });
+      assert.equal(readEaaEvidence(tmp).profile.status, 'UNAVAILABLE_OR_INVALID');
+    }
+    for (const changed of [{ pinned_tree_manifest_sha256: 'f'.repeat(64) }, { pinned_tree_entry_count: 8 },
+      { worktree_fingerprint: 'f'.repeat(64) }, { policy_hashes: { ...identity.policy_hashes, 'llms.txt': 'f'.repeat(64) } }]) {
+      put(profileName, { ...profile, after: { ...identity, ...changed } });
+      assert.equal(readEaaEvidence(tmp).profile.status, 'UNAVAILABLE_OR_INVALID');
+    }
     assert.equal(summary.routing, 'HOLD');
     assert.equal(summary.dispatch_authorized, false);
     assert.equal(summary.release_evidence, false);

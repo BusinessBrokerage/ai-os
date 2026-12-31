@@ -140,34 +140,77 @@ _PREVENTION_RULES = (
 
 def _prevention_checks(tokens: set[str], ledger: str, lessons: str) -> list[dict[str, Any]]:
     """Pure fixed check suggestions; no input text is executed or echoed."""
+    def unique_fields(pairs):
+        row = {}
+        for key, value in pairs:
+            if key in row:
+                raise ValueError("duplicate lesson field")
+            row[key] = value
+        return row
+
+    def reject_constant(_):
+        raise ValueError("non-JSON lesson constant")
+
     rows: dict[str, list[tuple[int, str]]] = {}
+    lessons_valid = bool(lessons)
     for number, line in enumerate(lessons.splitlines(), 1):
         try:
-            row = json.loads(line)
+            row = json.loads(line, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+            if type(row) is not dict or type(row.get("id")) is not str or type(row.get("signature")) is not str:
+                raise ValueError("invalid lesson record")
+            rows.setdefault(row["id"], []).append((number, row["signature"]))
         except (ValueError, RecursionError):
-            continue
-        if isinstance(row, dict) and isinstance(row.get("id"), str):
-            rows.setdefault(row["id"], []).append((number, row.get("signature")))
+            # Do not silently hide a possible conflicting duplicate ID behind
+            # an invalid line while claiming another row is uniquely linked.
+            lessons_valid = False
     issues = {}
     for number, line in enumerate(ledger.splitlines(), 1):
-        fields = line.strip().split("|")
-        if len(fields) >= 4 and fields[1].strip() == "P2":
-            issues.setdefault(fields[2].strip(), []).append(number)
+        line = line.strip()
+        # Identify the issue column even in a malformed row: a missing border,
+        # bad phase or truncated duplicate must not disappear from the count.
+        fields = line.split("|", 3)
+        candidate = 2 if line.startswith("|") else 1
+        if len(fields) <= candidate:
+            continue
+        issue = fields[candidate].strip()
+        # Split actual table separators, not escaped pipes or inline code.
+        cells, start, ticks = [], 0, 0
+        for token in re.finditer(r"\\.|\x60+|\|", line):
+            part = token.group()
+            if part.startswith("\x60"):
+                if not ticks:
+                    ticks = len(part)
+                elif ticks == len(part):
+                    ticks = 0
+            elif part == "|" and not ticks:
+                cells.append(line[start:token.start()].strip())
+                start = token.end()
+        cells.append(line[start:].strip())
+        valid = (not ticks and len(cells) == 7 and cells[0] == cells[-1] == ""
+                 and all(cells[1:-1]) and re.fullmatch(r"P[0-9]+", cells[1]))
+        issues.setdefault(issue, []).append((number, cells[1] if valid else None))
+    # Hash the exact decoded UTF-8 worktree text, not the current Git commit.
+    # Matching hashes permit citation readback, not provenance or approval.
+    source_hashes = {path: hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+                     for path, text in (("knowledge/lessons.jsonl", lessons), ("docs/ERROR_LEDGER.md", ledger))}
     result = []
     for check_id, keywords, lesson_id, signature, issue, argv in _PREVENTION_RULES:
         if not tokens.intersection(keywords):
             continue
         source = rows.get(lesson_id, [])
         ledger_lines = issues.get(issue, [])
-        linked = len(source) == 1 and source[0][1] == signature and len(ledger_lines) == 1
+        linked = (lessons_valid and len(source) == 1 and source[0][1] == signature and
+                  len(ledger_lines) == 1 and ledger_lines[0][1] == "P2")
         result.append({
             "check_id": check_id,
             "suggested_argv": list(argv),
             "status": "NOT_RUN",
             "source_status": "HISTORICAL_MATCH" if linked else "UNKNOWN",
+            "source_trust": "LOCAL_WORKTREE_UNVERIFIED",
+            "source_sha256": dict(source_hashes),
             "lesson_id": lesson_id,
             "citations": [f"knowledge/lessons.jsonl:{source[0][0]}",
-                          f"docs/ERROR_LEDGER.md:{ledger_lines[0]}"] if linked else [],
+                          f"docs/ERROR_LEDGER.md:{ledger_lines[0][0]}"] if linked else [],
             "dispatch_allowed": False,
         })
     return result

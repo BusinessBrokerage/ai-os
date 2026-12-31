@@ -13,6 +13,7 @@ import json
 import re
 import sys
 import tokenize
+import tomllib
 from pathlib import Path
 
 from tools.ai_forge.cto.core import CTO, CTOError
@@ -287,6 +288,74 @@ STUDIO_PIPELINE = (
     ("08", "Learn", "Record outcomes, failures and measured improvements",
      ("tools/ai_forge/ledger.py", "tools/ai_forge/bench_db.py", "scripts/eaa_profile.py")),
 )
+# Non-Python families are reviewed manifest/text-anchor inventories, not AST
+# parsers. Never infer a call graph, execute a package script, or run Cargo to
+# collect them. Each family has a separate bounded pinned snapshot.
+RUST_TARGETS = {
+    "crates/ai-osd-core": (("lib", "src/lib.rs"),),
+    "crates/ai-hw-probe": (("bin", "src/main.rs"),),
+    "crates/ai-osd": (("bin", "src/main.rs"),),
+    "crates/ai-osd-pilot": (("lib", "src/lib.rs"), ("bin", "src/main.rs")),
+    "crates/ai-ctl": (("bin", "src/main.rs"),),
+    "crates/libaios": (("lib", "src/lib.rs"),),
+}
+# stage, exact path, source kind, reviewed (stable ID, exact complete line)
+CROSS_MAP_CATALOG = {
+    "studio-js": (
+        ("02", "studio/package.json", "js_manifest", ()),
+        ("03", "studio/collector.js", "text", (
+            ("studio-frame", "export function studioFrame(request, state) {"),
+            ("collector", "export function serveCollector(server, snapshot) {"),
+            ("dashboard-collector", "export function serveDashboardCollector(server, snapshot) {"))),
+        ("03", "studio/egress-policy.js", "text", (("egress", "export async function authorizeEgress(purpose, { contextProvider, hints = {} } = {}) {"),)),
+        ("04", "studio/cloud-edge.js", "text", (("cloud-overflow", "export async function dispatchCloudOverflow("),)),
+        ("05", "studio/server.js", "text", (
+            ("acceleration-route", "app.get('/api/engineering-acceleration', (_req, res) => {"),
+            ("performance-route", "app.get('/api/performance-registry', (req, res) => {"))),
+        ("05", "studio/local-assistance.js", "text", (("assistance", "export function localAssistanceHandler(executeTurn) {"),)),
+        ("05", "studio/public/app.js", "text", ()),
+        ("06", "studio/tests/studio.test.mjs", "text", ()),
+        ("06", "studio/tests/performance-statistics.test.mjs", "text", ()),
+        ("07", "studio/eaa-evidence.js", "text", (("evidence-read", "export function readEaaEvidence(root) {"),)),
+        ("08", "studio/performance-registry.js", "text", (
+            ("registry", "export function performanceRegistry(eaa) {"),
+            ("navigation", "export function performanceNavigation(registry, operationId = null) {"))),
+        ("08", "studio/performance-statistics.js", "text", ()),
+    ),
+    "rust": (
+        ("02", "Cargo.toml", "rust_workspace", ()),
+        *(("02", member + "/Cargo.toml", "rust_package", ()) for member in RUST_TARGETS),
+        ("03", "crates/ai-osd-core/src/hardware.rs", "text", (("compute-profile", "pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {"),)),
+        ("03", "crates/ai-osd-core/src/intent.rs", "text", ()),
+        ("03", "crates/ai-osd-core/src/sandbox.rs", "text", ()),
+        ("03", "crates/ai-osd/src/egress.rs", "text", (("egress-respond", "pub fn respond("),)),
+        ("04", "crates/ai-osd-core/src/lib.rs", "text", (
+            ("hardware-module", "pub mod hardware;"), ("intent-module", "pub mod intent;"), ("sandbox-module", "pub mod sandbox;"))),
+        ("05", "crates/ai-osd/src/main.rs", "text", (("daemon-main", "fn main() {"),)),
+        ("05", "crates/ai-osd/src/worker.rs", "text", (("worker", "pub fn run_confined_worker("),)),
+        ("05", "crates/ai-osd-core/src/protocol.rs", "text", ()),
+        ("05", "crates/ai-ctl/src/main.rs", "text", (("cli-main", "fn main() -> Result<(), Box<dyn std::error::Error>> {"),)),
+        ("05", "crates/ai-hw-probe/src/main.rs", "text", (("probe-main", "fn main() {"),)),
+        ("05", "crates/ai-osd-pilot/src/main.rs", "text", (("pilot-main", "fn main() {"),)),
+        ("05", "crates/ai-osd-pilot/src/lib.rs", "text", ()),
+        ("05", "crates/libaios/src/lib.rs", "text", ()),
+    ),
+    "shell-native": (
+        ("03", "scripts/qemu-preflight.sh", "text", (("bash-shebang", "#!/usr/bin/env bash"),)),
+        ("03", "tools/ai_forge/fixtures/windows_service_preflight.ps1", "text", ()),
+        ("05", "tools/ai_forge/fixtures/windows_service_w3b_native_sampling_parent_candidate.cpp", "text", (("sampling-wmain", "int wmain(int argc,wchar_t**argv){"),)),
+        ("05", "tools/ai_forge/fixtures/windows_egress_inert_candidate.cpp", "text", (("inert-wmain", "int wmain(int argc,wchar_t**argv){"),)),
+        ("05", "tools/ai_forge/fixtures/windows_service_w3b_native_boundary.cs", "text", (("boundary-class", "internal sealed partial class W3BProtectedBoundaryDraft : E.Boundary, IDisposable {"),)),
+        ("05", "tools/ai_forge/fixtures/windows_service_w3c_native_journal_boundary.cs", "text", (("journal-boundary-class", "internal sealed partial class W3BProtectedBoundaryDraft {"),)),
+        ("06", "scripts/local-ci.ps1", "text", (("stop-on-error", "$ErrorActionPreference = 'Stop'"),)),
+        ("06", "scripts/local-ci.sh", "text", (("sh-shebang", "#!/bin/sh"),)),
+        ("06", "os/scripts/ai-os-boot-verify.sh", "text", (("bash-shebang", "#!/usr/bin/env bash"),)),
+        ("06", "os/greenboot/20-ai-os-health.sh", "text", (("bash-shebang", "#!/usr/bin/env bash"),)),
+        ("07", "tools/ai_forge/w3b_lifecycle_build.py", "text", (("extract-helper", "def extract_precompiled_helper(script: bytes) -> bytes:"),)),
+    ),
+}
+MAP_FAMILIES = ("python", *CROSS_MAP_CATALOG)
+
 MAX_MAP_AST_NODES = 250_000
 MAX_MAP_DEFINITIONS = 2_000
 MAX_MAP_CALLS = 10_000
@@ -414,11 +483,144 @@ def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool) ->
     return result
 
 
+def _strict_map_json(text: str) -> dict:
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate key in map manifest")
+            result[key] = value
+        return result
+    def reject_constant(_):
+        raise ValueError("nonfinite value in map manifest")
+    value = json.loads(text, object_pairs_hook=pairs, parse_constant=reject_constant)
+    if type(value) is not dict:
+        raise ValueError("map manifest must be an object")
+    return value
+
+
+def _js_map_declarations(text: str) -> list[dict]:
+    manifest = _strict_map_json(text)
+    scripts = manifest.get("scripts")
+    if type(scripts) is not dict:
+        raise ValueError("missing Studio scripts table")
+    expected = (("dev", "node server.js", ("studio/server.js",)),
+                ("start", "node server.js", ("studio/server.js",)),
+                ("test", "node --test tests/studio.test.mjs tests/performance-statistics.test.mjs",
+                 ("studio/tests/studio.test.mjs", "studio/tests/performance-statistics.test.mjs")))
+    declarations = []
+    for id_, exact, paths in expected:
+        recognized = manifest.get("name") == "ai-os-studio" and scripts.get(id_) == exact
+        declarations.append({"id": id_, "status": "DECLARED_ENTRYPOINT" if recognized else "MISSING_OR_UNREVIEWED_DECLARATION",
+                             "target_candidates": list(paths) if recognized else [], "target_resolution": "UNVERIFIED"})
+    return declarations
+
+
+def _rust_map_declarations(path: str, text: str) -> list[dict]:
+    manifest = tomllib.loads(text)
+    if path == "Cargo.toml":
+        workspace = manifest.get("workspace")
+        members = workspace.get("members") if type(workspace) is dict else None
+        recognized = (type(members) is list and all(type(member) is str for member in members)
+                      and len(members) == len(RUST_TARGETS) and set(members) == set(RUST_TARGETS))
+        # Never pass declared member paths to the reader; use the fixed catalog.
+        return [{"id": "workspace-members", "status": "DECLARED_MEMBER_SET" if recognized else "STALE_OR_UNREVIEWED_MEMBER_SET",
+                 "target_candidates": [member + "/Cargo.toml" for member in RUST_TARGETS] if recognized else [],
+                 "target_resolution": "UNVERIFIED"}]
+    member = path.removesuffix("/Cargo.toml")
+    if member not in RUST_TARGETS:
+        raise ValueError("unknown reviewed Cargo member")
+    package = manifest.get("package")
+    recognized = (type(package) is dict and package.get("name") == member.rsplit("/", 1)[-1]
+                  and package.get("autobins", True) is True and package.get("autolib", True) is True
+                  and "bin" not in manifest)
+    # Cargo's full target inference is deliberately out of scope. An explicit
+    # [lib] without a path is only a convention candidate; changed overrides HOLD.
+    lib = manifest.get("lib", {})
+    if type(lib) is not dict or ("lib" in manifest and not any(kind == "lib" for kind, _ in RUST_TARGETS[member])):
+        recognized = False
+    elif "path" in lib or "name" in lib:
+        recognized = recognized and lib.get("path", "src/lib.rs") == "src/lib.rs" and lib.get("name", member.rsplit("/", 1)[-1].replace("-", "_")) == member.rsplit("/", 1)[-1].replace("-", "_")
+    return [{"id": kind, "status": "REVIEWED_CONVENTION_CANDIDATE" if recognized else "MISSING_OR_UNREVIEWED_DECLARATION",
+             "target_candidates": [member + "/" + rel] if recognized else [], "target_resolution": "UNVERIFIED"}
+            for kind, rel in RUST_TARGETS[member]]
+
+
+def _text_map_anchors(text: str, anchors: tuple) -> list[dict]:
+    lines = text.split("\n")
+    result = []
+    for id_, exact in anchors:
+        matches = [i for i, line in enumerate(lines, 1) if line == exact]
+        one = len(matches) == 1
+        result.append({"id": id_, "status": "TEXT_ANCHOR_PRESENT" if one else ("ANCHOR_MISSING" if not matches else "ANCHOR_AMBIGUOUS"),
+                       "line": matches[0] if one else None,
+                       "line_sha256": hashlib.sha256(exact.encode("utf-8")).hexdigest() if one else None,
+                       "resolution": "UNVERIFIED"})
+    return result
+
+
+def _cross_system_map(cto: CTO, revision: str, family: str, *, stage: str | None, path: str | None, detail: bool) -> dict:
+    known = {id_: (title, purpose) for id_, title, purpose, _ in STUDIO_PIPELINE}
+    selected = tuple(row for row in CROSS_MAP_CATALOG[family]
+                     if (stage is None or row[0] == stage) and (path is None or row[1] == path))
+    if not selected:
+        raise ValueError("unknown exact system-map path or stage mismatch")
+    if len(selected) > PinnedSnapshot.MAX_FILES or len({row[1].casefold() for row in selected}) != len(selected):
+        raise ValueError("system-map scope limit or duplicate path")
+    snapshot = PinnedSnapshot(cto, revision)
+    files = []
+    for id_, name, kind, expected_anchors in selected:
+        source = snapshot.read(name)
+        try:
+            if kind == "js_manifest":
+                records = _js_map_declarations(source["text"])
+            elif kind in ("rust_workspace", "rust_package"):
+                records = _rust_map_declarations(name, source["text"])
+            else:
+                records = _text_map_anchors(source["text"], expected_anchors)
+        except ValueError:
+            raise ValueError("invalid pinned map manifest or source") from None
+        accepted = {"TEXT_ANCHOR_PRESENT", "DECLARED_ENTRYPOINT", "DECLARED_MEMBER_SET", "REVIEWED_CONVENTION_CANDIDATE"}
+        matched = sum(record["status"] in accepted for record in records)
+        row = {**{key: source[key] for key in ("path", "commit", "blob", "sha256", "trust")}, "stage": id_,
+               "source_kind": kind, "record_count": len(records), "matched_record_count": matched,
+               "evidence": ("SOURCE_PRESENT_ONLY" if not records else "REVIEWED_TEXT_OR_MANIFEST_PRESENT" if matched == len(records)
+                            else "MISSING_AMBIGUOUS_OR_UNREVIEWED_RECORD"), "function_count": None, "unresolved_call_count": None}
+        if detail:
+            row["records"] = records
+        files.append(row)
+    stages = []
+    for id_, (title, purpose) in known.items():
+        rows = [row for row in files if row["stage"] == id_]
+        if rows:
+            stages.append({"id": id_, "title": title, "purpose": purpose, "candidate_sources": [row["path"] for row in rows],
+                           "record_count": sum(row["record_count"] for row in rows),
+                           "matched_record_count": sum(row["matched_record_count"] for row in rows),
+                           "evidence": "MANIFEST_OR_TEXT_ANCHORS_ONLY"})
+    result = {"schema_version": 1, "scope": "PINNED_MANIFEST_AND_TEXT_INVENTORY_ONLY", "family": family, "revision": revision,
+              "detail": detail, "stages": stages, "files": files,
+              "counts": {"files": len(files), "records": sum(row["record_count"] for row in files),
+                         "matched_records": sum(row["matched_record_count"] for row in files), "functions": None,
+                         "classes": None, "unresolved_call_expressions": None},
+              "typescript_coverage": "NOT_IN_REVIEWED_CATALOG" if family == "studio-js" else None,
+              "dependency_completeness": "UNKNOWN", "syntax_verified": False, "wiring_verified": False,
+              "test_linkage_verified": False, "runtime_verified": False, "authorizes_dispatch": False, "release_evidence": False}
+    if len(_encode(result).encode("utf-8")) + 1 > (MAX_MAP_DETAIL_BYTES if detail else MAX_MAP_SUMMARY_BYTES):
+        raise ValueError("system-map output limit exceeded; no partial inventory returned")
+    return result
+
+
 def studio_system_map(cto: CTO, revision: str, *, stage: str | None = None,
-                      path: str | None = None, detail: bool = False) -> dict:
+                      path: str | None = None, detail: bool = False, family: str = "python") -> dict:
     """Bounded summary; exact stage or fixed path detail on request."""
     if type(detail) is not bool or (stage is not None and stage not in {row[0] for row in STUDIO_PIPELINE}):
         raise ValueError("unknown system-map stage")
+    if family not in MAP_FAMILIES:
+        raise ValueError("unknown system-map family")
+    if family != "python":
+        if detail and stage is None and path is None:
+            raise ValueError("system-map detail requires one exact stage or path")
+        return _cross_system_map(cto, revision, family, stage=stage, path=path, detail=detail)
     selected = tuple((id_, candidate) for id_, _, _, paths in STUDIO_PIPELINE
                      if stage is None or id_ == stage for candidate in paths
                      if path is None or path == candidate)
@@ -435,6 +637,7 @@ def main(argv=None) -> int:
     parser.add_argument("--ticket-id")
     parser.add_argument("--symbol", action="append")
     parser.add_argument("--system-map", action="store_true", help="Pinned Studio source inventory, not runtime proof")
+    parser.add_argument("--map-family", choices=MAP_FAMILIES, help="Python AST or reviewed manifest/text family (default Python)")
     parser.add_argument("--map-stage", choices=[row[0] for row in STUDIO_PIPELINE])
     parser.add_argument("--map-path", help="One exact path from the fixed source catalog")
     parser.add_argument("--map-detail", action="store_true", help="One exact stage or path, definition/unknown-call details")
@@ -446,12 +649,12 @@ def main(argv=None) -> int:
         if args.ticket_id is not None or args.symbol or args.emit_capsule or args.expand_candidates:
             parser.error("--system-map is separate from task retrieval")
         try:
-            result = studio_system_map(CTO(ROOT), args.revision, stage=args.map_stage, path=args.map_path, detail=args.map_detail)
+            result = studio_system_map(CTO(ROOT), args.revision, stage=args.map_stage, path=args.map_path, detail=args.map_detail, family=args.map_family or "python")
         except (OSError, ValueError, SyntaxError, RecursionError, CTOError) as error:
             parser.error(str(error))
         sys.stdout.buffer.write((_encode(result) + "\n").encode("utf-8"))
         return 0  # Successful source inventory only, never dispatch or release.
-    if args.map_stage is not None or args.map_path is not None or args.map_detail or args.ticket_id is None or not args.symbol:
+    if args.map_family is not None or args.map_stage is not None or args.map_path is not None or args.map_detail or args.ticket_id is None or not args.symbol:
         parser.error("require --ticket-id and --symbol for task retrieval, or --system-map")
     cto = CTO(ROOT)
     snapshot = PinnedSnapshot(cto, args.revision)

@@ -1651,3 +1651,21 @@ full summary is capped at 64 KiB; one detailed stage at 512 KiB. Existing pinned
 retrieval remains unchanged, with a fresh per-invocation bounded snapshot and
 no working-tree fallback. PIR `retrieval.context`, `retrieval.query`; actual
 lookup latency, caller/test linkage and token savings remain unmeasured.
+
+### Cross-language source map and reviewed links
+
+Use `--system-map --map-family studio-js|rust|shell-native` for an opt-in
+bounded catalog; the Python default is unchanged. For example,
+`python -B -m scripts.eaa_context --revision <full-commit> --system-map --map-family studio-js`.
+The non-Python catalogs report exact pinned source, reviewed text anchors and
+manifest declarations only. Rust conventions are candidates, not a resolved
+module graph; shell/native declarations are not launches. No TypeScript parser
+or arbitrary command execution is introduced. Use `--map-path` or `--map-stage`
+for scoped detail, and keep large reports local. Unknown calls and wiring stay unknown.
+
+`python -B -m scripts.eaa_source_links --revision <full-commit>` checks three
+fixed reviewed source/test links against pinned blob hashes and exact line anchors.
+A changed blob invalidates its link until independently reviewed; test linkage
+is not test execution. Neither tool provides runtime or dispatch evidence.
+The compact Studio MCP status route is a separate read-only projection of the
+existing status fields, not host admission or a new execution capability.

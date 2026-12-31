@@ -12,6 +12,22 @@ from tools.ai_forge.tests import test_governor_windows_w3b_startup as startup
 
 @unittest.skipUnless(os.name == "nt", "Windows MSVC x64 compiler required")
 class W3BNormalSamplingNativeTests(unittest.TestCase):
+    def test_account_archive_json_pure(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        with tempfile.TemporaryDirectory(prefix="aios-w3b-account-json-pure-") as temp:
+            binary = Path(temp) / "account-json.pure.exe"
+            built = subprocess.run(
+                [str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                 str(fixtures / "test_w3b_lifecycle_account_json.cpp"), f"/Fe:{binary}"],
+                cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            # Pure in-memory parser vectors only: no files, services, accounts or authority.
+            result = subprocess.run([str(binary)], cwd=temp, capture_output=True,
+                                    text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("account JSON pure: 1 positive", result.stdout)
+
     def test_native_self_handle_read_only(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"

@@ -1,6 +1,7 @@
 """Regression tests for the advisory CTO and local checkpoint store."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -262,7 +263,8 @@ class TestCTO(unittest.TestCase):
     def test_prevention_checks_cite_history_not_commands_or_live_pass(self) -> None:
         from tools.ai_forge.cto.core import _prevention_checks
 
-        ledger = "| P2 | OpenRouter advisory could propose a free lane with daily quota alone | text | malicious-command |"
+        issue = "OpenRouter advisory could propose a free lane with daily quota alone"
+        ledger = f"| P2 | {issue} | text | fix | malicious-command |"
         row = {"id": "L130", "signature": "OpenRouter advice accepted daily-only quota coverage",
                "regression_check": "malicious-command"}
         lessons = json.dumps(row)
@@ -274,13 +276,28 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(check["source_status"], "HISTORICAL_MATCH")
         self.assertEqual(check["citations"], ["knowledge/lessons.jsonl:1", "docs/ERROR_LEDGER.md:1"])
         self.assertFalse(check["dispatch_allowed"])
+        self.assertEqual(check["source_trust"], "LOCAL_WORKTREE_UNVERIFIED")
+        self.assertEqual(check["source_sha256"], {"knowledge/lessons.jsonl": hashlib.sha256(lessons.encode()).hexdigest(),
+                                                 "docs/ERROR_LEDGER.md": hashlib.sha256(ledger.encode()).hexdigest()})
         self.assertNotIn("malicious-command", json.dumps(checks))
-        for bad in ("", lessons + "\n" + lessons, json.dumps(dict(row, signature="changed"))):
+        duplicate_id = '{"id":"other",' + lessons[1:]
+        duplicate_signature = '{"signature":"wrong",' + lessons[1:]
+        for bad in ("", lessons + "\n" + lessons, json.dumps(dict(row, signature="changed")),
+                    duplicate_id, duplicate_signature, lessons + "\n" + duplicate_id,
+                    lessons + "\n{broken", lessons + '\n{"id":"other","signature":"other","v":NaN}'):
             unknown = _prevention_checks({"openrouter"}, ledger, bad)[0]
             self.assertEqual(unknown["source_status"], "UNKNOWN")
             self.assertEqual(unknown["status"], "NOT_RUN")
             self.assertEqual(unknown["citations"], [])
-        for bad in ("", ledger + "\n" + ledger):
+        inline_pipe = ledger.replace("text", "`A | B`")
+        escaped_pipe = ledger.replace("text", r"A \| B")
+        for valid in (inline_pipe, escaped_pipe):
+            self.assertEqual(_prevention_checks({"openrouter"}, valid, lessons)[0]["source_status"], "HISTORICAL_MATCH")
+        malformed = (f"| P2 | {issue} |", f"| P2 | {issue} | text | fix | |",
+                     ledger.replace("P2", "oops", 1), ledger[1:], ledger[:-1],
+                     ledger.replace("text", "`unclosed"))
+        for bad in ("", ledger + "\n" + ledger, ledger + "\n" + ledger.replace("P2", "P1", 1),
+                    *malformed, *(ledger + "\n" + item for item in malformed)):
             unknown = _prevention_checks({"openrouter"}, bad, lessons)[0]
             self.assertEqual(unknown["source_status"], "UNKNOWN")
             self.assertEqual(unknown["status"], "NOT_RUN")

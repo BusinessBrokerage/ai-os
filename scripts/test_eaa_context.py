@@ -232,3 +232,84 @@ class EaaContextTest(unittest.TestCase):
         with patch.object(eaa, "_system_map", return_value={}) as build:
             eaa.studio_system_map(self.cto, rev, path="scripts/eaa_context.py", detail=True)
         build.assert_called_once_with(self.cto, rev, (("01", "scripts/eaa_context.py"),), detail=True)
+
+    def test_cross_system_map_manifest_and_anchor_only_evidence(self):
+        studio = self.root / "studio"
+        studio.mkdir()
+        original = "app.get('/api/engineering-acceleration', (_req, res) => {\napp.get('/api/performance-registry', (req, res) => {\nPRIVATE_LITERAL\n"
+        server = studio / "server.js"
+        server.write_bytes(original.encode())
+        package = studio / "package.json"
+        package.write_bytes(b'{"name":"ai-os-studio","scripts":{"dev":"node server.js","start":"PRIVATE_INJECTION && node server.js","test":"node --test tests/studio.test.mjs tests/performance-statistics.test.mjs"}}')
+        self.git("add", "."); self.git("commit", "-qm", "cross family")
+        rev = self.git("rev-parse", "HEAD").strip()
+        server.write_bytes(b"not the pinned file")
+        package.write_bytes(b"not the pinned manifest")
+        result = eaa.studio_system_map(self.cto, rev, family="studio-js", path="studio/server.js", detail=True)
+        self.assertEqual(result["typescript_coverage"], "NOT_IN_REVIEWED_CATALOG")
+        row = result["files"][0]
+        self.assertEqual(row["sha256"], hashlib.sha256(original.encode()).hexdigest())
+        self.assertEqual(row["commit"], rev)
+        self.assertEqual(row["blob"], pinned_text(self.cto, rev, "studio/server.js")["blob"])
+        self.assertEqual([r["line"] for r in row["records"]], [1, 2])
+        self.assertEqual(row["records"][0]["line_sha256"], hashlib.sha256(original.split("\n")[0].encode()).hexdigest())
+        self.assertTrue(all(r["resolution"] == "UNVERIFIED" for r in row["records"]))
+        self.assertNotIn("PRIVATE_LITERAL", json.dumps(result))
+        self.assertIsNone(result["counts"]["functions"])
+        self.assertIsNone(result["counts"]["unresolved_call_expressions"])
+        for flag in ("syntax_verified", "wiring_verified", "test_linkage_verified", "runtime_verified", "authorizes_dispatch", "release_evidence"):
+            self.assertIs(result[flag], False)
+        manifest = eaa.studio_system_map(self.cto, rev, family="studio-js", path="studio/package.json", detail=True)
+        records = {r["id"]: r for r in manifest["files"][0]["records"]}
+        self.assertEqual(records["dev"]["target_candidates"], ["studio/server.js"])
+        self.assertEqual(records["start"]["target_candidates"], [])
+        self.assertEqual(records["start"]["status"], "MISSING_OR_UNREVIEWED_DECLARATION")
+        self.assertNotIn("PRIVATE_INJECTION", json.dumps(manifest))
+        self.assertNotIn("records", eaa.studio_system_map(self.cto, rev, family="studio-js", path="studio/server.js")["files"][0])
+        with patch.object(eaa, "MAX_MAP_DETAIL_BYTES", 1), self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, rev, family="studio-js", path="studio/server.js", detail=True)
+        for bad in ("../AGENTS.md", "studio/*.js", "STUDIO/SERVER.JS", "scripts/eaa_context.py"):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                eaa.studio_system_map(self.cto, rev, family="studio-js", path=bad, detail=True)
+        with self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, rev, family="studio-js", stage="02", path="studio/server.js", detail=True)
+        with self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, rev, family="studio-js", detail=True)
+        with self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, rev, family="unknown")
+        self.git("update-index", "--cacheinfo", "120000," + row["blob"] + ",studio/server.js")
+        self.git("commit", "-qm", "nonregular source pin")
+        link_rev = self.git("rev-parse", "HEAD").strip()
+        with self.assertRaises(ValueError):
+            eaa.studio_system_map(self.cto, link_rev, family="studio-js", path="studio/server.js", detail=True)
+
+    def test_cross_map_manifest_and_anchor_uncertainty(self):
+        for invalid in ('{"scripts":{},"scripts":{}}', '{"scripts":{"dev":NaN}}', '[]'):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                eaa._js_map_declarations(invalid)
+        anchors = (("test", "literal anchor"),)
+        for text, status in (("comment literal anchor", "ANCHOR_MISSING"), ("literal anchor\nliteral anchor", "ANCHOR_AMBIGUOUS")):
+            row = eaa._text_map_anchors(text, anchors)[0]
+            self.assertEqual(row["status"], status)
+            self.assertIsNone(row["line"])
+            self.assertIsNone(row["line_sha256"])
+        members = list(eaa.RUST_TARGETS)
+        good = '[workspace]\nmembers = ' + json.dumps(members)
+        self.assertEqual(eaa._rust_map_declarations("Cargo.toml", good)[0]["status"], "DECLARED_MEMBER_SET")
+        for bad in (members + ["../PRIVATE_MEMBER"], members[:-1] + ["crates/*"], members[:-1] + [members[0]]):
+            result = eaa._rust_map_declarations("Cargo.toml", '[workspace]\nmembers = ' + json.dumps(bad))[0]
+            self.assertEqual(result["status"], "STALE_OR_UNREVIEWED_MEMBER_SET")
+            self.assertEqual(result["target_candidates"], [])
+            self.assertNotIn("PRIVATE_MEMBER", json.dumps(result))
+        with self.assertRaises(ValueError):
+            eaa._rust_map_declarations("Cargo.toml", good + "\nmembers = []")
+        package = '[package]\nname = "libaios"\n[lib]\nname = "libaios"\n'
+        self.assertEqual(eaa._rust_map_declarations("crates/libaios/Cargo.toml", package)[0]["target_candidates"], ["crates/libaios/src/lib.rs"])
+        stale = eaa._rust_map_declarations("crates/libaios/Cargo.toml", package + 'path = "../PRIVATE_MEMBER"')[0]
+        self.assertEqual(stale["target_candidates"], [])
+        self.assertEqual(stale["status"], "MISSING_OR_UNREVIEWED_DECLARATION")
+        for family, rows in eaa.CROSS_MAP_CATALOG.items():
+            with self.subTest(family=family):
+                paths = [row[1] for row in rows]
+                self.assertLessEqual(len(paths), PinnedSnapshot.MAX_FILES)
+                self.assertEqual(len(set(p.casefold() for p in paths)), len(paths))

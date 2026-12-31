@@ -6,6 +6,7 @@ import json
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 import pathlib
 
@@ -15,6 +16,8 @@ import studio_mcp  # noqa: E402
 
 
 class _MockStudioHandler(BaseHTTPRequestHandler):
+    oversize_status = False
+
     def log_message(self, fmt, *args):
         _ = (self.address_string(), fmt % args)
 
@@ -27,6 +30,16 @@ class _MockStudioHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
+        if self.path == "/api/mcp/status":
+            if self.oversize_status:
+                self._send_json(200, {"model": "x" * (studio_mcp.MAX_NAVIGATION_BYTES + 1)})
+                return
+            self._send_json(200, {"schema_version": 1, "dispatch_authorized": False,
+                "model": "qwen3.5-4b", "health": {"healthy": True, "detail": "ok", "private": "do-not-return"},
+                "counts": {"passed": 1, "pending": 1}, "sprint": {"running": False, "stage": "idle", "summary": "ready",
+                    "current_ticket_id": None, "completed_count": 1, "total_count": 2, "private": "do-not-return"},
+                "secret_token": "do-not-return"})
+            return
         if self.path == "/api/state":
             self._send_json(
                 200,
@@ -166,6 +179,42 @@ class StudioMcpTests(unittest.TestCase):
         git_info = studio_mcp._studio_git(self.base_url)
         self.assertEqual(git_info["branch"], "feat/unify-ai-os-v3")
         self.assertNotIn("secret_token", git_info)
+
+    def test_canonical_status_uses_one_bounded_request_no_fallback(self) -> None:
+        with patch.object(studio_mcp, "get_json", wraps=studio_mcp.get_json) as get:
+            status = studio_mcp._studio_status(self.base_url)
+        get.assert_called_once_with(self.base_url + "/api/mcp/status", max_bytes=studio_mcp.MAX_NAVIGATION_BYTES)
+        self.assertEqual(status, {"studio_url": self.base_url, "model": "qwen3.5-4b",
+            "health": {"healthy": True, "detail": "ok"}, "counts": {"passed": 1, "pending": 1},
+            "sprint": {"running": False, "stage": "idle", "summary": "ready", "current_ticket_id": None,
+                       "completed_count": 1, "total_count": 2}})
+        self.assertNotIn("do-not-return", json.dumps(status))
+        with patch.object(studio_mcp, "get_json", side_effect=ValueError("unavailable")) as get:
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                studio_mcp._studio_status(self.base_url)
+            self.assertEqual(get.call_count, 1)
+        for bad in ({}, {"schema_version": 1, "dispatch_authorized": True},
+                    {"schema_version": 1, "dispatch_authorized": False, "model": "ok", "health": {"healthy": True},
+                     "counts": {"pending": -1}, "sprint": {"running": False}}):
+            with patch.object(studio_mcp, "get_json", return_value=bad):
+                with self.assertRaises(ValueError):
+                    studio_mcp._studio_status(self.base_url)
+
+    def test_canonical_status_rejects_actual_oversize_body_without_fallback(self) -> None:
+        with patch.object(_MockStudioHandler, "oversize_status", True), \
+                patch.object(studio_mcp, "get_json", wraps=studio_mcp.get_json) as get:
+            with self.assertRaisesRegex(ValueError, "response exceeded size limit"):
+                studio_mcp._studio_status(self.base_url)
+            get.assert_called_once_with(self.base_url + "/api/mcp/status", max_bytes=studio_mcp.MAX_NAVIGATION_BYTES)
+
+    def test_explicit_legacy_status_preserves_two_calls(self) -> None:
+        legacy = "http://127.0.0.1:8795"
+        state = {"model": "legacy", "health": {"healthy": False}, "tickets": [{"status": "pending"}]}
+        with patch.object(studio_mcp, "get_json", side_effect=[state, {"running": False}]) as get:
+            status = studio_mcp._studio_status(legacy)
+        self.assertEqual([call.args[0] for call in get.call_args_list], [legacy + "/api/state", legacy + "/api/sprint/live"])
+        self.assertEqual(status["model"], "legacy")
+        self.assertEqual(status["counts"], {"pending": 1})
 
     def test_compact_performance_navigation(self) -> None:
         overview = studio_mcp._studio_performance(base_url=self.base_url)
