@@ -39,14 +39,25 @@ def _pinned_text(cto: CTO, revision: str, path: str, *, checked_commit: bool = F
         raise ValueError("unsafe source path")
     if not checked_commit and cto._git("--no-replace-objects", "cat-file", "-t", revision) != b"commit\n":
         raise ValueError("revision is not a commit")
-    entry = cto._git("--no-replace-objects", "ls-tree", "-z", revision, "--", path)
+    # Long tree metadata includes the immutable blob size. Bound it before
+    # reading content, without a second cat-file metadata subprocess.
+    entry = cto._git("--no-replace-objects", "ls-tree", "-l", "-z", revision, "--", path)
     if entry.count(b"\0") != 1 or not entry.endswith(b"\0"):
         raise ValueError("source is missing or ambiguous")
     meta, name = entry[:-1].split(b"\t", 1)
-    mode, kind, object_id = meta.decode("ascii").split()
-    if name.decode("utf-8") != path or mode not in ("100644", "100755") or kind != "blob":
+    fields = meta.decode("ascii").split()
+    if len(fields) != 4:
+        raise ValueError("invalid tree blob metadata")
+    mode, kind, object_id, size_text = fields
+    if (name.decode("utf-8") != path or mode not in ("100644", "100755")
+            or kind != "blob" or not EXACT_REVISION.fullmatch(object_id)):
         raise ValueError("source must be an exact regular Git blob")
-    size = int(cto._git("--no-replace-objects", "cat-file", "-s", object_id))
+    if not re.fullmatch(r"0|[1-9][0-9]*", size_text):
+        raise ValueError("invalid tree blob size")
+    # Reject long integers before conversion, including malicious metadata.
+    if len(size_text) > len(str(MAX_SOURCE_BYTES)):
+        raise ValueError("source size exceeds offline limit")
+    size = int(size_text)
     if not 0 <= size <= MAX_SOURCE_BYTES:
         raise ValueError("source size exceeds offline limit")
     raw = cto._git("--no-replace-objects", "cat-file", "blob", object_id)

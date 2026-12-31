@@ -356,3 +356,61 @@ class EaaContextTest(unittest.TestCase):
         actual = eaa.nominate_lexical_tests(PinnedSnapshot(self.cto, revision),
                                            "scripts/eaa_context.py", "OtherWidget.check")
         self.assertEqual(actual, ([("scripts/test_eaa_context.py", "test_fixture")], []))
+
+    def test_pinned_blob_long_metadata_uses_two_git_reads_and_preserves_bytes(self):
+        path = "scripts/sample.py"
+        raw = self.text.encode("utf-8")
+        expected_id = self.git("rev-parse", f"{self.rev}:{path}").strip()
+        with patch.object(self.cto, "_git", wraps=self.cto._git) as calls:
+            snap = PinnedSnapshot(self.cto, self.rev)
+            observed = snap.read(path)
+            self.assertEqual(snap.read(path), observed)
+        prefix = ("--no-replace-objects",)
+        self.assertEqual([call.args for call in calls.call_args_list], [
+            prefix + ("cat-file", "-t", self.rev),
+            prefix + ("ls-tree", "-l", "-z", self.rev, "--", path),
+            prefix + ("cat-file", "blob", expected_id),
+        ])
+        self.assertEqual(observed, {"path": path, "commit": self.rev, "blob": expected_id,
+                                    "sha256": hashlib.sha256(raw).hexdigest(),
+                                    "trust": eaa.TRUST, "text": self.text})
+
+        # A real Git blob that exceeds the cap is rejected before content read.
+        with patch.object(eaa, "MAX_SOURCE_BYTES", len(raw) - 1), \
+                patch.object(self.cto, "_git", wraps=self.cto._git) as calls:
+            with self.assertRaisesRegex(ValueError, "source size exceeds"):
+                PinnedSnapshot(self.cto, self.rev).read(path)
+        self.assertEqual([call.args[1] for call in calls.call_args_list], ["cat-file", "ls-tree"])
+
+    def test_pinned_blob_rejects_bad_long_metadata_before_content_read(self):
+        path = "scripts/sample.py"
+        obj = b"a" * 40
+        def entry(size=b"1", mode=b"100644", kind=b"blob", oid=obj, name=path.encode()):
+            return b" ".join((mode, kind, oid, size)) + b"\t" + name + b"\0"
+        for metadata in (
+            b"", entry() + entry(), entry()[:-1], entry(size=b""),
+            entry(size=b"-1"), entry(size=b"+1"), entry(size=b"01"),
+            entry(size=b"-"), entry(size=b"1.0"), entry(size=b"9" * 100),
+            entry(size=str(eaa.MAX_SOURCE_BYTES + 1).encode()),
+            entry(mode=b"120000"), entry(kind=b"tree"), entry(oid=b"g" * 40),
+            entry(name=b"scripts/other.py"), entry(size=b"\xff"),
+        ):
+            with self.subTest(metadata=metadata), patch.object(self.cto, "_git", return_value=metadata) as calls:
+                with self.assertRaises(ValueError):
+                    eaa._pinned_text(self.cto, self.rev, path, checked_commit=True)
+                calls.assert_called_once_with("--no-replace-objects", "ls-tree", "-l", "-z",
+                                              self.rev, "--", path)
+
+    def test_pinned_blob_content_still_requires_exact_size_and_hash(self):
+        path = "scripts/sample.py"
+        raw = b"x\n"
+        for declared_size, object_id in (
+            (len(raw), "a" * 40),
+            (len(raw) + 1, hashlib.sha1(f"blob {len(raw) + 1}\0".encode("ascii") + raw,
+                                       usedforsecurity=False).hexdigest()),
+        ):
+            meta = f"100644 blob {object_id} {declared_size}\t{path}\0".encode("ascii")
+            with self.subTest(size=declared_size), patch.object(self.cto, "_git", side_effect=[meta, raw]) as calls:
+                with self.assertRaises(ValueError):
+                    eaa._pinned_text(self.cto, self.rev, path, checked_commit=True)
+                self.assertEqual(calls.call_count, 2)

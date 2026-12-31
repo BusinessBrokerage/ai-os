@@ -5,7 +5,59 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+
+
+def _timed_compiler_setup(stage, *args, **kwargs):
+    """Optional timings only: never print paths, command args or environment."""
+    if os.environ.get("AIOS_CI_MSVC_SETUP_TIMING") != "1":
+        return subprocess.run(*args, **kwargs)
+    started = time.perf_counter_ns()
+    outcome = "error"
+    try:
+        result = subprocess.run(*args, **kwargs)
+        outcome = "ok" if result.returncode == 0 else "nonzero"
+        return result
+    except subprocess.TimeoutExpired:
+        outcome = "timeout"
+        raise
+    finally:
+        elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+        # A diagnostic write failure must not mask the original result/error.
+        try:
+            print(f"AIOS_MSVC_SETUP stage={stage} outcome={outcome} elapsed_ms={elapsed_ms:.3f}",
+                  flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+class CompilerSetupTimingTests(unittest.TestCase):
+    def test_opt_in_and_failure_preserve_subprocess_result(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        result = subprocess.CompletedProcess(["private-path"], 7, stdout="private-env")
+        for enabled in ("0", "1"):
+            with patch.dict(os.environ, {"AIOS_CI_MSVC_SETUP_TIMING": enabled}), \
+                    patch.object(subprocess, "run", return_value=result) as invoke, \
+                    redirect_stdout(StringIO()) as output:
+                self.assertIs(_timed_compiler_setup("vswhere", ["private-path"], timeout=10), result)
+            invoke.assert_called_once_with(["private-path"], timeout=10)
+            self.assertNotIn("private", output.getvalue())
+            if enabled == "1":
+                self.assertRegex(output.getvalue(), r"^AIOS_MSVC_SETUP stage=vswhere outcome=nonzero elapsed_ms=[0-9.]+\n$")
+            else:
+                self.assertEqual(output.getvalue(), "")
+        failure = subprocess.TimeoutExpired("private-path", 10)
+        with patch.dict(os.environ, {"AIOS_CI_MSVC_SETUP_TIMING": "1"}), \
+                patch.object(subprocess, "run", side_effect=failure), \
+                redirect_stdout(StringIO()) as output:
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                _timed_compiler_setup("vcvars64", ["private-path"], timeout=10)
+        self.assertIs(caught.exception, failure)
+        self.assertIn("outcome=timeout", output.getvalue())
+        self.assertNotIn("private", output.getvalue())
 
 
 @unittest.skipUnless(os.name == "nt", "Windows MSVC x64 compiler required")
@@ -15,7 +67,7 @@ class W3BStartupTests(unittest.TestCase):
                    "Microsoft Visual Studio" / "Installer" / "vswhere.exe")
         if not vswhere.is_file():
             self.skipTest("Visual Studio locator unavailable")
-        found = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+        found = _timed_compiler_setup("vswhere", [str(vswhere), "-latest", "-products", "*", "-requires",
                                 "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property",
                                 "installationPath"], capture_output=True, text=True, timeout=10)
         self.assertEqual(found.returncode, 0, "Visual Studio locator failed")
@@ -27,7 +79,7 @@ class W3BStartupTests(unittest.TestCase):
             self.skipTest("MSVC x64 environment script unavailable")
         # Capture compiler's environment in memory only. Do not log its contents.
         cmd = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
-        initialized = subprocess.run(f'"{cmd}" /d /s /c ""{vcvars}" >nul && set"',
+        initialized = _timed_compiler_setup("vcvars64", f'"{cmd}" /d /s /c ""{vcvars}" >nul && set"',
                                      executable=str(cmd), capture_output=True,
                                      text=True, timeout=20)
         self.assertEqual(initialized.returncode, 0, "MSVC x64 environment setup failed")
