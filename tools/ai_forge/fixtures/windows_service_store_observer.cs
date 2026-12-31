@@ -4,6 +4,8 @@
 // PROCESS_DUP_HANDLE and provide three service-owned minimal-access handles.
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -41,6 +43,10 @@ internal static class WindowsServiceStoreObserver {
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
     [DllImport("kernel32.dll",SetLastError=true)] static extern uint GetProcessId(IntPtr handle);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetProcessTimes(IntPtr process,out FT creation,out FT exit,out FT kernel,out FT user);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle,uint milliseconds);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool DuplicateHandle(
         IntPtr sourceProcess, IntPtr sourceHandle, IntPtr targetProcess,
         out SafeFileHandle targetHandle, uint access, bool inherit, uint options);
@@ -160,14 +166,14 @@ internal static class WindowsServiceStoreObserver {
             return directory?"D:P(A;OICI;FA;;;"+broker+")":"D:(A;ID;FA;;;"+broker+")";
         } finally { if(descriptor!=IntPtr.Zero)LocalFree(descriptor); }
     }
-    static Observation Read(SafeFileHandle handle,string kind,string expected,string broker,bool directory) {
+    static Observation Read(SafeFileHandle handle,string kind,string expected,string broker,bool directory,bool allowEmpty=false) {
         VerifyAccess(handle);
         Check(GetFileType(handle)==1,"store object not disk");
         FileMetadata info; Native(GetFileInformationByHandle(handle,out info));
         Check((info.Attributes & ReparseAttribute)==0
             && ((info.Attributes & DirectoryAttribute)!=0)==directory
             && info.Index!=0 && info.Created.Value!=0
-            && (directory || (info.Links==1 && info.Size>0)),"invalid store object metadata");
+            && (directory || (info.Links==1 && (allowEmpty||info.Size>0))),"invalid store object metadata");
         string dos=FinalName(handle,0); // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
         string nt=FinalName(handle,2); // FILE_NAME_NORMALIZED | VOLUME_NAME_NT
         string expectedDos=@"\\?\"+expected;
@@ -218,4 +224,99 @@ internal static class WindowsServiceStoreObserver {
             return second;
         }
     }
+
+    // Separate managed-store metadata probe; no caller or executable entrypoint.
+    // Exact phase object shape only: these rows do NOT prove inventory absence,
+    // lock exclusivity, database contents, admission or dispatch. The protected
+    // service must hold its actual handles and controller must authenticate the
+    // original SCM identity/image and startup barrier before any future use.
+    internal enum ManagedPhase { Empty=1, Dirty=2, Clean=3 }
+    static bool ManagedPhaseKnown(ManagedPhase phase) {
+        return phase==ManagedPhase.Empty||phase==ManagedPhase.Dirty||phase==ManagedPhase.Clean;
+    }
+    static string ManagedSid(string run) {
+        Check(run!=null&&Regex.IsMatch(run,@"\A[0-9a-f]{32}\z")&&run!=new string('0',32),"exact nonzero run required");
+        return ExpectedServiceSid(run);
+    }
+    internal static bool MatchesManagedPhase(ManagedPhase phase,string run,string broker,string root,string device,Observation[] rows) {
+        if(!ManagedPhaseKnown(phase)||run==null||!Regex.IsMatch(run,@"\A[0-9a-f]{32}\z")||run==new string('0',32)||broker!=ExpectedServiceSid(run)||
+            root==null||!Regex.IsMatch(root,@"\A[A-Z]:\\ProgramData\\AIOSGovernorFixture-"+run+@"\\protected\z")||
+            device==null||!Regex.IsMatch(device,@"\A\\Device\\HarddiskVolume[0-9]+\z",RegexOptions.IgnoreCase)||
+            rows==null||rows.Length!=(phase==ManagedPhase.Dirty?4:3))return false;
+        string[] kinds={"directory","lock","database","journal"};
+        string[] suffixes={"",@"\broker.lock",@"\managed.sqlite",@"\managed.sqlite-journal"};
+        var indexes=new HashSet<ulong>();uint volume=rows[0]==null?0:rows[0].Volume;
+        for(int i=0;i<rows.Length;i++){
+            Observation row=rows[i];bool directory=i==0;
+            if(row==null||row.Kind!=kinds[i]||row.Owner!=broker||row.Dacl!=(directory?"D:P(A;OICI;FA;;;"+broker+")":"D:(A;ID;FA;;;"+broker+")")||
+                !String.Equals(row.DosPath,@"\\?\"+root+suffixes[i],StringComparison.OrdinalIgnoreCase)||
+                !String.Equals(row.NtPath,device+root.Substring(2)+suffixes[i],StringComparison.OrdinalIgnoreCase)||
+                !row.DirectObject||row.Volume!=volume||row.FileIndex==0||row.CreationFileTime==0||!indexes.Add(row.FileIndex)||
+                (row.Attributes&ReparseAttribute)!=0||((row.Attributes&DirectoryAttribute)!=0)!=directory||(!directory&&row.Links!=1))return false;
+            if((i==1&&row.Size!=0)||(i==2&&phase==ManagedPhase.Empty&&row.Size!=0)||
+                (i==2&&phase==ManagedPhase.Clean&&row.Size==0)||(i==3&&row.Size==0))return false;
+        }
+        return true;
+    }
+    internal static bool SameManagedPins(Observation[] before,Observation[] after) {
+        // Call only after both phases independently match their approved shape.
+        if(before==null||after==null||before.Length<3||before.Length>4||after.Length<3||after.Length>4)return false;
+        for(int i=0;i<3;i++){
+            Observation a=before[i],b=after[i];
+            if(a==null||b==null||a.Kind!=b.Kind||a.Owner!=b.Owner||a.Dacl!=b.Dacl||a.DosPath!=b.DosPath||a.NtPath!=b.NtPath||
+                a.Volume!=b.Volume||a.FileIndex!=b.FileIndex||a.CreationFileTime!=b.CreationFileTime||a.Links!=b.Links||
+                a.Attributes!=b.Attributes||!a.DirectObject||!b.DirectObject)return false;
+        }
+        return true;
+    }
+    static void CheckManagedBroker(IntPtr process,uint expectedPid,ulong expectedBirth,string broker) {
+        Check(process!=IntPtr.Zero&&process!=new IntPtr(-1)&&expectedPid!=0&&expectedPid!=GetCurrentProcessId()&&expectedBirth!=0,
+            "independently retained broker pin required");
+        FT born,exit,kernel,user;
+        Check(GetProcessId(process)==expectedPid&&GetProcessTimes(process,out born,out exit,out kernel,out user)&&born.Value==expectedBirth&&
+            WaitForSingleObject(process,0)==258,"retained broker identity changed or exited");
+        IntPtr token;Native(OpenProcessToken(process,8,out token));
+        try{using(WindowsIdentity id=new WindowsIdentity(token))Check(id.User!=null&&id.User.Value==broker,"broker TokenUser mismatch");}
+        finally{Native(CloseHandle(token));}
+        Check(GetProcessId(process)==expectedPid&&GetProcessTimes(process,out born,out exit,out kernel,out user)&&born.Value==expectedBirth&&
+            WaitForSingleObject(process,0)==258,"retained broker changed during token observation");
+    }
+    static void ManagedBudget(Stopwatch clock){Check(clock.ElapsedMilliseconds<2000,"managed metadata capture deadline elapsed");}
+    static void CloseManagedDuplicate(SafeFileHandle h){
+        IntPtr raw=h.DangerousGetHandle();h.SetHandleAsInvalid(); // never retry an uncertain native close
+        try{Native(CloseHandle(raw));}finally{h.Dispose();}
+    }
+    internal static Observation[] InspectManaged(IntPtr retainedBrokerProcess,uint expectedPid,ulong expectedBirth,string run,string broker,
+        ManagedPhase phase,IntPtr rootHandle,IntPtr lockHandle,IntPtr databaseHandle,IntPtr journalHandle){
+        Check(ManagedPhaseKnown(phase)&&broker==ManagedSid(run),"managed phase/service SID mismatch");
+        var clock=Stopwatch.StartNew();CheckManagedBroker(retainedBrokerProcess,expectedPid,expectedBirth,broker);ManagedBudget(clock);
+        IntPtr[] references=phase==ManagedPhase.Dirty?new[]{rootHandle,lockHandle,databaseHandle,journalHandle}:new[]{rootHandle,lockHandle,databaseHandle};
+        Check(phase==ManagedPhase.Dirty?journalHandle!=IntPtr.Zero:journalHandle==IntPtr.Zero,"unexpected journal reference");
+        var seen=new HashSet<IntPtr>();foreach(IntPtr value in references)Check(value!=IntPtr.Zero&&value!=new IntPtr(-1)&&seen.Add(value),"invalid/duplicate handle reference");
+        string common=Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        string drive=Path.GetPathRoot(Environment.SystemDirectory);
+        Check(drive!=null&&Regex.IsMatch(drive,@"\A[A-Z]:\\\z")&&common==Path.Combine(drive,"ProgramData")&&
+            new DriveInfo(drive).DriveType==DriveType.Fixed&&new DriveInfo(drive).DriveFormat=="NTFS","direct system NTFS ProgramData required");
+        string root=Path.Combine(common,"AIOSGovernorFixture-"+run,"protected");string device=DosDevice(drive.Substring(0,2));
+        string[] kinds={"directory","lock","database","journal"};string[] paths={root,Path.Combine(root,"broker.lock"),Path.Combine(root,"managed.sqlite"),Path.Combine(root,"managed.sqlite-journal")};
+        var handles=new List<SafeFileHandle>();Observation[] observed=null;
+        try{
+            foreach(IntPtr reference in references){ManagedBudget(clock);handles.Add(DuplicateMetadata(retainedBrokerProcess,reference));}
+            Observation[][] samples={new Observation[handles.Count],new Observation[handles.Count]};
+            for(int j=0;j<2;j++){
+                for(int i=0;i<handles.Count;i++){
+                    ManagedBudget(clock);samples[j][i]=Read(handles[i],kinds[i],paths[i],broker,i==0,i==1||i==2);
+                }
+                Check(MatchesManagedPhase(phase,run,broker,root,device,samples[j]),"managed phase object metadata mismatch");
+            }
+            for(int i=0;i<handles.Count;i++)Check(Stable(samples[0][i],samples[1][i]),"managed metadata changed during capture");
+            observed=samples[1];
+        }finally{
+            Exception failed=null;foreach(SafeFileHandle handle in handles)try{CloseManagedDuplicate(handle);}catch(Exception e){if(failed==null)failed=e;}
+            if(failed!=null)throw new InvalidOperationException("managed metadata duplicate closure unverified",failed);
+        }
+        CheckManagedBroker(retainedBrokerProcess,expectedPid,expectedBirth,broker);ManagedBudget(clock);
+        return observed; // sampled metadata only; original broker handles remain owned by broker
+    }
+
 }

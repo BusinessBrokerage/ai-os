@@ -3096,3 +3096,32 @@ separate gates. No model or ISO dispatch.
 - W4: private retained-empty handoff returns non-authorizing metadata, never a path-openable SQLite object. Exact store/file pins and clean state bracket the one empty readback; uncertainty poisons/closes the lease, without deleting evidence or retrying mutations. Native provisioning remains disabled; actual protection/denial and transaction lifetime binding remain unverified.
 
 These are source/pure checks only. OBS8 is still narrow native observation evidence, not dispatch authority or a global job census. Readiness 38/100; release HOLD; approval AWAITING_HUMAN.
+
+### 2026-12-31: lifecycle bridge and cloud control source wave
+
+- W3-B: split accepting the original phase request from accepting a genuine
+  subsequent observation. The dedicated fourth-child pipe binds exact roles,
+  request nonces and deadlines. The uncalled high observer receives an
+  authenticated original POST baseline, subtracts full transit time, and
+  requires canonical LIVE continuity and direct RAM; the managed mirror
+  independently subtracts request/response transit and cannot extend an
+  active phase. The actual protected parent/actor POST relay, child startup
+  and independent terminal archive proof remain missing. FINISH is rejected
+  by the high observer; there is no native lifecycle completion claim.
+- The dedicated lifecycle stage host uses an exact precompiled helper instead
+  of runtime Add-Type; fixed source extraction and manifest ordering are
+  tested. Native protected staging and runspace binding are not established.
+- W4: separate uncalled metadata observer checks the retained broker identity,
+  exact protected database, exclusive-lock handle and journal metadata. It
+  does not establish protected database contents, native contention, complete
+  inventory or reservations.
+- Cloud: independent inert egress candidate, closed purpose-bound transcript,
+  one local synthetic sink count, no provider or network operation. Pure
+  transcript rejection tests run; native entry and transport compile only.
+  Neither the entry nor UAC is invoked. Account eligibility, privacy, quota,
+  real egress, trusted admission and actual controlled native proof remain HOLD.
+
+Focused regression and compilation checks are not a substitute for native
+security, runtime or approval evidence. No model dispatch, installation,
+service/account mutation, promotion or recovery; readiness 38/100, release
+HOLD, approval AWAITING_HUMAN.

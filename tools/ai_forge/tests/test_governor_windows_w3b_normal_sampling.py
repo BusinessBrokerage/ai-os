@@ -50,6 +50,27 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
                 self.skipTest("filtered-medium token unavailable; no native role evidence")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_inert_egress_shape_and_native_compile_only(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        with tempfile.TemporaryDirectory(prefix="aios-egress-inert-compile-") as temp:
+            common = [str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                      "/DUNICODE", "/D_UNICODE"]
+            for name in ("test_windows_egress_inert_entry_compile.cpp", "windows_egress_inert_candidate.cpp"):
+                obj = Path(temp) / (name + ".obj")
+                built = subprocess.run([*common, "/c", str(fixtures / name), f"/Fo{obj}"],
+                                       cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                self.assertTrue(obj.is_file())
+            self.assertFalse(any(Path(temp).glob("*.exe")))
+            pure = Path(temp) / "egress-shape.pure.exe"
+            built = subprocess.run([*common, str(fixtures / "test_windows_egress_inert_contract.cpp"),
+                                    f"/Fe:{pure}"], cwd=temp, env=env,
+                                   capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            checked = subprocess.run([str(pure)], cwd=temp, capture_output=True, text=True, timeout=5)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
     def test_obs8_native_transport_compile_only(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
@@ -57,6 +78,7 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
             unit = Path(temp) / "obs8.compile.cpp"
             unit.write_text('#include "test_w3b_obs8_native_transport_compile.cpp"\n'
                             '#include "windows_service_w3b_obs8_high_controller.hpp"\n'
+                            '#include "windows_service_w3b_lifecycle_high_observer.hpp"\n'
                             'int compile_obs8_high(const obs8_native::Pins& pins,const startup_native::obs8_bundle& bundle){'
                             'obs8_native::HighControllerObservation high(pins,bundle);return high.run();}\n', encoding="ascii")
             target = Path(temp) / "obs8.compile.obj"
@@ -253,6 +275,7 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
                             extra.extend(str(fixtures / name) for name in (
                                 "windows_service_w3b_obs8_actor_ipc_draft.cs",
                                 "windows_service_w3b_obs8_actor_setup_ipc_draft.cs",
+                                "windows_service_w3b_lifecycle_mirror.cs",
                                 "windows_service_w3b_obs8_actor_entry_draft.cs",
                             ))
                             candidate = Path(temp) / "obs8-actor.compile.exe"

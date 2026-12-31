@@ -94,7 +94,9 @@ internal sealed class FixedStageHost : IDisposable {
         Add(iss,"Test-Path",typeof(Microsoft.PowerShell.Commands.TestPathCommand));
         Add(iss,"Join-Path",typeof(Microsoft.PowerShell.Commands.JoinPathCommand));
         Add(iss,"Get-Acl",typeof(Microsoft.PowerShell.Commands.GetAclCommand));
+#if !AIOS_W3B_LIFECYCLE
         Add(iss,"Add-Type",typeof(Microsoft.PowerShell.Commands.AddTypeCommand));
+#endif
         Add(iss,"Get-Variable",typeof(Microsoft.PowerShell.Commands.GetVariableCommand));
         Add(iss,"Sort-Object",typeof(Microsoft.PowerShell.Commands.SortObjectCommand));
         Add(iss,"ForEach-Object",typeof(Microsoft.PowerShell.Commands.ForEachObjectCommand));
@@ -103,6 +105,37 @@ internal sealed class FixedStageHost : IDisposable {
         VerifyDirectFile(sc,"a452bfcb6000d03942ddfaddcda5a7eb121447ed99b1ba090446b4a989f1f7ae",4194304);
         iss.Commands.Add(new SessionStateApplicationEntry(sc));
         return iss;
+    }
+#if AIOS_W3B_LIFECYCLE
+    // Dedicated package build embeds the exact helper source from the existing
+    // hash-pinned script. No Add-Type cmdlet or runtime compiler is available.
+    static void RequireCompiledHelper(Runspace target) {
+        Type expected=typeof(AiosGovernorStageNativeV1);
+        Check(expected.FullName=="AiosGovernorStageNativeV1"&&expected.Assembly==typeof(FixedStageHost).Assembly,
+            "lifecycle helper must be precompiled into the exact controller image");
+        using(PowerShell ps=PowerShell.Create()) {
+            ps.Runspace=target;ps.AddScript("('AiosGovernorStageNativeV1' -as [type])",false);
+            Collection<PSObject> output=ps.Invoke();
+            Check(!ps.HadErrors&&ps.Streams.Error.Count==0&&output.Count==1&&
+                Object.ReferenceEquals(output[0].BaseObject,expected),"fixed runspace helper binding unavailable");
+        }
+    }
+    // Future dedicated entry must call before account/stage mutation. Only
+    // fixed resource/dependency checks, declaration load and type lookup;
+    // no stage function invocation or external command. It is not approval.
+    internal static void VerifyLifecyclePreflight() {
+        string literal=LoadLiteral();
+        using(Runspace probe=RunspaceFactory.CreateRunspace(FixedState())) {
+            probe.Open();RequireCompiledHelper(probe);LoadDeclarations(probe,literal);RequireCompiledHelper(probe);
+        }
+    }
+#endif
+    static void LoadDeclarations(Runspace target,string literal) {
+        using(PowerShell ps=PowerShell.Create()) {
+            ps.Runspace=target;ps.AddScript(literal,false); // exact hash-checked declarations only
+            Collection<PSObject> output=ps.Invoke();
+            Check(!ps.HadErrors&&ps.Streams.Error.Count==0&&output.Count==0,"stage declaration failed");
+        }
     }
     static void Add(InitialSessionState iss,string name,Type type) {
         iss.Commands.Add(new SessionStateCmdletEntry(name,type,null));
@@ -125,12 +158,13 @@ internal sealed class FixedStageHost : IDisposable {
         string script=LoadLiteral();
         try {
             runspace=RunspaceFactory.CreateRunspace(FixedState());runspace.Open();
-            using(PowerShell ps=PowerShell.Create()) {
-                ps.Runspace=runspace;
-                ps.AddScript(script,false); // exact embedded, SHA-checked declarations only
-                Collection<PSObject> output=ps.Invoke();
-                Check(!ps.HadErrors && ps.Streams.Error.Count==0 && output.Count==0,"stage declaration failed");
-            }
+#if AIOS_W3B_LIFECYCLE
+            RequireCompiledHelper(runspace);
+#endif
+            LoadDeclarations(runspace,script);
+#if AIOS_W3B_LIFECYCLE
+            RequireCompiledHelper(runspace);
+#endif
         } catch { if(runspace!=null)runspace.Dispose();throw; }
     }
     static IDictionary Map(object value) {
@@ -143,6 +177,9 @@ internal sealed class FixedStageHost : IDisposable {
     static bool Flag(IDictionary row,string key,bool expected) {return row[key] is bool && (bool)row[key]==expected;}
     IDictionary InvokeFixed(bool cleanup) {
         Check(!disposed && runspace!=null,"stage runspace unavailable");
+#if AIOS_W3B_LIFECYCLE
+        RequireCompiledHelper(runspace);
+#endif
         using(PowerShell ps=PowerShell.Create()) {
             ps.Runspace=runspace;
             ps.AddCommand(cleanup?"Remove-AiosServiceFixtureStage":"New-AiosServiceFixtureStage")
@@ -262,6 +299,9 @@ internal sealed class FixedStageHost : IDisposable {
     internal StageVerification VerifyStage() {
         Check(staged&&!cleanupAttempted&&!cleaned&&!disposed&&runspace!=null&&owned!=null&&owned.Length==4&&creationPins!=null,
             "successful retained stage required for verification");
+#if AIOS_W3B_LIFECYCLE
+        RequireCompiledHelper(runspace);
+#endif
         using(PowerShell ps=PowerShell.Create()){
             ps.Runspace=runspace;
             ps.AddCommand("Test-AiosServiceFixtureStage").AddParameter("Run",run).AddParameter("BrokerSid",broker)

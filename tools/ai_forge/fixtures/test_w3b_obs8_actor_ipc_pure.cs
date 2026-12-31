@@ -53,6 +53,24 @@ internal static class W3BObs8ActorIpcPure {
             Marshal.WriteIntPtr(data,IntPtr.Add(data,4));Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));Marshal.WriteIntPtr(data,IntPtr.Add(data,63));Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));Marshal.WriteIntPtr(data,IntPtr.Zero);Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));
         }finally{Marshal.FreeHGlobal(data);}
     }
+    static void LifecycleMirrorShape(G.Binding pins){
+        var child=new G.Pin(13,103,pins.Controller.Session,pins.Controller.Sid,new string('f',64),true);
+        string nonce=new string('a',64),beginNonce=new string('b',64),currentNonce=new string('c',64),verifyNonce=new string('d',64);
+        string prefix=" "+pins.Run+" "+pins.ManifestSha256+" 10 100 11 101 12 102 13 103";
+        Func<FixtureW3BLifecycleMirror> ready=delegate{
+            var m=new FixtureW3BLifecycleMirror(pins,child,10,12,0,0);
+            Check(Encoding.ASCII.GetString(m.Ready(nonce,1,pins,child))=="W3B-LIFECYCLE-READY"+prefix+" 0 "+nonce+"\n");
+            Check(Encoding.ASCII.GetString(m.AcceptGo(Raw("W3B-LIFECYCLE-GO"+prefix+" 0 "+nonce+"\n"),2,pins,child))=="W3B-LIFECYCLE-ACK"+prefix+" 0 "+nonce+"\n");m.AckSent(3,pins,child);return m;};
+        Func<FixtureW3BLifecycleMirror> begun=delegate{var m=ready();m.Request("BEGIN",1,beginNonce,10,pins,child);m.Accept(Raw("W3B-LIFECYCLE-RESULT-BEGIN"+prefix+" 1 "+beginNonce+" 100 HOLD 0 0\n"),20,pins,child);return m;};
+        var good=begun();Check(good.Remaining(20)==90&&!good.AuthorizesDispatch&&!good.AuthenticatedTransport);
+        good.Request("CURRENT",1,currentNonce,21,pins,child);good.Accept(Raw("W3B-LIFECYCLE-RESULT-CURRENT"+prefix+" 1 "+currentNonce+" 5000 HOLD 0 0\n"),22,pins,child);Check(good.Remaining(22)==88);
+        good.Request("VERIFY",1,verifyNonce,23,pins,child);good.Accept(Raw("W3B-LIFECYCLE-RESULT-VERIFY"+prefix+" 1 "+verifyNonce+" 20 HOLD 0 0\n"),24,pins,child);Check(good.Remaining(24)==19);
+        var bad=begun();Reject(()=>bad.Request("VERIFY",1,verifyNonce,21,pins,child));Check(bad.Failed);
+        bad=begun();Reject(()=>bad.Request("BEGIN",2,verifyNonce,21,pins,child));Check(bad.Failed);
+        bad=begun();bad.Request("CURRENT",1,currentNonce,21,pins,child);Reject(()=>bad.Accept(Raw("W3B-LIFECYCLE-RESULT-CURRENT"+prefix+" 1 "+currentNonce+" 1 HOLD 0 0\n"),22,pins,child));Check(bad.Failed);
+        bad=begun();bad.Request("CURRENT",1,currentNonce,21,pins,child);Reject(()=>bad.Accept(Raw("W3B-LIFECYCLE-RESULT-CURRENT"+prefix+" 1 "+verifyNonce+" 100 HOLD 0 0\n"),22,pins,child));Check(bad.Failed);
+        bad=begun();bad.Request("CURRENT",1,currentNonce,21,pins,child);Reject(()=>bad.Accept(Raw("W3B-LIFECYCLE-RESULT-CURRENT"+prefix+" 1 "+currentNonce+" 100 ALLOW 1 1\n"),22,pins,child));Check(bad.Failed);
+    }
     static int Main(){
         string run=new string('a',32),manifest=new string('b',64),sid="S-1-5-21-1-2-3-1001",nonce=(100).ToString("x64");
         var binding=new G.Binding(run,manifest,new G.Pin(10,100,2,sid,new string('c',64),false),new G.Pin(11,101,2,sid,new string('d',64),false),new G.Pin(12,102,2,sid,new string('c',64),true));
@@ -70,6 +88,7 @@ internal static class W3BObs8ActorIpcPure {
         Reject(()=>I.ClassifyFinalClose(true,0,0));Reject(()=>I.ClassifyFinalClose(true,1,0));Reject(()=>I.ClassifyFinalClose(false,1,109));Reject(()=>I.ClassifyFinalClose(false,0,234));Reject(()=>I.ClassifyFinalClose(false,0,233));
         Check(I.ClassifyRead(true,512,0)==1&&I.ClassifyRead(true,2,0)==1&&I.ClassifyRead(false,0,232)==0);
         Reject(()=>I.ClassifyRead(false,512,234));Reject(()=>I.ClassifyRead(false,0,234));Reject(()=>I.ClassifyRead(false,1,232));Reject(()=>I.ClassifyRead(true,513,0));Reject(()=>I.ClassifyRead(true,1,0));Reject(()=>I.ClassifyRead(false,0,109));
+        LifecycleMirrorShape(binding);
         SetupShape(binding);
         string[] args={"--obs8-actor",run,manifest,new string('d',64),new string('c',64),"10","100","2",sid};
         var parsed=E.Parse(args);Check(parsed.Run==run&&parsed.ManifestSha==manifest&&parsed.ParentPid==10&&parsed.ParentBirth==100&&parsed.Session==2&&parsed.Sid==sid);

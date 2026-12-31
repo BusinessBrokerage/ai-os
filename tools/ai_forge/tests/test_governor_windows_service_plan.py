@@ -235,6 +235,58 @@ class TokenQueryProbe {
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertRegex(result.stdout, r"token-query-only enabled-admin=(true|false) elevation=[01] type=[123]")
 
+    def test_managed_store_observer_pure_shape_and_compile_only_native_adapter(self):
+        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Windows .NET Framework 64-bit C# compiler unavailable")
+        helper = Path(__file__).resolve().parents[1] / "fixtures" / "windows_service_store_observer.cs"
+        run = "a" * 32
+        parts = [int.from_bytes(hashlib.sha1(("AIOSGovernorFixture-" + run).upper().encode("utf-16le")).digest()[n:n+4], "little") for n in range(0, 20, 4)]
+        sid = "S-1-5-80-" + "-".join(map(str, parts))
+        source = r"""using System;
+using O = WindowsServiceStoreObserver;
+class ManagedMetadataPure {
+    const string Run="RUN_PIN", Sid="SID_PIN", Root=@"C:\ProgramData\AIOSGovernorFixture-RUN_PIN\protected", Device=@"\Device\HarddiskVolume9";
+    static void Check(bool yes){if(!yes)throw new Exception("pure managed metadata contract mismatch");}
+    static O.Observation Row(int i,ulong size,ulong index,uint attrs,uint links=1,uint volume=7,ulong birth=123,string sid=Sid,string suffix=null){
+        string[] kinds={"directory","lock","database","journal"};string[] names={"",@"\broker.lock",@"\managed.sqlite",@"\managed.sqlite-journal"};
+        string tail=suffix??names[i];return new O.Observation(kinds[i],sid,i==0?"D:P(A;OICI;FA;;;"+sid+")":"D:(A;ID;FA;;;"+sid+")",
+            @"\\?\"+Root+tail,Device+Root.Substring(2)+tail,volume,links,attrs,index,size,birth);
+    }
+    static bool Fits(O.ManagedPhase phase,O.Observation[] rows){return O.MatchesManagedPhase(phase,Run,Sid,Root,Device,rows);}
+    static int Main(){
+        var empty=new[]{Row(0,0,1,16),Row(1,0,2,0),Row(2,0,3,0)};
+        var dirty=new[]{empty[0],empty[1],Row(2,4096,3,0),Row(3,512,4,0)};
+        var clean=new[]{empty[0],empty[1],Row(2,4096,3,0)};
+        Check(Fits(O.ManagedPhase.Empty,empty)&&Fits(O.ManagedPhase.Dirty,dirty)&&Fits(O.ManagedPhase.Clean,clean));
+        Check(O.SameManagedPins(empty,dirty)&&O.SameManagedPins(dirty,clean));
+        Check(!Fits(O.ManagedPhase.Clean,empty)&&!Fits(O.ManagedPhase.Empty,clean)&&!Fits(O.ManagedPhase.Dirty,clean)&&!Fits(O.ManagedPhase.Clean,dirty));
+        Check(!Fits((O.ManagedPhase)0,empty)&&!O.MatchesManagedPhase(O.ManagedPhase.Empty,Run,"S-1-5-18",Root,Device,empty));
+        Check(!O.MatchesManagedPhase(O.ManagedPhase.Empty,Run,Sid,@"D:\ProgramData\Other",Device,empty));
+        foreach(var bad in new[]{Row(2,4096,2,0),Row(2,4096,3,0x400),Row(2,4096,3,0,2),Row(2,4096,3,0,1,8),
+            Row(2,4096,3,0,1,7,0),Row(2,4096,3,0,1,7,123,"S-1-5-18"),Row(2,4096,3,0,1,7,123,Sid,@"\fixture.sqlite")}){
+            var rows=(O.Observation[])clean.Clone();rows[2]=bad;Check(!Fits(O.ManagedPhase.Clean,rows));
+        }
+        var wrongLock=(O.Observation[])clean.Clone();wrongLock[1]=Row(1,1,2,0);Check(!Fits(O.ManagedPhase.Clean,wrongLock));
+        var wrongJournal=(O.Observation[])dirty.Clone();wrongJournal[3]=Row(3,0,4,0);Check(!Fits(O.ManagedPhase.Dirty,wrongJournal));
+        var newBirth=(O.Observation[])clean.Clone();newBirth[2]=Row(2,4096,3,0,1,7,124);Check(Fits(O.ManagedPhase.Clean,newBirth)&&!O.SameManagedPins(empty,newBirth));
+        var missing=(O.Observation[])clean.Clone();missing[2]=null;Check(!Fits(O.ManagedPhase.Clean,missing));
+        return 0;
+    }
+}""".replace("RUN_PIN", run).replace("SID_PIN", sid)
+        with tempfile.TemporaryDirectory(prefix="aios-w4-metadata-pure-") as temp:
+            test = Path(temp) / "ManagedMetadataPure.cs"
+            test.write_text(source, encoding="utf-8")
+            output = Path(temp) / "managed-metadata-pure.exe"
+            compiled = subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64", "/warnaserror+",
+                                       "/main:ManagedMetadataPure", f"/out:{output}", str(test), str(helper)],
+                                      cwd=temp, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            # This explicit Main calls only pure predicates; no native process,
+            # SCM, filesystem mutation or managed observer P/Invoke.
+            result = subprocess.run([str(output)], cwd=temp, capture_output=True, text=True, timeout=5, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_controller_primitives_compile_together_without_execution(self):
         compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
         if not compiler.is_file():

@@ -38,14 +38,15 @@ struct Pins {
 // High client gets READ_CONTROL only in addition to the proven narrow message
 // access. Never put READ_CONTROL into CreateNamedPipe's dwOpenMode.
 inline constexpr DWORD high_client_access=0x00120183u;
-inline std::wstring high_sddl(const Pins& p){return L"O:BAD:P(A;;0x1f01ff;;;SY)(A;;0x1f01ff;;;BA)(A;;0x00120183;;;"+p.parent.user+L")";}
-inline void high_pipe_acl(HANDLE pipe,const Pins& p){
+inline std::wstring high_sddl_for_user(const std::wstring& user){req(w3b_startup::sid(user));return L"O:BAD:P(A;;0x1f01ff;;;SY)(A;;0x1f01ff;;;BA)(A;;0x00120183;;;"+user+L")";}
+inline std::wstring high_sddl(const Pins& p){return high_sddl_for_user(p.parent.user);}
+inline void high_pipe_acl_for_user(HANDLE pipe,const std::wstring& user){
     PSID owner=nullptr;PACL dacl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
     req(GetSecurityInfo(pipe,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&dacl,nullptr,&sd)==ERROR_SUCCESS&&sd);
     startup_native::local_ptr release{reinterpret_cast<HLOCAL>(sd)};
     req(owner&&dacl&&IsValidAcl(dacl)&&startup_native::sid_text(owner)==L"S-1-5-32-544"&&dacl->AceCount==3);
     SECURITY_DESCRIPTOR_CONTROL control=0;DWORD revision=0;req(GetSecurityDescriptorControl(sd,&control,&revision)&&(control&SE_DACL_PROTECTED));
-    PSECURITY_DESCRIPTOR desired=nullptr;auto literal=high_sddl(p);
+    PSECURITY_DESCRIPTOR desired=nullptr;auto literal=high_sddl_for_user(user);
     req(ConvertStringSecurityDescriptorToSecurityDescriptorW(literal.c_str(),SDDL_REVISION_1,&desired,nullptr));
     startup_native::local_ptr free_desired{reinterpret_cast<HLOCAL>(desired)};
     BOOL present=FALSE,defaulted=FALSE;PACL exact=nullptr;
@@ -53,6 +54,7 @@ inline void high_pipe_acl(HANDLE pipe,const Pins& p){
     for(DWORD i=0;i<exact->AceCount;++i){void *a=nullptr,*b=nullptr;req(GetAce(dacl,i,&a)&&GetAce(exact,i,&b)&&a&&b);
         const auto aa=static_cast<ACE_HEADER*>(a),bb=static_cast<ACE_HEADER*>(b);req(aa->AceSize>=sizeof(ACCESS_ALLOWED_ACE)&&aa->AceSize==bb->AceSize&&std::memcmp(a,b,aa->AceSize)==0);}
 }
+inline void high_pipe_acl(HANDLE pipe,const Pins& p){high_pipe_acl_for_user(pipe,p.parent.user);}
 inline void endpoint(HANDLE pipe,DWORD peer,bool server){
     ULONG actual=0;DWORD flags=0,instances=0,mode=0;
     req(good(pipe)&&(server?GetNamedPipeClientProcessId(pipe,&actual):GetNamedPipeServerProcessId(pipe,&actual))&&actual==peer&&
