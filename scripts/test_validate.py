@@ -17,7 +17,7 @@ class ContainerfileChecks(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         (self.root / "example.service").touch()
         (self.root / "two words").touch()
 
@@ -331,6 +331,11 @@ class ContainerfileChecks(unittest.TestCase):
         def fake_resolve(path, *args, **kwargs):
             return repo/"actual.py" if path == candidate else real_resolve(path, *args, **kwargs)
         with patch.object(validate, "ROOT", repo), patch.object(Path, "resolve", fake_resolve):
+            with self.assertRaisesRegex(ValueError, "alias or inside"):
+                validate.check_review_helper_location(candidate)
+        def fake_alias_resolve(path, *args, **kwargs):
+            return external/"expanded.py" if path == candidate else real_resolve(path, *args, **kwargs)
+        with patch.object(validate, "ROOT", repo), patch.object(Path, "resolve", fake_alias_resolve):
             with self.assertRaisesRegex(ValueError, "alias or inside"):
                 validate.check_review_helper_location(candidate)
         self.assertFalse(candidate.exists())
