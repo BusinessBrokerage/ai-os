@@ -33,6 +33,45 @@ class LeasePredicates(unittest.TestCase):
                 m.WindowsProtectedStoreLease.open_existing_rehearsal(self.pins)
             native.assert_not_called()
 
+    def test_exact_open_access_share_roles_and_checked_failed_handle_close(self):
+        # No WinDLL construction, path open or process launch; all calls are
+        # captured through fake API functions on the real role selector.
+        api=object.__new__(m._LeaseApi)
+        calls=[];closed=[]
+        api.CreateFileW=lambda *args: calls.append(args) or 42
+        api.GetHandleInformation=lambda *_: True
+        api.CloseHandle=lambda handle: closed.append(handle) or True
+        api.check=lambda ok: m._check(ok,"synthetic handle check failure")
+        for flags,access,share,attributes in (({},0x80020080,3,0x00200000),
+            ({"directory":True},0x20081,3,0x02200000),({"lock":True},0x80020080,0,0x00200000),
+            ({"journal":True},0x20080,7,0x00200000)):
+            self.assertEqual(api.open("fixed fixture path",**flags),42)
+            self.assertEqual(calls[-1],("fixed fixture path",access,share,None,3,attributes,None))
+        self.assertEqual(len(calls),4);self.assertEqual(closed,[])
+        for flags in ({"directory":True,"lock":True},{"lock":True,"journal":True},
+                      {"directory":True,"journal":True},{"lock":1},{"journal":None}):
+            with self.subTest(flags=flags),self.assertRaises(PermissionError):api.open("fixed fixture path",**flags)
+        self.assertEqual(len(calls),4)
+        api.GetHandleInformation=lambda *_:False
+        with self.assertRaisesRegex(PermissionError,"synthetic handle check failure"):api.open("fixed fixture path",lock=True)
+        self.assertEqual(closed,[42])
+        api.CloseHandle=lambda handle:closed.append(handle) or False
+        with self.assertRaisesRegex(PermissionError,"closure unverified"):api.open("fixed fixture path",lock=True)
+        self.assertEqual(closed,[42,42])
+
+    def test_lock_sentinel_size_required_on_each_fixed_observation(self):
+        lease=object.__new__(m.WindowsProtectedStoreLease)
+        lease.pins=self.pins;lease.ancestors=[];lease.root=1;lease.lock=2;lease.db=3
+        lease._require_broker=lambda:None
+        lock=replace(self.db,final_path=self.root+r"\broker.lock",identity=self.ids[2],size=0)
+        rows={1:self.root_meta,2:lock,3:self.db}
+        class Fake:
+            def metadata(self,handle):return rows[handle]
+        lease._api=Fake()
+        lease._fixed()
+        rows[2]=replace(lock,size=1)
+        with self.assertRaisesRegex(PermissionError,"lock sentinel changed"):lease._fixed()
+
     def test_exact_pins_and_metadata(self):
         m.validate_member(self.root_meta, self.root, self.sid, self.ids[0], directory=True)
         m.validate_member(self.db, self.db.final_path, self.sid, self.ids[1], positive=True)

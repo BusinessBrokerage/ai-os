@@ -254,6 +254,10 @@ class _LeaseApi:
         return common
 
     def open(self, path, *, directory=False, lock=False, journal=False):
+        # An accidental journal+lock combination would select metadata-only
+        # access, defeating read-data sharing exclusion even with share=0.
+        roles=(directory,lock,journal)
+        _check(all(type(flag) is bool for flag in roles) and sum(roles)<=1,"ambiguous store open role")
         # OPEN_EXISTING only. GENERIC_READ / FILE_LIST_DIRECTORY engages file
         # sharing; metadata-only lock opens would not exclude another broker.
         access = 0x20080 if journal else (0x20081 if directory else 0x80020080)
@@ -266,7 +270,8 @@ class _LeaseApi:
             _check(not flags.value & 1,"inheritable store lease rejected")
             return h
         except BaseException:
-            self.CloseHandle(h); raise
+            _check(self.CloseHandle(h),"failed store open; handle closure unverified")
+            raise
 
     def _sid(self, ptr, end):
         _check(ptr and ptr + 8 <= end,"truncated SID")
@@ -368,7 +373,9 @@ class WindowsProtectedStoreLease:
             observed=self._api.metadata(h);validate_ancestor(observed,path)
             _check(observed.identity==ident,"retained ancestor changed")
         validate_member(self._api.metadata(self.root),p.root,p.service_sid,p.root_id,directory=True)
-        validate_member(self._api.metadata(self.lock),ntpath.join(p.root,"broker.lock"),p.service_sid,p.lock_id)
+        lock=self._api.metadata(self.lock)
+        validate_member(lock,ntpath.join(p.root,"broker.lock"),p.service_sid,p.lock_id)
+        _check(lock.size==0,"exclusive lock sentinel changed")
         db = self._api.metadata(self.db)
         _check(database_size in ("positive", "empty", "either"), "unknown DB size phase")
         validate_member(db,ntpath.join(p.root,"managed.sqlite"),p.service_sid,p.database_id,positive=database_size=="positive")

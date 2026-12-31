@@ -198,6 +198,37 @@ class EaaContextTest(unittest.TestCase):
         self.assertNotIn("definitions", summary["files"][0])
         self.assertNotIn("unresolved_edges", summary["files"][0])
 
+    def test_system_map_exact_symbol_is_bounded_and_lexical_only(self):
+        rev = self._commit_source("class C:\n    def work(self):\n        def nested():\n"
+                                  "            return hidden()\n        return self.call() + nested()\n"
+                                  "def dup():\n    return first()\ndef dup():\n    return second()\n")
+        paths = (("01", "scripts/sample.py"),)
+        self.target.write_text("changed outside pinned revision", encoding="utf-8")
+        result = eaa._system_map(self.cto, rev, paths, detail=True, symbol="C.work")
+        self.assertEqual(result["scope"], "PINNED_PYTHON_EXACT_SYMBOL_ONLY")
+        self.assertEqual(result["counts_scope"], "FILE_TOTALS")
+        self.assertEqual([row["symbol"] for row in result["files"][0]["definitions"]], ["C.work"])
+        self.assertEqual([row["callee_hint"] for row in result["files"][0]["unresolved_edges"]],
+                         ["self.call", "nested"])
+        self.assertNotIn("hidden", json.dumps(result))
+        self.assertNotIn("changed outside pinned revision", json.dumps(result))
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertFalse(result["wiring_verified"])
+        self.assertFalse(result["runtime_verified"])
+        for bad in ("dup", "work", "C.missing", "C.*", ""):
+            with self.subTest(symbol=bad), self.assertRaises(ValueError):
+                eaa._system_map(self.cto, rev, paths, detail=True, symbol=bad)
+        with patch.object(eaa, "MAX_MAP_SUMMARY_BYTES", 1), self.assertRaises(ValueError):
+            eaa._system_map(self.cto, rev, paths, detail=True, symbol="C.work")
+        for options in ({"symbol": "work"}, {"symbol": "work", "path": "studio/server.js", "family": "studio-js"},
+                        {"symbol": "work", "path": "scripts/eaa_context.py", "detail": True},
+                        {"symbol": "work", "path": "scripts/*.py"}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                eaa.studio_system_map(self.cto, rev, **options)
+        with patch.object(eaa, "_system_map", return_value={}) as build:
+            eaa.studio_system_map(self.cto, rev, path="scripts/eaa_context.py", symbol="main")
+        build.assert_called_once_with(self.cto, rev, (("01", "scripts/eaa_context.py"),), detail=True, symbol="main")
+
     def test_system_map_bounds_and_scope_are_fail_closed(self):
         paths = (("01", "scripts/sample.py"),)
         for limit in ("MAX_MAP_AST_NODES", "MAX_MAP_DEFINITIONS", "MAX_MAP_SCOPE_DEPTH", "MAX_MAP_DETAIL_BYTES"):

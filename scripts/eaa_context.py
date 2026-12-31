@@ -387,7 +387,7 @@ def _map_location(node: ast.AST) -> dict:
             "last_line": node.end_lineno, "last_column_byte": node.end_col_offset}
 
 
-def _map_file(source: dict, stage: str, budget: dict, *, detail: bool) -> dict:
+def _map_file(source: dict, stage: str, budget: dict, *, detail: bool, symbol: str | None = None) -> dict:
     """Inventory every syntax call once, under a nearest lexical declaration.
 
     This is not a bound Python call graph. Decorators/defaults/class bodies
@@ -398,6 +398,7 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool) -> dict:
     lines = source["text"].split("\n")
     definitions, calls = [], []
     functions = classes = expressions = 0
+    selected_names = tuple(symbol.split(".")) if symbol is not None else None
     stack = [(tree, (), None)]
     while stack:
         node, names, owner = stack.pop()
@@ -419,7 +420,7 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool) -> dict:
             else:
                 functions += 1
                 kind = "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function"
-            if detail:
+            if detail and (selected_names is None or names == selected_names):
                 location = _map_location(node)
                 first, last = node.lineno, node.end_lineno
                 text = "\n".join(lines[first - 1:last]) + ("\n" if last < len(lines) else "")
@@ -431,7 +432,7 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool) -> dict:
             if budget["calls"] > MAX_MAP_CALLS:
                 raise ValueError("system-map call expression limit exceeded")
             expressions += 1
-            if detail:
+            if detail and (selected_names is None or names == selected_names):
                 kind, hint = _call_hint(node.func)
                 calls.append({"lexical_owner_location_id": owner, **_map_location(node),
                               "callee_kind": kind, "callee_hint": hint, "target": None,
@@ -444,16 +445,21 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool) -> dict:
            "stage": stage, "function_count": functions, "class_count": classes,
            "unresolved_call_count": expressions, "evidence": "SOURCE_PRESENT_NOT_WIRING_PROOF"}
     if detail:
+        if symbol is not None and len(definitions) != 1:
+            raise ValueError("missing or ambiguous exact map symbol")
         key = lambda item: (item["first_line"], item["first_column_byte"], item["last_line"], item["last_column_byte"])
         row.update(definitions=sorted(definitions, key=key), unresolved_edges=sorted(calls, key=key))
     return row
 
 
-def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool) -> dict:
+def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool, symbol: str | None = None) -> dict:
     """Private fixed-scope helper; no user-controlled filesystem scan."""
     known = {stage: (title, purpose) for stage, title, purpose, _ in STUDIO_PIPELINE}
     if type(detail) is not bool or not 1 <= len(stage_paths) <= PinnedSnapshot.MAX_FILES:
         raise ValueError("system-map scope limit")
+    if symbol is not None and (not detail or len(stage_paths) != 1 or type(symbol) is not str
+            or len(symbol) > 512 or len(symbol.encode("utf-8")) > 512 or not all(part.isidentifier() for part in symbol.split("."))):
+        raise ValueError("exact qualified map symbol requires one Python path")
     paths = [path for _, path in stage_paths]
     if len(set(p.casefold() for p in paths)) != len(paths):
         raise ValueError("duplicate or ambiguous map path")
@@ -462,7 +468,7 @@ def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool) ->
         raise ValueError("unsupported system-map source")
     snapshot = PinnedSnapshot(cto, revision)
     budget = {"nodes": 0, "definitions": 0, "calls": 0}
-    files = [_map_file(snapshot.read(path), stage, budget, detail=detail) for stage, path in stage_paths]
+    files = [_map_file(snapshot.read(path), stage, budget, detail=detail, symbol=symbol) for stage, path in stage_paths]
     stages = []
     for id_, (title, purpose) in known.items():
         rows = [row for row in files if row["stage"] == id_]
@@ -478,7 +484,10 @@ def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool) ->
                          "classes": sum(row["class_count"] for row in files), "unresolved_call_expressions": budget["calls"]},
               "dependency_completeness": "UNKNOWN", "wiring_verified": False, "test_linkage_verified": False,
               "runtime_verified": False, "authorizes_dispatch": False, "release_evidence": False}
-    if len(_encode(result).encode("utf-8")) + 1 > (MAX_MAP_DETAIL_BYTES if detail else MAX_MAP_SUMMARY_BYTES):
+    if symbol is not None:
+        result.update(scope="PINNED_PYTHON_EXACT_SYMBOL_ONLY", symbol=symbol,
+                      counts_scope="FILE_TOTALS", edges_scope="NEAREST_LEXICAL_DECLARATION_ONLY")
+    if len(_encode(result).encode("utf-8")) + 1 > (MAX_MAP_DETAIL_BYTES if detail and symbol is None else MAX_MAP_SUMMARY_BYTES):
         raise ValueError("system-map output limit exceeded; no partial inventory returned")
     return result
 
@@ -611,12 +620,15 @@ def _cross_system_map(cto: CTO, revision: str, family: str, *, stage: str | None
 
 
 def studio_system_map(cto: CTO, revision: str, *, stage: str | None = None,
-                      path: str | None = None, detail: bool = False, family: str = "python") -> dict:
+                      path: str | None = None, detail: bool = False, family: str = "python",
+                      symbol: str | None = None) -> dict:
     """Bounded summary; exact stage or fixed path detail on request."""
     if type(detail) is not bool or (stage is not None and stage not in {row[0] for row in STUDIO_PIPELINE}):
         raise ValueError("unknown system-map stage")
     if family not in MAP_FAMILIES:
         raise ValueError("unknown system-map family")
+    if symbol is not None and (family != "python" or path is None or detail):
+        raise ValueError("map symbol requires one exact Python path, without --map-detail")
     if family != "python":
         if detail and stage is None and path is None:
             raise ValueError("system-map detail requires one exact stage or path")
@@ -628,6 +640,8 @@ def studio_system_map(cto: CTO, revision: str, *, stage: str | None = None,
         raise ValueError("unknown exact system-map path or stage mismatch")
     if detail and stage is None and path is None:
         raise ValueError("system-map detail requires one exact stage or path")
+    if symbol is not None:
+        return _system_map(cto, revision, selected, detail=True, symbol=symbol)
     return _system_map(cto, revision, selected, detail=detail)
 
 
@@ -641,6 +655,7 @@ def main(argv=None) -> int:
     parser.add_argument("--map-stage", choices=[row[0] for row in STUDIO_PIPELINE])
     parser.add_argument("--map-path", help="One exact path from the fixed source catalog")
     parser.add_argument("--map-detail", action="store_true", help="One exact stage or path, definition/unknown-call details")
+    parser.add_argument("--map-symbol", help="One exact qualified Python definition with --map-path; nearest lexical call hints only")
     parser.add_argument("--emit-capsule", action="store_true", help="Print source in local output only")
     parser.add_argument("--expand-candidates", action="store_true",
                         help="Include bounded same-file lexical nominations; completeness remains unknown")
@@ -649,12 +664,12 @@ def main(argv=None) -> int:
         if args.ticket_id is not None or args.symbol or args.emit_capsule or args.expand_candidates:
             parser.error("--system-map is separate from task retrieval")
         try:
-            result = studio_system_map(CTO(ROOT), args.revision, stage=args.map_stage, path=args.map_path, detail=args.map_detail, family=args.map_family or "python")
+            result = studio_system_map(CTO(ROOT), args.revision, stage=args.map_stage, path=args.map_path, detail=args.map_detail, family=args.map_family or "python", symbol=args.map_symbol)
         except (OSError, ValueError, SyntaxError, RecursionError, CTOError) as error:
             parser.error(str(error))
         sys.stdout.buffer.write((_encode(result) + "\n").encode("utf-8"))
         return 0  # Successful source inventory only, never dispatch or release.
-    if args.map_family is not None or args.map_stage is not None or args.map_path is not None or args.map_detail or args.ticket_id is None or not args.symbol:
+    if args.map_family is not None or args.map_stage is not None or args.map_path is not None or args.map_detail or args.map_symbol is not None or args.ticket_id is None or not args.symbol:
         parser.error("require --ticket-id and --symbol for task retrieval, or --system-map")
     cto = CTO(ROOT)
     snapshot = PinnedSnapshot(cto, args.revision)
