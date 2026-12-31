@@ -289,6 +289,39 @@ def _tri_bool(value: object) -> bool | None:
     return value if type(value) is bool else None
 
 
+# Closed allowlist of public variant labels; never echo arbitrary catalog settings.
+# Unsupported labels remain an explicit gap, not a silently supported default.
+_VARIANT_LABELS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh",
+    "max", "default", "persistent", "thinking", "efficiency", "balance", "intelligence"})
+
+
+def _variant_projection(row: dict) -> tuple[list[str] | None, int | None]:
+    rows = row.get("variants")
+    if type(rows) is not list or len(rows) > 32:
+        return None, None
+    ids = []
+    unknown = 0
+    for entry in rows:
+        label = entry.get("id") if type(entry) is dict else None
+        if type(label) is not str or label not in _VARIANT_LABELS:
+            unknown += 1
+        elif label in ids:
+            return None, None  # duplicate catalog identity is ambiguous
+        else:
+            ids.append(label)
+    return ids, unknown
+
+
+# Documented public API shapes only; NOT proof of the OpenCode OAuth transport.
+# The pilot deliberately does not implement mutable aliases, Fast, persistent
+# reasoning, pro mode, or arbitrary OpenAI-compatible endpoints.
+_EFFORT_CONTRACTS = {
+    ("openai", "gpt-6.3-astra", "openai_responses"): frozenset(
+        {"low", "medium", "high", "xhigh", "max"}),
+    ("groq", "openai/gpt-oss-20b", "groq"): frozenset({"low", "medium", "high"}),
+}
+
+
 def project_catalog(raw: bytes, *, observed_at: datetime, now: datetime) -> dict:
     """Bounded native model.list projection, no network or credentials retained.
 
@@ -342,6 +375,7 @@ def project_catalog(raw: bytes, *, observed_at: datetime, now: datetime) -> dict
             if not isinstance(in_modes, list) or not isinstance(out_modes, list):
                 raise ValueError("invalid modalities")
             # Do not echo arbitrary vendor settings, headers, descriptions or URLs.
+            variants, unknown_variants = _variant_projection(row)
             projected.append({
                 "provider": provider, "model": model,
                 "adapter": _CATALOG_PACKAGES.get(package),
@@ -354,6 +388,8 @@ def project_catalog(raw: bytes, *, observed_at: datetime, now: datetime) -> dict
                 "temperature": _tri_bool(caps.get("temperature")),
                 # The native inventory does not establish a structured-output contract.
                 "structured_output": None,
+                "catalog_variants": variants,
+                "unknown_variant_count": unknown_variants,
                 "reasoning_field": (
                     compat.get("reasoningField") if compat.get("reasoningField")
                     in ("reasoning_content", "reasoning_details") else None
@@ -383,6 +419,7 @@ class RequestRequirements:
     tools: bool = False
     structured_output: bool = False
     temperature: bool = False
+    effort: str | None = None
 
 
 def advise_catalog_request(raw: bytes, *, observed_at: datetime, now: datetime,
@@ -413,6 +450,14 @@ def _catalog_advice(view: dict, index: dict, provider: str, model: str,
             return Advice("invalid_requirements")
         if needed and row[capability] is not True:
             return Advice("capability_not_proven")
+    effort = requirements.effort
+    if effort is not None:
+        allowed = _EFFORT_CONTRACTS.get((provider, model, row["adapter"]), ())
+        if (type(effort) is not str or effort not in allowed
+                or effort not in (row["catalog_variants"] or ())):
+            return Advice("effort_contract_unproven")
+        if requirements.temperature:
+            return Advice("effort_sampling_contract_unproven")
     inputs, outputs = requirements.input_tokens, requirements.output_tokens
     if not _positive_count(inputs) or not _positive_count(outputs):
         return Advice("unknown_token_bound")
@@ -423,6 +468,139 @@ def _catalog_advice(view: dict, index: dict, provider: str, model: str,
     # cost, privacy, local admission and actual protocol/inference verification.
     return Advice("catalog_candidate_only", candidate=True)
 
+
+
+@dataclass(frozen=True)
+class EffortFixture:
+    """Closed synthetic public protocol preview; never OAuth/account authority."""
+    provider: str
+    model: str
+    effort: str
+    output_bound: int
+    body: bytes
+    body_sha256: str
+    dispatch_allowed: Literal[False] = False
+
+
+def prepare_effort_fixture(raw: bytes, *, observed_at: datetime, now: datetime,
+                           provider: str, model: str, effort: str,
+                           output_bound: int = 128) -> EffortFixture | None:
+    import hashlib
+    import json
+    # Deliberately bounded synthetic challenge, no private prompts or HTTP.
+    if type(effort) is not str or type(output_bound) is not int or not 1 <= output_bound <= 512:
+        return None
+    if type(provider) is not str or type(model) is not str:
+        return None
+    req = RequestRequirements(128, output_bound, effort=effort)
+    if not advise_catalog_request(raw, observed_at=observed_at, now=now,
+                                 provider=provider, model=model, requirements=req).candidate:
+        return None
+    if provider == "openai":
+        payload = {"model": model, "input": "Reply with exactly OK.",
+                   "reasoning": {"effort": effort}, "max_output_tokens": output_bound}
+    elif provider == "groq":
+        payload = {"model": model, "messages": [{"role": "user", "content": "Reply with exactly OK."}],
+                   "reasoning_effort": effort, "max_completion_tokens": output_bound,
+                   "include_reasoning": False}
+    else:
+        return None
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return EffortFixture(provider, model, effort, output_bound, body, hashlib.sha256(body).hexdigest())
+
+
+def inspect_effort_fixture(fixture: EffortFixture, *, request_sha256: str,
+                           response: bytes) -> dict:
+    """Project an untrusted synthetic receipt; never assert actual inference.
+
+    attribution_valid indicates only a matching synthetic metadata record,
+    never a verified provider, account, model inference, or effective effort.
+    """
+    import hashlib
+    import json
+    result = {"status": "HOLD", "dispatch_allowed": False, "trust": "FIXTURE_ONLY",
+              "requested_effort": None, "service_reported_effort": None,
+              "effective_effort": None, "attribution_valid": False, "reasoning_tokens": None,
+              "reason": "request_binding_unproven"}
+    if (type(fixture) is not EffortFixture or fixture.dispatch_allowed is not False
+            or type(fixture.body) is not bytes or not 1 <= len(fixture.body) <= 4096
+            or hashlib.sha256(fixture.body).hexdigest() != fixture.body_sha256
+            or request_sha256 != fixture.body_sha256):
+        return result
+    # Revalidate typed preview against the exact closed body; caller-created
+    # dataclasses are not proof that the compiler was invoked.
+    try:
+        body = json.loads(fixture.body.decode("ascii"), object_pairs_hook=_unique_pairs,
+                          parse_constant=_reject_constant)
+        if fixture.provider == "openai":
+            key = "reasoning"
+            expected = {"model": "gpt-6.3-astra", "input": "Reply with exactly OK.",
+                        key: {"effort": fixture.effort}, "max_output_tokens": fixture.output_bound}
+            adapter = "openai_responses"
+        elif fixture.provider == "groq":
+            expected = {"model": "openai/gpt-oss-20b", "messages": [{"role": "user", "content": "Reply with exactly OK."}],
+                        "reasoning_effort": fixture.effort, "max_completion_tokens": fixture.output_bound,
+                        "include_reasoning": False}
+            adapter = "groq"
+        else:
+            return result
+        allowed = _EFFORT_CONTRACTS.get((fixture.provider, fixture.model, adapter), ())
+        if (type(fixture.effort) is not str or fixture.effort not in allowed
+                or type(fixture.output_bound) is not int or not 1 <= fixture.output_bound <= 512
+                or expected["model"] != fixture.model or body != expected
+                or fixture.body != json.dumps(expected, sort_keys=True, separators=(",", ":")).encode("ascii")):
+            return result
+        result["requested_effort"] = fixture.effort
+        result["reason"] = "malformed_response"
+        if type(response) is not bytes or not 1 <= len(response) <= 65536:
+            return result
+        data = json.loads(response.decode("utf-8"), object_pairs_hook=_unique_pairs,
+                          parse_constant=_reject_constant)
+        if type(data) is not dict:
+            return result
+        if data.get("model") != fixture.model:
+            result["reason"] = "response_model_mismatch"
+            return result
+        usage = data.get("usage")
+        if type(usage) is not dict:
+            return result
+        if fixture.provider == "openai":
+            if data.get("status") != "completed":
+                result["reason"] = "incomplete_response"
+                return result
+            i, o, t = (usage.get(k) for k in ("input_tokens", "output_tokens", "total_tokens"))
+            detail = usage.get("output_tokens_details")
+            reported = data.get("reasoning")
+            reported = reported.get("effort") if type(reported) is dict else None
+        else:
+            choices = data.get("choices")
+            if (type(choices) is not list or len(choices) != 1 or type(choices[0]) is not dict
+                    or choices[0].get("finish_reason") != "stop"):
+                result["reason"] = "incomplete_response"
+                return result
+            i, o, t = (usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens"))
+            detail = usage.get("completion_tokens_details")
+            reported = None  # public Chat API does not document an effort echo
+        if (not all(type(v) is int and v >= 0 for v in (i, o, t)) or not i or not o
+                or i > 128 or o > fixture.output_bound or i + o != t):
+            result["reason"] = "usage_bound_unproven"
+            return result
+        if detail is not None:
+            n = detail.get("reasoning_tokens") if type(detail) is dict else None
+            if type(n) is not int or not 0 <= n <= o:
+                result["reason"] = "usage_bound_unproven"
+                return result
+            result["reasoning_tokens"] = n
+        if type(reported) is not str or reported not in allowed:
+            result["reason"] = "reported_effort_unknown"
+        elif reported != fixture.effort:
+            result.update(service_reported_effort=reported, reason="reported_effort_mismatch")
+        else:
+            result.update(service_reported_effort=reported, attribution_valid=True,
+                          reason="fixture_reported_effort_matches")
+        return result
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return result
 
 
 # Distinct windows are conjunctive limits, not additive capacity. Pool IDs are

@@ -186,6 +186,72 @@ class CatalogContractTests(unittest.TestCase):
         self.assertFalse(view["dispatch_allowed"])
         self.assertFalse(view["models"][0]["dispatch_allowed"])
 
+    def test_catalog_effort_labels_are_separate_and_redacted(self):
+        row = dict(self.row(), variants=[{"id": "low", "secret": "SECRET_NOT_FOR_OUTPUT"},
+                                         {"id": "persistent"}, {"id": "SECRET_NOT_FOR_OUTPUT"}])
+        view = project_catalog(self.raw(row), observed_at=NOW, now=NOW)
+        self.assertEqual(view["models"][0]["catalog_variants"], ["low", "persistent"])
+        self.assertEqual(view["models"][0]["unknown_variant_count"], 1)
+        self.assertNotIn("SECRET_NOT_FOR_OUTPUT", json.dumps(view))
+        self.assertEqual(self.advice(RequestRequirements(1200, 512, effort="low"),
+                                     raw=self.raw(row)).reason, "effort_contract_unproven")
+        row["variants"] = [{"id": "low"}, {"id": "low"}]
+        self.assertIsNone(project_catalog(self.raw(row), observed_at=NOW, now=NOW)
+                          ["models"][0]["catalog_variants"])
+
+    def test_exact_public_effort_codecs_and_fixture_attribution(self):
+        from tools.ai_forge.provider_advice import prepare_effort_fixture, inspect_effort_fixture
+        def prepare(provider, model, package, effort, variants=None, **kw):
+            row = dict(self.row(), providerID=provider, id=model, package=package,
+                       variants=[{"id": k} for k in (variants or ["low", "medium", "high", "max",
+                                                                  "persistent", "none"])])
+            return prepare_effort_fixture(self.raw(row), observed_at=NOW, now=NOW,
+                                          provider=provider, model=model, effort=effort, **kw)
+        op = ("openai", "gpt-6.3-astra", "@opencode/ai/providers/openai/responses")
+        gr = ("groq", "openai/gpt-oss-20b", "@opencode/ai/providers/groq")
+        a = prepare(*op, "max")
+        b = prepare(*gr, "low")
+        self.assertEqual(json.loads(a.body)["reasoning"], {"effort": "max"})
+        self.assertNotIn("reasoning_effort", json.loads(a.body))
+        self.assertEqual(json.loads(b.body)["reasoning_effort"], "low")
+        self.assertFalse(json.loads(b.body)["include_reasoning"])
+        self.assertNotIn("reasoning", json.loads(b.body))
+        for route, effort in ((op, "none"), (op, "persistent"), (gr, "max"), (gr, "none"),
+                              (("openai", "gpt-6.3-astra-fast", op[2]), "low"),
+                              (("openai", op[1], "@opencode/ai/providers/openai-compatible"), "low")):
+            self.assertIsNone(prepare(*route, effort))
+        self.assertIsNone(prepare(*op, "low", variants=["high"]))
+        self.assertIsNone(prepare(*op, "low", output_bound=True))
+        good = {"model": op[1], "status": "completed", "reasoning": {"effort": "max"},
+                "usage": {"input_tokens": 15, "output_tokens": 10, "total_tokens": 25,
+                          "output_tokens_details": {"reasoning_tokens": 9}}}
+        def inspect(fixture, receipt, digest=None):
+            out = inspect_effort_fixture(fixture, request_sha256=digest or fixture.body_sha256,
+                                         response=json.dumps(receipt).encode())
+            self.assertIsNone(out["effective_effort"])
+            self.assertFalse(out["dispatch_allowed"])
+            self.assertEqual(out["status"], "HOLD")
+            return out
+        self.assertTrue(inspect(a, good)["attribution_valid"])
+        self.assertFalse(inspect(a, good, "bad")["attribution_valid"])
+        self.assertEqual(inspect(a, dict(good, model="other"))["reason"], "response_model_mismatch")
+        self.assertEqual(inspect(a, dict(good, status="incomplete"))["reason"], "incomplete_response")
+        self.assertEqual(inspect(a, dict(good, reasoning={"effort": "low"}))["reason"],
+                         "reported_effort_mismatch")
+        self.assertEqual(inspect(a, dict(good, reasoning=None))["reason"], "reported_effort_unknown")
+        self.assertFalse(inspect(replace(a, effort="low"), good)["attribution_valid"])
+        oversized = b"x" * 4097
+        with patch("hashlib.sha256", side_effect=AssertionError("oversized request was hashed")):
+            out = inspect(replace(a, body=oversized), good)
+            self.assertEqual(out["reason"], "request_binding_unproven")
+            self.assertFalse(out["attribution_valid"])
+        self.assertEqual(inspect(a, dict(good, usage=dict(good["usage"],
+                    output_tokens_details={"reasoning_tokens": 11})))["reason"], "usage_bound_unproven")
+        groq = {"model": gr[1], "choices": [{"finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 2, "total_tokens": 17},
+                "reasoning_effort": "low"}
+        self.assertEqual(inspect(b, groq)["reason"], "reported_effort_unknown")
+
     def test_exact_identity_no_alias_and_no_dispatch(self):
         result = self.advice()
         self.assertTrue(result.candidate)

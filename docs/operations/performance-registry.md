@@ -696,3 +696,9 @@ and verifier constant; compare baseline and alternatives, first-pass and final
 success, all-in cost/time, calibration/reliability, false eligibility (must be
 zero). Do not train or rank on nonexistent counterfactuals; only after matched
 receipts extend existing ledger and optional governor-style plan annotation.
+
+### Adaptive effort source-only implementation batch (2026-12-31)
+
+- `task.route`: `r4_shadow.py` compares direct versus bounded escalation using caller-asserted matched fixture/attempt records, exact revision/verifier/model-weight identities and local context caps. It cannot qualify or authorize a live route. No actual model calibration or measured productivity improvement exists.
+- `task.route`: `provider_advice.py` preserves catalog effort variants and builds bounded synthetic OpenAI Responses/Groq request fixtures. Reported fixture metadata is not verified effective reasoning; live provider, quota and OAuth evidence remain absent. No live requests or ledger migration.
+- `verify.command`: combined targeted regression plus structural inventory passed 80 tests. Independent adaptive review 16/16; corrected provider fixture review 63/63. Full CI required before commit. No native admission or release promotion implied.
