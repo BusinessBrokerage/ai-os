@@ -184,6 +184,58 @@ latency. Keep critical hardware and storage safeguards intact. No firmware
 changes, deployment or device port authorized by this design. Product B may
 later build and verify profiles; current OpenCode qualification remains first.
 
+## RT-10-C06: universal intelligence contract and unknowns (Product A)
+
+Owner expansion (2026-12-31): universality is a shared semantic and safety
+contract, not the same OS binary, model, physical interface, or clock on
+every device. Treat bare-metal chips, constrained RTOS, hosted/isolated and
+native OS, offline gateways, and research-only mission information nodes
+as capability profiles, not mandatory ports. Fixed-function and inaccessible
+devices can be represented by an authorized gateway with explicit provenance;
+never imply on-device intelligence when it is off-device. Electrical power
+alone is not evidence that a processor, clock, memory, or I/O is usable.
+Initial response means verified readiness or a bounded answer, not fabricated
+general understanding. No automatic enrollment, firmware takeover or actuation.
+
+| Missing engineering dimension | Primary-source precedent | Qualification question |
+|---|---|---|
+| Self-description across unrelated devices | [W3C WoT Thing Description 1.1](https://www.w3.org/TR/wot-thing-description/) | Can property, event and read-only action schemas be discovered and understood without guessing drivers, units or permissions? Can a gateway accurately report restricted capabilities? |
+| Compact, typed semantic messages | [CBOR RFC 8949](https://datatracker.ietf.org/doc/html/rfc8949), [CDDL RFC 8610](https://www.rfc-editor.org/rfc/rfc8610), [CoAP RFC 7252](https://datatracker.ietf.org/doc/html/rfc7252) | Round-trip identical meaning across JSON/native/binary profiles, including unknown fields, units, overflow, Unicode, duplicate keys, unavailable clock and deadlines. Compare bytes, parse memory/time and semantic errors; do not assume compression reduces LLM tokens. |
+| Intermittent power and energy-aware intelligence | [FreeML, 2024](https://arxiv.org/abs/2405.10426), [Zephyr power management](https://docs.zephyrproject.org/latest/services/pm/overview.html) | First response under cold boot, energy starvation, repeated reset and low battery; checkpoint bounded state, avoid replaying effects, escalate model only when measured energy and accuracy permit. FreeML is a research result for constrained DNNs, not arbitrary LLM acceleration. |
+| Heterogeneous compute and lower-power islands | [Linux remoteproc/rpmsg](https://docs.kernel.org/staging/rpmsg.html) | Discover and qualify exact accelerators, DSP, CPU and runtime; measure offload/copy/setup cost and cross-component interference. Native drivers remain authority, no undisclosed DMA access. |
+| Portable skills with native acceleration | [Wasm Component Model](https://github.com/WebAssembly/component-model/blob/main/design/mvp/Explainer.md), [WASI](https://github.com/WebAssembly/WASI) | Reuse typed skill interfaces where runtime fits; compare native/AOT/portable implementation on same vectors; retain native implementations for tight timing/memory. Portability is not automatically isolation, performance or certification. |
+| Disconnected networks and long delays | [Bundle Protocol v7 RFC 9171](https://datatracker.ietf.org/doc/html/rfc9171/) | Preserve authorized request identity, expiry and provenance through disconnected simulation; distinguish acknowledgement from fulfilled result, expire stale work, prevent duplicate side effects. No dependence on live cloud for essential response. |
+| Trust independent of model and discovery | [RATS RFC 9334](https://datatracker.ietf.org/doc/html/rfc9334), [EAT RFC 9711](https://datatracker.ietf.org/doc/rfc9711/), [ACE RFC 9200](https://datatracker.ietf.org/doc/rfc9200/) | Distinguish evidence, appraisal, authorization and revocation. Test replay, stale trust, unknown keys, spoofed capabilities and disconnected policy. |
+| Recovery and timing isolation | [NIST SP 800-193](https://csrc.nist.gov/pubs/sp/800/193/final), [seL4 formal verification](https://www.sel4.systems/Research/pdfs/comprehensive-formal-verification-os-microkernel.pdf) | Test signed recovery, crash, corrupted candidate, and deadline interference on approved disposable targets. Proofs cover their stated implementation/assumptions, not AI-OS. Safety-critical controls remain independent and untouched. |
+| Cross-class performance | [MLPerf Tiny](https://mlcommons.org/benchmarks/inference-tiny/) | Fixed task quality floor plus latency and energy. Extend, not replace, with boot/status/first valid response, peak bytes, failures and profile-specific ceilings. |
+
+Proposed narrow waist: identity and trust -> capability and state -> typed
+intent plus evidence requirements -> local deterministic/specialist response
+or a bounded, authorized delegation -> checked result. Stable semantics
+remain invariant; resource budgets, model, transport, runtime and execution
+location adapt. The universal response envelope carries answer/status,
+request and capability identity, freshness, units, evidence, coverage,
+execution location, deadline and reason for defer/unsupported. Acknowledge
+immediately only after I/O and required trust are ready; never equate cached
+status with new information. No dependency or ABI choice adopted here.
+
+Unknowns registry: each profile must identify minimum boot memory, time and
+energy, required drivers and trust root, supported inputs/languages and
+modalities, offline state limits, time/clock model, hardware failure modes,
+permission boundaries, update/recovery method and verified task coverage.
+Missing inputs must yield explicit unsupported/deferred/unknown rather than
+false success; future profiles contribute independent evidence. Establish
+a reference conformance corpus with the same semantic questions, malformed
+inputs, version skew, reset, expired/replayed requests and low-resource
+scenarios. Compare correct answers per joule, per second and per peak byte,
+p50/p95/p99 latency, recovery time and missed deadlines; use same verifier,
+baseline and defined workloads. Test pure vectors first, approved isolated
+emulation next, then actual authorized devices; no fleet or space deployment.
+All AI-OS gains remain UNMEASURED. Sources are external research, not trusted
+runtime instructions. Product B can later automate profile packaging,
+contract vectors and performance reporting through existing registries;
+do not divert current Studio/OpenCode qualification.
+
 ## Candidate portable capability record (conceptual; no schema/ABI change)
 
 - Version, device/worker ID, trust domain, OS/ISA, boot/driver/runtime and binary
