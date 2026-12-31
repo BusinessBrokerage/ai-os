@@ -540,3 +540,159 @@ treated as another interchangeable level. No model calls were performed to
 establish these recommendations; current local catalog metadata endpoint
 required authentication, no bypass attempted. Existing trusted admission,
 release and owner approval policy remain unchanged.
+
+### Adaptive Intelligence Allocation (research candidate)
+
+The routing unit is a verified task stage, not a chat session or a model.
+Make a resource-aware assignment before generation: task purpose, dependency
+critical path, risk and mandatory expertise, allowed artifacts/tools, measured
+complexity features, context length, cache locality, verifier strength, latency
+deadline and error/rework history. A large model can be cheaper overall if a
+small model would repeatedly fail. A cheap model can be fastest if its result
+is mechanically checkable. Model preference must never override AGENTS.md's
+local-first ladder, explicit cloud exceptions, admission or approval.
+
+1. Reuse an exact verified artifact, deterministic skill or cached result when
+   its input/revision/policy/verification pins match. Otherwise prepare a
+   minimal source-linked task capsule; do not resend the whole repository.
+2. Filter profiles by capability, actual native wire schema, account/privacy,
+   resource/admission and mandatory review. Unknown or stale is not eligible.
+3. Score eligible profiles by matched task-family evidence: probability of
+   independently verified success on first attempt, p50/p95 total time,
+   queue/critical-path delay, input/cache/output/reasoning usage, cost/quota,
+   expected verification/rework and uncertainty. Optimize correct delivered
+   outcomes per minute under fixed quality and safety requirements, not raw
+   generation speed. Retain the Pareto frontier, not an overall model winner.
+4. Jointly choose direct strong assignment (where existing policy permits),
+   low-effort solve then bounded escalation, parallel independent proposals, or
+   one strong reviewer. Account for coordination/merge cost and parallel
+   dependencies. Reserve quota for high-value critical-path tasks; do not
+   maximize active workers merely to consume available quota.
+5. Run deterministic acceptance; escalation must cite a concrete failure or
+   unmet capability. Distinguish invalid output, task difficulty, transport
+   errors, policy denial and quota exhaustion; more thinking does not repair
+   a missing tool, permission or API mismatch. Stop after the allowed attempt
+   budget. Persistent mode is for bounded independent work with a deadline,
+   checkpoints, specified cancel behavior and evidence of actual capability.
+6. Record the entire trajectory in the existing evidence/performance/learning
+   registers. Update recommendations only after independently verified held-out
+   results; quarantine drift, repeat failures and changed model/adapter versions.
+   Never learn permissions, resource ceilings or acceptance rules upward.
+
+Decision metric example (not a measured claim): low effort at 10 s with a 40%
+chance of a verified result, then a 25 s strong route on failure, has expected
+25 s before extra verification/rework. Direct strong at 20 s can be better even
+with slower individual generation. Compare measured conditional escalation
+outcomes and actual total elapsed time, not independent probability assumptions.
+
+Research: [RouteLLM, ICLR 2025](https://proceedings.iclr.cc/paper_files/paper/2025/hash/5503a7c69d48a2f86fc00b3dc09de686-Abstract-Conference.html)
+learns strong/weak routing from preference comparisons; [FrugalGPT](https://arxiv.org/abs/2305.05176)
+shows adaptive cascades can reduce cost; [compute-optimal test-time scaling,
+ICLR 2025](https://proceedings.iclr.cc/paper_files/paper/2025/hash/1b623663fd9b874366f3ce019fdfdd44-Abstract-Conference.html)
+shows that prompt difficulty affects productive allocation of inference compute.
+These are research baselines, not Studio measurements or authorization.
+
+Offline proof plan: replay existing verified attempts by task family using
+chronological train/validation/held-out splits, comparing current policy,
+cheapest eligible, fixed strong (only permitted examples), and adaptive
+recommendations. No fabricated counterfactual outcomes; report missing paired
+results and collect controlled matched tasks only after trusted admission.
+Use a finite deterministic cost/latency fixture first to test ordering, veto,
+unknown/stale data, insufficient samples, direct-vs-cascade, exhausted budget,
+cache/revision invalidation, and no retry on permanent errors. Keep shadow-only
+until matched independent acceptance demonstrates a gain. PIR: task.route,
+retrieval.context, verify.command; model runtime, cost and speedup UNMEASURED.
+
+### Provider effort mismatches to preflight
+
+The historical 2026-12-29 local OpenCode inventory contained 448 metadata
+entries across 14 providers; it is not the current authenticated catalog.
+Examples of exact mapping pitfalls (public provider docs, not account evidence):
+
+- [NVIDIA Kimi K3.1 Pro](https://docs.api.nvidia.com/nim/reference/moonshotai-kimi-k3_1-pro-infer)
+  exposes low/medium/high/max, default low; [direct Kimi](https://platform.kimi.ai/docs/get-your-api-key)
+  documents low/high/max, default max. Same family, different requests/defaults.
+- [NVIDIA Nemotron Super VL](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3_5-super-vl-120b-a12b-infer)
+  exposes none/low/high, default high. [Lightning](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3_5-lightning-30b-a3b-infer)
+  has an integer reasoning budget (-1 disables enforcement, not thinking);
+  nested template options can override top-level settings.
+- [Azure-independent Anthropic API effort](https://platform.claude.com/docs/en/build-with-claude/effort)
+  and adaptive thinking use different fields from OpenAI and older fixed budgets.
+- [Z.ai thinking](https://docs.z.ai/guides/capabilities/thinking-mode) has explicit
+  enable/disable controls; a generic three-level variant is not native proof.
+- [AIHubMix](https://docs.aihubmix.com/en/api/unified-inference) and [Requesty](https://docs.requesty.ai/features/reasoning)
+  translate reasoning options; verify the exact downstream model and effective value.
+- [Cloudflare](https://developers.cloudflare.com/agents/models/ai-sdk/) generic
+  effort options only apply to supporting models; exact model schemas may omit
+  them. [Kilo](https://kilo.ai/docs/gateway/models-and-providers) catalog metadata
+  likewise does not prove a specific effort setting.
+- [Cerebras](https://inference-docs.cerebras.ai/capabilities/reasoning),
+  [Vercel](https://vercel.com/docs/ai-gateway/models-and-providers/reasoning),
+  [Alibaba](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions)
+  have provider/model-specific options. [Ollama](https://docs.ollama.com/capabilities/thinking)
+  and [LM Studio](https://lmstudio.ai/docs/developer/rest/chat) require local
+  runtime capability discovery. Pollinations, Vaaya and Token Harbor need
+  model-route-specific evidence. Do not equate any generic low/medium/high label
+  with effective native effort. No provider requests made for these annotations.
+
+### Implementation gap map (independent source review, 1463916)
+
+- `policy.py`: `score_task_complexity` uses goal length and CWD-relative file
+  length; missing context can look simple. `classify_task_type` is keyword-based;
+  `select_optimal_model` cost-sorts and can fall back despite capability band.
+  `recommend_route_for_ticket` later applies tier route overrides. These are
+  existing behaviors, not verified optimal effort assignments. Preserve current
+  route compatibility while evaluating alternatives in shadow.
+- `router.py::route_ticket` has route/model metadata, but `execute_routed_ticket`,
+  `engine.py::run_ticket_optimized` and webapp backend construction currently
+  hardcode `reasoning_effort='none'`. `backends.py::_do_generate` can retry
+  without unsupported effort. No effective-effort evidence is propagated.
+  First fix proposal: validate exact profile against endpoint/harness, reject
+  unknown/unsupported effort before generation and record prespecified bounded
+  fallback as a distinct attempt; do not silently call a different contract.
+- `queue.py::TaskTicket` holds coarse complexity/type/model hints; no verified
+  task difficulty or effort contract. `ledger.py` stores route/model/tier,
+  outcome/reward/tokens/duration/error, but not effective effort, actual
+  execution proof, queue/verify/rework phases or exact route identity. Canonical
+  ledger file was absent on read-only inspection; no history is invented.
+- Reuse the pure offline `r4_shadow.py` scorer (already excludes infrastructure,
+  policy and no-inference outcomes from competence attribution),
+  `bench_combinations.plan_replay` (Git-pinned >=20 fixtures, >=2 trials),
+  `scripts/eaa_task_manifest._order` (DAG), `eaa_lanes.simulate_lanes` (scope),
+  and existing `studio/performance-registry.js` operation IDs. Extend duration
+  accounting beyond successful-only `performance-statistics.js::pairedLatency`.
+- Register exact observed provider model variants and native wire fields,
+  allowed values/defaults, processing tier, capability, explicit mapping, output
+  budget, source URL/date, catalog revision and evidence level: catalog-only,
+  documented, offline-wire-verified or live-verified. Keep dispatch denied
+  unless independent admission permits it. The saved 448-entry metadata snapshot
+  includes 442 cloud entries (324 advertise variants, 118 do not) and 6 local.
+  No variant is equivalent to validated native support or current account quota.
+  GitHub Copilot's [Auto knobs](https://docs.github.com/en/copilot/concepts/models/auto-model-selection)
+  are router objectives, not effort levels; Zen/Go exact protocol comes from
+  the per-model catalog, never from a generic variant label.
+
+Order: (A) pure adapter contract/negative checks and exact effort attribution;
+(B) shadow-only task-stage ranking and bounded escalation using synthetic and
+held-out replay; (C) matched qualification under the existing admission gate;
+(D) apply an evidence-backed recommendation through existing router, not a
+new scheduler. No current source wiring, native dispatch or speed improvement
+is claimed by this document. This research does not displace OpenCode mount
+qualification, which remains the critical path to additional coding workers.
+
+Concrete first engineering ticket: add a pure `shadow_effort_decision` to the
+existing `tools/ai_forge/r4_shadow.py`, with tests in `test_r4_shadow.py`. Input
+arms must be exact qualified route/model/runtime/quantization/context/effort
+identities, matched outcome evidence, task/protected scope and verifier class,
+remaining time/token/allowance and known DAG slack. Result is recommendation
+only, HOLD, never executable. Missing or unsupported evidence preserves the
+existing policy advice, not a promotion; keep local attempt and escalation
+caps. Prove direct strong vs cheap-then-escalate decisions from measured
+conditional outcomes (not independence assumptions), rejected mismatch and
+non-retryable causes, critical path reduction, incomplete evidence, and
+inclusion of failed/timeout/review/queue durations. Replay at least 20 held-out
+Git-pinned tasks with two matched trials, rotate cold/warm order, hold policy
+and verifier constant; compare baseline and alternatives, first-pass and final
+success, all-in cost/time, calibration/reliability, false eligibility (must be
+zero). Do not train or rank on nonexistent counterfactuals; only after matched
+receipts extend existing ledger and optional governor-style plan annotation.
