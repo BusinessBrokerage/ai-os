@@ -200,11 +200,132 @@ def check_base_images(path: Path) -> None:
             print(f"[WARN] Could not verify base image: {image}", file=sys.stderr)
 
 
+_FULL_FALLBACK_PREFIXES = ("Cargo.toml", "Cargo.lock", ".github/workflows/", "scripts/validate.py")
+_ONBOARDING_FILES = frozenset({"AGENTS.md", "llms.txt", "CLAUDE.md", ".github/copilot-instructions.md"})
+
+
+def _changed_repo_files() -> list[str] | None:
+    """Return changed/untracked repo-relative POSIX paths, or None if Git inspection fails."""
+    try:
+        tracked = subprocess.check_output(
+            ["git", "--no-optional-locks", "diff", "--name-only", "HEAD"],
+            cwd=ROOT,
+            text=True,
+            encoding="utf-8",
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        untracked = subprocess.check_output(
+            ["git", "--no-optional-locks", "ls-files", "--others", "--exclude-standard"],
+            cwd=ROOT,
+            text=True,
+            encoding="utf-8",
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    paths: list[str] = []
+    for raw in f"{tracked}\n{untracked}".splitlines():
+        rel = raw.strip().replace("\\", "/")
+        if not rel or rel.startswith((".cto/", "_audit_packs/")):
+            continue
+        paths.append(rel)
+    return sorted(set(paths))
+
+
+def _record_forge_path(rel: str, forge_modules: set[str], plan: dict[str, object]) -> None:
+    if rel == "tools/ai_forge/layers.py":
+        plan["os_preflight"] = True
+        return
+    if rel.startswith("tools/ai_forge/cto/"):
+        forge_modules.add("tools.ai_forge.tests.test_cto")
+        return
+    if rel.startswith("tools/ai_forge/tests/test_") and rel.endswith(".py"):
+        forge_modules.add(rel[:-3].replace("/", "."))
+        return
+    if rel.startswith("tools/ai_forge/") and rel.endswith(".py"):
+        stem = Path(rel).stem
+        candidate = ROOT / "tools" / "ai_forge" / "tests" / f"test_{stem}.py"
+        if candidate.is_file():
+            forge_modules.add(f"tools.ai_forge.tests.test_{stem}")
+        else:
+            forge_modules.add("tools.ai_forge.tests.test_ai_forge")
+
+
+def _select_fast_plan(changed: list[str] | None) -> dict[str, object]:
+    """Deterministically map changed repo files to minimal affected verification checks."""
+    if changed is None:
+        return {"full_fallback": True}
+    for rel in changed:
+        if rel in _FULL_FALLBACK_PREFIXES or rel.startswith(_FULL_FALLBACK_PREFIXES):
+            return {"full_fallback": True}
+    forge_modules: set[str] = set()
+    plan: dict[str, object] = {
+        "full_fallback": False,
+        "rust": False,
+        "benchmarks": False,
+        "scripts": False,
+        "os_preflight": False,
+        "studio": False,
+        "forge_modules": [],
+    }
+    for rel in changed:
+        if rel.startswith("crates/"):
+            plan["rust"] = True
+        elif rel.startswith("benchmarks/"):
+            plan["benchmarks"] = True
+        elif rel.startswith("scripts/"):
+            plan["scripts"] = True
+        elif rel.startswith("os/"):
+            plan["os_preflight"] = True
+        elif rel.startswith("studio/"):
+            plan["studio"] = True
+        elif rel.startswith("workstation/") or rel in _ONBOARDING_FILES:
+            forge_modules.add("tools.ai_forge.tests.test_cto")
+        elif rel.startswith("tools/ai_forge/"):
+            _record_forge_path(rel, forge_modules, plan)
+    plan["forge_modules"] = sorted(forge_modules)
+    return plan
+
+
+def run_fast(path: Path) -> bool:
+    """Run affected-scope checks only. Return False when full CI fallback is required."""
+    changed = _changed_repo_files()
+    plan = _select_fast_plan(changed)
+    if plan["full_fallback"]:
+        print("[FAST] Core config/unknown change detected; falling back to full CI.")
+        return False
+    if not any(
+        (plan["rust"], plan["benchmarks"], plan["scripts"], plan["os_preflight"], plan["studio"], plan["forge_modules"])
+    ):
+        print("[FAST] No matching code changes; running preflight only.")
+        preflight(path)
+        return True
+    if plan["os_preflight"]:
+        preflight(path)
+        run(sys.executable, "-m", "unittest", "tools.ai_forge.tests.test_layers", "tools.ai_forge.tests.test_preboot_gates", "-v")
+    if plan["rust"]:
+        run("cargo", "check", "--workspace", "--locked")
+        run("cargo", "test", "--workspace", "--locked")
+    if plan["scripts"]:
+        run(sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-v")
+    if plan["benchmarks"]:
+        run(sys.executable, "-m", "unittest", "discover", "-s", "benchmarks", "-v")
+        run(sys.executable, "benchmarks/bench_matrix.py", "--dry-run")
+    forge_modules = plan["forge_modules"]
+    if forge_modules:
+        run(sys.executable, "-m", "unittest", *forge_modules, "-v")
+    print("[FAST] Affected checks passed. Run full scripts/local-ci.ps1 before committing.")
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("containerfile", nargs="?", type=Path, default=DEFAULT)
     parser.add_argument("--render", action="store_true", help="print the generated default image definition")
     parser.add_argument("--preflight", action="store_true", help="only check image inputs and shell scripts")
+    parser.add_argument("--fast", action="store_true", help="run affected-scope checks only for fast edit loops; default remains full CI")
     parser.add_argument("--online", action="store_true", help="also check base images (advisory)")
     args = parser.parse_args()
     if args.render:
@@ -213,6 +334,8 @@ def main() -> None:
     if sys.version_info < (3, 12):
         parser.error("use Python 3.12 or newer")
     path = args.containerfile.resolve()
+    if args.fast and run_fast(path):
+        return
     preflight(path)
     if args.online:
         check_base_images(path)

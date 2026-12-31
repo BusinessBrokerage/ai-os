@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-OS workstation control script — strict Unix LF, --dry-run JSON output.
-# CPU-pinned aios-docling on :5001 + aios-reports Open WebUI on :3000 -> /var/lib/ai-os/reports.
+# CPU-pinned aios-docling on :5001 + aios-reports Open WebUI on :5002 -> /var/lib/ai-os/reports.
 set -euo pipefail
 
 DRY_RUN=false
@@ -10,7 +10,7 @@ fi
 
 REPORTS_DIR="/var/lib/ai-os/reports"
 DOCLING_PORT=5001
-REPORTS_PORT=3000
+REPORTS_PORT=5002
 
 cmd_status() {
   echo "{\"ok\":true,\"dry_run\":\"$DRY_RUN\",\"services\":{"

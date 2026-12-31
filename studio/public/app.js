@@ -111,7 +111,7 @@
       return { text: 'Computed at download', cls: '', short: '', pinned: false };
     }
     if (/^[a-fA-F0-9]{64}$/.test(value)) {
-      return { text: 'Pinned', cls: 'ok', short: `${value.slice(0, 12)}ΓÇª`, pinned: true };
+      return { text: 'Pinned', cls: 'ok', short: `${value.slice(0, 12)}…`, pinned: true };
     }
     return { text: 'Recorded', cls: 'info', short: value.slice(0, 24), pinned: true };
   }
@@ -328,15 +328,15 @@
     const vramUsedPct = Math.min(100, Math.round((Number(host.vram_mb) / 6144) * 100));
     const hwEl = document.getElementById('top-hw-pill');
     if (hwEl) {
-      hwEl.textContent = `${ramGb} GB RAM ┬╖ ${vramGb} GB GPU`;
+      hwEl.textContent = `${ramGb} GB RAM · ${vramGb} GB GPU`;
       hwEl.className = 'meta-item tnum';
     }
     const pcTitle = document.querySelector('.pc-title');
-    if (pcTitle) pcTitle.textContent = `Your PC: ${ramGb} GB RAM ┬╖ ${host.cpu_threads} threads ┬╖ ${vramGb} GB GPU (${host.gpu_name})`;
+    if (pcTitle) pcTitle.textContent = `Your PC: ${ramGb} GB RAM · ${host.cpu_threads} threads · ${vramGb} GB GPU (${host.gpu_name})`;
     const pcChips = document.getElementById('pc-chips');
     if (pcChips) {
       pcChips.innerHTML = [
-        `${ramGb >= 16 ? 'Γ£ô' : 'ΓÇó'} ${ramGb >= 16 ? 'Ready for AI-OS' : 'Use Battery OS preset'}`,
+        `${ramGb >= 16 ? '✓' : '•'} ${ramGb >= 16 ? 'Ready for AI-OS' : 'Use Battery OS preset'}`,
         '0 MB GPU while designing',
       ].map((t) => `<span class="chip ok">${esc(t)}</span>`).join('');
     }
@@ -353,13 +353,13 @@
       gpuFill.style.width = `${vramUsedPct}%`;
       gpuFill.className = `meter-fill ${vramUsedPct >= 86 ? 'bad' : vramUsedPct >= 72 ? 'warn' : 'ok'}`;
     }
-    if (gpuSub) gpuSub.textContent = `${host.gpu_name || 'RTX 3060'} ┬╖ ${vramUsedPct >= 86 ? 'Near 5.3 GB cap' : 'Within safe ceiling'}`;
-    if (gpuChips) gpuChips.textContent = 'Internal cap 5,300 MB ┬╖ External cap 4,800 MB';
+    if (gpuSub) gpuSub.textContent = `${host.gpu_name || 'RTX 3060'} · ${vramUsedPct >= 86 ? 'Near 5.3 GB cap' : 'Within safe ceiling'}`;
+    if (gpuChips) gpuChips.textContent = 'Internal cap 5,300 MB · External cap 4,800 MB';
 
     const toolEl = document.getElementById('toolchain-chips');
     if (toolEl) {
       toolEl.innerHTML = Object.entries(host.tools || {})
-        .map(([name, ok]) => `<span class="chip ${ok ? 'ok' : ''}">${ok ? 'Γ£ô' : 'Γùï'} ${esc(name)}</span>`).join('');
+        .map(([name, ok]) => `<span class="chip ${ok ? 'ok' : ''}">${ok ? '✓' : '○'} ${esc(name)}</span>`).join('');
     }
   }
 
@@ -474,7 +474,7 @@
   document.getElementById('btn-onboarding-skip').addEventListener('click', async () => {
     await api('/api/onboarding-complete', {});
     document.getElementById('onboarding-backdrop').classList.add('hidden');
-    toast('Onboarding skipped. You can reopen via Ctrl+K ΓåÆ guide.');
+    toast('Onboarding skipped. You can reopen via Ctrl+K → guide.');
   });
 
   document.getElementById('profile-select').addEventListener('change', (ev) => {
@@ -562,7 +562,7 @@
       const gpuTxt = res.healthy ? `GPU ${res.model} online` : `GPU standby (${res.model})`;
       const cpuTxt = res.cpu_healthy ? `CPU ${res.cpu_model} online` : `CPU standby (${res.cpu_model})`;
       const statusEl = document.getElementById('settings-status');
-      if (statusEl) statusEl.textContent = `${gpuTxt} ┬╖ ${cpuTxt}`;
+      if (statusEl) statusEl.textContent = `${gpuTxt} · ${cpuTxt}`;
       toast(res.healthy || res.cpu_healthy ? `Detected: ${gpuTxt}, ${cpuTxt}` : 'No local GPU/CPU server detected yet');
       await loadOverview();
       await pollState();
@@ -599,7 +599,7 @@
           <div class="layer-top">
             <div>
               <div class="layer-name">${esc(l.name)}</div>
-              <span class="layer-cat">${esc(cat)}${labWarn ? ' ┬╖ Experimental' : ''}</span>
+              <span class="layer-cat">${esc(cat)}${labWarn ? ' · Experimental' : ''}</span>
             </div>
             <label class="layer-toggle">
               <input type="checkbox" data-toggle-id="${esc(l.id)}" ${l.enabled ? 'checked' : ''} />
@@ -670,7 +670,7 @@
         <div class="hint">Endpoint: <code>${esc(stripScheme(gpu.endpoint || '127.0.0.1:12349/v1/chat/completions'))}</code></div>
         <div class="rec-meta-row">
           <span>resident_max: <strong>${esc(gpu.resident_max ?? 1)}</strong></span>
-          <span>┬╖</span>
+          <span>·</span>
           <span>Lease: <strong>${gpu.busy ? 'Locked (In Flight)' : 'Free'}</strong></span>
         </div>
       </div>
@@ -683,7 +683,7 @@
         <div class="hint">Endpoint: <code>${esc(stripScheme(cpu.endpoint || '127.0.0.1:8081/v1/chat/completions'))}</code></div>
         <div class="rec-meta-row">
           <span>VRAM: <strong>${esc(cpu.vram_mb ?? 0)} MB</strong></span>
-          <span>┬╖</span>
+          <span>·</span>
           <span>AVX-512 VNNI P-Core Tier</span>
         </div>
       </div>`;
@@ -707,11 +707,11 @@
         fitText = 'GATED_RAM';
         fitCls = 'warn';
       } else if (r.fit === 'FITS_EXTERNAL') {
-        fitText = 'FITS ┬╖ Ext. 4.8 GB';
+        fitText = 'FITS · Ext. 4.8 GB';
       } else if (r.fit === 'FITS_CPU_ONLY') {
-        fitText = 'FITS ┬╖ CPU Only';
+        fitText = 'FITS · CPU Only';
       } else {
-        fitText = 'FITS ┬╖ Internal';
+        fitText = 'FITS · Internal';
       }
       const companionHtml = r.companion_file
         ? `<div class="hint">Companion: <code>${esc(r.companion_file)}</code></div>`
@@ -745,15 +745,15 @@
           ${companionHtml}
           <div class="rec-meta-row">
             <span>VRAM: <strong>${Number(r.est_vram_mb || 0).toLocaleString()} MB</strong></span>
-            <span>┬╖</span>
+            <span>·</span>
             <span>RAM: <strong>${Number(r.est_ram_mb || 0).toLocaleString()} MB</strong></span>
-            <span>┬╖</span>
+            <span>·</span>
             ${shaHtml}
           </div>
           <p class="layer-desc">${esc(r.fit_reason || '')}</p>
           <div class="rec-cmd" title="Manual CLI command">${esc(r.download_command || '')}</div>
           <div class="model-foot">
-            <span class="hint">${r.installed ? 'Installed locally Γ£ô' : esc(r.hf_repo || '')}</span>
+            <span class="hint">${r.installed ? 'Installed locally ✓' : esc(r.hf_repo || '')}</span>
             <button type="button" class="btn-primary" data-stage-rec="${esc(r.id)}">Stage in Download Form</button>
           </div>
         </div>`;
@@ -824,7 +824,7 @@
     const res = await api('/api/models/verify', { filename: btn.dataset.verify, sha256: btn.dataset.sha });
     document.getElementById('model-console').textContent = JSON.stringify(res, null, 2);
     const verifyLabels = {
-      VERIFIED: 'Verified Γ£ô',
+      VERIFIED: 'Verified ✓',
       UNPINNED: 'Recorded (not pre-pinned)',
       DOWNLOADED_UNPINNED: 'Computed on download',
       MISSING: 'Missing',
@@ -873,7 +873,7 @@
   document.getElementById('download-model-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const formData = new FormData(ev.target);
-    document.getElementById('model-console').textContent = 'Validating & queueing in Promotion Gate (dry-run)ΓÇª';
+    document.getElementById('model-console').textContent = 'Validating & queueing in Promotion Gate (dry-run)…';
     const res = await api('/api/models/download', { filename: formData.get('filename'), url: formData.get('url'), sha256: formData.get('sha256') });
     document.getElementById('model-console').textContent = JSON.stringify(res, null, 2);
     toast(res?.ok ? 'Model download queued in Promotion Gate.' : (res?.error || 'Download validation failed.'));
@@ -908,8 +908,8 @@
         items.push({
           kind: 'installed',
           title: l.name,
-          sub: `${CATEGORY_LABELS[l.category] || l.category} ┬╖ ref: ${l.ref}${l.upstream_repo ? ` ┬╖ ${l.upstream_repo}` : ''}`,
-          badge: ['Installed Γ£ô', 'ok'],
+          sub: `${CATEGORY_LABELS[l.category] || l.category} · ref: ${l.ref}${l.upstream_repo ? ` · ${l.upstream_repo}` : ''}`,
+          badge: ['Installed ✓', 'ok'],
           body: l.compatibility_notes || '',
           layerId: l.id,
           enabled: true,
@@ -921,7 +921,7 @@
         items.push({
           kind: 'available',
           title: l.name,
-          sub: `${CATEGORY_LABELS[l.category] || l.category} ┬╖ ref: ${l.ref}${l.risk_level === 'lab_warning' ? ' ┬╖ Experimental' : ''}`,
+          sub: `${CATEGORY_LABELS[l.category] || l.category} · ref: ${l.ref}${l.risk_level === 'lab_warning' ? ' · Experimental' : ''}`,
           badge: [l.risk_level === 'lab_warning' ? 'Lab Only' : 'Available', l.risk_level === 'lab_warning' ? 'warn' : ''],
           body: l.compatibility_notes || '',
           layerId: l.id,
@@ -1035,7 +1035,7 @@
   async function loadResearch() {
     const data = await api(`/api/research?profile=${encodeURIComponent(activeProfile)}`);
     const last = data.meta.last_scan_ts ? new Date(data.meta.last_scan_ts * 1000).toLocaleString() : 'never';
-    document.getElementById('radar-meta').textContent = `Last checked: ${last} ┬╖ ${data.meta.scan_due ? 'Check recommended' : 'Up to date'}`;
+    document.getElementById('radar-meta').textContent = `Last checked: ${last} · ${data.meta.scan_due ? 'Check recommended' : 'Up to date'}`;
     if (data.meta.scan_due && !autoScannedThisSession) {
       autoScannedThisSession = true;
       api('/api/research/scan', { profile: activeProfile }).then(() => {
@@ -1053,7 +1053,7 @@
         <div class="radar-row">
           <div class="radar-main">
             <div class="radar-title">${esc(l.name)}</div>
-            <div class="radar-sub">${esc(l.upstream_repo)} ┬╖ pinned: ${esc(l.ref)}${radarEntry.latest_ref ? ` ΓåÆ latest: ${esc(radarEntry.latest_ref)}` : ''}</div>
+            <div class="radar-sub">${esc(l.upstream_repo)} · pinned: ${esc(l.ref)}${radarEntry.latest_ref ? ` → latest: ${esc(radarEntry.latest_ref)}` : ''}</div>
           </div>
           <span class="pill ${friendly[1]}">${esc(friendly[0])}</span>
           <div class="inline-group">
@@ -1078,11 +1078,11 @@
   document.getElementById('btn-smart-refresh').addEventListener('click', async (ev) => {
     ev.target.disabled = true;
     try {
-      toast('Scanning repos & summarizing updates locallyΓÇª');
+      toast('Scanning repos & summarizing updates locally…');
       const res = await api('/api/research/smart-refresh', { profile: activeProfile });
       await loadResearch();
       await loadKnowledge();
-      toast(`Scanned ${res.scanned} repos ┬╖ ${(res.distilled || []).length} summarized`);
+      toast(`Scanned ${res.scanned} repos · ${(res.distilled || []).length} summarized`);
     } finally {
       ev.target.disabled = false;
     }
@@ -1096,7 +1096,7 @@
         const res = await api('/api/layers/upgrade-pin', {
           profile: activeProfile, layer_id: up.dataset.upgradePin, new_ref: up.dataset.newRef,
         });
-        toast(res.ok ? `Updated ${up.dataset.upgradePin} ΓåÆ ${res.new_ref}` : `Rolled back: ${res.error || 'failed'}`);
+        toast(res.ok ? `Updated ${up.dataset.upgradePin} → ${res.new_ref}` : `Rolled back: ${res.error || 'failed'}`);
         await loadResearch();
         await loadKnowledge();
       } finally {
@@ -1125,7 +1125,7 @@
     const recBox = document.getElementById('discover-rec');
     const out = document.getElementById('discover-results');
     recBox.classList.add('hidden');
-    out.innerHTML = '<div class="hint">Searching onlineΓÇª</div>';
+    out.innerHTML = '<div class="hint">Searching online…</div>';
     const res = await api('/api/discover', {
       query: formData.get('query'), source: formData.get('source'), use_ai: useAi,
     });
@@ -1147,7 +1147,7 @@
         <div class="layer-top">
           <div>
             <div class="layer-name">${esc(it.name)}</div>
-            <span class="layer-cat">${esc(it.language)} ┬╖ ${it.source === 'crates' ? 'downloads' : 'Γÿà'} ${Number(it.stars).toLocaleString()}</span>
+            <span class="layer-cat">${esc(it.language)} · ${it.source === 'crates' ? 'downloads' : 'Γÿà'} ${Number(it.stars).toLocaleString()}</span>
           </div>
           <button type="button" class="btn-primary btn-add-found"
             data-id="${esc(it.id)}" data-name="${esc(it.name)}" data-url="${esc(it.repo_url)}"
@@ -1172,7 +1172,7 @@
       risk_level: btn.dataset.risk || 'production',
     });
     if (res.ok) {
-      btn.textContent = 'Installed Γ£ô';
+      btn.textContent = 'Installed ✓';
       await loadKnowledge();
       toast(`Installed ${btn.dataset.name}`);
     } else {
@@ -1183,7 +1183,7 @@
 
   document.getElementById('btn-check-upgrade').addEventListener('click', async () => {
     const res = await api('/api/self-upgrade/status');
-    document.getElementById('self-upgrade-status').textContent = `HEAD: ${res.head} ┬╖ ${res.message}`;
+    document.getElementById('self-upgrade-status').textContent = `HEAD: ${res.head} · ${res.message}`;
   });
   document.getElementById('btn-apply-upgrade').addEventListener('click', async (ev) => {
     ev.target.disabled = true;
@@ -1209,11 +1209,11 @@
   /* --- Step 4: Live Cloud bootc CI Monitor --- */
   function ciPillInfo(status, conclusion) {
     if (status === 'completed') {
-      if (conclusion === 'success') return ['Passed Γ£ô', 'ok'];
-      if (conclusion === 'failure') return ['Failed Γ£ò', 'bad'];
+      if (conclusion === 'success') return ['Passed ✓', 'ok'];
+      if (conclusion === 'failure') return ['Failed ✕', 'bad'];
       return [conclusion || 'Completed', 'warn'];
     }
-    if (status === 'in_progress') return ['BuildingΓÇª', 'warn'];
+    if (status === 'in_progress') return ['Building…', 'warn'];
     if (status === 'queued' || status === 'waiting') return ['Queued', 'info'];
     return [status || 'Idle', ''];
   }
@@ -1297,7 +1297,7 @@
           activeSSE = null;
           const summary = JSON.parse(e.data);
           const ok = summary.status === 'passed';
-          pill.textContent = ok ? 'Done Γ£ô' : (summary.status === 'needs_linux_toolchain' ? 'Needs Linux / WSL2' : 'Failed');
+          pill.textContent = ok ? 'Done ✓' : (summary.status === 'needs_linux_toolchain' ? 'Needs Linux / WSL2' : 'Failed');
           pill.className = `pill ${ok ? 'ok' : (summary.status === 'needs_linux_toolchain' ? 'warn' : 'bad')}`;
           btnCancel.disabled = true;
           btnDiag.disabled = ok;
@@ -1325,7 +1325,7 @@
   };
   const AUTO_STATE_TEXT = {
     idle: 'Ready',
-    running: 'RunningΓÇª',
+    running: 'Running…',
     done: 'Passed',
     failed: 'Failed',
     skipped: 'Skipped',
@@ -1452,9 +1452,9 @@
     setAutoStep('ci', 'running');
     setAutoStep('export', 'idle');
     setAutoStep('cloud', 'idle');
-    setAutoStatusLine('Running step 1 of 3ΓÇª');
+    setAutoStatusLine('Running step 1 of 3…');
     const term = document.getElementById('build-console');
-    term.textContent = 'Starting pipeline: Local Check ΓåÆ Export USB ΓåÆ Cloud Build\n';
+    term.textContent = 'Starting pipeline: Local Check → Export USB → Cloud Build\n';
     let failed = false;
     try {
       const ciOk = await runJobPromise('local-ci');
@@ -1474,7 +1474,7 @@
       }
       setAutoStep('ci', 'done');
       setAutoStep('export', 'running');
-      setAutoStatusLine('Running step 2 of 3ΓÇª');
+      setAutoStatusLine('Running step 2 of 3…');
       const expOk = await runJobPromise('export-bundle');
       if (autopilotCancelled) {
         failed = true;
@@ -1491,7 +1491,7 @@
       }
       setAutoStep('export', 'done');
       setAutoStep('cloud', 'running');
-      setAutoStatusLine('Triggering step 3 of 3ΓÇª');
+      setAutoStatusLine('Triggering step 3 of 3…');
       term.textContent += '\n=== trigger cloud bootc build ===\n';
       const trig = await api('/api/ci-trigger', {});
       if (autopilotCancelled) {
@@ -1502,7 +1502,7 @@
       term.textContent += `${trig.ok ? trig.message : (trig.error || 'Cloud trigger skipped')}\n`;
       term.scrollTop = term.scrollHeight;
       setAutoStep('cloud', trig.ok ? 'done' : 'skipped', trig.ok ? 'Triggered' : 'Skipped');
-      setAutoStatusLine(trig.ok ? 'Pipeline complete ┬╖ Cloud triggered' : 'Local & Export passed ┬╖ Cloud skipped');
+      setAutoStatusLine(trig.ok ? 'Pipeline complete · Cloud triggered' : 'Local & Export passed · Cloud skipped');
       toast(trig.ok ? 'Auto-Pilot complete — Cloud build triggered!' : 'Local checks & export passed!');
       if (trig.ok) {
         setTimeout(() => {
@@ -1592,8 +1592,8 @@
         ['Avg Reward', Number(learning.avg_reward || 0).toFixed(2)],
         // New ledger KPIs
         ['Total Runs', totalRuns],
-        ['Passed Γ£ô', passed],
-        ['Failed Γ£ò', failed],
+        ['Passed ✓', passed],
+        ['Failed ✕', failed],
         ['Escalated ΓÜá', escalated],
         ['Local Tokens', localTokens],
         ['Cloud Saved', cloudSaved],
@@ -1636,7 +1636,7 @@
         {
           label: 'Productive Local Tokens',
           val: fmtInt(eff.productive_local_tokens),
-          sub: `Net saved est.: ${fmtInt(eff.net_saved_tokens_estimate)} ┬╖ Wasted: ${fmtInt(eff.wasted_local_tokens)} (${Number(eff.local_token_waste_pct || 0).toFixed(1)}%)`,
+          sub: `Net saved est.: ${fmtInt(eff.net_saved_tokens_estimate)} · Wasted: ${fmtInt(eff.wasted_local_tokens)} (${Number(eff.local_token_waste_pct || 0).toFixed(1)}%)`,
           pct: Math.max(0, Math.min(100, 100 - Number(eff.local_token_waste_pct || 0))),
           cls: Number(eff.local_token_waste_pct || 0) > 35 ? 'warn' : 'ok',
         },
@@ -1653,7 +1653,7 @@
         const runs = Number(stats.runs || 0);
         const pct = Math.max(0, Math.min(100, Math.round(Number(stats.pass_rate || 0) * 100)));
         const tokens = Number(stats.avg_local_tokens || 0);
-        const sub = `${runs} run${runs === 1 ? '' : 's'} ┬╖ ${tokens ? `${fmtInt(tokens)} tok ┬╖ ` : ''}${fmtSec(stats.avg_duration_ms)} avg`;
+        const sub = `${runs} run${runs === 1 ? '' : 's'} · ${tokens ? `${fmtInt(tokens)} tok · ` : ''}${fmtSec(stats.avg_duration_ms)} avg`;
         items.push({ label: routeLabels[route] || route, val: `${pct}% pass`, sub, pct, cls: pct >= 70 ? 'ok' : pct >= 40 ? 'warn' : 'bad' });
       });
       efficiencyEl.innerHTML = items.map((it) => `
@@ -1699,7 +1699,7 @@
           return `
             <button type="button" class="episode-row" data-ep-idx="${idx}">
               <div>
-                <div><code>${esc(ep.ticket_id)}</code> ┬╖ <strong>${esc(ep.route_chosen)}</strong></div>
+                <div><code>${esc(ep.ticket_id)}</code> · <strong>${esc(ep.route_chosen)}</strong></div>
                 <div class="hint">${esc(String(ep.goal || '').slice(0, 72))}</div>
               </div>
               <span class="pill ${stCls}">${esc(ep.status)} (${Math.round(Number(ep.confidence || 0) * 100)}%)</span>
@@ -1752,8 +1752,8 @@
   }
 
   function friendlyStatus(status, tid, ticket) {
-    if (tid && tid === activeTicketId) return { label: 'RunningΓÇª', cls: 'info' };
-    if (status === 'passed') return { label: 'Done Γ£ô', cls: 'ok' };
+    if (tid && tid === activeTicketId) return { label: 'Running…', cls: 'info' };
+    if (status === 'passed') return { label: 'Done ✓', cls: 'ok' };
     if (status === 'pending') return { label: 'Waiting', cls: isBlockerTicket(ticket) ? 'bad' : 'info' };
     if (status === 'escalated' || status === 'failed') {
       if (ticket && ticket.tier === 'tier3_cloud') return { label: 'Blocked', cls: 'warn' };
@@ -1787,7 +1787,7 @@
     if (kpisEl) {
       kpisEl.innerHTML = [
         ['Waiting', pendingCount],
-        ['Done Γ£ô', doneCount],
+        ['Done ✓', doneCount],
         ['Needs Review', reviewCount],
         ['Cloud Tokens Saved', Number(s.ledger?.total_cloud_tokens_saved || 0).toLocaleString()],
       ].map(([l, v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join('');
@@ -1818,7 +1818,7 @@
 
     const runBtn = document.getElementById('btn-run-sprint');
     if (runBtn && !sprintLiveTimer) {
-      runBtn.textContent = pendingCount > 0 ? `Run (${pendingCount})` : 'All Done Γ£ô';
+      runBtn.textContent = pendingCount > 0 ? `Run (${pendingCount})` : 'All Done ✓';
       runBtn.classList.toggle('btn-primary', pendingCount > 0);
       runBtn.classList.toggle('btn-soft', pendingCount === 0);
     }
@@ -1858,7 +1858,7 @@
       const hasOverflow = filtered.length > TASK_PAGE_CAP;
       moreBar.classList.toggle('hidden', !hasOverflow);
       if (hasOverflow) {
-        moreBtn.textContent = showAllTasks ? 'Show top 20' : `Show all (${filtered.length}) ΓåÆ`;
+        moreBtn.textContent = showAllTasks ? 'Show top 20' : `Show all (${filtered.length}) →`;
       }
     }
 
@@ -1878,16 +1878,16 @@
           const filesList = (t.target_files || []).length
             ? (t.target_files || []).map((f) => `<code>${esc(f)}</code>`).join(', ')
             : '<span>None specified</span>';
-          const metaExtras = [t.complexity, t.route_hint, t.model_preference].filter(Boolean).map((m) => `<code>${esc(m)}</code>`).join(' ┬╖ ');
+          const metaExtras = [t.complexity, t.route_hint, t.model_preference].filter(Boolean).map((m) => `<code>${esc(m)}</code>`).join(' · ');
           const detailRow = isExpanded
             ? `<tr class="ticket-scope-row">
                 <td colspan="4">
                   <div class="subpanel" style="margin:2px 0">
                     <div class="meta-line" style="font-size:12px">
                       <strong>Tier:</strong> ${esc(t.tier || 'default')}
-                      ┬╖ <strong>Tries:</strong> <span class="tnum">${t.attempts}/${t.max_attempts}</span>
-                      ┬╖ <strong>Files:</strong> ${filesList}
-                      ${metaExtras ? ` ┬╖ <strong>Hints:</strong> ${metaExtras}` : ''}
+                      · <strong>Tries:</strong> <span class="tnum">${t.attempts}/${t.max_attempts}</span>
+                      · <strong>Files:</strong> ${filesList}
+                      ${metaExtras ? ` · <strong>Hints:</strong> ${metaExtras}` : ''}
                     </div>
                     ${t.goal ? `<div class="hint mt-xs"><strong>Goal:</strong> ${esc(t.goal)}</div>` : ''}
                     ${t.verify_cmd ? `<div class="hint mt-xs"><strong>Verify:</strong> <code>${esc(t.verify_cmd)}</code></div>` : ''}
@@ -2005,7 +2005,7 @@
     const runBtn = document.getElementById('btn-run-sprint');
     if (runBtn) {
       runBtn.disabled = true;
-      runBtn.textContent = 'RunningΓÇª';
+      runBtn.textContent = 'Running…';
     }
     sprintLiveTimer = setInterval(pollSprintLive, 750);
   }
@@ -2019,11 +2019,11 @@
       const behind = Number(gs.behind || 0);
       const dirty = Number(gs.dirty_count || 0);
       const syncParts = [];
-      if (ahead) syncParts.push(`Γåæ${ahead}`);
-      if (behind) syncParts.push(`Γåô${behind}`);
+      if (ahead) syncParts.push(`↑${ahead}`);
+      if (behind) syncParts.push(`↓${behind}`);
       const syncTxt = syncParts.length ? syncParts.join(' ') : 'up to date';
-      const dirtyTxt = dirty ? ` ┬╖ ${dirty} unsaved` : '';
-      pill.textContent = `Git: ${gs.branch || 'unknown'} ┬╖ ${syncTxt}${dirtyTxt}`;
+      const dirtyTxt = dirty ? ` · ${dirty} unsaved` : '';
+      pill.textContent = `Git: ${gs.branch || 'unknown'} · ${syncTxt}${dirtyTxt}`;
       pill.className = `pill ${dirty || behind ? 'warn' : 'ok'}`;
     } catch {
       pill.textContent = 'Git: Unavailable';
@@ -2073,7 +2073,7 @@
     const rd = latestReadiness;
     const pack = [
       '# Tier 3 Escalation Pack (<= 1,500 tokens)',
-      rd ? `Readiness: ${rd.overall_pct}% (Before ${rd.phases?.before_boot?.pct ?? 0}% ┬╖ After ${rd.phases?.after_boot?.pct ?? 0}%) ┬╖ Boundary clean: ${rd.separation?.clean}` : 'Readiness: unknown',
+      rd ? `Readiness: ${rd.overall_pct}% (Before ${rd.phases?.before_boot?.pct ?? 0}% · After ${rd.phases?.after_boot?.pct ?? 0}%) · Boundary clean: ${rd.separation?.clean}` : 'Readiness: unknown',
       '',
       '## Flagged Tickets',
       ...(flagged.length ? flagged.map((t) => `- ${t.id} [${t.status}] ${t.title} — file: ${t.file || 'n/a'} (attempts: ${t.attempts || 0})`) : ['- None currently failed or escalated.']),
@@ -2115,12 +2115,12 @@
       const totalReady = createdCount + reusedCount;
       await loadTasks();
       if (res.already_done) {
-        const msg = res.detail || 'All built-in tasks are already complete Γ£ô';
+        const msg = res.detail || 'All built-in tasks are already complete ✓';
         const sumEl = document.getElementById('sprint-live-summary');
         if (sumEl) sumEl.textContent = msg;
         toast(msg);
       } else if (autoRun && totalReady > 0) {
-        toast(`Running ${totalReady} task${totalReady === 1 ? '' : 's'} liveΓÇª`);
+        toast(`Running ${totalReady} task${totalReady === 1 ? '' : 's'} live…`);
         await launchAsyncSprint(Math.min(5, totalReady));
       } else if (createdCount > 0) {
         toast(`Added ${createdCount} task${createdCount === 1 ? '' : 's'} to queue`);
@@ -2235,7 +2235,7 @@
     if (btnSprintCi) {
       btnSprintCi.addEventListener('click', async () => {
         btnSprintCi.disabled = true;
-        toast('Running local check (0 tokens)ΓÇª');
+        toast('Running local check (0 tokens)…');
         try {
           const res = await api('/api/local-ci', {});
           taskConsole.textContent = res.output || JSON.stringify(res, null, 2);
@@ -2308,7 +2308,7 @@
         const chkPr = document.getElementById('chk-autopilot-pr');
         const backend = routeSel ? routeSel.value : 'auto';
         const autoPr = Boolean(chkPr?.checked);
-        toast(`Auto-Pilot started (${backend}, ${autoPr ? 'Draft PR ON' : 'PR Preview'})ΓÇª`);
+        toast(`Auto-Pilot started (${backend}, ${autoPr ? 'Draft PR ON' : 'PR Preview'})…`);
         try {
           const res = await api('/api/sprint/autopilot', {
             backend,
@@ -2392,7 +2392,7 @@
           const titleEl = document.getElementById('bridge-esc-title');
           const textEl = document.getElementById('bridge-esc-text');
           if (box && textEl) {
-            if (titleEl) titleEl.textContent = `Escalation Pack ┬╖ ${id} (~${res.token_estimate} / ${res.max_tokens} tokens)`;
+            if (titleEl) titleEl.textContent = `Escalation Pack · ${id} (~${res.token_estimate} / ${res.max_tokens} tokens)`;
             textEl.value = res.text;
             box.classList.remove('hidden');
           }
@@ -2432,23 +2432,23 @@
     let statusCls = 'info';
     switch (status) {
       case 'passed':
-        statusMsg = 'Γ£ô <strong>Success:</strong> The ticket completed successfully.';
+        statusMsg = '✓ <strong>Success:</strong> The ticket completed successfully.';
         statusCls = 'ok';
         break;
       case 'failed':
-        statusMsg = 'Γ£ò <strong>Failed:</strong> The ticket did not pass verification.';
+        statusMsg = '✕ <strong>Failed:</strong> The ticket did not pass verification.';
         statusCls = 'bad';
         break;
       case 'running':
-        statusMsg = 'ΓùÉ <strong>Running:</strong> The ticket is currently executing.';
+        statusMsg = '◐ <strong>Running:</strong> The ticket is currently executing.';
         statusCls = 'warn';
         break;
       case 'pending':
-        statusMsg = 'Γùï <strong>Pending:</strong> The ticket is waiting to run.';
+        statusMsg = '○ <strong>Pending:</strong> The ticket is waiting to run.';
         statusCls = 'info';
         break;
       case 'escalated':
-        statusMsg = 'Γû▓ <strong>Escalated:</strong> The ticket requires human review before it can run.';
+        statusMsg = '▲ <strong>Escalated:</strong> The ticket requires human review before it can run.';
         statusCls = 'bad';
         break;
       case 'rolled_back':
@@ -2460,7 +2460,7 @@
         statusCls = 'bad';
         break;
       default:
-        statusMsg = `ΓÇó <strong>Status:</strong> ${esc(status)}`;
+        statusMsg = `• <strong>Status:</strong> ${esc(status)}`;
     }
     return `<div class="result-status ${statusCls}">${statusMsg}</div>`;
   }
@@ -2725,16 +2725,16 @@
       return latestReadiness.graph;
     }
     return {
-      columns: ['Before Boot ┬╖ Build & ISO', 'Boot Hand-off', 'After Boot ┬╖ Running OS'],
+      columns: ['Before Boot · Build & ISO', 'Boot Hand-off', 'After Boot · Running OS'],
       nodes: [
-        { id: 'bf-ci', layer: 0, label: 'GitHub CI & ISO', short: 'ScanningΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Builds the signed OS image and USB ISO before boot.', done: [], open: [], target_step: 2, action_label: 'Open Before Boot' },
-        { id: 'bf-tasks', layer: 0, label: 'Work Queue', short: 'ScanningΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Tracks build tasks and review items before shipping.', done: [], open: [], target_step: 2, action_label: 'Open Tasks' },
-        { id: 'bf-boundary', layer: 0, label: 'Studio Boundary', short: 'CheckingΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Keeps Studio files out of the OS image.', done: [], open: [], target_step: 2, action_label: 'Review Before Boot' },
-        { id: 'ho-iso', layer: 1, label: 'Bootable OS ISO', short: 'ScanningΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Bridges Before Boot (build) to After Boot (running OS).', done: [], open: [], target_step: 2, action_label: 'Build / Flash ISO' },
-        { id: 'ho-models', layer: 1, label: 'Model Manifest', short: 'ScanningΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Verified model checksums and VRAM caps.', done: [], open: [], target_step: 4, action_label: 'Open Models' },
-        { id: 'af-services', layer: 2, label: 'Background Services', short: 'ScanningΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Systemd services that auto-start after boot.', done: [], open: [], target_step: 3, action_label: 'Inspect Services' },
-        { id: 'af-ui', layer: 2, label: 'Desktop UI & HUD', short: 'ScanningΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'On-screen desktop overlay after boot.', done: [], open: [], target_step: 3, action_label: 'Open After Boot' },
-        { id: 'af-security', layer: 2, label: 'Runtime Safety', short: 'ScanningΓÇª', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Taint gate, airgap, and thermal guard after boot.', done: [], open: [], target_step: 3, action_label: 'Open After Boot' },
+        { id: 'bf-ci', layer: 0, label: 'GitHub CI & ISO', short: 'Scanning…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Builds the signed OS image and USB ISO before boot.', done: [], open: [], target_step: 2, action_label: 'Open Before Boot' },
+        { id: 'bf-tasks', layer: 0, label: 'Work Queue', short: 'Scanning…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Tracks build tasks and review items before shipping.', done: [], open: [], target_step: 2, action_label: 'Open Tasks' },
+        { id: 'bf-boundary', layer: 0, label: 'Studio Boundary', short: 'Checking…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Keeps Studio files out of the OS image.', done: [], open: [], target_step: 2, action_label: 'Review Before Boot' },
+        { id: 'ho-iso', layer: 1, label: 'Bootable OS ISO', short: 'Scanning…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Bridges Before Boot (build) to After Boot (running OS).', done: [], open: [], target_step: 2, action_label: 'Build / Flash ISO' },
+        { id: 'ho-models', layer: 1, label: 'Model Manifest', short: 'Scanning…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Verified model checksums and VRAM caps.', done: [], open: [], target_step: 4, action_label: 'Open Models' },
+        { id: 'af-services', layer: 2, label: 'Background Services', short: 'Scanning…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Systemd services that auto-start after boot.', done: [], open: [], target_step: 3, action_label: 'Inspect Services' },
+        { id: 'af-ui', layer: 2, label: 'Desktop UI & HUD', short: 'Scanning…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'On-screen desktop overlay after boot.', done: [], open: [], target_step: 3, action_label: 'Open After Boot' },
+        { id: 'af-security', layer: 2, label: 'Runtime Safety', short: 'Scanning…', pct: 0, status: 'partial', status_label: 'Scanning', what: 'Taint gate, airgap, and thermal guard after boot.', done: [], open: [], target_step: 3, action_label: 'Open After Boot' },
       ],
       edges: [
         { source: 'bf-ci', target: 'ho-iso', active: false },
@@ -2920,8 +2920,8 @@
       ctx.font = '600 12px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       let label = String(n.label || n.id);
       if (ctx.measureText(label).width > maxTextW) {
-        while (label.length > 4 && ctx.measureText(`${label}ΓÇª`).width > maxTextW) label = label.slice(0, -1);
-        label += 'ΓÇª';
+        while (label.length > 4 && ctx.measureText(`${label}…`).width > maxTextW) label = label.slice(0, -1);
+        label += '…';
       }
       ctx.fillText(label, tx, b.y - 4);
 
@@ -2929,8 +2929,8 @@
       ctx.font = '500 10.5px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       let sub = String(n.short || n.status_label || '');
       if (ctx.measureText(sub).width > maxTextW) {
-        while (sub.length > 4 && ctx.measureText(`${sub}ΓÇª`).width > maxTextW) sub = sub.slice(0, -1);
-        sub += 'ΓÇª';
+        while (sub.length > 4 && ctx.measureText(`${sub}…`).width > maxTextW) sub = sub.slice(0, -1);
+        sub += '…';
       }
       ctx.fillText(sub, tx, b.y + 12);
 
@@ -3023,7 +3023,7 @@
         ${openItems.length ? `<div><div class="inspector-list-title">Still open / needs check</div><ul class="inspector-ul open">${openItems.slice(0, 4).map((o) => `<li>${esc(o)}</li>`).join('')}</ul></div>` : ''}
       </div>
       <div class="inspector-action">
-        <button type="button" class="btn-soft" style="width:100%" id="btn-inspector-go">${esc(node.action_label || 'Inspect')} ΓåÆ</button>
+        <button type="button" class="btn-soft" style="width:100%" id="btn-inspector-go">${esc(node.action_label || 'Inspect')} →</button>
       </div>`;
     el.querySelector('#btn-inspector-go')?.addEventListener('click', () => gotoStep(Number(node.target_step || 2)));
   }
@@ -3049,15 +3049,15 @@
       const barCls = ph.status === 'sorted' ? 'ok' : (ph.status === 'attention' ? 'bad' : 'warn');
       return `<article class="surface phase-card">
         <div class="row-between">
-          <span class="phase-kicker ${isBefore ? 'before' : 'after'}">${isBefore ? 'Phase 1 ┬╖ Before Boot' : 'Phase 2 ┬╖ After Boot'}</span>
-          <span class="pillar-verdict ${esc(ph.status)}">${esc(ph.status_label)} ┬╖ <span class="tnum">${Number(ph.pct || 0)}%</span></span>
+          <span class="phase-kicker ${isBefore ? 'before' : 'after'}">${isBefore ? 'Phase 1 · Before Boot' : 'Phase 2 · After Boot'}</span>
+          <span class="pillar-verdict ${esc(ph.status)}">${esc(ph.status_label)} · <span class="tnum">${Number(ph.pct || 0)}%</span></span>
         </div>
         <h2>${esc(ph.subtitle)}</h2>
         <div class="meter-track"><div class="meter-fill ${barCls}" style="width:${Math.max(4, Number(ph.pct || 0))}%"></div></div>
-        <ul class="phase-highlights">${(ph.highlights || []).map((h) => `<li>┬╖ ${esc(h)}</li>`).join('')}</ul>
+        <ul class="phase-highlights">${(ph.highlights || []).map((h) => `<li>· ${esc(h)}</li>`).join('')}</ul>
         <div class="phase-card-foot">
-          <span class="hint tnum">${Number(ph.done_count || 0)} sorted ┬╖ ${Number(ph.open_count || 0)} open</span>
-          <button type="button" class="${isBefore ? 'btn-primary' : 'btn-soft'}" data-goto="${Number(ph.target_step || 2)}">${esc(ph.action_label)} ΓåÆ</button>
+          <span class="hint tnum">${Number(ph.done_count || 0)} sorted · ${Number(ph.open_count || 0)} open</span>
+          <button type="button" class="${isBefore ? 'btn-primary' : 'btn-soft'}" data-goto="${Number(ph.target_step || 2)}">${esc(ph.action_label)} →</button>
         </div>
       </article>`;
     }).join('');
@@ -3103,7 +3103,7 @@
     const units = data.services_inventory;
     const enabledCount = units.filter((u) => u.enabled).length;
     const optionalCount = units.filter((u) => u.mode === 'optional').length;
-    if (summary) summary.textContent = `${enabledCount} auto-start ┬╖ ${optionalCount} optional`;
+    if (summary) summary.textContent = `${enabledCount} auto-start · ${optionalCount} optional`;
     tbody.innerHTML = units.map((u) => {
       const optAction = (!u.enabled && u.copied && u.mode === 'optional')
         ? ` <button type="button" class="meta-link" data-copy-svc="sudo systemctl enable --now ${esc(u.name)}" title="Copy enable command">Copy cmd</button>`
@@ -3158,7 +3158,7 @@
     }
     const bPill = document.getElementById('boundary-pill');
     if (bPill) {
-      bPill.textContent = sep.clean ? 'Studio Separate ┬╖ Not in ISO' : 'Warning: Studio in OS Image';
+      bPill.textContent = sep.clean ? 'Studio Separate · Not in ISO' : 'Warning: Studio in OS Image';
       bPill.className = `meta-item ${sep.clean ? 'ok' : 'bad'}`;
     }
   }
@@ -3184,7 +3184,7 @@
         </div>
         <h3>${esc(c.name)}</h3>
         <p class="cap-what">${esc(c.what)}</p>
-        <div class="cap-evidence">${(c.evidence || []).map((f) => esc(f)).join(' ┬╖ ')}</div>
+        <div class="cap-evidence">${(c.evidence || []).map((f) => esc(f)).join(' · ')}</div>
       </article>`).join('');
   }
 
@@ -3195,12 +3195,12 @@
     grid.innerHTML = buildCaps.map((c) => `
       <article class="cap-card">
         <div class="cap-kicker">
-          <span>Before Boot ┬╖ ${esc(c.area)}</span>
+          <span>Before Boot · ${esc(c.area)}</span>
           <span class="cap-status ${esc(c.status)}">${esc(c.status_label)}</span>
         </div>
         <h3>${esc(c.name)}</h3>
         <p class="cap-what">${esc(c.what)}</p>
-        <div class="cap-evidence">${(c.evidence || []).map((f) => esc(f)).join(' ┬╖ ')}</div>
+        <div class="cap-evidence">${(c.evidence || []).map((f) => esc(f)).join(' · ')}</div>
       </article>`).join('');
   }
 
@@ -3234,7 +3234,7 @@
     } catch (_) {
       if (updatedEl) {
         updatedEl.className = 'meta-item warn';
-        updatedEl.textContent = 'Stale — retryingΓÇª';
+        updatedEl.textContent = 'Stale — retrying…';
       }
     } finally {
       readinessInFlight = false;
@@ -3295,7 +3295,7 @@
     if (jobsPill) {
       const pending = (snapshot.tickets || []).filter((t) => t.status === 'pending').length;
       const activeJ = (snapshot.active_jobs || []).length;
-      jobsPill.textContent = activeJ > 0 ? `Tasks: ${pending} waiting ┬╖ ${activeJ} running` : `Tasks: ${pending} waiting`;
+      jobsPill.textContent = activeJ > 0 ? `Tasks: ${pending} waiting · ${activeJ} running` : `Tasks: ${pending} waiting`;
       jobsPill.className = `meta-item tnum ${activeJ > 0 ? 'warn' : ''}`;
     }
   }
@@ -3539,7 +3539,7 @@
 
   const GOAL_TEMPLATES = {
     'new-repo': { title: 'Create a New Software Repo', prompt: 'Scaffold a new local Git repository with AGENTS.md, llms.txt, starter queue.json, and optional GitHub remote via POST /api/projects/create.' },
-    'report-room': { title: 'Build a PDF / Deal Report Room', prompt: 'Set up Docling + Open WebUI report room. CPU-pinned aios-docling on :5001, Open WebUI on :3000 ΓåÆ /var/lib/ai-os/reports.' },
+    'report-room': { title: 'Build a PDF / Deal Report Room', prompt: 'Set up Docling + Open WebUI report room. CPU-pinned aios-docling on :5001, Open WebUI on :3000 → /var/lib/ai-os/reports.' },
     'upgrade-engine': { title: 'Upgrade AI-OS Engine', prompt: 'Phase-2 tickets: subagent.rs multi-CaMeL Blackboard, quantum_ising.rs dSB QUBO scheduler, reactive MorphogenicShell.qml v2, .frag.qsb shader CI check.' },
   };
   const goalGrid = document.getElementById('goal-grid');
@@ -3558,7 +3558,7 @@
       card.setAttribute('aria-pressed', 'true');
       if (goalHint) {
         goalHint.classList.remove('hidden');
-        goalHint.innerHTML = `<strong>${esc(tpl.title)}</strong><div class="hint mt-xs">${esc(tpl.prompt)}</div><div class="inline-group mt-xs"><button type="button" class="btn-soft" id="btn-goal-open-build">Open Before Boot ΓåÆ</button></div>`;
+        goalHint.innerHTML = `<strong>${esc(tpl.title)}</strong><div class="hint mt-xs">${esc(tpl.prompt)}</div><div class="inline-group mt-xs"><button type="button" class="btn-soft" id="btn-goal-open-build">Open Before Boot →</button></div>`;
         goalHint.querySelector('#btn-goal-open-build')?.addEventListener('click', () => gotoStep(2));
       }
       const ci = document.getElementById('cmdk-input');
@@ -3608,8 +3608,8 @@
     // 1. Live Contract Strip
     const sigC = document.getElementById('bridge-sig-contract');
     if (sigC) {
-      const paritySuffix = contract.parity_status === 'drift' ? ' ┬╖ Drift' : contract.parity_status === 'review' ? ' ┬╖ Review' : '';
-      sigC.textContent = `Contract: ${contract.rpc_count || 0} RPC ┬╖ ${contract.event_count || 0} Events${paritySuffix}`;
+      const paritySuffix = contract.parity_status === 'drift' ? ' · Drift' : contract.parity_status === 'review' ? ' · Review' : '';
+      sigC.textContent = `Contract: ${contract.rpc_count || 0} RPC · ${contract.event_count || 0} Events${paritySuffix}`;
       sigC.className = `bridge-sig ${contract.parity_status === 'drift' ? 'bad' : contract.parity_status === 'review' ? 'warn' : 'ok'}`;
     }
     const sigM = document.getElementById('bridge-sig-mode');
@@ -3623,7 +3623,7 @@
     const sigV = document.getElementById('bridge-sig-vram');
     if (sigV) {
       const capFmt = Number(vram.cap_mb || 5300).toLocaleString();
-      sigV.textContent = `VRAM Guard: ${vram.resident_count || 0}/1 ┬╖ ${capFmt} MB cap`;
+      sigV.textContent = `VRAM Guard: ${vram.resident_count || 0}/1 · ${capFmt} MB cap`;
       sigV.className = `bridge-sig tnum ${(vram.used_mb || 0) > (vram.cap_mb || 5300) ? 'bad' : (vram.resident_count || 0) > 0 ? 'warn' : ''}`;
     }
     const sigG = document.getElementById('bridge-sig-gate');
@@ -3661,7 +3661,7 @@
             `<span class="${chk.vram_safe ? 'ok' : 'bad'}">VRAM ${chk.vram_safe ? 'OK' : 'Over'}</span>`,
             `<span class="${chk.taint_cleared ? 'ok' : 'warn'}">Taint 0x${Number(p.taint_mask || 0).toString(16)}</span>`,
             '<span>Independent review required</span>',
-          ].join(' ┬╖ ');
+          ].join(' · ');
           const actions = p.status === 'pending_review'
             ? `<div class="inline-group">
                 <button type="button" class="btn-soft" data-prop-act="approved" data-pid="${esc(p.id)}" ${!chk.boundary_clean ? 'disabled title="Fix repo boundary leak first"' : ''}>Approve</button>
@@ -3672,7 +3672,7 @@
             <div class="bridge-prop-main">
               <div class="bridge-prop-title">${esc(p.title)}</div>
               <div class="bridge-prop-meta">
-                <span>${esc(p.id)}</span> ┬╖ <span>${esc(p.kind)}</span> ┬╖ <span>${esc(p.target)}</span>${p.rpc_method ? ` ┬╖ <span>${esc(p.rpc_method)}</span>` : ''} ┬╖ <span>${esc(p.tier)}</span>
+                <span>${esc(p.id)}</span> · <span>${esc(p.kind)}</span> · <span>${esc(p.target)}</span>${p.rpc_method ? ` · <span>${esc(p.rpc_method)}</span>` : ''} · <span>${esc(p.tier)}</span>
               </div>
               <div class="bridge-prop-checks">${checkParts}</div>
             </div>
@@ -3722,13 +3722,13 @@
     const slotEl = document.getElementById('vram-guard-slot');
     if (slotEl) {
       slotEl.textContent = vram.active_model
-        ? `Slot: 1/1 Active (${vram.active_model.name} ┬╖ ${Number(vram.active_model.vram_mb).toLocaleString()} MB)`
+        ? `Slot: 1/1 Active (${vram.active_model.name} · ${Number(vram.active_model.vram_mb).toLocaleString()} MB)`
         : 'Slot: 0/1 Active';
     }
     const cpuEl = document.getElementById('cpu-companion-slot');
     if (cpuEl) {
       cpuEl.textContent = vram.cpu_companion
-        ? `CPU Companion: 1/1 (${vram.cpu_companion.name} ┬╖ ${Number(vram.cpu_companion.rss_mb).toLocaleString()} MB RAM ┬╖ 0 MB VRAM)`
+        ? `CPU Companion: 1/1 (${vram.cpu_companion.name} · ${Number(vram.cpu_companion.rss_mb).toLocaleString()} MB RAM · 0 MB VRAM)`
         : 'CPU Companion: 0/1 Active (0 MB VRAM)';
     }
     const modeEl = document.getElementById('vram-guard-mode');
@@ -3794,7 +3794,7 @@
         const res = await api('/api/bridge/check', {});
         if (res?.ok) {
           renderBridgeOverview(res.overview);
-          setInlineBridgeMsg('bridge-gate-msg', `Checked ${res.contract.rpc_count} RPC ┬╖ ${res.contract.event_count} Events (${res.contract.parity_status}, ${res.contract.transport_label}).`, 'ok');
+          setInlineBridgeMsg('bridge-gate-msg', `Checked ${res.contract.rpc_count} RPC · ${res.contract.event_count} Events (${res.contract.parity_status}, ${res.contract.transport_label}).`, 'ok');
           toast('Contract parity check recorded.');
         } else {
           setInlineBridgeMsg('bridge-gate-msg', res?.error || 'Contract check failed.', 'bad');
@@ -3898,7 +3898,7 @@
     document.getElementById('btn-vram-yield')?.addEventListener('click', async () => {
       const res = await api('/api/bridge/vram/yield', { reason: 'GameYield' });
       if (res?.ok) {
-        setInlineBridgeMsg('vram-guard-msg', res.released ? `Released ${res.released} ΓåÆ 0 MB AI VRAM.` : 'Confirmed 0 MB AI VRAM reserved.', 'ok');
+        setInlineBridgeMsg('vram-guard-msg', res.released ? `Released ${res.released} → 0 MB AI VRAM.` : 'Confirmed 0 MB AI VRAM reserved.', 'ok');
         await loadBridgeOverview(true);
       }
     });
@@ -3914,7 +3914,7 @@
         roles: (rolesStr || 'scout').split(','),
       });
       if (res?.ok) {
-        setInlineBridgeMsg('vram-guard-msg', `Paired dual-use CPU companion ${model} (${Number(rssStr).toLocaleString()} MB RAM ┬╖ 0 MB VRAM).`, 'ok');
+        setInlineBridgeMsg('vram-guard-msg', `Paired dual-use CPU companion ${model} (${Number(rssStr).toLocaleString()} MB RAM · 0 MB VRAM).`, 'ok');
       } else {
         setInlineBridgeMsg('vram-guard-msg', res?.error || 'Could not reserve CPU companion.', 'warn');
       }
@@ -3938,8 +3938,8 @@
     const sumEl = document.getElementById('self-check-summary');
     const rowsEl = document.getElementById('self-check-rows');
     if (panel) panel.classList.remove('hidden');
-    if (sumEl) sumEl.textContent = 'Running checksΓÇª';
-    if (rowsEl) rowsEl.innerHTML = '<tr><td colspan="3" class="hint">Checking runtime, contract, boundary, queue, manifests, receipts, and VRAMΓÇª</td></tr>';
+    if (sumEl) sumEl.textContent = 'Running checks…';
+    if (rowsEl) rowsEl.innerHTML = '<tr><td colspan="3" class="hint">Checking runtime, contract, boundary, queue, manifests, receipts, and VRAM…</td></tr>';
     try {
       const res = logReceipt ? await api('/api/self-check', {}) : await api('/api/self-check');
       if (res && Array.isArray(res.checks)) {
@@ -3990,7 +3990,7 @@
     const primary = res.primary;
     const cpu = res.cpu_companion;
     const kList = (res.knowledge_matches || []).map((k) => esc(k.title)).join(', ') || 'All default packs';
-    const dList = (res.doc_matches || []).map((d) => `<code>${esc(d)}</code>`).join(' ┬╖ ');
+    const dList = (res.doc_matches || []).map((d) => `<code>${esc(d)}</code>`).join(' · ');
     out.innerHTML = `<div class="finder-rec-box">
       <div class="row-between">
         <strong>Best-Fit Dual-Use Pair</strong>
@@ -3998,10 +3998,10 @@
       </div>
       <div class="hint mt-xs">${esc(res.rationale || '')}</div>
       <div class="meta-line mt-xs tnum">
-        ${primary ? `<span><strong>Primary (${esc(primary.device.toUpperCase())}):</strong> <code>${esc(primary.model_file)}</code> (${primary.est_vram_mb ? `~${Number(primary.est_vram_mb).toLocaleString()} / ${Number(primary.max_vram_mb).toLocaleString()} MB cap` : '0 MB VRAM'} ┬╖ roles: ${esc((primary.dual_use_roles || []).join(', '))})</span>` : ''}
+        ${primary ? `<span><strong>Primary (${esc(primary.device.toUpperCase())}):</strong> <code>${esc(primary.model_file)}</code> (${primary.est_vram_mb ? `~${Number(primary.est_vram_mb).toLocaleString()} / ${Number(primary.max_vram_mb).toLocaleString()} MB cap` : '0 MB VRAM'} · roles: ${esc((primary.dual_use_roles || []).join(', '))})</span>` : ''}
       </div>
-      ${cpu ? `<div class="meta-line mt-xs tnum"><span><strong>CPU Companion (0 MB VRAM):</strong> <code>${esc(cpu.model_file)}</code> (${Number(cpu.max_rss_mb).toLocaleString()} MB RAM ┬╖ roles: ${esc((cpu.dual_use_roles || []).join(', '))})</span></div>` : ''}
-      <div class="hint mt-xs"><strong>Knowledge:</strong> ${kList}${dList ? ` ┬╖ ${dList}` : ''}</div>
+      ${cpu ? `<div class="meta-line mt-xs tnum"><span><strong>CPU Companion (0 MB VRAM):</strong> <code>${esc(cpu.model_file)}</code> (${Number(cpu.max_rss_mb).toLocaleString()} MB RAM · roles: ${esc((cpu.dual_use_roles || []).join(', '))})</span></div>` : ''}
+      <div class="hint mt-xs"><strong>Knowledge:</strong> ${kList}${dList ? ` · ${dList}` : ''}</div>
       <div class="inline-group mt-xs">
         <button type="button" class="btn-soft" id="btn-finder-pair-now"
           data-p-model="${esc(primary?.model_file || '')}"
@@ -4020,7 +4020,7 @@
     const out = document.getElementById('model-finder-rec');
     if (!out) return;
     out.classList.remove('hidden');
-    out.innerHTML = '<div class="hint">Matching local knowledge packs &amp; SHA256-pinned modelsΓÇª</div>';
+    out.innerHTML = '<div class="hint">Matching local knowledge packs &amp; SHA256-pinned models…</div>';
     const res = await api('/api/models/recommend-for-task', { query, external_monitor: ext });
     if (!res || !res.ok) {
       out.innerHTML = `<div class="hint bridge-msg-bad">${esc(res?.error || 'Could not compute recommendation.')}</div>`;
@@ -4066,7 +4066,7 @@
           setInlineBridgeMsg('vram-guard-msg', msg || 'Could not reserve full dual-use pair.', 'warn');
           toast('Pair reservation blocked — check inline message.');
         } else if (ds.pDev === 'cpu') {
-          const msg = `Paired CPU companion ${ds.cModel || 'model'} (0 MB GPU VRAM ┬╖ CPU-only task).`;
+          const msg = `Paired CPU companion ${ds.cModel || 'model'} (0 MB GPU VRAM · CPU-only task).`;
           setInlineBridgeMsg('model-finder-msg', msg, 'ok');
           setInlineBridgeMsg('vram-guard-msg', msg, 'ok');
           toast('CPU-only pairing reserved.');
@@ -4088,7 +4088,7 @@
     const out = document.getElementById('model-finder-online');
     if (!out) return;
     out.classList.remove('hidden');
-    out.innerHTML = '<div class="hint">Searching Hugging Face Hub for GGUF modelsΓÇª</div>';
+    out.innerHTML = '<div class="hint">Searching Hugging Face Hub for GGUF models…</div>';
     const res = await api('/api/models/search-online', { query, external_monitor: ext });
     if (!res || !res.ok) {
       out.innerHTML = `<div class="hint bridge-msg-warn">${esc(res?.error || 'Online search unavailable.')}</div>`;

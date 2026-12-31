@@ -25,7 +25,7 @@ const OS_PATHS = [
 const STUDIO_PATHS = [
   { path: 'server.js', role: 'Standalone Studio Express server' },
   { path: 'os-readiness.js', role: 'Live OS readiness & separation scanner' },
-  { path: 'bridge-contract.js', role: 'Dynamic OS Γåö AI contract, Promotion Gate, receipts & VRAM guardrail' },
+  { path: 'bridge-contract.js', role: 'Dynamic OS ↔ AI contract, Promotion Gate, receipts & VRAM guardrail' },
   { path: 'github-oauth.js', role: 'One-click GitHub sign-in' },
   { path: 'github-control.js', role: 'GitHub Actions, logs, PRs & CodeQL bridge' },
   { path: 'public', role: 'Studio web UI (Overview, Capabilities, Models, Build)' },
@@ -397,8 +397,8 @@ function serviceInventory(repo) {
 
   const OPTIONAL_UNITS = new Set(['ai-voice.service', 'ai-os-ghostpill.service', 'ai-os-thermal-guard.service']);
   const UNIT_STATUS_NOTES = {
-    'ai-voice.service': 'Optional ┬╖ add binary & voice weights',
-    'ai-os-ghostpill.service': 'Optional ┬╖ packaged opt-in HUD',
+    'ai-voice.service': 'Optional · add binary & voice weights',
+    'ai-os-ghostpill.service': 'Optional · packaged opt-in HUD',
     'ai-os-thermal-guard.service': 'Triggered by timer',
   };
 
@@ -514,7 +514,7 @@ function buildReadinessPillars(repo, github, checks) {
       pct: uiPct,
       status: uiStatus.key,
       status_label: uiStatus.label,
-      metric: `${packagedHudFiles.length} HUD files ┬╖ ${shaderFiles.length} shader${shaderFiles.length === 1 ? '' : 's'}`,
+      metric: `${packagedHudFiles.length} HUD files · ${shaderFiles.length} shader${shaderFiles.length === 1 ? '' : 's'}`,
       summary: hasMorphogenicQml
         ? 'KDE Plasma Wayland desktop with the Morphogenic HUD overlay, Ghost Pill, taint badge, and baked shader.'
         : 'Desktop overlay files are missing.',
@@ -534,7 +534,7 @@ function buildReadinessPillars(repo, github, checks) {
       pct: svcPct,
       status: svcStatus.key,
       status_label: svcStatus.label,
-      metric: `${svcPassed}/${coreSvcChecks.length} core ┬╖ ${optionalSvcChecks.length} optional`,
+      metric: `${svcPassed}/${coreSvcChecks.length} core · ${optionalSvcChecks.length} optional`,
       summary: 'All 7 core boot units auto-start on boot; Ghost Pill HUD listener and offline voice worker are explicitly optional.',
       done: coreSvcChecks.filter((c) => c.ok).map((c) => c.label),
       open: [
@@ -628,8 +628,8 @@ function scoreBootPhases(repo, runtime, github, checks, pillars) {
       done_count: afterPillars.reduce((s, p) => s + p.done.length, 0),
       open_count: afterPillars.reduce((s, p) => s + p.open.length, 0),
       highlights: [
-        `${svcPassed}/${coreSvcChecks.length} core units ┬╖ ${optionalSvcChecks.length} optional`,
-        `${packagedHudFiles.length} HUD files ┬╖ ${shaderFiles.length} shader baked`,
+        `${svcPassed}/${coreSvcChecks.length} core units · ${optionalSvcChecks.length} optional`,
+        `${packagedHudFiles.length} HUD files · ${shaderFiles.length} shader baked`,
         `${pinnedShaCount}/${allManifestModels.length} model hashes pinned`,
       ],
       target_step: 3,
@@ -650,7 +650,7 @@ function systemCapabilities(repo) {
       name: 'Immutable Atomic OS Updates',
       what: 'Boots from a signed Bazzite NVIDIA-Open bootc image with automatic Greenboot rollback if a health check fails.',
       status: hasGreenbootHealth && cf.hasBootcLint ? 'needs_verify' : 'partial',
-      status_label: hasGreenbootHealth && cf.hasBootcLint ? 'Built ┬╖ Needs boot test' : 'Partial',
+      status_label: hasGreenbootHealth && cf.hasBootcLint ? 'Built · Needs boot test' : 'Partial',
       evidence: ['os/Containerfile', 'os/greenboot/20-ai-os-health.sh', 'os/bootc/20-ai-os-kargs.toml'],
     },
     {
@@ -670,7 +670,7 @@ function systemCapabilities(repo) {
       name: 'Gaming VRAM Yield',
       what: 'Unloads GPU models via gamemode hooks so games get 100% of GPU memory back when launched.',
       status: exists(path.join(repoRoot, 'os', 'scripts', 'gaming-vram-yield.sh')) ? 'needs_verify' : 'open',
-      status_label: exists(path.join(repoRoot, 'os', 'scripts', 'gaming-vram-yield.sh')) ? 'Scripted ┬╖ Needs GPU test' : 'Missing',
+      status_label: exists(path.join(repoRoot, 'os', 'scripts', 'gaming-vram-yield.sh')) ? 'Scripted · Needs GPU test' : 'Missing',
       evidence: ['os/scripts/gaming-vram-yield.sh', 'os/scripts/ai-os-gpu-yield-test.sh'],
     },
     {
@@ -680,7 +680,7 @@ function systemCapabilities(repo) {
       name: 'Morphogenic Wayland Overlay & Ghost Pill',
       what: 'Decoupled HUD overlay, live status script, taint badge, and baked shader that keep business logic inside the daemon.',
       status: hasMorphogenicQml && cf.hasShaderBake ? (cf.enabledUnits.includes('ai-os-ghostpill.service') ? 'sorted' : 'partial') : 'open',
-      status_label: cf.enabledUnits.includes('ai-os-ghostpill.service') ? 'Enabled' : 'Packaged ┬╖ Manual start',
+      status_label: cf.enabledUnits.includes('ai-os-ghostpill.service') ? 'Enabled' : 'Packaged · Manual start',
       evidence: ['hud/MorphogenicShell.qml', 'hud/ai-os-ghostpill.py', 'hud/shaders/morphogenic_membrane.frag'],
     },
     {
@@ -690,7 +690,7 @@ function systemCapabilities(repo) {
       name: 'Offline Voice Control',
       what: 'Local speech-to-text and voice synthesis service designed to duck desktop audio via PipeWire.',
       status: cf.enabledUnits.includes('ai-voice.service') ? 'sorted' : 'optional',
-      status_label: cf.enabledUnits.includes('ai-voice.service') ? 'Enabled' : 'Defined ┬╖ Not enabled in ISO',
+      status_label: cf.enabledUnits.includes('ai-voice.service') ? 'Enabled' : 'Defined · Not enabled in ISO',
       evidence: ['os/systemd/ai-voice.service', 'os/pipewire/ai-os-voice-duck.conf', 'os/scripts/ai-os-voice-ctl.sh'],
     },
   ];
@@ -738,7 +738,7 @@ function securityAndBuildCapabilities(repo, checks) {
       name: 'Automated OCI & USB ISO Pipeline',
       what: 'GitHub Actions builds the signed container image and bootable USB ISO with cgroup compatibility fixes.',
       status: hasCgroupnsHost && hasBibConf && workflowFiles.length >= 4 ? (isoHasBlocker ? 'attention' : 'needs_verify') : 'partial',
-      status_label: isoHasBlocker ? 'Latest CI failed' : 'Configured ┬╖ Verify live run',
+      status_label: isoHasBlocker ? 'Latest CI failed' : 'Configured · Verify live run',
       evidence: ['.github/workflows/ci-bootc.yml', '.github/workflows/build-iso.yml', '.github/workflows/code-quality.yml'],
     },
   ];
@@ -816,7 +816,7 @@ function handoffNodes(repo, checks, phaseScores) {
       layer: 1,
       phase: 'handoff',
       label: 'Bootable OS ISO',
-      short: `${beforePct}% build ┬╖ ${afterPct}% OS`,
+      short: `${beforePct}% build · ${afterPct}% OS`,
       pct: overallPct,
       status: isoHasBlocker ? 'attention' : (overallPct >= 85 ? 'sorted' : 'partial'),
       status_label: isoHasBlocker ? 'CI failed' : 'Hand-off artifact',
@@ -875,7 +875,7 @@ function afterBootNodes(repo, runtime, github, checks) {
       layer: 2,
       phase: 'after_boot',
       label: 'Desktop UI & HUD',
-      short: `${packagedHudFiles.length} HUD ┬╖ ${shaderFiles.length} shader`,
+      short: `${packagedHudFiles.length} HUD · ${shaderFiles.length} shader`,
       pct: uiPct,
       status: uiStatus.key,
       status_label: uiStatus.label,
@@ -943,7 +943,7 @@ function liveSummary(repo, runtime, github, phaseScores) {
   const { beforePct, afterPct } = phaseScores;
 
   const liveParts = [];
-  liveParts.push(`Before Boot ${beforePct}% ┬╖ After Boot ${afterPct}%`);
+  liveParts.push(`Before Boot ${beforePct}% · After Boot ${afterPct}%`);
   if (ghActiveCount > 0) liveParts.push(`${ghActiveCount} GitHub build${ghActiveCount === 1 ? '' : 's'} running`);
   else if (ghFailingCount > 0 && ghLatestRun?.conclusion === 'failure') liveParts.push('latest GitHub build failed');
   else if (ghSuccessCount > 0) liveParts.push(`${ghSuccessCount} recent CI run passed`);
@@ -951,7 +951,7 @@ function liveSummary(repo, runtime, github, phaseScores) {
   else if (ticketsPending > 0) liveParts.push(`${ticketsPending} task${ticketsPending === 1 ? '' : 's'} waiting`);
   else liveParts.push('task queue clear');
   liveParts.push(studioInOsImage ? 'warning: Studio reference found in Containerfile' : 'Studio cleanly separated from ISO');
-  return `${liveParts.join(' ┬╖ ')}.`;
+  return `${liveParts.join(' · ')}.`;
 }
 
 function readinessCounts(repo, runtime, openItemsCount) {
@@ -1027,7 +1027,7 @@ export function buildOsReadiness(rootDir, runtimeCtx = {}) {
     pillars,
     capabilities,
     graph: {
-      columns: ['Before Boot ┬╖ Build & ISO', 'Boot Hand-off', 'After Boot ┬╖ Running OS'],
+      columns: ['Before Boot · Build & ISO', 'Boot Hand-off', 'After Boot · Running OS'],
       nodes,
       edges: readinessEdges(repo, runtime, github),
     },

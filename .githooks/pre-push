@@ -25,6 +25,9 @@ if [ -n "$dirty" ]; then
     exit 1
 fi
 
+# Clear Git hook repo-override vars so temp-repo unit tests target their own cwd.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
         exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/pre-push.ps1 ;;

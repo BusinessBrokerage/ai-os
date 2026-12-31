@@ -107,6 +107,20 @@ class PrebootGateTests(unittest.TestCase):
         self.assertEqual(item["properties"]["requires_human_approval"]["const"],True)
         self.assertEqual(item["properties"]["max_ram_mb"]["maximum"],13500)
         self.assertEqual(item["properties"]["max_ram_mb"]["minimum"],1)
+        skill_schema = json.loads((ROOT / "os/presets/skill-manifest.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(skill_schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
+        skill_item = skill_schema["$defs"]["skill_entry"]
+        for obj in (skill_schema, skill_item):
+            self.assertFalse(obj["additionalProperties"])
+            self.assertEqual(set(obj["required"]), set(obj["properties"]))
+        self.assertEqual(skill_item["properties"]["requires_human_approval"]["const"], True)
+        self.assertEqual(
+            skill_item["allOf"][0],
+            {
+                "if": {"properties": {"source_origin": {"const": "nvidia_verified"}}},
+                "then": {"properties": {"oms_verified": {"const": True}}},
+            },
+        )
 
     def test_image_wiring_parity(self):
         static=(ROOT/"os/Containerfile").read_text()

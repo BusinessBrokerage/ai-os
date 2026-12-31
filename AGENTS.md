@@ -1,6 +1,13 @@
-# AGENTS.md — AI-OS v2.4 Local-First Offloading & Token-Efficiency Contract
+# AGENTS.md — AI-OS v3.0 Local-First Offloading & Token-Efficiency Contract
 
 This repository is engineered to be built with **maximum local execution and minimum cloud token spend**. Every human and AI agent working in this repo must follow the 4-tier ladder below before calling a cloud model.
+
+---
+
+## Fast Agent Onboarding (Run First — 0 Tokens)
+- **Read invariants & known bugs:** `llms.txt` and `docs/ERROR_LEDGER.md` (before editing any core/OS/workflow/Studio file).
+- **Builders:** run `python tools/ai-forge.py cto brief "<your task>"` and `python tools/ai-forge.py cto resume` (`cto history` lists retained local checkpoints; `ci_status` and `approval_status` stay `UNKNOWN` until verified separately).
+- **Reviewers:** run `python tools/ai-forge.py cto review-pack --base <ref> --head HEAD` to get a deterministic, line-verified, token-counted diff pack instead of reading whole files.
 
 ---
 
@@ -17,7 +24,7 @@ This repository is engineered to be built with **maximum local execution and min
 | :--- | :--- | :---: | :---: | :--- |
 | **Tier 0 — Deterministic** | `scripts/local-ci.ps1` / `scripts/local-ci.sh`, `cargo check/test`, `python -m unittest`, `shellcheck`, `systemd-sysext refresh` | **0** | Unlimited | All syntax, typing, unit tests, taint audit smoke checks, VRAM budget gates, and formatting. Never pay an LLM to do what a compiler or test suite does. |
 | **Tier 1 — Local Scout** | `LFM3-1.7B` Q4_K_M or `Qwen3.5-0.8B` Q8_0 (local) | **0** | 1 | Log filtering, compiler error extraction (`path:line: symbol`), PR/commit summaries, short digests (`<300` words). |
-| **Tier 2 — Local Builder** | `Qwen3.5-4B` Q4_K_M or `Qwen3.5-9B` IQ3_XS (local, ≤4K–8K ctx) | **0** | **2 retries** | Scoped single-file Rust helpers, unit tests, Python benchmark tweaks, QML HUD widgets, `systemd`/`udev` units. **Must pass Tier 0 immediately after editing.** |
+| **Tier 2 — Local Builder** | `Qwen3.5-4B` Q4_K_M or `Qwen3.5-9B` IQ3_XS (local, ≤4K–8K ctx) | **0** | **2 local attempts** | Scoped single-file Rust helpers, unit tests, Python benchmark tweaks, QML HUD widgets, `systemd`/`udev` units. **Must pass Tier 0 immediately after editing.** |
 | **Tier 3 — Cloud Escalation** | Frontier cloud model (e.g., Antigravity) | **Minimal** | As needed | Only after **2 failed local attempts**, or for architecture/ADRs, multi-file refactors, security/taint/eBPF reviews, and ambiguous design choices. |
 
 ### Cloud Escalation Pack Rule (Save 80%+ Input Tokens)
@@ -39,7 +46,7 @@ When escalating to Tier 3, **never paste whole files or raw build logs**. Send a
 | `crates/ai-hw-probe/`, `crates/ai-ctl/` | Tier 2 | CLI flags, output formatting, and sysfs readers fit single-file local edits. |
 | `benchmarks/*.py`, `models.manifest.json` | Tier 2 | New gate checks, unit tests, and plotting helpers run cleanly locally. |
 | `os/systemd/*.service`, `os/udev/*.rules` | Tier 2 | Validate with `systemd-analyze verify` (Tier 0) on Linux. |
-| `os/Containerfile`, `.github/workflows/*.yml` | Tier 2 (edits) / Tier 3 (design) | Always keep slowest layers first and `type=gha` caching intact. |
+| `os/Containerfile`, `.github/workflows/*.yml` | Tier 2 (edits) / Tier 3 (design) | Always keep slowest layers first and GHCR registry buildcache (`:buildcache`) and workflow caching intact. |
 | `hud/` (QML / Hyprland bindings) | Tier 2 | Styling, layout, and hotkey tweaks are ideal local tasks; verify no business logic leaks into HUD. |
 | `docs/adr/*.md`, `docs/research/*.md` | Tier 3 (decisions) / Tier 1 (digests) | Never accept unverified repo/kernel claims; use `docs/research/source-packet-template.md`. |
 
@@ -47,7 +54,8 @@ When escalating to Tier 3, **never paste whole files or raw build logs**. Send a
 
 ## Mandatory Local Verification Before Any Commit or Escalation
 
-- **Windows:** `powershell -ExecutionPolicy Bypass -File .\scripts\local-ci.ps1`
+- **Windows (fast edit loop):** `powershell -ExecutionPolicy Bypass -File .\scripts\local-ci.ps1 --fast` (affected tests only; target `<5s`)
+- **Windows (mandatory before commit/escalation):** `powershell -ExecutionPolicy Bypass -File .\scripts\local-ci.ps1`
 - **Linux / dev VM:** `./scripts/local-ci.sh`
 - **Fast OS iteration (Linux VM):** `just sysext-stage` then `just vm-sync` (~20–30 s hot-reload, zero reboots).
 

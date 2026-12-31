@@ -56,7 +56,7 @@ test('os-readiness returns clean Before/After Boot structure and repo separation
   assert.ok(rd.services_inventory.length >= 10, 'services inventory must track systemd units');
   assert.equal(rd.capabilities.filter((c) => c.phase === 'before_boot').length, 2);
   assert.equal(rd.capabilities.filter((c) => c.phase === 'after_boot').length, 7);
-  assert.deepEqual(rd.graph.columns, ['Before Boot ┬╖ Build & ISO', 'Boot Hand-off', 'After Boot ┬╖ Running OS']);
+  assert.deepEqual(rd.graph.columns, ['Before Boot · Build & ISO', 'Boot Hand-off', 'After Boot · Running OS']);
 });
 
 test('readiness carries CI failures and local work into the summary and graph', () => {
@@ -113,7 +113,7 @@ test('DOM contract: unique HTML IDs, zero missing JS getElementById targets, zer
   const missing = [...refIds].filter((id) => !idCounts.has(id));
   assert.deepEqual(missing, [], `Missing HTML IDs referenced by JS: ${JSON.stringify(missing)}`);
 
-  const mojibakeRe = /├â.|├óΓé¼|├óΓÇá|├óΓÇô|├ó┼ô|├ó┼í|├é┬╖|├é /gu;
+  const mojibakeRe = /├â.|├óΓé¼|├óΓÇá|├óΓÇô|├ó┼ô|├ó┼í|├é·|├é |┬╖|ΓÇ[ªóö£¥ô]|Γ£[ôò]|Γù[ïÉÅ]|Γå[ÆùÉæö]|Γû[╛▓╝]/gu;
   for (const [name, content] of [['index.html', html], ['app.js', appJs], ['github-panel.js', ghJs], ['styles.css', css]]) {
     const matches = content.match(mojibakeRe) || [];
     assert.equal(matches.length, 0, `Mojibake detected in ${name}: ${matches.slice(0, 5).join(', ')}`);
@@ -633,6 +633,60 @@ test('Rejected high-priority VRAM reservation leaves active slot, monitor flag, 
     if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
   } finally {
     fs.rmSync(linkDir, { recursive: true, force: true });
+  }
+});
+
+test('DTCG token alignment, dark-ink rule, and reduced-motion contract', () => {
+  const html = fs.readFileSync(path.join(STUDIO_ROOT, 'public', 'index.html'), 'utf8');
+  const tokensCss = fs.readFileSync(path.join(STUDIO_ROOT, 'public', 'tokens.css'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(STUDIO_ROOT, 'public', 'styles.css'), 'utf8');
+
+  const tokensIdx = html.indexOf('/tokens.css?v=641');
+  const stylesIdx = html.indexOf('/styles.css?v=641');
+  assert.ok(tokensIdx !== -1 && stylesIdx !== -1 && tokensIdx < stylesIdx, 'tokens.css must load before styles.css with matching cache-buster');
+  assert.equal(/<(?:link|script)[^>]+https?:\/\//iu.test(html), false, 'index.html must not reference external CDN assets');
+
+  for (const hex of ['#03090D', '#07141C', '#101F29', '#234552', '#417588', '#488095', '#E5F4FA', '#92ACB9', '#55E5FF', '#B5ADFF', '#44E59B', '#FFB547', '#FF8F9E']) {
+    assert.ok(tokensCss.includes(hex), `tokens.css missing canonical DTCG value ${hex}`);
+  }
+  assert.ok(tokensCss.includes('--aios-ink-on-accent: #03090D;'));
+  assert.match(stylesCss, /\.btn-primary\s*\{[^}]*color:\s*var\(--ink-on-accent\)/u);
+  assert.ok(stylesCss.includes('prefers-reduced-motion: reduce'));
+  assert.ok(stylesCss.includes('tabular-nums'));
+  assert.ok(stylesCss.includes('outline-offset:'));
+  assert.equal(stylesCss.includes('backdrop-filter: blur('), false, 'Cinematic blur must stay off by default in Studio');
+});
+
+test('Read-only Studio CTO endpoints expose bootstrap, metrics, and cached brief with validation', async () => {
+  const { app } = await import('../server.js');
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    const bootResp = await fetch(`${base}/api/cto/bootstrap`);
+    assert.equal(bootResp.status, 200);
+    const boot = await bootResp.json();
+    assert.equal(boot.ci_status, 'UNKNOWN');
+    assert.equal(boot.approval_status, 'UNKNOWN');
+    assert.ok(boot.branch && boot.commit);
+
+    const metricsResp = await fetch(`${base}/api/cto/metrics?limit=10`);
+    assert.equal(metricsResp.status, 200);
+    const metrics = await metricsResp.json();
+    assert.ok(metrics.status === 'PRESENT' || metrics.status === 'MISSING');
+    assert.equal(metrics.ci_status, 'UNKNOWN');
+
+    const badBrief = await fetch(`${base}/api/cto/brief`);
+    assert.equal(badBrief.status, 400);
+
+    const briefResp = await fetch(`${base}/api/cto/brief?objective=hardware`);
+    assert.equal(briefResp.status, 200);
+    const brief = await briefResp.json();
+    assert.equal(typeof brief.cache_hit, 'boolean');
+    assert.equal(brief.project.ci_status, 'UNKNOWN');
+  } finally {
+    server.close();
   }
 });
 

@@ -107,7 +107,7 @@
       if (conclusion === 'skipped' || conclusion === 'neutral') return ['Skipped', ''];
       return [conclusion || 'Done', 'warn'];
     }
-    if (status === 'in_progress') return ['RunningΓÇª', 'warn'];
+    if (status === 'in_progress') return ['Running…', 'warn'];
     if (status === 'queued' || status === 'waiting') return ['Queued', 'info'];
     return [status || 'Idle', ''];
   }
@@ -177,7 +177,7 @@
     if (signInBtn) {
       signInBtn.classList.toggle('hidden', connected);
       signInBtn.disabled = state.connecting;
-      signInBtn.textContent = state.connecting ? 'ConnectingΓÇª' : 'Sign in with GitHub';
+      signInBtn.textContent = state.connecting ? 'Connecting…' : 'Sign in with GitHub';
     }
     if (signOutBtn) {
       signOutBtn.classList.toggle('hidden', !connected);
@@ -238,7 +238,7 @@
       if (!res || !res.ok || !res.url) {
         state.connecting = false;
         updateAuthControls();
-        showToast(res?.error || 'Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in Settings ΓåÆ Secrets first.');
+        showToast(res?.error || 'Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in Settings → Secrets first.');
         const banner = document.getElementById('gh-setup-banner');
         if (banner) {
           banner.classList.remove('hidden');
@@ -379,9 +379,9 @@
         banner.innerHTML = `
           <div class="gh-setup-head"><strong>First-time GitHub Sign-In Setup</strong><span class="hint">One-time step (no token permissions to pick!)</span></div>
           <ol class="gh-setup-steps">
-            <li>Open <a class="gh-link" href="https://github.com/settings/developers" target="_blank" rel="noopener noreferrer">GitHub Developer Settings Γåù</a> ΓåÆ <strong>OAuth Apps</strong> ΓåÆ <strong>New OAuth App</strong>.</li>
+            <li>Open <a class="gh-link" href="https://github.com/settings/developers" target="_blank" rel="noopener noreferrer">GitHub Developer Settings ↗</a> → <strong>OAuth Apps</strong> → <strong>New OAuth App</strong>.</li>
             <li>Paste this Authorization callback URL:<div class="gh-callback-row mt-xs"><code>${esc(cbUrl)}</code><button type="button" class="btn-soft" data-gh-copy-callback="1">Copy URL</button></div></li>
-            <li>Generate a client secret, then add <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code> in <strong>Settings ΓåÆ Secrets</strong>.</li>
+            <li>Generate a client secret, then add <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code> in <strong>Settings → Secrets</strong>.</li>
             <li>Click <strong>Sign in with GitHub</strong> above to unlock workflow controls, job logs, CodeQL alerts, draft PRs, and CodeRabbit commands.</li>
           </ol>
           ${notice ? `<div class="hint mt-xs">Current status: ${esc(notice)}</div>` : ''}`;
@@ -480,7 +480,7 @@
         badge.className = `meta-item ${cls}`;
       }
       if (meta) {
-        meta.textContent = `Latest: ${latest.name} (#${latest.run_number || latest.id}) on ${latest.head_branch}@${latest.head_sha} ┬╖ ${fmtAgo(latest.updated_at)}`;
+        meta.textContent = `Latest: ${latest.name} (#${latest.run_number || latest.id}) on ${latest.head_branch}@${latest.head_sha} · ${fmtAgo(latest.updated_at)}`;
       }
     } else if (ov.runs_error) {
       if (topPill) {
@@ -489,7 +489,7 @@
       }
       if (meta) meta.textContent = ov.runs_error;
     } else if (meta) {
-      meta.textContent = `${ov.repo} ┬╖ No recent workflow runs found.`;
+      meta.textContent = `${ov.repo} · No recent workflow runs found.`;
     }
   }
 
@@ -497,14 +497,14 @@
     const jobs = state.runJobs.get(runId);
     const artifacts = state.runArtifacts.get(runId);
     const jobsBody = !jobs
-      ? '<div class="hint">Loading jobsΓÇª</div>'
+      ? '<div class="hint">Loading jobs…</div>'
       : !jobs.length
         ? '<div class="hint">No jobs reported for this run.</div>'
         : jobs.map((j) => {
             const [jLabel, jCls] = statusPill(j.status, j.conclusion);
             const stepsHtml = (j.steps || []).map((s) => {
               const [, sCls] = statusPill(s.status, s.conclusion);
-              const dot = s.conclusion === 'success' ? 'Γ£ô' : s.conclusion === 'failure' ? 'Γ£ò' : s.status === 'in_progress' ? 'ΓùÅ' : 'Γùï';
+              const dot = s.conclusion === 'success' ? '✓' : s.conclusion === 'failure' ? '✕' : s.status === 'in_progress' ? '●' : '○';
               return `<div class="ci-step-row ${s.status === 'in_progress' ? 'active' : ''}"><span><span class="gh-step-dot ${sCls}">${dot}</span> ${esc(s.name)}</span><span class="tnum">${esc(fmtDur(s.duration_s))}</span></div>`;
             }).join('');
             return `
@@ -530,7 +530,7 @@
               const aUrl = safeUrl(a.download_url);
               const lbl = `${a.name} (${fmtBytes(a.size_bytes)})${a.expired ? ' [expired]' : ''}`;
               return aUrl && !a.expired
-                ? `<a class="pill info gh-link-pill" href="${esc(aUrl)}" target="_blank" rel="noopener noreferrer">${esc(lbl)} Γåù</a>`
+                ? `<a class="pill info gh-link-pill" href="${esc(aUrl)}" target="_blank" rel="noopener noreferrer">${esc(lbl)} ↗</a>`
                 : `<span class="pill">${esc(lbl)}</span>`;
             })
             .join('')}</div></div>`;
@@ -585,8 +585,8 @@
 
       const latestUrl = latest ? safeUrl(latest.html_url) : '';
       const latestHtml = latest
-        ? `<div class="hint mt-xs">Last: ${esc(latest.head_branch)}@${esc(latest.head_sha)} ΓÇó ${esc(fmtAgo(latest.updated_at))}${
-            latestUrl ? ` ΓÇó <a class="gh-link" href="${esc(latestUrl)}" target="_blank" rel="noopener noreferrer">Open Γåù</a>` : ''
+        ? `<div class="hint mt-xs">Last: ${esc(latest.head_branch)}@${esc(latest.head_sha)} • ${esc(fmtAgo(latest.updated_at))}${
+            latestUrl ? ` • <a class="gh-link" href="${esc(latestUrl)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''
           }</div>`
         : '<div class="hint mt-xs">No runs recorded yet.</div>';
 
@@ -653,7 +653,7 @@
                 <span class="gh-mono-dim">#${esc(r.run_number || r.id)}</span>
               </div>
               <div class="radar-sub">
-                <code>${esc(r.head_branch)}</code> @ <code>${esc(r.head_sha)}</code> ΓÇó ${esc(r.event || 'event')} ΓÇó ${esc(r.display_title || '')} ΓÇó ${esc(fmtAgo(r.updated_at))}
+                <code>${esc(r.head_branch)}</code> @ <code>${esc(r.head_sha)}</code> • ${esc(r.event || 'event')} • ${esc(r.display_title || '')} • ${esc(fmtAgo(r.updated_at))}
               </div>
             </div>
             <div class="inline-group">
@@ -663,7 +663,7 @@
               ${isFailed ? `<button type="button" class="btn-soft" data-gh-fail-log="${esc(r.id)}" ${hasToken ? '' : 'disabled'}>Failing Log</button>` : ''}
               ${isFailed ? `<button type="button" class="btn-soft" data-gh-rerun-failed="${esc(r.id)}" ${hasToken ? '' : 'disabled'}>Rerun Failed</button>` : ''}
               ${!isActive ? `<button type="button" class="btn-soft" data-gh-rerun="${esc(r.id)}" ${hasToken ? '' : 'disabled'}>Rerun</button>` : ''}
-              ${runUrl ? `<a class="btn-soft gh-link-btn" href="${esc(runUrl)}" target="_blank" rel="noopener noreferrer">GitHub Γåù</a>` : ''}
+              ${runUrl ? `<a class="btn-soft gh-link-btn" href="${esc(runUrl)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ''}
             </div>
           </div>
           ${detailHtml}
@@ -698,7 +698,7 @@
               ${pr.draft ? '<span class="pill indigo">Draft</span>' : '<span class="pill info">Ready</span>'}
             </div>
             <div class="radar-sub">
-              <code>${esc(pr.head_ref)}</code> ΓåÆ <code>${esc(pr.base_ref)}</code> ΓÇó @${esc(pr.user)} ΓÇó updated ${esc(fmtAgo(pr.updated_at))}
+              <code>${esc(pr.head_ref)}</code> → <code>${esc(pr.base_ref)}</code> • @${esc(pr.user)} • updated ${esc(fmtAgo(pr.updated_at))}
             </div>
             <div class="inline-group mt-xs">
               ${sourcePill('CI', ss.ci || 'none')}
@@ -708,8 +708,8 @@
             </div>
           </div>
           <div class="inline-group">
-            <button type="button" class="btn-soft" data-gh-inspect-pr="${esc(pr.number)}">${selected ? 'RefreshingΓÇª' : 'Inspect &amp; Bots'}</button>
-            ${prUrl ? `<a class="btn-soft gh-link-btn" href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer">GitHub Γåù</a>` : ''}
+            <button type="button" class="btn-soft" data-gh-inspect-pr="${esc(pr.number)}">${selected ? 'Refreshing…' : 'Inspect &amp; Bots'}</button>
+            ${prUrl ? `<a class="btn-soft gh-link-btn" href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ''}
           </div>
         </div>`;
     }).join('');
@@ -745,7 +745,7 @@
                   <span>${esc(it.name)}</span>
                   <span class="inline-group">
                     <span class="pill ${cls}">${esc(it.conclusion || it.status)}</span>
-                    ${url ? `<a class="gh-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Γåù</a>` : ''}
+                    ${url ? `<a class="gh-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">↗</a>` : ''}
                   </span>
                 </div>`;
             }).join('')}
@@ -771,7 +771,7 @@
           ...(details.inline_comments || []).slice(0, 8).map((c) => `
             <div class="gh-comment ${c.is_coderabbit ? 'cr' : c.is_deepsource ? 'ds' : ''}">
               <div class="row-between">
-                <strong>${esc(c.user)} ΓÇó <code>${esc(c.path)}${c.line ? `:${esc(c.line)}` : ''}</code></strong>
+                <strong>${esc(c.user)} • <code>${esc(c.path)}${c.line ? `:${esc(c.line)}` : ''}</code></strong>
                 <span class="hint">${esc(fmtAgo(c.created_at))}</span>
               </div>
               <pre class="gh-comment-body mt-xs">${esc(c.body)}</pre>
@@ -796,8 +796,8 @@
       <div class="row-between">
         <div>
           <h3>PR #${esc(pr.number)}: ${esc(pr.title)}</h3>
-          <div class="hint"><code>${esc(pr.head_ref)}</code>@${esc(pr.head_sha)} ΓåÆ <code>${esc(pr.base_ref)}</code> ΓÇó Mergeable: <strong>${esc(pr.mergeable_state)}</strong>${
-            prUrl ? ` ΓÇó <a class="gh-link" href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer">Open on GitHub Γåù</a>` : ''
+          <div class="hint"><code>${esc(pr.head_ref)}</code>@${esc(pr.head_sha)} → <code>${esc(pr.base_ref)}</code> • Mergeable: <strong>${esc(pr.mergeable_state)}</strong>${
+            prUrl ? ` • <a class="gh-link" href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a>` : ''
           }</div>
         </div>
         <button type="button" class="btn-soft" id="btn-gh-close-pr-inspector">Close</button>
@@ -863,11 +863,11 @@
         <div class="radar-row">
           <div class="radar-main">
             <div class="radar-title">#${esc(a.number)} ${esc(a.description || a.rule_id)}</div>
-            <div class="radar-sub"><code>${esc(a.path)}${a.line ? `:${esc(a.line)}` : ''}</code> ΓÇó ${esc(a.rule_id)} ΓÇó ${esc(a.tool)}</div>
+            <div class="radar-sub"><code>${esc(a.path)}${a.line ? `:${esc(a.line)}` : ''}</code> • ${esc(a.rule_id)} • ${esc(a.tool)}</div>
           </div>
           <div class="inline-group">
             <span class="pill ${sevCls}">${esc(a.severity)}</span>
-            ${url ? `<a class="btn-soft gh-link-btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">View Γåù</a>` : ''}
+            ${url ? `<a class="btn-soft gh-link-btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">View ↗</a>` : ''}
           </div>
         </div>`;
     }).join('');
@@ -889,7 +889,7 @@
     if (logDet) logDet.open = true;
     if (meta) {
       meta.textContent = `Job: ${state.logState.jobName || state.logState.jobId} (ID ${state.logState.jobId})${
-        state.logState.truncated ? ' ΓÇó showing last 1,200 lines' : ''
+        state.logState.truncated ? ' • showing last 1,200 lines' : ''
       }`;
     }
     if (stats) {
@@ -927,7 +927,7 @@
         <div class="radar-row">
           <div class="radar-main">
             <div class="radar-title">${esc(t.id)}: ${esc(t.title)}</div>
-            <div class="radar-sub">${esc(t.tier)} ΓÇó <code>${esc(t.target_file)}</code></div>
+            <div class="radar-sub">${esc(t.tier)} • <code>${esc(t.target_file)}</code></div>
           </div>
           <span class="pill ${t.status === 'ready_for_github' ? 'ok' : t.status === 'needs_cloud_ci' ? 'warn' : 'bad'}">${esc(String(t.status || '').replace(/_/g, ' ').toUpperCase())}</span>
         </div>`).join('');
@@ -992,7 +992,7 @@
     state.logState = {
       jobId,
       jobName: jobName || '',
-      lines: ['Loading real GitHub Actions job logsΓÇª'],
+      lines: ['Loading real GitHub Actions job logs…'],
       errorCount: 0,
       warningCount: 0,
       truncated: false,
@@ -1303,7 +1303,7 @@
         if (bodyEl) {
           const lines = [
             '## Summary',
-            rd ? `- Readiness: **${rd.overall_pct}%** (Before Boot: ${rd.phases?.before_boot?.pct ?? 0}% ┬╖ After Boot: ${rd.phases?.after_boot?.pct ?? 0}%)` : '- Studio sprint update',
+            rd ? `- Readiness: **${rd.overall_pct}%** (Before Boot: ${rd.phases?.before_boot?.pct ?? 0}% · After Boot: ${rd.phases?.after_boot?.pct ?? 0}%)` : '- Studio sprint update',
             rd?.separation?.clean ? '- Repo boundary: 0 Studio files in `os/Containerfile`' : '- Check `os/Containerfile` separation',
             ...(passed.length ? ['', '## Recent Passed Tickets', ...passed.map((t) => `- ${t.id}: ${t.title}`)] : []),
           ];
@@ -1328,7 +1328,7 @@
         return;
       }
       if (btn) btn.disabled = true;
-      if (msg) msg.textContent = 'Creating draft PRΓÇª';
+      if (msg) msg.textContent = 'Creating draft PR…';
       try {
         const res = await api('/api/github/pulls', { title, head, base, body });
         if (res.ok) {

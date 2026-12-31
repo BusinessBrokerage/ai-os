@@ -95,3 +95,14 @@ class ContainerfileChecks(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(reason, result.stderr)
                     self.assertEqual(fixture.read_bytes(), data)
+
+    def test_fast_plan_selects_affected_scope_and_falls_back_on_core_files(self):
+        cto_plan = validate._select_fast_plan(["tools/ai_forge/cto/core.py"])
+        self.assertFalse(cto_plan["full_fallback"])
+        self.assertEqual(cto_plan["forge_modules"], ["tools.ai_forge.tests.test_cto"])
+        self.assertFalse(cto_plan["rust"])
+        self.assertFalse(cto_plan["studio"])
+
+        fallback_plan = validate._select_fast_plan(["Cargo.toml"])
+        self.assertTrue(fallback_plan["full_fallback"])
+        self.assertTrue(validate._select_fast_plan(None)["full_fallback"])

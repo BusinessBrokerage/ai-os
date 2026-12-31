@@ -1,0 +1,650 @@
+"""Regression tests for the advisory CTO and local checkpoint store."""
+
+import contextlib
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+from tools.ai_forge import cli
+from tools.ai_forge.cto import CTO, CheckpointManager, CTOError
+
+
+class TestCTO(unittest.TestCase):
+    _seed_tmp: tempfile.TemporaryDirectory[str]
+    _seed_repo: pathlib.Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._seed_tmp = tempfile.TemporaryDirectory()
+        cls._seed_repo = pathlib.Path(cls._seed_tmp.name) / "seed"
+        cls._seed_repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=cls._seed_repo, check=True, capture_output=True)
+        (cls._seed_repo / "AGENTS.md").write_text("Project rules\n", encoding="utf-8")
+        (cls._seed_repo / "llms.txt").write_text("Project invariants\n", encoding="utf-8")
+        (cls._seed_repo / "tracked.txt").write_text("original\n", encoding="utf-8")
+        subprocess.run(["git", "add", "AGENTS.md", "llms.txt", "tracked.txt"], cwd=cls._seed_repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=CTO Test", "-c", "user.email=cto@example.invalid", "commit", "-qm", "initial"],
+            cwd=cls._seed_repo,
+            check=True,
+            capture_output=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._seed_tmp.cleanup()
+
+    def setUp(self) -> None:
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = pathlib.Path(self.tmp) / "repo"
+        shutil.copytree(self._seed_repo, self.root)
+        self.state = pathlib.Path(self.tmp) / "state"
+        self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(self.state)}))
+        self.cto = CTO(self.root)
+        self.manager = CheckpointManager(self.cto)
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def run_cli(self, *args: str) -> tuple[int, dict]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = cli.main(["cto", *args, "--root", str(self.root)])
+        return code, json.loads(output.getvalue())
+
+    def test_clean_bootstrap_is_read_only_and_unknowns_are_explicit(self) -> None:
+        state = self.cto.bootstrap()
+        self.assertTrue(state.working_tree_clean)
+        self.assertEqual(state.as_dict()["ci_status"], "UNKNOWN")
+        self.assertEqual(state.as_dict()["approval_status"], "UNKNOWN")
+        self.assertFalse(self.state.exists())
+        self.assertFalse((self.root / ".cto").exists())
+        self.assertEqual(self.cto.bootstrap().worktree_fingerprint, state.worktree_fingerprint)
+
+    def test_cli_dispatch_does_not_initialize_forge_or_mutate_argv(self) -> None:
+        before = sys.argv[:]
+        with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")):
+            code, result = self.run_cli("bootstrap")
+        self.assertEqual(code, 0)
+        self.assertTrue(result["working_tree_clean"])
+        self.assertEqual(before, sys.argv)
+        self.assertFalse(self.state.exists())
+
+    def test_bootstrap_and_brief_include_checkpoint_metadata_without_private_note(self) -> None:
+        self.manager.create_from_state(note="Private agent handoff")
+        for command in (("bootstrap",), ("brief", "Review hardware")):
+            code, result = self.run_cli(*command)
+            self.assertEqual(code, 0)
+            self.assertEqual(result["checkpoint"]["status"], "CURRENT")
+            self.assertNotIn("Private agent handoff", json.dumps(result))
+
+    def test_real_forge_entrypoint_dispatches_cto(self) -> None:
+        entry = pathlib.Path(__file__).resolve().parents[2] / "ai-forge.py"
+        result = subprocess.run(
+            [sys.executable, str(entry), "cto", "bootstrap", "--root", str(self.root)],
+            cwd=self.root, capture_output=True, text=True, check=True,
+        )
+        self.assertTrue(json.loads(result.stdout)["working_tree_clean"])
+        self.assertFalse(self.state.exists())
+
+    def test_dirty_to_dirty_untracked_content_invalidates_checkpoint(self) -> None:
+        target = self.root / "untracked.txt"
+        target.write_text("first", encoding="utf-8")
+        self.assertFalse(self.cto.bootstrap().working_tree_clean)
+        self.manager.create_from_state()
+        self.assertEqual(self.manager.verify()["status"], "CURRENT")
+        target.write_text("other", encoding="utf-8")
+        report = self.manager.verify()
+        self.assertEqual(report["status"], "STALE")
+        self.assertIn("worktree_fingerprint", report["stale_fields"])
+
+    def test_staged_changes_invalidate_even_when_worktree_stays_dirty(self) -> None:
+        target = self.root / "tracked.txt"
+        target.write_text("first\n", encoding="utf-8")
+        self.git("add", "tracked.txt")
+        target.write_text("second\n", encoding="utf-8")
+        self.manager.create_from_state()
+        self.git("add", "tracked.txt")
+        target.write_text("second\nchanged\n", encoding="utf-8")
+        report = self.manager.verify()
+        self.assertEqual(report["status"], "STALE")
+        self.assertIn("worktree_fingerprint", report["stale_fields"])
+
+    def test_policy_change_invalidates_cached_evidence(self) -> None:
+        self.manager.create_from_state()
+        (self.root / "AGENTS.md").write_text("Different rules\n", encoding="utf-8")
+        report = self.manager.verify()
+        self.assertEqual(report["status"], "STALE")
+        self.assertIn("policy_hashes", report["stale_fields"])
+
+    def test_notes_are_unverified_private_by_default_and_carried_forward(self) -> None:
+        secret = "User-supplied takeover context"
+        self.manager.create_from_state(note=secret)
+        report = self.manager.verify()
+        self.assertEqual(report["handoff"]["trust"], "USER_SUPPLIED_UNVERIFIED")
+        self.assertNotIn(secret, json.dumps(self.manager.export()))
+        self.assertIn(secret, json.dumps(self.manager.export(include_note=True)))
+        (self.root / "tracked.txt").write_text("changed\n", encoding="utf-8")
+        self.manager.create_from_state()
+        report = self.manager.verify(show_note=True)
+        self.assertEqual(report["status"], "CURRENT")
+        self.assertEqual(report["handoff"]["context"], "CHANGED_SINCE_IMPORT")
+        self.assertEqual(report["handoff"]["text"], secret)
+
+    def test_checkpoint_history_survives_concurrent_writers(self) -> None:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [executor.submit(self.manager.create_from_state) for _ in range(4)]
+            ids = [future.result()["id"] for future in futures]
+        self.assertEqual(len(set(ids)), 4)
+        with contextlib.closing(sqlite3.connect(self.manager.db_path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0], 4)
+        self.assertEqual(self.manager.verify()["status"], "CURRENT")
+
+    def test_missing_and_invalid_repository_fail_closed(self) -> None:
+        code, missing = self.run_cli("resume")
+        self.assertEqual(code, 1)
+        self.assertEqual(missing["status"], "MISSING")
+        self.assertFalse(self.state.exists())
+        with self.assertRaises(CTOError):
+            CTO(pathlib.Path(self.tmp)).bootstrap()
+
+    def test_large_changed_files_are_not_silently_certified(self) -> None:
+        (self.root / "large.txt").write_bytes(b"abcdef")
+        with patch("tools.ai_forge.cto.core.MAX_CHANGED_FILE_BYTES", 5), self.assertRaises(CTOError):
+            self.manager.create_from_state()
+        self.assertFalse(self.state.exists())
+
+    def test_existing_legacy_checkpoint_is_not_overwritten_or_trusted(self) -> None:
+        legacy = self.root / ".cto" / "checkpoint.json"
+        legacy.parent.mkdir()
+        legacy.write_text('{"existing":"preserve"}', encoding="utf-8")
+        self.assertEqual(self.manager.verify()["status"], "MISSING")
+        self.manager.create_from_state(note="new explicit handoff")
+        self.assertEqual(legacy.read_text(encoding="utf-8"), '{"existing":"preserve"}')
+
+    def test_cli_export_requires_opt_in_and_refuses_overwrite(self) -> None:
+        note = pathlib.Path(self.tmp) / "note.txt"
+        note.write_text("Private note", encoding="utf-8")
+        code, _ = self.run_cli("checkpoint", "--note-file", str(note))
+        self.assertEqual(code, 0)
+        code, package = self.run_cli("export")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Private note", json.dumps(package))
+        destination = pathlib.Path(self.tmp) / "export.json"
+        code, _ = self.run_cli("export", "--out", str(destination))
+        self.assertEqual(code, 0)
+        previous = destination.read_text(encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["cto", "export", "--root", str(self.root), "--out", str(destination)])
+        self.assertEqual(code, 2)
+        self.assertEqual(destination.read_text(encoding="utf-8"), previous)
+
+    def test_corrupt_store_never_reports_current(self) -> None:
+        self.manager.create_from_state()
+        conn = sqlite3.connect(self.manager.db_path)
+        with contextlib.closing(conn), conn:
+            conn.execute("UPDATE checkpoints SET payload = ?", ("not json",))
+        with self.assertRaises(CTOError):
+            self.manager.verify()
+
+    def test_history_lists_retained_checkpoints_and_hides_notes_by_default(self) -> None:
+        code, empty = self.run_cli("history")
+        self.assertEqual(code, 0)
+        self.assertEqual(empty["status"], "MISSING")
+        self.assertEqual(empty["total_checkpoints"], 0)
+        self.manager.create_from_state(note="First secret note")
+        (self.root / "tracked.txt").write_text("step 2\n", encoding="utf-8")
+        self.manager.create_from_state(note="Second secret note")
+        (self.root / "tracked.txt").write_text("step 3\n", encoding="utf-8")
+        self.manager.create_from_state()
+        code, hist = self.run_cli("history", "--limit", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(hist["status"], "PRESENT")
+        self.assertEqual(hist["total_checkpoints"], 3)
+        self.assertEqual([item["id"] for item in hist["checkpoints"]], [3, 2])
+        self.assertNotIn("Second secret note", json.dumps(hist))
+        self.assertTrue(hist["checkpoints"][0]["handoff_present"])
+        code, with_notes = self.run_cli("history", "--limit", "2", "--show-note")
+        self.assertEqual(code, 0)
+        self.assertIn("Second secret note", json.dumps(with_notes))
+        for bad_limit in (0, -1, 501):
+            with self.assertRaises(CTOError):
+                self.manager.history(limit=bad_limit)
+        with self.assertRaises(TypeError):
+            self.manager.history(limit=True)
+
+    def test_task_briefing_routes_existing_anchors_and_error_ledger_offline(self) -> None:
+        adr_dir = self.root / "docs" / "adr"
+        adr_dir.mkdir(parents=True)
+        (adr_dir / "002-hardware-and-model-matrix.md").write_text("# ADR-002\n", encoding="utf-8")
+        (self.root / "docs" / "ERROR_LEDGER.md").write_text(
+            "| Sev | Issue | Cause | Fix | Check |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| P1 | VRAM yield timeout on RTX GPU | slow unload | fixed 500ms timeout | test_yield |\n",
+            encoding="utf-8",
+        )
+        (self.root / "llms.txt").write_text(
+            "- VRAM_CAP_INTERNAL: 5300 MB max on RTX 3060.\n- OTHER: unrelated.\n",
+            encoding="utf-8",
+        )
+        code, briefing = self.run_cli("brief", "Check RTX VRAM yield benchmark")
+        self.assertEqual(code, 0)
+        self.assertEqual(briefing["enforcement"], "ADVISORY_ONLY")
+        self.assertEqual(briefing["project"]["ci_status"], "UNKNOWN")
+        onboarding = briefing["onboarding"]
+        self.assertIn("hardware_and_models", onboarding["matched_topics"])
+        self.assertIn("docs/adr/002-hardware-and-model-matrix.md", onboarding["relevant_files"])
+        self.assertIn("benchmarks/models.manifest.json", onboarding["missing_expected_files"])
+        self.assertEqual(onboarding["error_ledger_matches"][0]["citation"], "docs/ERROR_LEDGER.md:3")
+        self.assertEqual(len(onboarding["invariant_matches"]), 1)
+
+    def test_bootstrap_reports_sibling_worktrees_read_only_without_breaking_staleness(self) -> None:
+        sibling = pathlib.Path(self.tmp) / "sibling-wt"
+        self.git("worktree", "add", str(sibling), "-b", "sibling-branch")
+        try:
+            state = self.cto.bootstrap()
+            self.assertEqual(len(state.worktrees), 2)
+            current_entries = [w for w in state.worktrees if w["current"]]
+            sibling_entries = [w for w in state.worktrees if not w["current"]]
+            self.assertEqual(len(current_entries), 1)
+            self.assertEqual(sibling_entries[0]["branch"], "sibling-branch")
+            self.assertFalse(self.state.exists())
+            self.manager.create_from_state()
+        finally:
+            self.git("worktree", "remove", "--force", str(sibling))
+        self.assertEqual(self.manager.verify()["status"], "CURRENT")
+
+    def test_review_pack_verifies_line_numbers_and_writes_no_overwrite(self) -> None:
+        (self.root / "tracked.txt").write_text("original\nadded line\n", encoding="utf-8")
+        (self.root / "new_file.txt").write_text("hello world\n", encoding="utf-8")
+        (self.root / "llms.txt").unlink()
+        self.git("add", "-A")
+        self.git("-c", "user.name=CTO Test", "-c", "user.email=cto@example.invalid", "commit", "-qm", "second")
+
+        code, pack = self.run_cli("review-pack", "--base", "HEAD~1", "--head", "HEAD")
+        self.assertEqual(code, 0)
+        self.assertEqual(pack["files_changed"], 3)
+        self.assertGreater(pack["verified_lines"], 0)
+        self.assertGreater(pack["estimated_tokens"], 0)
+        self.assertEqual(pack["ci_status"], "UNKNOWN")
+        self.assertIn("   1| original", pack["markdown"])
+        self.assertIn("   2|+added line", pack["markdown"])
+        self.assertIn("   1|+hello world", pack["markdown"])
+        self.assertIn("    |-Project invariants", pack["markdown"])
+
+        out_path = pathlib.Path(self.tmp) / "review_pack.md"
+        code, meta = self.run_cli("review-pack", "--base", "HEAD~1", "--head", "HEAD", "--out", str(out_path))
+        self.assertEqual(code, 0)
+        self.assertEqual(meta["files_changed"], 3)
+        self.assertNotIn(b"\r", out_path.read_bytes())
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            dup_code = cli.main(["cto", "review-pack", "--base", "HEAD~1", "--out", str(out_path), "--root", str(self.root)])
+        self.assertEqual(dup_code, 2)
+        with contextlib.redirect_stderr(io.StringIO()):
+            bad_code = cli.main(["cto", "review-pack", "--base=--not-a-ref", "--root", str(self.root)])
+        self.assertEqual(bad_code, 2)
+
+    def test_repo_onboarding_docs_have_no_drift(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        llms_text = (repo_root / "llms.txt").read_text(encoding="utf-8")
+        self.assertNotIn("currently targets :8795", llms_text)
+
+        in_kp = False
+        for line in llms_text.splitlines():
+            if line.startswith("KEY_PATHS:"):
+                in_kp = True
+                continue
+            if in_kp and line and not line.startswith("- "):
+                break
+            if not in_kp or not line.startswith("- "):
+                continue
+            token = line[2:].split(" ", 1)[0].strip()
+            match = re.match(r"^(.+?)\{([^}]+)\}(.*)$", token)
+            paths = [f"{match.group(1)}{p}{match.group(3)}" for p in match.group(2).split(",")] if match else [token]
+            for rel in paths:
+                self.assertTrue((repo_root / rel).exists(), f"llms.txt KEY_PATHS missing: {rel}")
+
+        for adr in sorted((repo_root / "docs" / "adr").glob("0*.md")):
+            rel = adr.relative_to(repo_root).as_posix()
+            self.assertIn(rel, llms_text, f"ADR not indexed in llms.txt: {rel}")
+
+        for stub in ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"):
+            raw = (repo_root / stub).read_bytes()
+            self.assertNotIn(b"\r", raw, f"CR found in {stub}")
+            text = raw.decode("utf-8")
+            self.assertIn("llms.txt", text, f"{stub} must point to llms.txt")
+            self.assertIn("cto brief", text, f"{stub} must point to cto brief")
+
+    def test_router_uses_display_aware_vram_cap_and_no_gpu_residency(self) -> None:
+        from tools.ai_forge.router import RouterExpert
+
+        self.assertFalse(hasattr(RouterExpert, "RESIDENT_MODEL_ID"))
+        self.assertEqual(RouterExpert._resolve_vram_cap_mb(None, external_monitor=False), 5300)
+        self.assertEqual(RouterExpert._resolve_vram_cap_mb(None, external_monitor=True), 4800)
+        with self.assertRaises(ValueError):
+            RouterExpert._resolve_vram_cap_mb(0)
+        with self.assertRaises(TypeError):
+            RouterExpert._resolve_vram_cap_mb(True)  # type: ignore[arg-type]
+
+        router = RouterExpert(self.root)
+        fake_rec = {
+            "route": "unknown_cloud_route",
+            "model_id": "none",
+            "endpoint": "",
+            "vram_mb": 0,
+            "available": True,
+        }
+        with patch.object(router, "route_ticket", return_value=fake_rec):
+            rejected = router.execute_routed_ticket("T-999")
+        self.assertEqual(rejected["status"], "route_rejected")
+
+    def test_batch_optimized_rejects_unknown_routes_and_overlaps_cpu_gpu(self) -> None:
+        from types import SimpleNamespace
+
+        from tools.ai_forge.engine import ForgeEngine
+
+        engine = ForgeEngine(self.root)
+        tickets = [
+            SimpleNamespace(id="T-BAD", to_dict=lambda: {"id": "T-BAD"}),
+            SimpleNamespace(id="T-CPU", to_dict=lambda: {"id": "T-CPU"}),
+            SimpleNamespace(id="T-GPU", to_dict=lambda: {"id": "T-GPU"}),
+            SimpleNamespace(id="T-STALE", to_dict=lambda: {"id": "T-STALE"}),
+        ]
+        cpu_started = threading.Event()
+        gpu_saw_cpu = {"overlap": False}
+        gpu_calls = {"T-STALE": 0}
+
+        def fake_recommend(ticket_dict: dict, **_kwargs: object) -> dict:
+            tid = ticket_dict["id"]
+            if tid == "T-BAD":
+                return {"route": "unexpected_route", "model_id": "x"}
+            if tid == "T-CPU":
+                return {"route": "cpu_router", "model_id": "cpu-m"}
+            if tid == "T-GPU":
+                return {"route": "gpu_gateway", "model_id": "gpu-m"}
+            gpu_calls["T-STALE"] += 1
+            if gpu_calls["T-STALE"] == 1:
+                return {"route": "gpu_gateway", "model_id": "gpu-m"}
+            return {"route": "cpu_router", "model_id": "cpu-m"}
+
+        def fake_run(tid: str, rec: dict, apply_changes: bool = True) -> dict:
+            _ = apply_changes
+            if tid == "T-CPU":
+                cpu_started.set()
+                threading.Event().wait(0.05)
+                return {"ticket_id": tid, "status": "ok", "route": rec["route"]}
+            gpu_saw_cpu["overlap"] = cpu_started.wait(timeout=1.0)
+            return {"ticket_id": tid, "status": "ok", "route": rec["route"]}
+
+        with (
+            patch.object(engine.queue, "next_local_pending", return_value=tickets),
+            patch.object(engine.queue, "update"),
+            patch("tools.ai_forge.engine.recommend_route_for_ticket", side_effect=fake_recommend),
+            patch.object(engine, "run_ticket_optimized", side_effect=fake_run),
+        ):
+            outcomes = engine.run_batch_optimized(limit=4, gpu_healthy=True, cpu_healthy=True, vram_cap_mb=4800)
+
+        by_id = {item["ticket_id"]: item for item in outcomes}
+        self.assertEqual(by_id["T-BAD"]["status"], "route_rejected")
+        self.assertEqual(by_id["T-STALE"]["status"], "route_revalidated_skip")
+        self.assertEqual(by_id["T-CPU"]["status"], "ok")
+        self.assertEqual(by_id["T-GPU"]["status"], "ok")
+        self.assertTrue(gpu_saw_cpu["overlap"])
+
+    def test_workstation_opencode_ports_do_not_collide_with_reserved_ports(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        cfg = json.loads((repo_root / "workstation" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
+        reserved = {1234, 3000, 8080, 8081, 12349}
+        for name, service in cfg["services"].items():
+            self.assertNotIn(service["port"], reserved, f"{name} collides with reserved port")
+        ctl_raw = (repo_root / "workstation" / "ai-os-workstation-ctl.sh").read_bytes()
+        self.assertNotIn(b"\r", ctl_raw, "CR found in workstation/ai-os-workstation-ctl.sh")
+        ctl_text = ctl_raw.decode("utf-8")
+        self.assertIn("DOCLING_PORT=5001", ctl_text)
+        self.assertIn("REPORTS_PORT=5002", ctl_text)
+        self.assertNotIn("REPORTS_PORT=3000", ctl_text)
+        self.assertEqual(cfg["services"]["aios-reports"]["port"], 5002)
+        agents_text = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("2 local attempts", agents_text)
+        self.assertNotIn("2 retries", agents_text)
+
+    def test_metrics_recording_and_summary_aggregation(self) -> None:
+        code, empty = self.run_cli("metrics")
+        self.assertEqual(code, 0)
+        self.assertEqual(empty["status"], "MISSING")
+        self.assertEqual(empty["total_entries"], 0)
+        self.assertEqual(empty["totals"]["input_tokens"], 0)
+        self.assertFalse(self.state.exists())
+
+        # Existing checkpoint store without a metrics table must still return MISSING cleanly.
+        self.manager.create_from_state()
+        code, empty_with_db = self.run_cli("metrics")
+        self.assertEqual(code, 0)
+        self.assertEqual(empty_with_db["status"], "MISSING")
+
+        code, first = self.run_cli(
+            "record-metric",
+            "--task", "Local scout extract",
+            "--tier", "tier1",
+            "--input-tokens", "400",
+            "--output-tokens", "120",
+            "--cache-read-tokens", "50",
+            "--retries", "1",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(first["id"], 1)
+        self.assertFalse(first["verified"])
+
+        code, second = self.run_cli(
+            "record-metric",
+            "--task", "Review wave 2 diff",
+            "--tier", "tier3",
+            "--input-tokens", "1200",
+            "--output-tokens", "300",
+            "--cache-read-tokens", "800",
+            "--verified",
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(second["verified"])
+
+        code, third = self.run_cli(
+            "record-metric",
+            "--task", "Scoped edit",
+            "--tier", "tier1",
+            "--input-tokens", "100",
+            "--output-tokens", "30",
+            "--verified",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(third["id"], 3)
+
+        code, summary = self.run_cli("metrics", "--limit", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["status"], "PRESENT")
+        self.assertEqual(summary["total_entries"], 3)
+        self.assertEqual(
+            summary["totals"],
+            {
+                "input_tokens": 1700,
+                "output_tokens": 450,
+                "cache_read_tokens": 850,
+                "retries": 1,
+                "verified_entries": 2,
+            },
+        )
+        self.assertEqual(summary["by_tier"]["tier1"]["entries"], 2)
+        self.assertEqual(summary["by_tier"]["tier1"]["input_tokens"], 500)
+        self.assertEqual(summary["by_tier"]["tier3"]["verified_entries"], 1)
+        self.assertEqual([row["id"] for row in summary["recent"]], [3, 2])
+        self.assertEqual(summary["ci_status"], "UNKNOWN")
+        self.assertEqual(summary["approval_status"], "UNKNOWN")
+
+        with self.assertRaises(CTOError):
+            self.manager.record_metric(
+                task="neg", tier="tier1", input_tokens=-1, output_tokens=0
+            )
+        with self.assertRaises(CTOError):
+            self.manager.record_metric(
+                task="bad tier", tier="tier9", input_tokens=0, output_tokens=0
+            )
+        with self.assertRaises(TypeError):
+            self.manager.record_metric(
+                task="bool count", tier="tier1", input_tokens=True, output_tokens=0  # type: ignore[arg-type]
+            )
+        with self.assertRaises(TypeError):
+            self.manager.metrics_summary(limit=True)  # type: ignore[arg-type]
+        with self.assertRaises(CTOError):
+            self.manager.metrics_summary(limit=0)
+
+    def test_ci_bootc_records_stage_timing_summary(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        ci_text = (repo_root / ".github" / "workflows" / "ci-bootc.yml").read_text(encoding="utf-8")
+        self.assertEqual(ci_text.count("artifact_hit=true"), 2)
+        self.assertEqual(ci_text.count("artifact_hit=false"), 2)
+        self.assertEqual(ci_text.count("build_elapsed_s"), 2)
+        self.assertEqual(ci_text.count('>> "$GITHUB_STEP_SUMMARY"'), 2)
+        self.assertEqual(ci_text.count("if: always()"), 2)
+        self.assertIn("target: verify", ci_text)
+        self.assertIn("target: os-final", ci_text)
+
+    def test_judge_expert_permanent_three_strike_lock_and_human_reset(self) -> None:
+        from tools.ai_forge.judge import JudgeExpert
+
+        judge = JudgeExpert(self.root)
+        self.assertEqual(judge.state_dir, self.state.resolve())
+        self.assertFalse(judge.is_locked())
+
+        tainted = judge.evaluate_intent("T-1", "WriteFile", taint_mask=1, is_mutating=True)
+        self.assertEqual(tainted["decision"], JudgeExpert.REQUIRE_HUMAN_APPROVAL)
+
+        judge.record_strike("T-1")
+        judge.record_strike("T-1")
+        self.assertFalse(judge.is_locked())
+        third = judge.record_strike("T-1")
+        self.assertTrue(third["locked"])
+        self.assertIsNone(third["lock_until"])
+        self.assertTrue(judge.is_locked())
+
+        # Permanent latch must remain locked regardless of clock advance.
+        with patch("tools.ai_forge.judge.time.time", return_value=9_999_999_999.0):
+            self.assertTrue(judge.is_locked())
+            blocked = judge.evaluate_intent("T-2", "ReadFile", taint_mask=0, is_mutating=False)
+            self.assertEqual(blocked["decision"], "Denied")
+
+        for bad_approver, actor in (("", "bob"), ("auto", "bob"), ("bot", "bob"), ("ai-bot", "bob"), ("alice", "alice")):
+            with self.assertRaises(ValueError, msg=(bad_approver, actor)):
+                judge.reset_strikes(approved_by=bad_approver, actor=actor)
+        self.assertTrue(judge.is_locked())
+
+        reset = judge.reset_strikes(approved_by="alice", actor="bob")
+        self.assertTrue(reset["ok"])
+        self.assertEqual(reset["approved_by"], "alice")
+        self.assertFalse(judge.is_locked())
+
+    def test_evidence_index_caches_and_invalidates_on_change(self) -> None:
+        code, miss = self.run_cli("brief", "Check RTX VRAM", "--cache")
+        self.assertEqual(code, 0)
+        self.assertFalse(miss["cache_hit"])
+        self.assertEqual(miss["project"]["ci_status"], "UNKNOWN")
+        self.assertEqual(miss["project"]["approval_status"], "UNKNOWN")
+
+        code, hit = self.run_cli("brief", "Check RTX VRAM", "--cache")
+        self.assertEqual(code, 0)
+        self.assertTrue(hit["cache_hit"])
+        self.assertEqual(hit["onboarding"], miss["onboarding"])
+
+        # Dirtying a tracked file must invalidate the fingerprinted cache key.
+        (self.root / "tracked.txt").write_text("modified\n", encoding="utf-8")
+        code, after_edit = self.run_cli("brief", "Check RTX VRAM", "--cache")
+        self.assertEqual(code, 0)
+        self.assertFalse(after_edit["cache_hit"])
+
+        with self.assertRaises(TypeError):
+            self.manager.cached_brief(123)  # type: ignore[arg-type]
+        with self.assertRaises(CTOError):
+            self.manager.cached_brief("   ")
+
+    def test_host_gpu_lease_exclusion_stale_recovery_and_release_on_error(self) -> None:
+        from tools.ai_forge.backends import (
+            HostGpuLease,
+            gpu_lease_path,
+            is_gpu_lease_active,
+        )
+
+        self.assertFalse(is_gpu_lease_active())
+        with HostGpuLease(model="qwen3.5-4b", endpoint="http://127.0.0.1:12349/v1/chat/completions", ticket_id="T-1"):
+            self.assertTrue(is_gpu_lease_active())
+            lock_file = gpu_lease_path()
+            self.assertTrue(lock_file.exists())
+            meta = json.loads(lock_file.read_text(encoding="utf-8"))
+            self.assertEqual(meta["model"], "qwen3.5-4b")
+            self.assertEqual(meta["ticket_id"], "T-1")
+            with self.assertRaises(TimeoutError), HostGpuLease(model="other", timeout_s=0.08):
+                pass
+        self.assertFalse(is_gpu_lease_active())
+        self.assertFalse(gpu_lease_path().exists())
+
+        # Exception inside lease body must always release lock file and thread lock.
+        with self.assertRaises(RuntimeError), HostGpuLease(model="boom"):
+            raise RuntimeError("simulated crash")
+        self.assertFalse(is_gpu_lease_active())
+
+        # Simulate stale lease left behind by a dead PID; next lease must recover it.
+        lock_file = gpu_lease_path()
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        lock_file.write_text(
+            json.dumps({"pid": 99999999, "token": "dead", "acquired_at": 1.0, "model": "stale"}),
+            encoding="utf-8",
+        )
+        self.assertFalse(is_gpu_lease_active())
+        self.assertFalse(lock_file.exists())
+
+    def test_batch_optimized_groups_gpu_tickets_by_model_and_revalidates(self) -> None:
+        from types import SimpleNamespace
+
+        from tools.ai_forge.engine import ForgeEngine
+
+        engine = ForgeEngine(self.root)
+        tickets = [
+            SimpleNamespace(id="G-1", to_dict=lambda: {"id": "G-1"}),
+            SimpleNamespace(id="G-2", to_dict=lambda: {"id": "G-2"}),
+            SimpleNamespace(id="G-3", to_dict=lambda: {"id": "G-3"}),
+        ]
+        model_map = {"G-1": "modelA", "G-2": "modelB", "G-3": "modelA"}
+        executed_order: list[tuple[str, str]] = []
+
+        def fake_recommend(ticket_dict: dict, **_kwargs: object) -> dict:
+            tid = ticket_dict["id"]
+            return {"route": "gpu_gateway", "model_id": model_map[tid]}
+
+        def fake_run(tid: str, rec: dict, apply_changes: bool = True) -> dict:
+            _ = apply_changes
+            executed_order.append((tid, rec["model_id"]))
+            return {"ticket_id": tid, "status": "ok", "route": rec["route"]}
+
+        with (
+            patch.object(engine.queue, "next_local_pending", return_value=tickets),
+            patch.object(engine.queue, "update"),
+            patch("tools.ai_forge.engine.recommend_route_for_ticket", side_effect=fake_recommend),
+            patch.object(engine, "run_ticket_optimized", side_effect=fake_run),
+        ):
+            outcomes = engine.run_batch_optimized(limit=3, gpu_healthy=True, cpu_healthy=False, vram_cap_mb=4800)
+
+        self.assertEqual(executed_order, [("G-1", "modelA"), ("G-3", "modelA"), ("G-2", "modelB")])
+        self.assertEqual([item["model_id"] for item in outcomes], ["modelA", "modelA", "modelB"])
+
+
+if __name__ == "__main__":
+    unittest.main()

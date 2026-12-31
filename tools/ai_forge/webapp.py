@@ -18,15 +18,20 @@ from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlparse
 
-from .backends import DryRunBackend, LocalGatewayBackend, is_gpu_lease_active, probe_gateway_pair
+from .backends import (
+    DryRunBackend,
+    LocalGatewayBackend,
+    is_gpu_lease_active,
+    probe_gateway_pair,
+)
 from .build_runner import JobManager, detect_host_capabilities
 from .discovery import (
-    RepoDiscovery,
     DEFAULT_PROJECT_SLUG,
     PROJECTS_DIR,
+    RepoDiscovery,
     list_workspaces,
     load_project,
     write_project_manifest,
@@ -56,12 +61,12 @@ _STATIC_ASSETS = {
 }
 _INLINE_HEADLESS_ASSETS = {
     "index.html": (
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<title>AI-OS Studio Headless API</title></head>"
-        "<body><h1>AI-OS Studio</h1>"
-        "<p>Mission Control UI is served exclusively by studio/ (port 3000). "
-        "This server provides headless JSON API endpoints only.</p></body></html>\n"
-    ).encode("utf-8"),
+        b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        b"<title>AI-OS Studio Headless API</title></head>"
+        b"<body><h1>AI-OS Studio</h1>"
+        b"<p>Mission Control UI is served exclusively by studio/ (port 3000). "
+        b"This server provides headless JSON API endpoints only.</p></body></html>\n"
+    ),
     "styles.css": b"/* AI-OS Studio UI migrated to studio/public/styles.css */\n",
     "app.js": b"// AI-OS Studio UI migrated to studio/public/app.js\n",
 }
@@ -456,9 +461,9 @@ def _iso_duration_s(started_at: str | None, completed_at: str | None) -> int | N
     if not started_at:
         return None
     try:
-        t0 = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+        t0 = datetime.fromisoformat(str(started_at))
         t1 = (
-            datetime.fromisoformat(str(completed_at).replace("Z", "+00:00"))
+            datetime.fromisoformat(str(completed_at))
             if completed_at
             else datetime.now(t0.tzinfo)
         )
@@ -1193,8 +1198,8 @@ def _build_pipeline_report() -> dict[str, Any]:
             cpu_model="LFM3-1.7B-Q4_K_M",
             timeout_s=0.3,
         )
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError, urllib.error.URLError) as exc:
+        _LOG.debug("pipeline gateway probe failed: %s", exc)
     gpu_healthy = bool(pair.get("gpu", {}).get("healthy", False))
     cpu_healthy = bool(pair.get("cpu", {}).get("healthy", False))
     if gpu_healthy and cpu_healthy:
@@ -1234,7 +1239,7 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
             "dry_run": True,
             "report": {
                 "aios_docling": {"port": 5001, "status": "not_configured", "cpu_pinned": True},
-                "aios_reports": {"port": 3000, "status": "not_configured", "reports_dir": "/var/lib/ai-os/reports"},
+                "aios_reports": {"port": 5002, "status": "not_configured", "reports_dir": "/var/lib/ai-os/reports"},
             },
         }
 
@@ -1275,7 +1280,7 @@ def _run_workstation_reports(root: pathlib.Path) -> dict[str, Any]:
             "dry_run": True,
             "report": {
                 "aios_docling": {"port": 5001, "status": "error", "cpu_pinned": True},
-                "aios_reports": {"port": 3000, "status": "error", "reports_dir": "/var/lib/ai-os/reports"},
+                "aios_reports": {"port": 5002, "status": "error", "reports_dir": "/var/lib/ai-os/reports"},
             },
         }
 
@@ -1830,7 +1835,7 @@ class _StudioServer(ThreadingHTTPServer):
                 current_file="",
                 summary=summary_msg,
             )
-        except Exception as exc:  # pragma: no cover - defensive guard
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:  # pragma: no cover - defensive guard
             elapsed = round(max(0.0, time.time() - t_batch_start), 1)
             self._sprint_push_event(f"⚠ Sprint interrupted: {exc}", "warn")
             self.update_sprint(
@@ -2117,7 +2122,8 @@ class _StudioServer(ThreadingHTTPServer):
                         sched = self._load_schedule()
                         sched["enabled"] = False
                         self._save_schedule(sched)
-            except Exception:  # pragma: no cover - defensive background loop
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:  # pragma: no cover - defensive background loop
+                _LOG.debug("sprint schedule tick failed: %s", exc)
                 continue
 
     def invalidate_health_cache(self) -> None:
@@ -2226,7 +2232,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         with self.server.settings_lock:
             return dict(self.server.state)
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if not self._guard_origin():
             return
         parsed = urlparse(self.path)
@@ -2243,7 +2249,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(404, {"ok": False, "error": "not found"})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         if not self._guard_origin():
             return
         try:
@@ -2613,7 +2619,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
     def _get_learning(self, _qs: dict[str, list[str]]) -> None:
         root = self.server.root
         # Check response cache first (short TTL for freshness)
-        cache_key = f"/api/learning:{str(root)}"
+        cache_key = f"/api/learning:{root!s}"
         cached_resp = _get_cached_response(cache_key)
         if cached_resp is not None:
             self._send_json(200, cached_resp)
@@ -2776,11 +2782,11 @@ class _StudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             for line in stream:
-                payload = f"data: {line}\n\n".encode("utf-8")
+                payload = f"data: {line}\n\n".encode()
                 self.wfile.write(payload)
                 self.wfile.flush()
             summary = json.dumps(self.server.jobs.get_job(job_id).to_summary())
-            self.wfile.write(f"event: done\ndata: {summary}\n\n".encode("utf-8"))
+            self.wfile.write(f"event: done\ndata: {summary}\n\n".encode())
             self.wfile.flush()
         except OSError:
             _LOG.debug("Forge job stream disconnected")
@@ -3679,14 +3685,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
                     ref,
                     "--field",
                     "ref=" + ref,
-                ]
-                + sum(
-                    [
-                        ["--field", f"{k}={v}"]
-                        for k, v in inputs.items()
-                    ],
-                    [],
-                ),
+                    *[arg for k, v in inputs.items() for arg in ("--field", f"{k}={v}")],
+                ],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -3823,7 +3823,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         _set_cached_response(cache_key, payload)
         self._send_json(200, payload)
 
-    _GET_ROUTES = {
+    _GET_ROUTES: ClassVar[dict[str, Any]] = {
         "/api/studio-id": _get_studio_id,
         "/api/ticket-stats": _get_ticket_stats,
         "/api/varlink-status": _get_varlink_status,
@@ -3855,7 +3855,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
         "/api/jobs": _get_jobs,
     }
 
-    _POST_ROUTES = {
+    _POST_ROUTES: ClassVar[dict[str, Any]] = {
         "/api/ci-trigger": _post_ci_trigger,
         "/api/ci-diagnose": _post_ci_diagnose,
         "/api/discover": _post_discover,

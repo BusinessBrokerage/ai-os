@@ -1,0 +1,254 @@
+{
+  "$schema": "https://design-tokens.org/format/v1",
+  "$description": "AI-OS canonical W3C DTCG design tokens shared by Product A (Quickshell/QML HUD) and Product B (Studio Mission Control).",
+  "color": {
+    "surface": {
+      "canvas": {
+        "$value": "#03090D",
+        "$type": "color",
+        "$description": "Primary obsidian canvas background"
+      },
+      "secondary": {
+        "$value": "#07141C",
+        "$type": "color",
+        "$description": "Secondary surface and flat input field background"
+      },
+      "panel": {
+        "$value": "#101F29",
+        "$type": "color",
+        "$description": "Flat reading/editing panel surface"
+      },
+      "hover": {
+        "$value": "#162A37",
+        "$type": "color",
+        "$description": "Subtle hover elevation over panel surface"
+      }
+    },
+    "border": {
+      "hairline": {
+        "$value": "#234552",
+        "$type": "color",
+        "$description": "Decorative hairlines ONLY — never used as the sole boundary of interactive controls"
+      },
+      "interactive": {
+        "$value": "#417588",
+        "$type": "color",
+        "$description": "Interactive control border (>= 3.0:1 non-text contrast against canvas, secondary, and panel)"
+      },
+      "interactiveStrong": {
+        "$value": "#488095",
+        "$type": "color",
+        "$description": "Emphasized interactive control and hover border (>= 3.8:1 against panel)"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "#55E5FF",
+        "$type": "color",
+        "$description": "Keyboard focus ring color paired with >= 2 px width and >= 2 px offset"
+      }
+    },
+    "text": {
+      "primary": {
+        "$value": "#E5F4FA",
+        "$type": "color",
+        "$description": "Primary high-contrast foreground text"
+      },
+      "secondary": {
+        "$value": "#92ACB9",
+        "$type": "color",
+        "$description": "Secondary body and metadata text"
+      },
+      "helper": {
+        "$value": "#A6BFCC",
+        "$type": "color",
+        "$description": "Lighter secondary text for small helper labels and captions"
+      }
+    },
+    "ink": {
+      "onAccent": {
+        "$value": "#03090D",
+        "$type": "color",
+        "$description": "Mandatory dark ink for all solid accent buttons and badges (never #FFFFFF)"
+      }
+    },
+    "accent": {
+      "cyan": {
+        "$value": "#55E5FF",
+        "$type": "color",
+        "$description": "Primary intelligence/ambient/executing accent"
+      },
+      "violet": {
+        "$value": "#9286FF",
+        "$type": "color",
+        "$description": "Planning/understanding motion accent"
+      },
+      "violetText": {
+        "$value": "#B5ADFF",
+        "$type": "color",
+        "$description": "Accessible violet text token for planning labels"
+      },
+      "gold": {
+        "$value": "#F2CA83",
+        "$type": "color",
+        "$description": "Gaming yield / suspended indicator accent"
+      },
+      "verified": {
+        "$value": "#44E59B",
+        "$type": "color",
+        "$description": "Reserved strictly for backend-verified completion"
+      },
+      "amber": {
+        "$value": "#FFB547",
+        "$type": "color",
+        "$description": "Tier-3 human approval and taint quarantine accent"
+      },
+      "error": {
+        "$value": "#FF596F",
+        "$type": "color",
+        "$description": "Error indicator accent fill"
+      },
+      "errorText": {
+        "$value": "#FF8F9E",
+        "$type": "color",
+        "$description": "Accessible error text token"
+      }
+    }
+  },
+  "typography": {
+    "fontSans": {
+      "$value": "\"Inter\", \"Geist\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif",
+      "$type": "fontFamily",
+      "$description": "Primary offline-safe UI font stack"
+    },
+    "fontMono": {
+      "$value": "\"JetBrains Mono\", \"Cascadia Code\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      "$type": "fontFamily",
+      "$description": "Technical detail, diff, and tabular counter font stack"
+    },
+    "bodySizePx": {
+      "$value": 14,
+      "$type": "dimension",
+      "$description": "Base body font size in pixels"
+    },
+    "smallSizePx": {
+      "$value": 12,
+      "$type": "dimension",
+      "$description": "Minimum small helper/badge font size in pixels"
+    },
+    "tabularNums": {
+      "$value": true,
+      "$type": "other",
+      "$description": "Apply tabular-nums on live counters, timers, and VRAM/RAM figures"
+    }
+  },
+  "layout": {
+    "spaceUnitPx": {
+      "$value": 8,
+      "$type": "dimension",
+      "$description": "Base 8 px spacing grid unit"
+    },
+    "panelRadiusPx": {
+      "$value": 14,
+      "$type": "dimension",
+      "$description": "Flat panel corner radius (12–16 px range)"
+    },
+    "controlRadiusPx": {
+      "$value": 8,
+      "$type": "dimension",
+      "$description": "Interactive button/input corner radius"
+    },
+    "focusRingWidthPx": {
+      "$value": 2,
+      "$type": "dimension",
+      "$description": "Minimum focus indicator stroke width in pixels"
+    },
+    "focusRingOffsetPx": {
+      "$value": 2,
+      "$type": "dimension",
+      "$description": "Minimum focus indicator offset in pixels"
+    }
+  },
+  "motion": {
+    "normalMs": {
+      "$value": 220,
+      "$type": "duration",
+      "$description": "Sparse state-driven transition duration"
+    },
+    "reducedMs": {
+      "$value": 0,
+      "$type": "duration",
+      "$description": "Reduced-motion duration synced with xdg-desktop-portal 1.21+"
+    },
+    "verifyPulseMs": {
+      "$value": 420,
+      "$type": "duration",
+      "$description": "Single green pulse duration emitted strictly after backend verification"
+    }
+  },
+  "states": {
+    "idle": {
+      "label": "Ready",
+      "icon": "◎",
+      "colorToken": "cyan",
+      "textToken": "cyan",
+      "tone": "neutral"
+    },
+    "listening": {
+      "label": "Listening",
+      "icon": "◉",
+      "colorToken": "cyan",
+      "textToken": "cyan",
+      "tone": "active"
+    },
+    "planning": {
+      "label": "Planning",
+      "icon": "◈",
+      "colorToken": "violet",
+      "textToken": "violetText",
+      "tone": "active"
+    },
+    "executing": {
+      "label": "Executing",
+      "icon": "▶",
+      "colorToken": "cyan",
+      "textToken": "cyan",
+      "tone": "active"
+    },
+    "waiting_approval": {
+      "label": "Approval Required",
+      "icon": "▲",
+      "colorToken": "amber",
+      "textToken": "amber",
+      "tone": "approval"
+    },
+    "completed": {
+      "label": "Verified",
+      "icon": "✓",
+      "colorToken": "verified",
+      "textToken": "verified",
+      "tone": "verified"
+    },
+    "tainted": {
+      "label": "External / Tainted",
+      "icon": "◆",
+      "colorToken": "amber",
+      "textToken": "amber",
+      "tone": "quarantine"
+    },
+    "failed_offline": {
+      "label": "Offline / Failed",
+      "icon": "✕",
+      "colorToken": "error",
+      "textToken": "errorText",
+      "tone": "error"
+    },
+    "gaming": {
+      "label": "Gaming Yield",
+      "icon": "■",
+      "colorToken": "gold",
+      "textToken": "gold",
+      "tone": "suspended"
+    }
+  }
+}

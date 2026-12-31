@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 from urllib.parse import urlparse
 
 from .policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT, estimate_tokens, validate_endpoint
@@ -21,6 +22,7 @@ from .policy import CPU_DEFAULT_ENDPOINT, GPU_DEFAULT_ENDPOINT, estimate_tokens,
 _FENCE_RE = re.compile(r"```[a-zA-Z0-9_+-]*\r?\n(.*?)\r?\n```", re.DOTALL)
 _OUTER_FENCE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*)\n\1$", re.DOTALL)
 _GPU_LEASE_LOCK = threading.Lock()
+_GPU_LEASE_TTL_S = 300.0
 _GPU_PORTS = (12349, 8080)
 _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_CACHE: dict[
@@ -226,9 +228,147 @@ def gateway_benchmark(
     return results
 
 
+def gpu_lease_path() -> pathlib.Path:
+    """Path of the cross-process host-wide GPU lease lock file."""
+    return state_dir() / "gpu_lease.lock"
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        process_query_limited_information = 0x1000
+        still_active = 259
+        handle = ctypes.windll.kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong(0)
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            return bool(ok) and exit_code.value == still_active
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lease_file_is_stale(path: pathlib.Path, ttl_s: float = _GPU_LEASE_TTL_S) -> bool:
+    try:
+        raw = path.read_text(encoding="utf-8")
+        stat_info = path.stat()
+    except OSError:
+        return False
+    if not raw.strip():
+        return (time.time() - stat_info.st_mtime) >= 5.0
+    try:
+        meta = json.loads(raw)
+    except json.JSONDecodeError:
+        return (time.time() - stat_info.st_mtime) >= 5.0
+    if not isinstance(meta, dict):
+        return True
+    acquired_at = float(meta.get("acquired_at", 0) or 0)
+    if acquired_at > 0 and (time.time() - acquired_at) >= ttl_s:
+        return True
+    pid = meta.get("pid")
+    return bool(isinstance(pid, int) and not isinstance(pid, bool) and not _pid_is_alive(pid))
+
+
+class HostGpuLease:
+    """Cross-process + intra-process single-resident GPU lease broker."""
+
+    def __init__(
+        self,
+        *,
+        model: str = "",
+        endpoint: str = "",
+        ticket_id: str | None = None,
+        timeout_s: float = 10.0,
+        ttl_s: float = _GPU_LEASE_TTL_S,
+        poll_interval_s: float = 0.02,
+    ) -> None:
+        self.model = model
+        self.endpoint = endpoint
+        self.ticket_id = ticket_id
+        self.timeout_s = max(0.05, float(timeout_s))
+        self.ttl_s = max(1.0, float(ttl_s))
+        self.poll_interval_s = max(0.005, float(poll_interval_s))
+        self._path = gpu_lease_path()
+        self._token = f"{os.getpid()}-{id(self)}-{time.monotonic_ns()}"
+        self._acquired_thread = False
+        self._acquired_file = False
+
+    def __enter__(self) -> Self:
+        if not _GPU_LEASE_LOCK.acquire(timeout=self.timeout_s):
+            raise TimeoutError("Timed out waiting for in-process GPU lease")
+        self._acquired_thread = True
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self.timeout_s
+        while True:
+            try:
+                fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                if _lease_file_is_stale(self._path, ttl_s=self.ttl_s):
+                    try:
+                        self._path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    continue
+                if time.monotonic() >= deadline:
+                    self._acquired_thread = False
+                    _GPU_LEASE_LOCK.release()
+                    raise TimeoutError("Timed out waiting for host-wide GPU lease")
+                time.sleep(self.poll_interval_s)
+                continue
+            meta = {
+                "pid": os.getpid(),
+                "token": self._token,
+                "acquired_at": time.time(),
+                "model": self.model,
+                "endpoint": self.endpoint,
+                "ticket_id": self.ticket_id,
+            }
+            try:
+                os.write(fd, json.dumps(meta, separators=(",", ":")).encode("utf-8"))
+            finally:
+                os.close(fd)
+            self._acquired_file = True
+            return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        try:
+            if self._acquired_file and self._path.exists():
+                try:
+                    meta = json.loads(self._path.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict) and meta.get("token") == self._token:
+                        self._path.unlink(missing_ok=True)
+                except (OSError, json.JSONDecodeError):
+                    pass
+        finally:
+            self._acquired_file = False
+            if self._acquired_thread:
+                self._acquired_thread = False
+                _GPU_LEASE_LOCK.release()
+
+
 def is_gpu_lease_active() -> bool:
-    """Returns True while a GPU generation request holds the process-wide single-resident lock."""
-    return _GPU_LEASE_LOCK.locked()
+    """Returns True while a GPU generation request holds the thread or host-wide lease."""
+    if _GPU_LEASE_LOCK.locked():
+        return True
+    path = gpu_lease_path()
+    if not path.exists():
+        return False
+    if _lease_file_is_stale(path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    return True
 
 
 @dataclass
@@ -475,7 +615,12 @@ class LocalGatewayBackend:
         port = urlparse(self.endpoint).port
         route = "gpu_gateway" if port in _GPU_PORTS or self.role == "gpu" else "cpu_router"
         if self.role != "cpu" or port in _GPU_PORTS:
-            with _GPU_LEASE_LOCK:
+            with HostGpuLease(
+                model=self.model,
+                endpoint=self.endpoint,
+                ticket_id=ticket_id,
+                timeout_s=float(self.timeout_s),
+            ):
                 t0 = time.monotonic()
                 res = self._do_generate(
                     prompt, temperature=temperature, min_p=min_p, max_tokens=max_tokens

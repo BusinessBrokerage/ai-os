@@ -7,6 +7,7 @@
   <meta name="description" content="Standalone AI-OS Studio control dashboard separated into Before Boot (automated ISO build, CI, PRs, tasks) and After Boot (running OS features, services, UI, and AI engine)." />
   <meta property="og:title" content="AI-OS Studio" />
   <meta property="og:description" content="Automation-first control panel clearly separated into Before Boot (build &amp; ISO) and After Boot (running OS)." />
+  <link rel="stylesheet" href="/tokens.css?v=641" />
   <link rel="stylesheet" href="/styles.css?v=641" />
 </head>
 <body>
@@ -29,25 +30,25 @@
   <div class="shell">
     <!-- Live OS <-> AI Contract Strip (4 clickable bridge signals, zero pills) -->
     <div class="bridge-strip" id="bridge-contract-strip" aria-label="OS to AI bridge contract status" aria-live="polite">
-      <button type="button" class="bridge-sig" id="bridge-sig-contract" title="Inspect RPC and event contract parity">Contract: CheckingΓÇª</button>
-      <span class="meta-sep" aria-hidden="true">┬╖</span>
+      <button type="button" class="bridge-sig" id="bridge-sig-contract" title="Inspect RPC and event contract parity">Contract: Checking…</button>
+      <span class="meta-sep" aria-hidden="true">·</span>
       <button type="button" class="bridge-sig" id="bridge-sig-mode" title="OS-affecting actions simulate safely by default">Mode: Dry-Run Default</button>
-      <span class="meta-sep" aria-hidden="true">┬╖</span>
-      <button type="button" class="bridge-sig tnum" id="bridge-sig-vram" title="Open Models & VRAM Guardrail">VRAM Guard: 0/1 ┬╖ 5,300 MB cap</button>
-      <span class="meta-sep" aria-hidden="true">┬╖</span>
+      <span class="meta-sep" aria-hidden="true">·</span>
+      <button type="button" class="bridge-sig tnum" id="bridge-sig-vram" title="Open Models & VRAM Guardrail">VRAM Guard: 0/1 · 5,300 MB cap</button>
+      <span class="meta-sep" aria-hidden="true">·</span>
       <button type="button" class="bridge-sig tnum" id="bridge-sig-gate" title="Open Promotion Gate queue">Gate: 0 Pending</button>
       <span class="bridge-strip-right">
         <span id="project-pill" class="meta-item">Project: ai-os</span>
-        <span class="meta-sep" aria-hidden="true">┬╖</span>
+        <span class="meta-sep" aria-hidden="true">·</span>
         <span id="boundary-pill" class="meta-item ok">Studio Separate</span>
-        <span class="meta-sep" aria-hidden="true">┬╖</span>
-        <span id="health-pill" class="meta-item ok">Health: CheckingΓÇª</span>
-        <span class="meta-sep" aria-hidden="true">┬╖</span>
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span id="health-pill" class="meta-item ok">Health: Checking…</span>
+        <span class="meta-sep" aria-hidden="true">·</span>
         <span id="ai-pill" class="meta-item">AI: Standby</span>
-        <span class="meta-sep" aria-hidden="true">┬╖</span>
-        <span id="top-hw-pill" class="meta-item tnum">PC: DetectingΓÇª</span>
-        <span class="meta-sep" aria-hidden="true">┬╖</span>
-        <button type="button" id="top-ci-pill" class="meta-link" data-goto="2">CI: CheckingΓÇª</button>
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span id="top-hw-pill" class="meta-item tnum">PC: Detecting…</span>
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <button type="button" id="top-ci-pill" class="meta-link" data-goto="2">CI: Checking…</button>
       </span>
     </div>
 
@@ -57,7 +58,7 @@
         <div class="view-head">
           <div>
             <h1>Before &amp; After Boot</h1>
-            <p class="lead" id="readiness-live-sentence">Scanning build pipeline, ISO, services, UI, and repo boundaryΓÇª</p>
+            <p class="lead" id="readiness-live-sentence">Scanning build pipeline, ISO, services, UI, and repo boundary…</p>
           </div>
           <div class="inline-group">
             <div class="segmented" id="neural-filter-pills" role="group" aria-label="Map focus">
@@ -100,17 +101,17 @@
           <div class="neural-meta-row">
             <div class="meta-line">
               <span id="neural-mode-pill" class="meta-item ok">Map: Live</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="neural-overall-pill" class="meta-item tnum">Overall: —</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="neural-activity-pill" class="meta-item tnum">Activity: 15%</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="rt-gpu-pill" class="meta-item">GPU: Standby</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="rt-cpu-pill" class="meta-item">CPU: Standby</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="rt-learn-pill" class="meta-item tnum">Success: 0%</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="rt-jobs-pill" class="meta-item tnum">Tasks: 0 waiting</span>
             </div>
             <span class="hint">Click a node to inspect sorted vs. open</span>
@@ -126,7 +127,7 @@
 
             <aside id="neural-inspector" class="inspector-pane" aria-live="polite">
               <div class="section-label">Selected Area</div>
-              <div class="hint">Loading live readinessΓÇª</div>
+              <div class="hint">Loading live readiness…</div>
             </aside>
           </div>
         </section>
@@ -136,7 +137,7 @@
           <div class="surface phase-card">
             <div class="row-between">
               <span class="phase-kicker before">Before Boot</span>
-              <span class="hint">LoadingΓÇª</span>
+              <span class="hint">Loading…</span>
             </div>
             <h2>Build &amp; Ship ISO</h2>
             <p class="hint">CI pipelines, tests, PRs, Containerfile, and USB flash.</p>
@@ -144,7 +145,7 @@
           <div class="surface phase-card">
             <div class="row-between">
               <span class="phase-kicker after">After Boot</span>
-              <span class="hint">LoadingΓÇª</span>
+              <span class="hint">Loading…</span>
             </div>
             <h2>Running OS</h2>
             <p class="hint">HUD, systemd services, AI engine, safety, and SDKs.</p>
@@ -161,7 +162,7 @@
 
             <div class="mini-graph-block">
               <div class="row-between">
-                <span class="section-label">Activity <span class="phase-tag">┬╖ Live</span></span>
+                <span class="section-label">Activity <span class="phase-tag">· Live</span></span>
                 <span class="metric-inline tnum" id="pulse-spark-val">15%</span>
               </div>
               <div class="spark-wrap mt-xs" id="pulse-activity-spark" aria-label="Live signal activity trend"></div>
@@ -171,14 +172,14 @@
 
             <button type="button" class="mini-graph-block graph-btn" id="gpu-banner" title="Click to refresh">
               <div class="row-between">
-                <span class="section-label"><span id="gpu-title">GPU Memory Ceiling</span> <span class="phase-tag after">┬╖ After Boot</span></span>
+                <span class="section-label"><span id="gpu-title">GPU Memory Ceiling</span> <span class="phase-tag after">· After Boot</span></span>
                 <span class="metric-inline tnum" id="gpu-pct-val">—</span>
               </div>
               <div class="meter-track mt-xs">
                 <div class="meter-fill" id="gpu-meter-fill" style="width:0%"></div>
                 <div class="meter-cap-line" style="left:86%" title="Internal cap: 5,300 MB"></div>
               </div>
-              <div class="meta-line mt-xs" id="gpu-sub">Checking GPU headroomΓÇª</div>
+              <div class="meta-line mt-xs" id="gpu-sub">Checking GPU headroom…</div>
               <div class="meta-line mt-xs dim" id="gpu-chips"></div>
             </button>
 
@@ -186,7 +187,7 @@
 
             <div class="mini-graph-block">
               <div class="row-between">
-                <span class="section-label">Ticket Queue <span class="phase-tag before">┬╖ Before Boot</span></span>
+                <span class="section-label">Ticket Queue <span class="phase-tag before">· Before Boot</span></span>
                 <span class="metric-inline tnum" id="ticket-total-val">0</span>
               </div>
               <div class="stacked-bar mt-xs" id="ticket-stacked-bar" aria-label="Ticket status breakdown"></div>
@@ -200,7 +201,7 @@
                 <h2>Repo Boundary</h2>
                 <p class="hint">Studio never ships inside the bootable ISO.</p>
               </div>
-              <span class="meta-item ok" id="sep-status-label">CheckingΓÇª</span>
+              <span class="meta-item ok" id="sep-status-label">Checking…</span>
             </div>
 
             <div class="sep-columns mt-sm">
@@ -223,7 +224,7 @@
 
             <div class="divider mt-sm mb-xs"></div>
             <div class="row-between">
-              <span class="hint" id="sep-proof-line">Checking os/ContainerfileΓÇª</span>
+              <span class="hint" id="sep-proof-line">Checking os/Containerfile…</span>
               <span class="hint tnum" id="readiness-updated-at">Live</span>
             </div>
           </div>
@@ -237,12 +238,12 @@
           <div class="bb-head-left">
             <h1 class="bb-title">Before Boot</h1>
             <span id="job-pill" class="meta-item">Idle</span>
-            <span class="meta-sep" aria-hidden="true">┬╖</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
             <span id="git-status-pill" class="meta-item">Git: —</span>
           </div>
           <div class="inline-group">
             <details class="action-menu" id="bb-steps-menu">
-              <summary class="btn-soft">Steps Γû╛</summary>
+              <summary class="btn-soft">Steps ▾</summary>
               <div class="action-menu-panel" role="menu">
                 <button type="button" class="menu-item job-btn" data-recipe="local-ci">1. Local Test</button>
                 <button type="button" class="menu-item job-btn" data-recipe="export-bundle">2. Export USB</button>
@@ -258,23 +259,23 @@
         <div class="auto-progress bb-progress hidden" id="autopilot-progress-strip" aria-live="polite">
           <div class="inline-group">
             <span class="auto-step-state" id="ap-step-ci">1. Local Test: Ready</span>
-            <span class="auto-arrow" aria-hidden="true">ΓåÆ</span>
+            <span class="auto-arrow" aria-hidden="true">→</span>
             <span class="auto-step-state" id="ap-step-export">2. Export USB: Ready</span>
-            <span class="auto-arrow" aria-hidden="true">ΓåÆ</span>
+            <span class="auto-arrow" aria-hidden="true">→</span>
             <span class="auto-step-state" id="ap-step-cloud">3. Cloud Build: Ready</span>
           </div>
           <div class="inline-group">
-            <span class="hint" id="autopilot-status-line">Local Test ΓåÆ Export USB ΓåÆ Cloud Build</span>
+            <span class="hint" id="autopilot-status-line">Local Test → Export USB → Cloud Build</span>
             <span class="hint tnum" id="ap-elapsed"></span>
             <button type="button" class="btn-soft hidden" id="btn-autopilot-cancel">Cancel</button>
             <button type="button" class="btn-soft hidden" id="btn-autopilot-retry">Retry Pipeline</button>
-            <button type="button" class="meta-link hidden" id="ap-link-ci" data-gh-open="workflows">Runs ΓåÆ</button>
+            <button type="button" class="meta-link hidden" id="ap-link-ci" data-gh-open="workflows">Runs →</button>
           </div>
         </div>
 
         <!-- Compact 3-Item Build Readiness Strip -->
         <div id="before-pillars-grid" class="pillar-grid bb-pillars">
-          <div class="surface-flat hint">Loading build checksΓÇª</div>
+          <div class="surface-flat hint">Loading build checks…</div>
         </div>
 
         <!-- One Clean Sub-Tab Bar -->
@@ -291,12 +292,12 @@
               <div class="gh-head-left">
                 <div class="meta-line">
                   <strong class="bb-sec-title">GitHub CI</strong>
-                  <span id="gh-auth-pill" class="meta-item warn">CheckingΓÇª</span>
+                  <span id="gh-auth-pill" class="meta-item warn">Checking…</span>
                   <span id="gh-rate-pill" class="meta-item tnum hidden"></span>
                   <span id="gh-repo-pill" class="hidden">BusinessBrokerage/ai-os-next</span>
                   <span id="ci-status-badge" class="hidden">Idle</span>
                 </div>
-                <p class="hint mt-xs" id="ci-meta">Loading Actions statusΓÇª</p>
+                <p class="hint mt-xs" id="ci-meta">Loading Actions status…</p>
               </div>
               <div class="inline-group gh-actions">
                 <div id="gh-user-chip" class="gh-user-chip hidden" aria-live="polite">
@@ -315,7 +316,7 @@
             <!-- Shown instead of empty dash-wall when signed out / no metrics yet -->
             <div id="gh-auth-empty-bar" class="bb-empty-bar mt-sm">
               <span>Sign in with GitHub to inspect live workflow runs, PR reviews, and CodeQL alerts.</span>
-              <button type="button" class="btn-soft" id="btn-bb-jump-tasks">Open Tasks (<span id="github-ready-count">0</span>) ΓåÆ</button>
+              <button type="button" class="btn-soft" id="btn-bb-jump-tasks">Open Tasks (<span id="github-ready-count">0</span>) →</button>
             </div>
 
             <!-- Shown only when GitHub metrics are populated -->
@@ -349,7 +350,7 @@
                   <option value="build-iso.yml">USB ISO</option>
                   <option value="code-quality.yml">CodeQL</option>
                 </select>
-                <input id="gh-filter-branch" type="text" placeholder="BranchΓÇª" style="width:120px" />
+                <input id="gh-filter-branch" type="text" placeholder="Branch…" style="width:120px" />
                 <button type="button" id="btn-gh-apply-filter" class="btn-ghost-sm hidden">Filter</button>
                 <span class="hint tnum" id="gh-runs-meta"></span>
               </div>
@@ -357,10 +358,10 @@
 
             <div class="gh-tabpanel active mt-sm" id="gh-pane-workflows" role="tabpanel">
               <div class="gh-wf-grid" id="gh-workflows-grid">
-                <div class="empty-state">Loading workflowsΓÇª</div>
+                <div class="empty-state">Loading workflows…</div>
               </div>
               <div id="gh-runs-list" class="flat-list mt-sm">
-                <div class="empty-state">Loading runsΓÇª</div>
+                <div class="empty-state">Loading runs…</div>
               </div>
               <div id="github-ready-list" class="hidden"></div>
             </div>
@@ -393,7 +394,7 @@
                 </div>
                 <label class="field-label mt-xs">
                   <span>Notes (optional)</span>
-                  <textarea id="gh-pr-body" rows="2" placeholder="Summary and test statusΓÇª"></textarea>
+                  <textarea id="gh-pr-body" rows="2" placeholder="Summary and test status…"></textarea>
                 </label>
                 <div class="inline-group mt-sm">
                   <button type="submit" id="btn-gh-submit-pr" class="btn-primary">Create Draft PR</button>
@@ -402,7 +403,7 @@
               </form>
 
               <div id="gh-pulls-list" class="flat-list">
-                <div class="empty-state">Loading pull requestsΓÇª</div>
+                <div class="empty-state">Loading pull requests…</div>
               </div>
 
               <div id="gh-pr-inspector" class="gh-inspector hidden mt-sm"></div>
@@ -425,7 +426,7 @@
                 <div class="row-between mt-xs">
                   <p class="hint" id="gh-log-meta">Open "View Logs" on any job.</p>
                   <div class="inline-group">
-                    <input id="gh-log-search" type="text" placeholder="SearchΓÇª" style="width:140px" />
+                    <input id="gh-log-search" type="text" placeholder="Search…" style="width:140px" />
                     <select id="gh-log-filter" aria-label="Filter severity">
                       <option value="all">All</option>
                       <option value="errors">Errors</option>
@@ -514,13 +515,13 @@
                   <button type="button" class="seg-btn" data-tfilter="passed">Done</button>
                   <button type="button" class="seg-btn" data-tfilter="all">All</button>
                 </div>
-                <input id="task-search" type="search" class="task-search-input" placeholder="Search ID or fileΓÇª" aria-label="Search tasks" />
+                <input id="task-search" type="search" class="task-search-input" placeholder="Search ID or file…" aria-label="Search tasks" />
               </div>
 
               <div class="inline-group">
                 <button type="button" id="btn-toggle-quick-task" class="btn-soft">+ Add Task</button>
                 <details class="action-menu">
-                  <summary class="btn-soft">Actions Γû╛</summary>
+                  <summary class="btn-soft">Actions ▾</summary>
                   <div class="action-menu-panel" role="menu">
                     <button type="button" class="menu-item" id="btn-retry-failed">Retry Failed (0)</button>
                     <button type="button" class="menu-item" id="btn-sprint-local-ci">Local Check</button>
@@ -554,7 +555,7 @@
                 <strong id="sprint-live-summary" class="hint" style="color:var(--text)">Ready.</strong>
                 <div class="meta-line tnum">
                   <span id="sprint-live-counter">0 / 0</span>
-                  <span class="meta-sep" aria-hidden="true">┬╖</span>
+                  <span class="meta-sep" aria-hidden="true">·</span>
                   <span id="sprint-live-timer">0.0s</span>
                 </div>
               </div>
@@ -574,7 +575,7 @@
               </table>
             </div>
             <div class="bb-table-more hidden mt-xs" id="tasks-more-bar">
-              <button type="button" class="meta-link" id="btn-tasks-show-all">Show all ΓåÆ</button>
+              <button type="button" class="meta-link" id="btn-tasks-show-all">Show all →</button>
             </div>
 
             <!-- Hidden/collapsed legacy KPI container retained safely -->
@@ -585,7 +586,7 @@
               <div class="row-between">
                 <div class="bridge-sec-head">
                   <h3>Promotion Gate</h3>
-                  <span class="hint">Dry-run default ┬╖ AI cannot self-approve</span>
+                  <span class="hint">Dry-run default · AI cannot self-approve</span>
                 </div>
                 <div class="inline-group">
                   <button type="button" id="btn-bridge-check" class="btn-soft">Check Contract</button>
@@ -733,7 +734,7 @@
             <div class="row-between mb-xs">
               <div>
                 <h3 style="margin:0">Upstream Updates</h3>
-                <p class="hint" id="radar-meta">Checking upstreamΓÇª</p>
+                <p class="hint" id="radar-meta">Checking upstream…</p>
               </div>
               <div class="inline-group">
                 <button type="button" id="btn-scan-radar" class="btn-soft">Check</button>
@@ -749,7 +750,7 @@
                 <button type="button" class="seg-btn" data-kb-filter="research">Summaries</button>
                 <button type="button" class="seg-btn" data-kb-filter="docs">Notes</button>
               </div>
-              <input id="kb-search" placeholder="FilterΓÇª" style="min-width:190px" />
+              <input id="kb-search" placeholder="Filter…" style="min-width:190px" />
             </div>
             <div class="inline-kpi-strip hidden" id="kb-kpis"></div>
             <div id="kb-list" class="flat-list mt-sm"></div>
@@ -769,7 +770,7 @@
             <details class="surface disclosure">
               <summary>Discover Repos &amp; Crates</summary>
               <form id="discover-form" class="inline-form mt-xs">
-                <input id="discover-query" name="query" placeholder="wayland, ebpf, local ttsΓÇª" required />
+                <input id="discover-query" name="query" placeholder="wayland, ebpf, local tts…" required />
                 <select name="source">
                   <option value="github">GitHub</option>
                   <option value="crates">Crates.io</option>
@@ -778,7 +779,7 @@
               </form>
               <label class="inline-check mt-xs">
                 <input id="discover-ai" type="checkbox" />
-                <span>AI recommend top 1ΓÇô2</span>
+                <span>AI recommend top 1–2</span>
               </label>
               <div id="discover-rec" class="callout hidden mt-xs"></div>
               <div id="discover-results" class="card-grid mt-xs"></div>
@@ -802,7 +803,7 @@
       <section id="step-3" class="wizard-step" aria-label="After Boot: Running OS">
         <div class="view-head">
           <div>
-            <div class="phase-kicker after">After Boot ┬╖ Running OS</div>
+            <div class="phase-kicker after">After Boot · Running OS</div>
             <h1>Live OS Features &amp; Services</h1>
             <p class="lead">Everything that actually runs inside the booted OS: capabilities, services, UI, safety, and profiles.</p>
           </div>
@@ -811,7 +812,7 @@
 
         <!-- Compact 4-Item Runtime Readiness Strip -->
         <div id="after-pillars-grid" class="pillar-grid">
-          <div class="surface-flat hint">Loading OS checksΓÇª</div>
+          <div class="surface-flat hint">Loading OS checks…</div>
         </div>
 
         <!-- Clean Sub-Tabs inside After Boot -->
@@ -832,7 +833,7 @@
             </div>
           </div>
           <div id="capabilities-grid" class="cap-grid">
-            <div class="surface-flat hint">Loading capabilitiesΓÇª</div>
+            <div class="surface-flat hint">Loading capabilities…</div>
           </div>
 
           <div class="surface mt">
@@ -849,7 +850,7 @@
                   <tr><th>Unit</th><th>Type</th><th>Packaged</th><th>Boot Start</th><th>Role</th></tr>
                 </thead>
                 <tbody id="services-table-body">
-                  <tr><td colspan="5" class="hint">Loading servicesΓÇª</td></tr>
+                  <tr><td colspan="5" class="hint">Loading services…</td></tr>
                 </tbody>
               </table>
             </div>
@@ -871,7 +872,7 @@
           </div>
 
           <div class="surface-flat pc-summary-line" id="pc-summary">
-            <span class="pc-title">Reading PC specsΓÇª</span>
+            <span class="pc-title">Reading PC specs…</span>
             <span class="meta-line" id="pc-chips"></span>
           </div>
 
@@ -880,19 +881,19 @@
               <div class="preset-kicker">Recommended</div>
               <h3>Gaming &amp; AI Laptop</h3>
               <p>Full FPS, Wayland HUD, offline voice, single-resident GPU AI.</p>
-              <div class="preset-meta">6 GB+ GPU ┬╖ 16 GB RAM</div>
+              <div class="preset-meta">6 GB+ GPU · 16 GB RAM</div>
             </button>
             <button type="button" class="preset-card" data-preset="battery">
               <div class="preset-kicker">Light &amp; Cool</div>
               <h3>Battery OS</h3>
               <p>CPU-only mode for everyday laptops with minimal draw.</p>
-              <div class="preset-meta">Any CPU ┬╖ 8ΓÇô16 GB RAM</div>
+              <div class="preset-meta">Any CPU · 8–16 GB RAM</div>
             </button>
             <button type="button" class="preset-card" data-preset="workstation">
               <div class="preset-kicker">Power User</div>
               <h3>Research Workstation</h3>
               <p>Full layer stack with extra diagnostics and AI headroom.</p>
-              <div class="preset-meta">8 GB+ GPU ┬╖ 24ΓÇô32 GB RAM</div>
+              <div class="preset-meta">8 GB+ GPU · 24–32 GB RAM</div>
             </button>
           </div>
 
@@ -919,7 +920,7 @@
 
           <div class="row-between mt mb-xs">
             <h3>Included Features</h3>
-            <span class="hint" id="layers-count-hint">LoadingΓÇª</span>
+            <span class="hint" id="layers-count-hint">Loading…</span>
           </div>
           <div id="layers-grid" class="card-grid"></div>
 
@@ -985,8 +986,8 @@
         </div>
 
         <div class="view-nav">
-          <button type="button" class="btn-soft" data-goto="2">ΓåÉ Before Boot</button>
-          <button type="button" class="btn-primary" data-goto="4">Models ΓåÆ</button>
+          <button type="button" class="btn-soft" data-goto="2">← Before Boot</button>
+          <button type="button" class="btn-primary" data-goto="4">Models →</button>
         </div>
       </section>
 
@@ -994,7 +995,7 @@
       <section id="step-4" class="wizard-step" aria-label="Models and VRAM Budget">
         <div class="view-head">
           <div>
-            <div class="phase-kicker after">After Boot ┬╖ AI Runtime</div>
+            <div class="phase-kicker after">After Boot · AI Runtime</div>
             <h1>Local AI Models</h1>
             <p class="lead">One GPU model at a time; CPU router uses 0 MB VRAM.</p>
           </div>
@@ -1016,9 +1017,9 @@
           <div class="vram-guard-row mt-sm">
             <div class="meta-line tnum">
               <span id="vram-guard-slot">Slot: 0/1 Active</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="vram-guard-mode">Mode: Standby</span>
-              <span class="meta-sep" aria-hidden="true">┬╖</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="vram-guard-headroom">Headroom: 5,300 MB</span>
             </div>
             <div class="inline-group">
@@ -1038,9 +1039,9 @@
             </div>
             <div class="inline-group">
               <select id="cpu-companion-model" aria-label="Dual-use CPU companion model">
-                <option value="Qwen3.5-0.8B-Q8_0.gguf|1100|scout,log-filter">Qwen3.5-0.8B Q8_0 (1,100 MB RAM ┬╖ 0 VRAM)</option>
-                <option value="LFM3-1.7B-Q4_K_M.gguf|2200|scout,digest">LFM3-1.7B Q4_K_M (2,200 MB RAM ┬╖ 0 VRAM)</option>
-                <option value="nomic-embed-text-v1.5.Q8_0.gguf|350|embed,rrf-search">nomic-embed-text v1.5 (350 MB RAM ┬╖ 0 VRAM)</option>
+                <option value="Qwen3.5-0.8B-Q8_0.gguf|1100|scout,log-filter">Qwen3.5-0.8B Q8_0 (1,100 MB RAM · 0 VRAM)</option>
+                <option value="LFM3-1.7B-Q4_K_M.gguf|2200|scout,digest">LFM3-1.7B Q4_K_M (2,200 MB RAM · 0 VRAM)</option>
+                <option value="nomic-embed-text-v1.5.Q8_0.gguf|350|embed,rrf-search">nomic-embed-text v1.5 (350 MB RAM · 0 VRAM)</option>
               </select>
               <button type="button" id="btn-cpu-reserve" class="btn-soft">Pair CPU</button>
               <button type="button" id="btn-cpu-release" class="btn-soft">Release CPU</button>
@@ -1054,11 +1055,11 @@
           <div class="row-between">
             <div class="bridge-sec-head">
               <h3>Smart Model Finder</h3>
-              <span class="hint">Local knowledge + online GGUF search ┬╖ dual-use safe (1 GPU + 1 CPU @ 0 MB VRAM)</span>
+              <span class="hint">Local knowledge + online GGUF search · dual-use safe (1 GPU + 1 CPU @ 0 MB VRAM)</span>
             </div>
           </div>
           <div class="model-finder-bar mt-xs">
-            <input id="model-finder-query" type="search" placeholder="Task goal or topic (e.g. Rust refactor, UI vision, log search, embeddings)ΓÇª" aria-label="Search knowledge and models for task" />
+            <input id="model-finder-query" type="search" placeholder="Task goal or topic (e.g. Rust refactor, UI vision, log search, embeddings)…" aria-label="Search knowledge and models for task" />
             <button type="button" id="btn-model-match-local" class="btn-primary">Match Local Knowledge</button>
             <button type="button" id="btn-model-search-online" class="btn-soft">Search Hugging Face</button>
           </div>
@@ -1097,7 +1098,7 @@
         </details>
 
         <div class="view-nav">
-          <button type="button" class="btn-soft" data-goto="3">ΓåÉ After Boot</button>
+          <button type="button" class="btn-soft" data-goto="3">← After Boot</button>
           <button type="button" class="btn-soft" data-goto="1">Overview</button>
         </div>
       </section>
@@ -1107,9 +1108,9 @@
     <footer class="quiet-footer">
       <div class="meta-line">
         <span id="foot-profile">Profile: default</span>
-        <span class="meta-sep" aria-hidden="true">┬╖</span>
+        <span class="meta-sep" aria-hidden="true">·</span>
         <span id="foot-ai">AI: Standby</span>
-        <span class="meta-sep" aria-hidden="true">┬╖</span>
+        <span class="meta-sep" aria-hidden="true">·</span>
         <span>Standalone dashboard (not inside OS ISO)</span>
       </div>
       <button type="button" class="meta-link" id="foot-cmdk-btn">Commands (Ctrl+K)</button>
@@ -1132,7 +1133,7 @@
   <!-- Command Palette (Ctrl+K) -->
   <div id="cmdk-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command Palette" style="align-items:flex-start;padding-top:14vh">
     <div class="cmdk-dialog">
-      <input id="cmdk-input" class="cmdk-input" placeholder="Search views or actionsΓÇª (Esc)" autocomplete="off" />
+      <input id="cmdk-input" class="cmdk-input" placeholder="Search views or actions… (Esc)" autocomplete="off" />
       <div id="cmdk-list" class="cmdk-list"></div>
     </div>
   </div>
@@ -1145,7 +1146,7 @@
       <h2>AI-OS Studio</h2>
       <p class="hint mt-xs">Compact, automation-first control split cleanly by boot boundary.</p>
       <ol class="onboarding-list mt">
-        <li><strong>Overview</strong> — Live Before ΓåÆ ISO ΓåÆ After map.</li>
+        <li><strong>Overview</strong> — Live Before → ISO → After map.</li>
         <li><strong>Before Boot</strong> — One-click pipeline, CI, tasks &amp; updates.</li>
         <li><strong>After Boot &amp; Models</strong> — Capabilities, services, profiles &amp; VRAM.</li>
       </ol>

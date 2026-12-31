@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createGithubControl } from './github-control.js';
 import { registerGithubOAuthRoutes } from './github-oauth.js';
 import { buildOsReadiness } from './os-readiness.js';
@@ -1361,7 +1361,7 @@ app.post('/api/bridge/check', (_req, res) => {
     tier: 'tier0',
     decision: 'dry_run',
     actor: 'user',
-    summary: `Checked ${contract.rpc_count} RPC ┬╖ ${contract.event_count} Events (${contract.parity_status}, ${contract.transport_label}).`,
+    summary: `Checked ${contract.rpc_count} RPC · ${contract.event_count} Events (${contract.parity_status}, ${contract.transport_label}).`,
   });
   res.json({ ok: true, contract, receipt, overview: bridge.getOverview() });
 });
@@ -1552,7 +1552,7 @@ function formatReadinessMarkdown(data) {
     '# AI-OS Studio Readiness Snapshot',
     '',
     `- **Generated:** ${data.generated_at}`,
-    `- **Overall:** ${data.overall_pct}% (Before Boot: ${data.phases?.before_boot?.pct ?? 0}% ┬╖ After Boot: ${data.phases?.after_boot?.pct ?? 0}%)`,
+    `- **Overall:** ${data.overall_pct}% (Before Boot: ${data.phases?.before_boot?.pct ?? 0}% · After Boot: ${data.phases?.after_boot?.pct ?? 0}%)`,
     `- **Repo Boundary:** ${data.separation?.clean ? 'Clean (0 Studio files in Containerfile)' : `Leak detected (${(data.separation?.leaked_refs || []).join(', ')})`}`,
     `- **Summary:** ${data.live_summary}`,
     '',
@@ -1560,7 +1560,7 @@ function formatReadinessMarkdown(data) {
     ...(data.pillars || []).map((p) => `- [${p.phase}] **${p.title}**: ${p.pct}% (${p.metric}) — ${p.status_label}`),
     '',
     '## Background Services',
-    ...(data.services_inventory || []).map((s) => `- \`${s.name}\` (${s.type}) — Packaged: ${s.copied ? 'Yes' : 'No'} ┬╖ Boot: ${s.boot_label || (s.enabled ? 'Auto-start' : 'Off')}`),
+    ...(data.services_inventory || []).map((s) => `- \`${s.name}\` (${s.type}) — Packaged: ${s.copied ? 'Yes' : 'No'} · Boot: ${s.boot_label || (s.enabled ? 'Auto-start' : 'Off')}`),
     '',
     '## Capabilities',
     ...(data.capabilities || []).map((c) => `- [${c.phase}] **${c.name}** — ${c.status_label}`),
@@ -1995,7 +1995,7 @@ app.post('/api/models/download', (req, res) => {
     rpc_method: 'org.aios.Engine.ScopedWriteFile',
     taint_mask: checked.checksum_verified_pin ? 0x1 : 0x2,
     proposed_by: 'ai_proposal',
-    note: `Validated HTTPS host: ${checked.host} ┬╖ ${checked.url}`,
+    note: `Validated HTTPS host: ${checked.host} · ${checked.url}`,
   });
   if (!queued.ok) {
     return res.status(queued.status || 400).json(queued);
@@ -2297,6 +2297,68 @@ app.post('/api/projects/create', (req, res) => {
   return res.json({ ok: true, project: name });
 });
 
+function runCtoJson(subArgs) {
+  const repoRoot = path.resolve(ROOT, '..');
+  const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+  const entry = path.join(repoRoot, 'tools', 'ai-forge.py');
+  return new Promise((resolve) => {
+    execFile(
+      pythonBin,
+      [entry, 'cto', ...subArgs, '--root', repoRoot],
+      { cwd: repoRoot, timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        const raw = String(stdout || '').trim();
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            return resolve({ ok: true, status: 200, data: parsed });
+          } catch {
+            // Fall through to structured error response.
+          }
+        }
+        const detail = String(stderr || err?.message || 'cto invocation failed').trim().slice(0, 240);
+        return resolve({ ok: false, status: 502, error: detail });
+      },
+    );
+  });
+}
+
+function clampCtoLimit(raw, fallback, max = 100) {
+  const num = Number.parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(num) || num < 1) return fallback;
+  return Math.min(num, max);
+}
+
+app.get('/api/cto/bootstrap', async (_req, res) => {
+  const result = await runCtoJson(['bootstrap']);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
+app.get('/api/cto/history', async (req, res) => {
+  const limit = clampCtoLimit(req.query?.limit, 20, 100);
+  const result = await runCtoJson(['history', '--limit', String(limit)]);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
+app.get('/api/cto/metrics', async (req, res) => {
+  const limit = clampCtoLimit(req.query?.limit, 50, 100);
+  const result = await runCtoJson(['metrics', '--limit', String(limit)]);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
+app.get('/api/cto/brief', async (req, res) => {
+  const objective = String(req.query?.objective ?? '').trim();
+  if (!objective || objective.length > 240) {
+    return res.status(400).json({ ok: false, error: 'Query parameter "objective" must be 1-240 characters.' });
+  }
+  const result = await runCtoJson(['brief', objective, '--cache']);
+  if (!result.ok) return res.status(result.status).json({ ok: false, error: result.error });
+  return res.json(result.data);
+});
+
 // Fallback 501 for any unmigrated /api/* route (Express 5 compatible)
 app.use('/api', (_req, res) => {
   res.status(501).json({ ok: false, error: 'Not yet migrated' });
@@ -2318,7 +2380,7 @@ function isMainEntry(argv1, moduleUrl = import.meta.url) {
   }
 }
 
-export { classifyFit, isMainEntry };
+export { app, classifyFit, isMainEntry };
 
 if (isMainEntry(process.argv[1], import.meta.url)) {
   const server = app.listen(PORT, HOST, () => {

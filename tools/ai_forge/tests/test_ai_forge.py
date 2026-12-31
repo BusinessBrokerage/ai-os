@@ -64,7 +64,7 @@ class TestAiForge(unittest.TestCase):
                 directory, port=0, endpoint="http://127.0.0.1:8080", cpu_endpoint="http://127.0.0.1:8081",
             )
             self.addCleanup(server.server_close)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
             self.addCleanup(server.shutdown)
             return server.server_port
 
@@ -334,7 +334,7 @@ class TestAiForge(unittest.TestCase):
                     self.wfile.write(body)
 
             srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             t.start()
             return srv
 
@@ -376,7 +376,7 @@ class TestAiForge(unittest.TestCase):
                 json.dumps({"schema_version": "1.0", "tickets": []}), encoding="utf-8"
             )
             srv = create_server(root, "127.0.0.1", 0)
-            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
@@ -611,7 +611,7 @@ class TestAiForge(unittest.TestCase):
                 cpu_endpoint="http://127.0.0.1:8081/v1/chat/completions",
                 cpu_model="LFM3-1.7B-Q4_K_M",
             )
-            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
@@ -820,7 +820,7 @@ class TestAiForge(unittest.TestCase):
             self.assertAlmostEqual(ls["ema_reward"], round(expected_ema, 4), places=4)
 
             srv = create_server(root, "127.0.0.1", 0)
-            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
@@ -892,7 +892,7 @@ class TestAiForge(unittest.TestCase):
                     self.wfile.write(body)
 
             srv = ThreadingHTTPServer(("127.0.0.1", 0), MockLLM)
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             t.start()
             return srv
 
@@ -987,7 +987,7 @@ class TestAiForge(unittest.TestCase):
                     cpu_endpoint=cpu_ep,
                     cpu_model="cpu-mock",
                 )
-                st = threading.Thread(target=srv.serve_forever, daemon=True)
+                st = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
                 st.start()
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 try:
@@ -1062,6 +1062,11 @@ class TestAiForge(unittest.TestCase):
                 "bench_telemetry.py",
                 "build_runner.py",
                 "cli.py",
+                "cto/__init__.py",
+                "cto/checkpoint.py",
+                "cto/cli.py",
+                "cto/core.py",
+                "cto/review_pack.py",
                 "discovery.py",
                 "engine.py",
                 "escalation.py",
@@ -1087,6 +1092,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_bench_gatekeeper.py",
                 "tests/test_bench_telemetry.py",
                 "tests/test_build_runner.py",
+                "tests/test_cto.py",
                 "tests/test_discovery_and_upgrade.py",
                 "tests/test_layers.py",
                 "tests/test_judge.py",
@@ -1169,7 +1175,7 @@ class TestAiForge(unittest.TestCase):
                 encoding="utf-8",
             )
             srv = create_server(root, "127.0.0.1", 0)
-            st = threading.Thread(target=srv.serve_forever, daemon=True)
+            st = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             st.start()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
@@ -1526,7 +1532,7 @@ class TestAiForge(unittest.TestCase):
                 encoding="utf-8",
             )
             srv = create_server(root, "127.0.0.1", 0)
-            st = threading.Thread(target=srv.serve_forever, daemon=True)
+            st = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             st.start()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
@@ -1637,7 +1643,7 @@ class TestAiForge(unittest.TestCase):
                 self.wfile.write(body)
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         try:
             port = srv.server_address[1]
@@ -1834,7 +1840,7 @@ class TestAiForge(unittest.TestCase):
                 self.wfile.write(body)
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         try:
             port = srv.server_address[1]
@@ -2254,7 +2260,7 @@ class TestAiForge(unittest.TestCase):
                 self.wfile.write(body)
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         t.start()
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         probe.bind(("127.0.0.1", 0))
@@ -2455,7 +2461,7 @@ class TestAiForge(unittest.TestCase):
                 self.wfile.write(b"{}")
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         try:
             port = srv.server_address[1]
