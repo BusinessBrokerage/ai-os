@@ -1556,3 +1556,40 @@ planner rewrite is proposed. Ranked follow-ups after the canary critical path:
    independent gates; no inference, boot, or release claim from pure cases.
 
 All are candidates, not achieved throughput gains or new approvals.
+
+## CI Kaizen: measure, select, and preserve the full gate (2026-12-31)
+
+- Python test suites print the twelve slowest test durations when supported.
+  The existing suite selection and check-failure propagation are unchanged.
+- `python scripts/validate.py --impact-plan` or `scripts/local-ci.ps1
+  --impact-plan` emits an advisory JSON plan and runs no tests. Separate
+  NUL-delimited cached/unstaged changes and untracked paths are considered;
+  unknown, protected, ambiguous paths or Git failures fall back to FULL.
+  A deliberately narrow audited allowlist can request targeted validation;
+  benchmark DB source changes are FULL, not just its direct unit test.
+- Windows always retains Studio and worker checks, including after Python
+  full fallback. The Linux shell wrapper does not run npm/worker checks;
+  retain its existing CI workflow coverage and record separate checks. Full
+  local CI remains required before integration; neither advisory plan nor
+  scoped fast result grants execution/admission approval.
+- Baseline Python suite durations: 70.120 s and 82.412 s in prior full CI.
+  Ideal overlap for these two portions only has floor 82.412 s (1.85x),
+  not an observed end-to-end speedup. Evaluate matched tasks under the
+  existing RAM ceilings before enabling any concurrency or cache change.
+- Windows GitHub CI adds an exact compiler/runner OS/arch/host/lock dependency
+  cache (crates.io registry archive and index only; no target binaries or
+  credentials). Save only on successful protected main/master pushes. Local
+  tests cannot establish actual hosted cache hits or speedups.
+- The final Windows wrapper emits COMPLETE only after Studio and worker
+  both pass, INCOMPLETE if Studio is skipped, and neither on failure. The
+  marker is not a trusted CI receipt: next bind exact tracked input digests,
+  final wrapper exit and actual log hash, preserving skipped checks as
+  unverified. No approval broadened.
+
+References for the approach: Python unittest durations
+(https://docs.python.org/3/library/unittest.html), Microsoft test impact
+(https://learn.microsoft.com/en-us/azure/devops/pipelines/test/test-impact-analysis),
+Cargo build cache (https://doc.rust-lang.org/stable/cargo/reference/build-cache.html),
+Bazel content-addressed caching (https://bazel.build/versions/9.4.0/remote/caching),
+SLSA provenance (https://slsa.dev/spec/v1.2/provenance). These are research
+references, not verification of local performance.

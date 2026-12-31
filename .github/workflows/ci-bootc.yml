@@ -90,9 +90,32 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+      - name: Identify exact Rust dependency-cache scope
+        id: rust-cache
+        shell: pwsh
+        run: |
+          $version = (& rustc -vV | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch 'commit-hash: ([0-9a-f]{40})') { throw 'Cannot identify rustc' }
+          $commit = $Matches[1]
+          if ($version -notmatch 'host: ([a-zA-Z0-9_-]+)') { throw 'Cannot identify Rust host' }
+          "scope=$commit-$($Matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: rust-deps
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-deps-v1-${{ steps.rust-cache.outputs.scope }}-${{ hashFiles('Cargo.lock') }}
       - name: Windows PowerShell pre-push checks
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\pre-push.ps1
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: success() && steps.rust-deps.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref_protected && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: ${{ steps.rust-deps.outputs.cache-primary-key }}
 
   verify-bootc:
     name: Build and smoke-test unpublished bootc image

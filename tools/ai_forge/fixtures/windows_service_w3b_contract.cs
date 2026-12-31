@@ -12,6 +12,16 @@ internal static class FixtureW3BStageControl {
         StageAbsence, AccountArchive, StageEvidenceFinalize, FinalVerify }
     internal enum PreflightFor { RecoveryRoot, AccountCreate, StageCreate,
         StageEvidence, AccountArchive, StageEvidenceFinalize }
+    // Pure phase schedule seam. Implementations must not confer authority.
+    // Native callers need an independently authenticated live transport,
+    // same-phase fresh direct checks and a separately approved exact run.
+    internal enum ObservationPhase { RecoveryRoot=1, AccountCreate, StageCreate,
+        StageEvidence, StageRemove, AccountArchive, StageEvidenceFinalize, FinalVerify }
+    internal interface PhaseObservations {
+        void Begin(ObservationPhase phase); // one new observation, no relabel/retry
+        void RequireCurrent(); // original window; never renew the observation
+        void Reject(); // sticky failure; no cleanup or recovery authority
+    }
     internal interface Operations {
         // Phase-specific absence/ownership and fresh authenticated resource
         // checks; later phases must not require already-owned roots absent.
@@ -49,38 +59,57 @@ internal static class FixtureW3BStageControl {
     internal static bool RequiresManualStageInspection(Result result,bool stageMutationAttempted){
         return stageMutationAttempted&&(result==null||!result.StageAbsenceVerified);
     }
-    internal static Result Run(Operations ops){
+    internal static Result Run(Operations ops){return RunCore(ops,null);}
+    // Pure scheduling only: never attach a synthetic observer to native ops.
+    internal static Result RunWithObservationSchedule(Operations ops,PhaseObservations observations){
+        if(observations==null)throw new ArgumentNullException("observations");
+        return RunCore(ops,observations);
+    }
+    static void Begin(PhaseObservations o,ObservationPhase p){if(o!=null)o.Begin(p);}
+    static void Current(PhaseObservations o){if(o!=null)o.RequireCurrent();}
+    static Result RunCore(Operations ops,PhaseObservations observations){
         if(ops==null)throw new ArgumentNullException("ops");
         Stage stage=Stage.Preflight,primary=Stage.None,accountCleanup=Stage.None;
         bool accountAttempted=false,accountOwned=false,stageAttempted=false;
         bool noLaunch=false,accountRemoveAttempted=false,accountAbsent=false,stageAbsent=false,complete=false;
         try{
-            ops.RequireFreshPreflight(PreflightFor.RecoveryRoot);
-            stage=Stage.RecoveryRoot;ops.CreateRecoveryRoot();
-            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.AccountCreate);
-            stage=Stage.AccountCreate;accountAttempted=true;ops.CreateAccount();accountOwned=true;
-            stage=Stage.AccountVerify;ops.VerifyAccount();
-            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.StageCreate);
-            stage=Stage.StageCreate;stageAttempted=true;ops.CreateStage();
-            stage=Stage.StageVerify;ops.VerifyStage();
-            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.StageEvidence);
-            stage=Stage.StageEvidence;ops.RecordVerifiedStageEvidence();
-            stage=Stage.NoLaunchCleanup;ops.VerifyNoLaunchAndRecordAccountCleanup();noLaunch=true;
-            stage=Stage.AccountRemove;accountRemoveAttempted=true;ops.RemoveOwnedAccount();
-            stage=Stage.AccountAbsence;ops.VerifyAccountAndServiceAbsent();accountAbsent=true;
-            stage=Stage.StageRemove;ops.RemoveOwnedStage();
-            stage=Stage.StageAbsence;ops.VerifyStageAndServiceAbsent();stageAbsent=true;
-            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.AccountArchive);
-            stage=Stage.AccountArchive;ops.ArchiveAccountOnly();
-            stage=Stage.Preflight;ops.RequireFreshPreflight(PreflightFor.StageEvidenceFinalize);
-            stage=Stage.StageEvidenceFinalize;ops.FinalizeStageEvidence();
-            stage=Stage.FinalVerify;ops.VerifyFinalEvidence();complete=true;
-        }catch(Exception){primary=stage;}
-        // Error cleanup is intentionally not a new provisioning or recovery
+            Begin(observations,ObservationPhase.RecoveryRoot);
+            Current(observations);ops.RequireFreshPreflight(PreflightFor.RecoveryRoot);
+            stage=Stage.Preflight;Current(observations);stage=Stage.RecoveryRoot;ops.CreateRecoveryRoot();
+            stage=Stage.Preflight;Current(observations);Begin(observations,ObservationPhase.AccountCreate);
+            Current(observations);ops.RequireFreshPreflight(PreflightFor.AccountCreate);
+            stage=Stage.Preflight;Current(observations);stage=Stage.AccountCreate;accountAttempted=true;ops.CreateAccount();accountOwned=true;
+            stage=Stage.Preflight;Current(observations);stage=Stage.AccountVerify;ops.VerifyAccount();
+            stage=Stage.Preflight;Current(observations);Begin(observations,ObservationPhase.StageCreate);
+            Current(observations);ops.RequireFreshPreflight(PreflightFor.StageCreate);
+            stage=Stage.Preflight;Current(observations);stage=Stage.StageCreate;stageAttempted=true;ops.CreateStage();
+            stage=Stage.Preflight;Current(observations);stage=Stage.StageVerify;ops.VerifyStage();
+            stage=Stage.Preflight;Current(observations);Begin(observations,ObservationPhase.StageEvidence);
+            Current(observations);ops.RequireFreshPreflight(PreflightFor.StageEvidence);
+            stage=Stage.Preflight;Current(observations);stage=Stage.StageEvidence;ops.RecordVerifiedStageEvidence();
+            stage=Stage.Preflight;Current(observations);Begin(observations,ObservationPhase.StageRemove);
+            stage=Stage.Preflight;Current(observations);stage=Stage.NoLaunchCleanup;ops.VerifyNoLaunchAndRecordAccountCleanup();noLaunch=true;
+            stage=Stage.Preflight;Current(observations);stage=Stage.AccountRemove;accountRemoveAttempted=true;ops.RemoveOwnedAccount();
+            stage=Stage.Preflight;Current(observations);stage=Stage.AccountAbsence;ops.VerifyAccountAndServiceAbsent();accountAbsent=true;
+            stage=Stage.Preflight;Current(observations);stage=Stage.StageRemove;ops.RemoveOwnedStage();
+            stage=Stage.Preflight;Current(observations);stage=Stage.StageAbsence;ops.VerifyStageAndServiceAbsent();stageAbsent=true;
+            stage=Stage.Preflight;Current(observations);Begin(observations,ObservationPhase.AccountArchive);
+            Current(observations);ops.RequireFreshPreflight(PreflightFor.AccountArchive);
+            stage=Stage.Preflight;Current(observations);stage=Stage.AccountArchive;ops.ArchiveAccountOnly();
+            stage=Stage.Preflight;Current(observations);Begin(observations,ObservationPhase.StageEvidenceFinalize);
+            Current(observations);ops.RequireFreshPreflight(PreflightFor.StageEvidenceFinalize);
+            stage=Stage.Preflight;Current(observations);stage=Stage.StageEvidenceFinalize;ops.FinalizeStageEvidence();
+            stage=Stage.Preflight;Current(observations);Begin(observations,ObservationPhase.FinalVerify);
+            stage=Stage.Preflight;Current(observations);stage=Stage.FinalVerify;ops.VerifyFinalEvidence();
+            Current(observations);complete=true;
+        }catch(Exception){primary=stage;if(observations!=null)try{observations.Reject();}catch(Exception){/* retain primary fault */}}
+        // Scheduled failures preserve unresolved objects for independently authorized
+        // inspection; there is no unguarded ownership-only cleanup. Legacy
+        // error cleanup is intentionally not a new provisioning or recovery
         // attempt. Never guess ownership after a failed creation; never retry
         // an attempted removal/cleanup. Each adapter cleanup must revalidate
         // exact owned-object identity even if admission resources are stale.
-        if(primary!=Stage.None&&accountOwned&&!accountRemoveAttempted&&primary!=Stage.NoLaunchCleanup){
+        if(observations==null&&primary!=Stage.None&&accountOwned&&!accountRemoveAttempted&&primary!=Stage.NoLaunchCleanup){
             try{
                 if(!noLaunch){stage=Stage.NoLaunchCleanup;ops.VerifyNoLaunchAndRecordAccountCleanup();}
                 stage=Stage.AccountRemove;accountRemoveAttempted=true;ops.RemoveOwnedAccount();

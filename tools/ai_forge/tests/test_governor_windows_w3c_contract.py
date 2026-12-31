@@ -26,7 +26,7 @@ class W3CPure {
     }
     static void Check(bool yes,string reason){if(!yes)throw new Exception(reason);}
     static C.Census Census(C.Pins p){return new C.Census{Complete=true,Image=p.Image,ImageIdentity=p.ImageIdentity,Candidates=2,Inspected=2,MatchingProcesses=0};}
-    static C.Absence Absent(C.Pins p,int i){return new C.Absence{Sequence=i,Run=p.Run,Name=p.Name,QueryAccess=C.AbsenceQueryAccess,OpenError=1060,HandleReturned=false,ImageLeaseHeld=true,Images=Census(p)};}
+    static C.Absence Absent(C.Pins p,int i){return new C.Absence{Sequence=i,Run=p.Run,Name=p.Name,ManagerAccess=C.ManagerQueryAccess,QueryAccess=C.AbsenceQueryAccess,OpenError=1060,HandleReturned=false,ImageLeaseHeld=true,Images=Census(p)};}
     static C.Snapshot Snapshot(C.Pins p,int i){
         return new C.Snapshot{Sequence=i,Run=p.Run,Name=p.Name,Display=p.Name,Command=p.Command,Account=p.Account,ResolvedSid=p.BrokerSid,
             Group="",Dependencies="",ImageHash=p.ImageHash,ImageIdentity=p.ImageIdentity,Handle=p.OwnedHandle,Type=16,Start=3,ErrorControl=1,Tag=0,
@@ -56,7 +56,14 @@ class W3CPure {
         Check(p.Name=="AIOSGovernorFixture-"+Run&&p.Image=="C:\\ProgramData\\AIOSGovernorFixture-"+Run+"\\fixture.exe"&&
             p.Account=="NT SERVICE\\AIOSGovernorFixture-"+Run&&p.Command=="\""+p.Image+"\" service "+Run+" "+Store+" "+Broker+" "+Client+" "+Denied,"fixed image/account/command differs");
         var good=C.Evaluate(p,Scenario(p));Safe(good);Check(good.MatchesPureContract&&good.Failures.Length==0,"valid synthetic scenario rejected");
-        Check(C.ManagerCreateAccess==3&&C.ServiceCreateAccess==0x10005&&C.AbsenceQueryAccess==1,"rights constants changed");
+        Check(C.ManagerCreateAccess==3&&C.ServiceCreateAccess==0x10005&&C.ManagerQueryAccess==1&&C.AbsenceQueryAccess==1,"rights constants changed");
+        Check(C.ExactAbsence(1,1,false,1060),"exact query-only absence rejected");
+        foreach(int error in new[]{0,5,1072,1077})Check(!C.ExactAbsence(1,1,false,error),"nonabsence accepted");
+        Check(!C.ExactAbsence(3,1,false,1060)&&!C.ExactAbsence(null,1,false,1060)&&!C.ExactAbsence(1,5,false,1060)&&
+            !C.ExactAbsence(1,1,true,1060)&&!C.ExactAbsence(1,1,null,1060)&&!C.ExactAbsence(1,1,false,null),"ambiguous absence accepted");
+        Check(C.WithinAbsenceDeadline(0)&&C.WithinAbsenceDeadline(4999)&&!C.WithinAbsenceDeadline(5000)&&
+            !C.WithinAbsenceDeadline(5001)&&!C.WithinAbsenceDeadline(-1)&&!C.WithinAbsenceDeadline(Int64.MaxValue),"absence deadline boundary differs");
+        Check(C.ExactOwnedHandle(73,73)&&!C.ExactOwnedHandle(73,74)&&!C.ExactOwnedHandle(0,0)&&!C.ExactOwnedHandle(UInt64.MaxValue,UInt64.MaxValue),"owned handle comparator differs");
         BadPins(Pins(run:new string('0',32)));BadPins(Pins(store:Run));BadPins(Pins(root:"C:\\ProgramData\\..\\Other"));
         BadPins(Pins(root:"\\\\server\\share"));BadPins(Pins(root:"C:\\ProgramData:alt"));BadPins(Pins(hash:new string('C',64)));
         BadPins(Pins(root:"C:\\ProgramData\tbad"));
@@ -71,7 +78,8 @@ class W3CPure {
         Reject(s=>s.Before=null,"initial_absence");Reject(s=>s.Before.OpenError=null,"initial_absence");
         Reject(s=>s.Before.OpenError=5,"initial_absence");Reject(s=>s.Before.OpenError=1072,"initial_absence");
         Reject(s=>s.Before.HandleReturned=true,"initial_absence");Reject(s=>s.Before.HandleReturned=null,"initial_absence");
-        Reject(s=>s.Before.QueryAccess=0x5,"initial_absence");Reject(s=>s.Before.Run=Store,"initial_absence");
+        Reject(s=>s.Before.ManagerAccess=3,"initial_absence");Reject(s=>s.Before.ManagerAccess=null,"initial_absence");
+        Reject(s=>s.After.ManagerAccess=3,"final_absence");Reject(s=>s.Before.QueryAccess=0x5,"initial_absence");Reject(s=>s.Before.Run=Store,"initial_absence");
         Reject(s=>s.Before.Images.Complete=false,"initial_absence");Reject(s=>s.Before.Images.Candidates=null,"initial_absence");
         Reject(s=>{s.Before.Images.Candidates=65537;s.Before.Images.Inspected=65537;},"initial_absence");
         Reject(s=>s.Before.Images.Inspected=1,"initial_absence");Reject(s=>s.Before.Images.MatchingProcesses=1,"initial_absence");

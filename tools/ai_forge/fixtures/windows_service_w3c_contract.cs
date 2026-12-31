@@ -11,6 +11,7 @@ using System.Text.RegularExpressions;
 internal static class FixtureW3CNeverStartedService {
     internal const uint ManagerCreateAccess=0x3; // SC_MANAGER_CONNECT|CREATE_SERVICE
     internal const uint ServiceCreateAccess=0x10005; // DELETE|QUERY_CONFIG|QUERY_STATUS
+    internal const uint ManagerQueryAccess=0x1; // SC_MANAGER_CONNECT only
     internal const uint AbsenceQueryAccess=0x1; // QUERY_CONFIG, no start/stop/change
     internal const uint OwnProcess=0x10,DemandStart=3,ErrorNormal=1,Stopped=1;
     internal const int ServiceDoesNotExist=1060,NeverStarted=1077;
@@ -41,7 +42,7 @@ internal static class FixtureW3CNeverStartedService {
     internal sealed class Absence {
         internal int? Sequence,OpenError;
         internal string Run,Name;
-        internal uint? QueryAccess;
+        internal uint? ManagerAccess,QueryAccess;
         internal bool? HandleReturned;
         internal bool ImageLeaseHeld;
         internal Census Images;
@@ -110,13 +111,22 @@ internal static class FixtureW3CNeverStartedService {
         return c!=null&&c.Complete&&c.Image==p.Image&&c.ImageIdentity==p.ImageIdentity&&c.Candidates.HasValue&&
             c.Candidates.Value>=0&&c.Candidates.Value<=65536&&c.Inspected==c.Candidates&&c.MatchingProcesses==0;
     }
+    internal static bool ExactAbsence(uint? managerAccess,uint? queryAccess,bool? returned,int? error){
+        return managerAccess==ManagerQueryAccess&&queryAccess==AbsenceQueryAccess&&returned==false&&error==ServiceDoesNotExist;
+    }
+    internal static bool WithinAbsenceDeadline(long elapsedMilliseconds){
+        return elapsedMilliseconds>=0&&elapsedMilliseconds<5000;
+    }
+    internal static bool ExactOwnedHandle(ulong expected,ulong observed){
+        return expected!=0&&expected!=UInt64.MaxValue&&expected==observed;
+    }
     static bool Absent(Pins p,Absence a,int sequence){
-        return a!=null&&a.Sequence==sequence&&a.Run==p.Run&&a.Name==p.Name&&a.QueryAccess==AbsenceQueryAccess&&
-            a.OpenError==ServiceDoesNotExist&&a.HandleReturned==false&&a.ImageLeaseHeld&&ImagesMatch(p,a.Images);
+        return a!=null&&a.Sequence==sequence&&a.Run==p.Run&&a.Name==p.Name&&
+            ExactAbsence(a.ManagerAccess,a.QueryAccess,a.HandleReturned,a.OpenError)&&a.ImageLeaseHeld&&ImagesMatch(p,a.Images);
     }
     static bool StoppedOwned(Pins p,Snapshot s,int sequence){
         return s!=null&&s.Sequence==sequence&&s.Run==p.Run&&s.Name==p.Name&&s.Display==p.Name&&
-            s.Handle==p.OwnedHandle&&s.RetainedOwnedHandle&&s.ConfigQuerySucceeded&&s.StatusQuerySucceeded&&
+            s.Handle.HasValue&&ExactOwnedHandle(p.OwnedHandle,s.Handle.Value)&&s.RetainedOwnedHandle&&s.ConfigQuerySucceeded&&s.StatusQuerySucceeded&&
             s.Type==OwnProcess&&s.Start==DemandStart&&s.ErrorControl==ErrorNormal&&s.Tag==0&&s.Group==""&&s.Dependencies==""&&
             s.Command==p.Command&&s.Account==p.Account&&s.ResolvedSid==p.BrokerSid&&
             s.ImageLeaseHeld&&s.DirectSingleLinkImage&&s.ImageHash==p.ImageHash&&s.ImageIdentity==p.ImageIdentity&&

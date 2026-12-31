@@ -36,7 +36,7 @@ class W3CPure {
     static readonly string Client="S-1-5-21-1-2-3-1001",Denied="S-1-5-21-1-2-3-1002",Identity="01234567:0000000000000001:0000000000000002";
     static void Check(bool yes,string reason){if(!yes)throw new Exception(reason);}
     static C.Census Census(C.Pins p){return new C.Census{Complete=true,Image=p.Image,ImageIdentity=p.ImageIdentity,Candidates=2,Inspected=2,MatchingProcesses=0};}
-    static C.Absence Absent(C.Pins p,int i){return new C.Absence{Sequence=i,Run=p.Run,Name=p.Name,QueryAccess=C.AbsenceQueryAccess,OpenError=1060,HandleReturned=false,ImageLeaseHeld=true,Images=Census(p)};}
+    static C.Absence Absent(C.Pins p,int i){return new C.Absence{Sequence=i,Run=p.Run,Name=p.Name,ManagerAccess=C.ManagerQueryAccess,QueryAccess=C.AbsenceQueryAccess,OpenError=1060,HandleReturned=false,ImageLeaseHeld=true,Images=Census(p)};}
     static C.Snapshot Snapshot(C.Pins p,int i){
         return new C.Snapshot{Sequence=i,Run=p.Run,Name=p.Name,Display=p.Name,Command=p.Command,Account=p.Account,ResolvedSid=p.BrokerSid,
             Group="",Dependencies="",ImageHash=p.ImageHash,ImageIdentity=p.ImageIdentity,Handle=p.OwnedHandle,Type=16,Start=3,ErrorControl=1,Tag=0,
@@ -95,7 +95,7 @@ class W3CPure {
         foreach(var f in fake.Files){
             Check(f.Name==names[i++],"record sequence differs");
             string content=System.Text.Encoding.UTF8.GetString(f.Content);
-            Check(content.Contains("controller_birth 102\n")&&content.Contains("previous_sha256 "+previous+"\n")&&content.Contains("decision HOLD\nauthorizes_dispatch false\ninventory_verified false\nnative_evidence false\n"),"authority or pins missing");
+            Check(content.Contains("_V2\n")&&content.Contains("controller_birth 102\n")&&content.Contains("previous_sha256 "+previous+"\n")&&content.Contains("decision HOLD\nauthorizes_dispatch false\ninventory_verified false\nnative_evidence false\n"),"authority or pins missing");
             using(var h=System.Security.Cryptography.SHA256.Create())previous=BitConverter.ToString(h.ComputeHash(f.Content)).Replace("-","").ToLowerInvariant();
         }
         Check(i==7&&previous==digest,"final digest chain differs");RejectJournal(()=>j.Finalize(s));
@@ -118,6 +118,8 @@ class W3CPure {
         fake=new FakeJournal(b);j=W3CNeverStartedJournalDraft.Prepare(b,fake);s=Scenario(p);
         j.RecordCreateIntent(s.Before);j.VerifyReadyForCreate(()=>s.Before);j.RecordReturnedOwnedHandle(73);j.RecordRegistered(s.Registered);j.RecordDeleteIntent(s.BeforeDelete);
         var badDelete=Snapshot(p,2);badDelete.Pid=99;RejectJournal(()=>j.VerifyReadyForDelete(()=>badDelete));RejectJournal(()=>j.VerifyReadyForDelete(()=>s.BeforeDelete));Check(fake.Writes==4,"stale delete observation accepted");
+        fake=new FakeJournal(b);j=W3CNeverStartedJournalDraft.Prepare(b,fake);s=Scenario(p);s.Before.ManagerAccess=3;
+        RejectJournal(()=>j.RecordCreateIntent(s.Before));Check(fake.Creates==0,"create-capable absence manager accepted");
         fake=new FakeJournal(b);j=W3CNeverStartedJournalDraft.Prepare(b,fake);s=Scenario(p);s.Before.OpenError=5;
         RejectJournal(()=>j.RecordCreateIntent(s.Before));Check(fake.Creates==0,"unknown absence accepted");
         fake=new FakeJournal(b);j=W3CNeverStartedJournalDraft.Prepare(b,fake);s=Scenario(p);

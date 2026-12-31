@@ -37,6 +37,50 @@ class Empty(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):self.call(lambda phase:phase!='committed_clean')
         self.assertGreater(self.path.stat().st_size,0)
         with self.assertRaises(sqlite3.DatabaseError):self.call()
+    def test_dirty_init_rejects_journal_identity_or_metadata_change(self):
+        from contextlib import closing
+        # Simulate observation substitution only; never modify a live journal.
+        original_lstat = Path.lstat
+        for field in (None, "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_birthtime_ns", "st_file_attributes"):
+            with self.subTest(field=field):
+                self.path = Path(self.tmp.name) / (str(field) + ".sqlite")
+                self.path.touch()
+                info = self.path.lstat()
+                self.ident = (info.st_dev, info.st_ino)
+                journal = Path(str(self.path) + "-journal")
+                changed = False
+
+                def observe(phase):
+                    nonlocal changed
+                    changed = phase == "dirty_precommit"
+                    return True
+
+                def read_stat(target, *args, **kwargs):
+                    real = original_lstat(target, *args, **kwargs)
+                    if target != journal or not changed:
+                        return real
+                    fields = {k: getattr(real, k) for k in (
+                        "st_mode", "st_nlink", "st_dev", "st_ino", "st_size", "st_mtime_ns",
+                        "st_birthtime_ns", "st_file_attributes") if hasattr(real, k)}
+                    if field is not None:
+                        fields[field] = 0x400 if field == "st_file_attributes" else fields.get(field, 0) + 1
+                    return SimpleNamespace(**fields)
+
+                with patch.object(Path, "lstat", read_stat):
+                    if field is None:
+                        store = self.call(observe)
+                        self.assertEqual(store.inventory_rows_fixture(), [])
+                    else:
+                        with self.assertRaises(sqlite3.DatabaseError):
+                            self.call(observe)
+                self.assertFalse(journal.exists())
+                if field is None:
+                    continue
+                # Transaction was rolled back; the v4 schema cannot be adopted.
+                with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
+                    self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [])
+
     def test_existing_create_collision(self):
         with self.assertRaises(FileExistsError):C.create_rehearsal(self.path)
         fresh=Path(self.tmp.name)/'ordinary.sqlite';self.assertEqual(C.create_rehearsal(fresh).inventory_rows_fixture(),[])

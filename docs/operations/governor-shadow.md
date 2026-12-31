@@ -3031,3 +3031,60 @@ These are package source/compile checks, not protected staging or native
 execution. Static PE audits do not prove managed P/Invoke or dynamic loader
 behavior. Native protected readback and controlled canary remain separately
 gated. No dispatch, release, or approval follows.
+
+### OBS8 native observation-only receipt (2026-12-31)
+
+The exact `f51451012d256d0ef9399df9d6a4f3913dbcdd42` package for run
+`b23240a2a71e7c0a37e859cca69c1271` was compiled, independently reviewed,
+protected-staged and separately authorized. Its ordinary parent returned the
+expected intentional HOLD (46) after 13.596 s. Source-path review ties that
+return to eight GET/LIVE pairs, strict STOP/FINAL and EOF, retained actor and
+high role exits, absent pipes, final protected bundle and RAM guard. No raw
+sample values were emitted; this is not a continuous peak-resource trace.
+
+Fresh preflight used 10247.3 MiB RAM and 1254 MiB VRAM; independent postrun
+RAM was 10200 MiB. Both postrun observers exited zero: no matching run
+processes, three scoped pipes absent, exact SAM/SCM absent, historical roots
+absent; six retained protected identities and four single links identical,
+manifest and executable hashes matched, TEMP empty. The protected artifacts
+remain retained. No cleanup is implied. The reviewed state receipts are under
+`obs8-package-b23240a2a71e7c0a37e859cca69c1271/review/` (local ignored state):
+
+| Receipt | SHA-256 |
+| --- | --- |
+| NATIVE-PREFLIGHT-RECEIPT.json | 32daa3977b77033c8a119e2ea522e27c702b780772804110e88ce1e986622435 |
+| NATIVE-LAUNCH-INTENT.json | e294c7940c66164c87bec78530b9e96901d9116bdc415960cfb7015dd376a35b |
+| NATIVE-LAUNCH-RECEIPT.json | ee5b04a4e497badec4f46cde9b716863595cc4054b53bccc181c369b133aa06f |
+| NATIVE-POSTRUN-RECEIPT.json | 1c849b7531e1b0f2bc7be1df5272a3cb6d4dff10ae36b5a5b758966fc547eaa8 |
+
+Evidence is limited to the exact native observation transport. The labels
+are observations, not actual account/service/stage actions. No complete
+active-job inventory, shared live reservation, dispatch/containment of a real
+workload, workload admission, provider entitlement, cleanup or release has
+been established. Readiness 38/100; release HOLD; approval AWAITING_HUMAN.
+
+### Follow-up source qualification (no native mutation)
+
+W3-B pure lifecycle scheduling adds a separate observed path: fixed eight
+phase boundaries, 20 operation checks, seven non-renewing transition checks
+and final check. Expiry before the next phase cannot be renewed by Begin.
+An observed failure leaves unresolved ownership, without invoking legacy
+unguarded cleanup. Legacy Run retains its original behavior. The native
+managed mutation adapter still needs a separate exact purpose, authenticated
+phase-aware IPC and high-role binding; OBS8 itself cannot mutate.
+
+W3-C source-only absence observes a separate CONNECT-only manager and exact
+query-only service name, with immediate error capture and 1060-only absence.
+The original deadline spans successful checked handle close and retained
+lease recheck; pre-create probe also requires fresh peer and resource guard.
+Actual service lifecycle, independent observer actor and double retained
+process census are not proven by this source change. No start/stop added.
+
+Disposable SQLite initialization now pins dirty journal identity and metadata
+across observation; rejects reparse or same-file alias and verifies clean
+readback. This is path-based metadata detection in a disposable rehearsal,
+not an atomic protected native retained-handle guarantee. Provisioning and
+actual claims remain disabled. Focused 23-test run passed (structural guard,
+W3-B/W3-C pure contracts and disposable store/claim regressions). The next
+native lifecycle, service, store, complete inventory and admission remain
+separate gates. No model or ISO dispatch.

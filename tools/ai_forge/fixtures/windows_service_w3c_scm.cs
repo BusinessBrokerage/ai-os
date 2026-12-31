@@ -215,22 +215,55 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
         Check(candidates==inspected&&matches==0,"fixture image process exists or unknown");VerifyLease();
         return new C.Census{Complete=true,Image=image,ImageIdentity=imageId,Candidates=candidates,Inspected=inspected,MatchingProcesses=matches};
     }
-    int OpenError(){
-        using(ScmHandle probe=OpenServiceW(manager,name,C.AbsenceQueryAccess)){
-            Check(probe.IsInvalid,"fixture service exists");return Marshal.GetLastWin32Error();
-        }
+    static void CloseQueryHandle(ScmHandle h){
+        // Never retry an uncertain close, including on the query-only path.
+        try{
+            if(!h.IsInvalid&&!h.IsClosed){
+                bool closed=CloseServiceHandle(h.DangerousGetHandle());int error=Marshal.GetLastWin32Error();
+                h.SetHandleAsInvalid();if(!closed)throw new Win32Exception(error);
+            }
+        }finally{h.Dispose();}
+    }
+    static ScmHandle OpenQueryManager(){
+        ScmHandle query=OpenSCManagerW(null,null,C.ManagerQueryAccess);int error=Marshal.GetLastWin32Error();
+        if(query.IsInvalid){query.Dispose();throw new Win32Exception(error);}
+        return query;
+    }
+    int OpenError(ScmHandle query){
+        Check(query!=null&&!query.IsInvalid&&!query.IsClosed&&!Object.ReferenceEquals(query,manager),"independent query-only SCM handle required");
+        ScmHandle probe=OpenServiceW(query,name,C.AbsenceQueryAccess);int error=Marshal.GetLastWin32Error();
+        try{Check(probe.IsInvalid,"fixture service exists");return error;}
+        finally{CloseQueryHandle(probe);}
+    }
+    static bool ExactAbsentError(int error){return C.ExactAbsence(C.ManagerQueryAccess,C.AbsenceQueryAccess,false,error);}
+    void RequireFreshAbsenceProbe(){
+        Stopwatch clock=Stopwatch.StartNew();ScmHandle query=OpenQueryManager();
+        try{Check(ExactAbsentError(OpenError(query)),"service appeared before exclusive create");}
+        finally{CloseQueryHandle(query);}
+        // A slow close must not turn a stale absence into fresh admission.
+        // The concrete authenticated peer/resource guard is mandatory again
+        // immediately before CreateServiceW; it remains a native prerequisite.
+        VerifyLease();RequireElevated();requireApprovedPeerAndResources();RequireElevated();VerifyLease();
+        Check(C.WithinAbsenceDeadline(clock.ElapsedMilliseconds),"precreate absence deadline elapsed");
     }
     C.Absence ObserveAbsent(int sequence,bool afterDelete){
-        VerifyLease();Stopwatch clock=Stopwatch.StartNew();
-        while(true){
-            int error=OpenError();
-            if(error==C.ServiceDoesNotExist)break;
-            Check(afterDelete&&error==1072&&clock.ElapsedMilliseconds<5000,"exact service absence not established");
-            Thread.Sleep(50);
-        }
-        C.Census census=Census();
-        Check(OpenError()==C.ServiceDoesNotExist,"service appeared during absence observation");
-        return new C.Absence{Sequence=sequence,Run=run,Name=name,QueryAccess=C.AbsenceQueryAccess,OpenError=C.ServiceDoesNotExist,HandleReturned=false,ImageLeaseHeld=true,Images=census};
+        Stopwatch clock=Stopwatch.StartNew();VerifyLease();ScmHandle query=OpenQueryManager();
+        C.Census census;
+        try{
+            while(true){
+                int error=OpenError(query);
+                Check(C.WithinAbsenceDeadline(clock.ElapsedMilliseconds),"exact service absence deadline elapsed");
+                if(ExactAbsentError(error))break;
+                Check(afterDelete&&error==1072,"exact service absence not established");
+                Thread.Sleep(50);
+            }
+            census=Census();
+            Check(ExactAbsentError(OpenError(query))&&C.WithinAbsenceDeadline(clock.ElapsedMilliseconds),"service appeared or absence deadline elapsed");
+        }finally{CloseQueryHandle(query);}
+        // Include CloseServiceHandle and final retained lease checks in the
+        // same measured window; do not return a stale observation.
+        VerifyLease();Check(C.WithinAbsenceDeadline(clock.ElapsedMilliseconds),"absence deadline elapsed after close/lease verification");
+        return new C.Absence{Sequence=sequence,Run=run,Name=name,ManagerAccess=C.ManagerQueryAccess,QueryAccess=C.AbsenceQueryAccess,OpenError=C.ServiceDoesNotExist,HandleReturned=false,ImageLeaseHeld=true,Images=census};
     }
     internal static string BoundedString(IntPtr data,uint size,IntPtr ptr,bool optional,bool multi){
         if(ptr==IntPtr.Zero){Check(optional,"required SCM string missing");return "";}
@@ -243,8 +276,12 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
         }
         throw new InvalidOperationException("SCM string unterminated");
     }
+    void RequireOwnedHandle(){
+        Check(!disposed&&pins!=null&&service!=null&&!service.IsInvalid&&!service.IsClosed&&!serviceClosed&&
+            C.ExactOwnedHandle(pins.OwnedHandle,unchecked((ulong)service.DangerousGetHandle().ToInt64())),"retained owned service handle missing or changed");
+    }
     Config ReadVerifiedConfig(out string resolved,out string display,out string binaryPath,out string serviceAccount,out string group,out string dependencies){
-        Check(service!=null&&!service.IsInvalid&&!service.IsClosed&&!serviceClosed,"owned service handle missing");VerifyLease();
+        RequireOwnedHandle();VerifyLease();
         uint size;bool probe=QueryServiceConfigW(service,IntPtr.Zero,0,out size);
         Check(!probe&&Marshal.GetLastWin32Error()==122&&size>=Marshal.SizeOf(typeof(Config))+2&&size<=8192,"SCM config size invalid");
         IntPtr data=Marshal.AllocHGlobal((int)size);Config cfg;
@@ -280,7 +317,7 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
         Check(!disposed&&!createAttempted,"create already attempted");RequireElevated();requireApprovedPeerAndResources();
         scenario.Before=ObserveAbsent(0,false);journal.RecordCreateIntent(scenario.Before);
         journal.VerifyReadyForCreate(delegate{return ObserveAbsent(0,false);});requireApprovedPeerAndResources();RequireElevated();VerifyLease();
-        Check(OpenError()==C.ServiceDoesNotExist,"service appeared before exclusive create");createAttempted=true;
+        RequireFreshAbsenceProbe();createAttempted=true;
         scenario.ManagerAccess=C.ManagerCreateAccess;scenario.ServiceAccess=C.ServiceCreateAccess;scenario.CreateAttempts=1;
         scenario.StartAttempts=0;scenario.StopAttempts=0;scenario.ChangeConfigAttempts=0;scenario.ProcessLaunches=0;scenario.ModelCalls=0;
         // Exact fresh service creation. A collision never reopens an existing service.
@@ -297,7 +334,7 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
         // Cleanup is limited to this exact verified handle. Resource HOLD does
         // not authorize skipping cleanup, nor attempting a process stop.
         scenario.BeforeDelete=Snapshot(2);journal.RecordDeleteIntent(scenario.BeforeDelete);
-        journal.VerifyReadyForDelete(delegate{return Snapshot(2);});RequireElevated();deleteAttempted=true;scenario.DeleteAttempts=1;scenario.DeletedHandle=pins.OwnedHandle;
+        journal.VerifyReadyForDelete(delegate{return Snapshot(2);});RequireElevated();RequireOwnedHandle();deleteAttempted=true;scenario.DeleteAttempts=1;scenario.DeletedHandle=pins.OwnedHandle;
         Native(DeleteService(service));scenario.DeleteSucceeded=true;
         Exception journalFailure=null;try{journal.RecordDeleteReturned(pins.OwnedHandle,true);}catch(Exception e){journalFailure=e;}
         IntPtr raw=service.DangerousGetHandle();bool closed=CloseServiceHandle(raw);int closeError=Marshal.GetLastWin32Error();

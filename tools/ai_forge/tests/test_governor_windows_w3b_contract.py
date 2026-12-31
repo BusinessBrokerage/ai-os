@@ -46,6 +46,20 @@ internal static class W3BStageProbe {
         internal int Count(string name){return Trace.FindAll(x=>x==name).Count;}
         internal string Joined(){return String.Join(",",Trace.ToArray());}
     }
+    sealed class FakeObservations : Control.PhaseObservations {
+        internal int Begun,Checks,FailBegin,FailCheck,Rejected;
+        internal bool Failed;
+        internal readonly List<int> Phases=new List<int>();
+        public void Begin(Control.ObservationPhase phase){
+            Check(!Failed&&(int)phase==Begun+1);Begun++;Phases.Add((int)phase);
+            if(Begun==FailBegin){Failed=true;throw new InvalidOperationException("synthetic stale phase");}
+        }
+        public void RequireCurrent(){
+            Check(!Failed&&Begun>0);Checks++;
+            if(Checks==FailCheck){Failed=true;throw new InvalidOperationException("synthetic expiry");}
+        }
+        public void Reject(){Failed=true;Rejected++;}
+    }
     static void NoAuthority(Control.Result r){Check(!r.AuthorizesDispatch&&!r.InventoryVerified&&!r.NativeEvidence);}
     static int Main(){
         try{Control.Run(null);return 1;}catch(ArgumentNullException){}
@@ -73,6 +87,37 @@ internal static class W3BStageProbe {
             // stage unresolved, even if exact owned account cleanup succeeds.
             if(i>=7&&i<=10){Check(held.StageMayExist&&held.AccountAbsenceVerified&&fake.Count("stage-remove")==0);}
         }
+        // The schedule adds exactly one phase request and one current check
+        // per operation, plus seven transition checks and the non-renewing final check. No native calls.
+        var guardedOps=new FakeOps();var guard=new FakeObservations();
+        var guarded=Control.RunWithObservationSchedule(guardedOps,guard);NoAuthority(guarded);
+        Check(guarded.Complete&&guardedOps.Joined()==good.Joined()&&guard.Begun==8&&guard.Checks==28&&guard.Rejected==0);
+        for(int p=1;p<=8;p++){
+            var ops=new FakeOps();var stale=new FakeObservations{FailBegin=p};
+            var hold=Control.RunWithObservationSchedule(ops,stale);NoAuthority(hold);
+            Check(!hold.Complete&&stale.Failed&&stale.Rejected==1&&stale.Begun==p);
+            Check(ops.Count("stage-remove")<=(p>5?1:0)&&ops.Count("stage-finalize")<=(p>7?1:0));
+        }
+        for(int c=1;c<=28;c++){
+            var ops=new FakeOps();var stale=new FakeObservations{FailCheck=c};
+            var hold=Control.RunWithObservationSchedule(ops,stale);NoAuthority(hold);
+            Check(!hold.Complete&&stale.Failed&&stale.Rejected==1&&stale.Checks==c);
+            Check(ops.Count("account-remove")<=1&&ops.Count("stage-remove")<=1);
+            Check(ops.Count("stage-finalize")<=(c>=26?1:0));
+        }
+        // Expiry after an operation and before the next phase cannot be
+        // hidden by a fresh observation. No unguarded cleanup on scheduled failure.
+        var rootOps=new FakeOps();var rootExpiry=new FakeObservations{FailCheck=3};
+        var rootHold=Control.RunWithObservationSchedule(rootOps,rootExpiry);NoAuthority(rootHold);
+        Check(!rootHold.Complete&&rootExpiry.Begun==1&&rootOps.Joined()=="preflight-RecoveryRoot,root");
+        var acctOps=new FakeOps();var acctExpiry=new FakeObservations{FailCheck=7};
+        var acctHold=Control.RunWithObservationSchedule(acctOps,acctExpiry);NoAuthority(acctHold);
+        Check(!acctHold.Complete&&acctHold.AccountMayExist&&acctExpiry.Begun==2);
+        Check(acctOps.Count("account-create")==1&&acctOps.Count("account-cleanup")==0&&acctOps.Count("account-remove")==0&&acctOps.Count("stage-create")==0);
+        var opFailure=new FakeOps{FailAt=8};var opGuard=new FakeObservations();
+        var opHold=Control.RunWithObservationSchedule(opFailure,opGuard);NoAuthority(opHold);
+        Check(!opHold.Complete&&opHold.AccountMayExist&&opHold.StageMayExist&&opGuard.Rejected==1);
+        Check(opFailure.Count("account-cleanup")==0&&opFailure.Count("account-remove")==0&&opFailure.Count("stage-remove")==0);
         // Account cleanup on an early failure must preserve the primary error;
         // no stage removal or archive, even after a later cleanup fault.
         for(int failAgain=9;failAgain<=11;failAgain++){

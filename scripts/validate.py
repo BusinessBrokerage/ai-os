@@ -134,6 +134,12 @@ def run(command: str, *args: str) -> None:
     subprocess.run([executable(command), *args], check=True, cwd=ROOT)
 
 
+def run_unittest(*args: str) -> None:
+    """Print per-suite slowest tests without changing selection or exit behavior."""
+    durations = ("--durations", "12") if sys.version_info >= (3, 12) else ()
+    run(sys.executable, "-m", "unittest", *args, *durations)
+
+
 def lint(tool: str, *args: str) -> None:
     # Optional tools may be installed for this clone without changing the user PATH.
     search_path = os.pathsep.join((str(ROOT / ".git" / "ai-os-tools"), os.environ["PATH"]))
@@ -244,34 +250,63 @@ _FULL_FALLBACK_PREFIXES = ("Cargo.toml", "Cargo.lock", ".github/workflows/", "sc
 _ONBOARDING_FILES = frozenset({"AGENTS.md", "llms.txt", "CLAUDE.md", ".github/copilot-instructions.md"})
 
 
-def _changed_repo_files() -> list[str] | None:
-    """Return changed/untracked repo-relative POSIX paths, or None if Git inspection fails."""
+def _parse_changed_repo_files(cached: bytes, unstaged: bytes, untracked: bytes) -> list[str] | None:
+    """NUL paths only. Unknown Git status/path means full verification."""
+    def fields(raw: bytes) -> list[str]:
+        if not raw:
+            return []
+        if not raw.endswith(b"\0"):
+            raise ValueError("incomplete Git output")
+        return raw[:-1].decode("utf-8").split("\0")
+
     try:
-        tracked = subprocess.check_output(
-            ["git", "--no-optional-locks", "diff", "--name-only", "HEAD"],
-            cwd=ROOT,
-            text=True,
-            encoding="utf-8",
-            stderr=subprocess.DEVNULL,
-            timeout=10,
+        staged_changes, working_changes = fields(cached), fields(unstaged)
+        if len(staged_changes) % 2 or len(working_changes) % 2:
+            return None
+        # --no-renames reveals both sides; removals/type changes/conflicts
+        # cannot safely be reduced to the new path's test module.
+        changes = staged_changes + working_changes
+        if any(status not in {"A", "M"} for status in changes[::2]):
+            return None
+        paths = changes[1::2] + fields(untracked)
+        if any(
+            not rel or any(ord(c) < 32 or ord(c) == 127 for c in rel)
+            or "\\" in rel or ":" in rel
+            or any(part in {"", ".", ".."} for part in rel.split("/"))
+            for rel in paths
+        ):
+            return None
+        return sorted(set(paths))
+    except (UnicodeError, ValueError):
+        return None
+
+
+def _changed_repo_files() -> list[str] | None:
+    """Inspect exact worktree/index paths relative to HEAD; no user filename rewriting."""
+    if any(key in os.environ for key in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX",
+    )):
+        return None
+    try:
+        git = executable("git")
+        cached = subprocess.check_output(
+            [git, "--no-optional-locks", "diff", "--name-status", "--no-renames",
+             "--no-ext-diff", "--no-textconv", "-z", "--cached", "HEAD", "--"],
+            cwd=ROOT, stderr=subprocess.DEVNULL, timeout=10,
+        )
+        unstaged = subprocess.check_output(
+            [git, "--no-optional-locks", "diff", "--name-status", "--no-renames",
+             "--no-ext-diff", "--no-textconv", "-z", "--"],
+            cwd=ROOT, stderr=subprocess.DEVNULL, timeout=10,
         )
         untracked = subprocess.check_output(
-            ["git", "--no-optional-locks", "ls-files", "--others", "--exclude-standard"],
-            cwd=ROOT,
-            text=True,
-            encoding="utf-8",
-            stderr=subprocess.DEVNULL,
-            timeout=10,
+            [git, "--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"],
+            cwd=ROOT, stderr=subprocess.DEVNULL, timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    paths: list[str] = []
-    for raw in f"{tracked}\n{untracked}".splitlines():
-        rel = raw.strip().replace("\\", "/")
-        if not rel or rel.startswith((".cto/", "_audit_packs/")):
-            continue
-        paths.append(rel)
-    return sorted(set(paths))
+    return _parse_changed_repo_files(cached, unstaged, untracked)
 
 
 def _record_forge_path(rel: str, forge_modules: set[str], plan: dict[str, object]) -> None:
@@ -329,10 +364,41 @@ def _select_fast_plan(changed: list[str] | None) -> dict[str, object]:
     return plan
 
 
+# Deliberately small audited allowlist. Native/security/policy/config and every
+# unknown path conservatively request full CI; expand only after review.
+_IMPACT_TARGETS = frozenset({
+    "tools/ai_forge/tests/test_bench_db.py",
+    "studio/performance-statistics.js",  # pure advisory statistics only
+    "studio/tests/performance-statistics.test.mjs",
+    "studio/public/styles.css",
+    "studio/public/tokens.css",
+})
+
+
+def _impact_advice(changed: list[str] | None) -> dict[str, object]:
+    """Advisory affected-suite plan; never evidence, execution, or approval."""
+    unknown = changed is None or any(rel not in _IMPACT_TARGETS for rel in changed)
+    plan = {"full_fallback": True} if unknown else _select_fast_plan(changed)
+    fallback = bool(plan["full_fallback"])
+    return {
+        "schema_version": 1,
+        "advisory_only": True,
+        "authorizes_dispatch": False,
+        "full_ci_required_before_commit": True,
+        "classification": "FULL" if fallback else ("TARGETED" if changed else "NO_CHANGES"),
+        "changed_paths": changed,
+        "reason": ("git inspection unavailable/ambiguous" if changed is None else
+                   "unmapped/protected change" if unknown else
+                   "audited edit-loop scope" if changed else "no pending changes relative to HEAD"),
+        "plan": plan,
+        "studio_command": ["npm", "--prefix", "studio", "run", "check"] if not fallback and plan["studio"] else None,
+    }
+
+
 def run_fast(path: Path) -> bool:
     """Run affected-scope checks only. Return False when full CI fallback is required."""
     changed = _changed_repo_files()
-    plan = _select_fast_plan(changed)
+    plan = _impact_advice(changed)["plan"]
     if plan["full_fallback"]:
         print("[FAST] Core config/unknown change detected; falling back to full CI.")
         return False
@@ -344,18 +410,18 @@ def run_fast(path: Path) -> bool:
         return True
     if plan["os_preflight"]:
         preflight(path)
-        run(sys.executable, "-m", "unittest", "tools.ai_forge.tests.test_layers", "tools.ai_forge.tests.test_preboot_gates", "-v")
+        run_unittest("tools.ai_forge.tests.test_layers", "tools.ai_forge.tests.test_preboot_gates", "-v")
     if plan["rust"]:
         run("cargo", "check", "--workspace", "--locked")
         run("cargo", "test", "--workspace", "--locked")
     if plan["scripts"]:
-        run(sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-v")
+        run_unittest("discover", "-s", "scripts", "-v")
     if plan["benchmarks"]:
-        run(sys.executable, "-m", "unittest", "discover", "-s", "benchmarks", "-v")
+        run_unittest("discover", "-s", "benchmarks", "-v")
         run(sys.executable, "benchmarks/bench_matrix.py", "--dry-run")
     forge_modules = plan["forge_modules"]
     if forge_modules:
-        run(sys.executable, "-m", "unittest", *forge_modules, "-v")
+        run_unittest(*forge_modules, "-v")
     print("[FAST] Affected checks passed. Run full scripts/local-ci.ps1 before committing.")
     return True
 
@@ -367,7 +433,13 @@ def main() -> None:
     parser.add_argument("--preflight", action="store_true", help="only check image inputs and shell scripts")
     parser.add_argument("--fast", action="store_true", help="run affected-scope checks only for fast edit loops; default remains full CI")
     parser.add_argument("--online", action="store_true", help="also check base images (advisory)")
+    parser.add_argument("--impact-plan", action="store_true", help="print advisory changed-file verification scope; never run tests")
     args = parser.parse_args()
+    if args.impact_plan:
+        if args.render or args.preflight or args.fast or args.online or args.containerfile != DEFAULT:
+            parser.error("--impact-plan must be standalone")
+        print(json.dumps(_impact_advice(_changed_repo_files()), sort_keys=True))
+        return
     if args.render:
         sys.stdout.buffer.write(render_default().encode("utf-8"))
         return
@@ -389,7 +461,7 @@ def main() -> None:
     run("cargo", "run", "--locked", "-q", "-p", "ai-osd", "--", "--demo-taint-audit")
     run(find_bash(), "os/scripts/test_ai-os-gpu-yield-test.sh")
     for suite in ("scripts", "benchmarks", "tools/ai_forge/tests"):
-        run(sys.executable, "-m", "unittest", "discover", "-s", suite, "-v")
+        run_unittest("discover", "-s", suite, "-v")
     run(sys.executable, "benchmarks/bench_matrix.py", "--dry-run")
     print("All required local checks passed.")
 

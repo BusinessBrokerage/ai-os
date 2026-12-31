@@ -132,7 +132,7 @@ internal sealed class W3CNeverStartedJournalDraft {
     }
     void Save(int index,string body){
         Readback();string name=Names[index];
-        byte[] raw=Bytes("AIOS_W3C_"+name.ToUpperInvariant().Replace('-','_').Replace(".TXT","")+"_V1\n"+
+        byte[] raw=Bytes("AIOS_W3C_"+name.ToUpperInvariant().Replace('-','_').Replace(".TXT","")+"_V2\n"+
             "run "+binding.Run+"\nstore "+binding.StoreId+"\ncontroller_pid "+N(binding.ControllerPid)+"\ncontroller_birth "+N(binding.ControllerBirth)+
             "\nmanifest_sha256 "+binding.ManifestHash+"\ncontroller_sha256 "+binding.ControllerHash+"\nfixture_sha256 "+binding.BinaryHash+
             "\nservice_name "+binding.Name+"\nservice_command_b64 "+Enc(binding.Command)+"\nclient_sid "+binding.Client+"\ndenied_sid "+binding.Denied+
@@ -150,13 +150,13 @@ internal sealed class W3CNeverStartedJournalDraft {
     }
     string CensusText(C.Census c){return "image_candidates "+N((ulong)c.Candidates.Value)+"\nimage_inspected "+N((ulong)c.Inspected.Value)+"\nimage_matches 0\n";}
     string Absence(C.Absence a,int seq){
-        Check(a!=null&&a.Sequence==seq&&a.Run==binding.Run&&a.Name==binding.Name&&a.QueryAccess==C.AbsenceQueryAccess&&
-            a.OpenError==C.ServiceDoesNotExist&&a.HandleReturned==false&&a.ImageLeaseHeld&&Census(a.Images),"exact service/image absence required");
-        return "observed_sequence "+N((ulong)seq)+"\nquery_access 1\nopen_error 1060\nhandle_returned false\nimage_lease_held true\n"+CensusText(a.Images);
+        Check(a!=null&&a.Sequence==seq&&a.Run==binding.Run&&a.Name==binding.Name&&
+            C.ExactAbsence(a.ManagerAccess,a.QueryAccess,a.HandleReturned,a.OpenError)&&a.ImageLeaseHeld&&Census(a.Images),"exact service/image absence required");
+        return "observed_sequence "+N((ulong)seq)+"\nabsence_manager_access 1\nquery_access 1\nopen_error 1060\nhandle_returned false\nimage_lease_held true\n"+CensusText(a.Images);
     }
     string Snapshot(C.Snapshot s,int seq){
         Check(s!=null&&s.Sequence==seq&&s.Run==binding.Run&&s.Name==binding.Name&&s.Display==binding.Name&&
-            s.Handle==ownedHandle&&ownedHandle!=0&&s.RetainedOwnedHandle&&s.ConfigQuerySucceeded&&s.StatusQuerySucceeded&&
+            s.Handle.HasValue&&C.ExactOwnedHandle(ownedHandle,s.Handle.Value)&&s.RetainedOwnedHandle&&s.ConfigQuerySucceeded&&s.StatusQuerySucceeded&&
             s.Type==C.OwnProcess&&s.Start==C.DemandStart&&s.ErrorControl==C.ErrorNormal&&s.Tag==0&&s.Group==""&&s.Dependencies==""&&
             s.Command==binding.Command&&s.Account==binding.Account&&s.ResolvedSid==binding.Broker&&
             s.ImageLeaseHeld&&s.DirectSingleLinkImage&&s.ImageHash==binding.BinaryHash&&s.ImageIdentity==binding.ImageIdentity&&

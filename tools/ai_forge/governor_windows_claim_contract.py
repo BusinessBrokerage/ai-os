@@ -178,29 +178,34 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
         _check(path == path.resolve())
 
         def verify(phase, *, empty=False):
-            info = path.lstat()
-            _check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
-                   (info.st_dev, info.st_ino) == expected_file_id and
-                   (not empty or info.st_size == 0))
-            def check_clean_sidecars():
-                # lstat rejects even a dangling sidecar or unexpected reparse object.
-                clean = phase != "dirty_precommit"
-                for suffix in (("-journal", "-wal", "-shm") if clean else ("-wal", "-shm")):
+            # Match the existing retained-restart observation discipline.
+            # These native-looking fields are still only disposable stat facts;
+            # they cannot establish protected handle provenance.
+            def direct_stat(info):
+                _check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                       info.st_ino > 0 and not (getattr(info, "st_file_attributes", 0) & 0x400))
+                return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                        getattr(info, "st_birthtime_ns", None))
+
+            def path_check():
+                info = direct_stat(path.lstat())
+                _check(info[:2] == expected_file_id and (not empty or info[2] == 0))
+                dirty = phase == "dirty_precommit"
+                journal = None
+                for suffix in ("-journal", "-wal", "-shm"):
                     try:
-                        Path(str(path) + suffix).lstat()
+                        sidecar = Path(str(path) + suffix).lstat()
                     except FileNotFoundError:
-                        continue
-                    raise sqlite3.DatabaseError("unexpected SQLite sidecar")
-                if not clean:
-                    journal = Path(str(path) + "-journal").lstat()
-                    _check(stat.S_ISREG(journal.st_mode) and journal.st_nlink == 1 and journal.st_size > 0)
-            check_clean_sidecars()
+                        _check(suffix != "-journal" or not dirty)
+                    else:
+                        _check(suffix == "-journal" and dirty)
+                        journal = direct_stat(sidecar)
+                        _check(journal[0] == info[0] and journal[1] != info[1] and journal[2] > 0)
+                return info, journal
+
+            before = path_check()
             _check(observe_lease(phase) is True)
-            observed = path.lstat()
-            _check(stat.S_ISREG(observed.st_mode) and observed.st_nlink == 1 and
-                   (observed.st_dev, observed.st_ino) == expected_file_id and
-                   (not empty or observed.st_size == 0))
-            check_clean_sidecars()
+            _check(path_check() == before)
 
         verify("preopen", empty=True)
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True,
