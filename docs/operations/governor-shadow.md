@@ -1114,7 +1114,7 @@ inventory and protected admission remain unverified; real dispatch HOLD.
 ### Bounded runtime diagnostic preparation
 
 The controller-owned Windows Job Object now optionally accepts a bounded
-1Ã¢â‚¬â€œ512 MiB committed-memory ceiling, rejects invalid values before any OS
+1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“512 MiB committed-memory ceiling, rejects invalid values before any OS
 call, and reads back the kernel limit flags and byte ceiling before assigning
 its blocked child. A native 64-bit fixture independently read back a 512 MiB
 limit and kill-on-close flag, then released and reaped a fixed Python child.
@@ -1846,7 +1846,7 @@ resources. Authentication, live collection and host protection remain separate.
 
 Five read-only calls to the new Windows advisory census at the development
 revision (before commit) took 37.064, 13.242, 13.303, 12.761 and 13.146 ms.
-Four stable calls saw 19Ã¢â‚¬â€œ20 candidate processes; one discarded its observation
+Four stable calls saw 19ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“20 candidate processes; one discarded its observation
 and returned no rows. Every call returned HOLD and incomplete inventory.
 These are local observations, not a paired benchmark or evidence of complete
 coverage. PIR: `verify.command`, `task.route`; host peaks and model throughput
@@ -2978,3 +2978,25 @@ optimistic lower bound, not a proof of successful high-trio timing. A failed
 same-tick sample must not be retried or restamped. Native package review,
 resource remeasurement, exact staging approval and one bounded controlled
 canary are required separately. Cloud/model dispatch and release stay HOLD.
+
+### Ordinary OBS8 timing preflight (2026-12-31)
+
+One explicitly authorized ordinary lower-bound executable from commit
+`12c3a21` compiled successfully and exited 47: all nine samples were taken,
+7 stayed in the required ceil-ms tick and 2 crossed (samples 4 and 9).
+Raw elapsed range 173.5–198.1 microseconds. The receipt is local state at
+`obs8-ordinary-timing-20261231-0200/receipt.json` (source and executable
+SHA-256 recorded). This proves arbitrary millisecond phase can fail even
+when the measured self-role operations are fast. It does NOT prove native
+trio timing; no elevation, model, pipe, protected stage or dispatch occurred.
+
+The corrective source schedules the sole sample after observing one genuine
+next fractional ceil-ms bucket. It waits before the sensor, not after a
+failed sample; rejects a skipped/regressed clock or exhausted poll bound;
+checks original phase, whole, and preflight connection deadlines; and checks
+that the aligned tick remains current immediately before the actual read.
+All original memory, peer, codec and post-observation same-tick checks remain.
+Pure regression cases cover ordinary alignment, exact boundary, skip,
+regression, overflow, expiry, and stagnant clock. The ordinary candidate uses
+the identical helper and remains explicitly opt-in. Actual high-trio timing
+and other native canary gates remain UNMEASURED/HOLD.

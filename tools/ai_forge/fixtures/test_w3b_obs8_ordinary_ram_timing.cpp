@@ -26,8 +26,10 @@ int main(int argc,char** argv){
         std::puts("ORDINARY LOWER BOUND only: same-self x6, no ACL/endpoint/high trio; no authority.");
         unsigned crossed=0;
         for(unsigned index=1;index<=9;++index){
-            LARGE_INTEGER begin{},end{};req(QueryPerformanceCounter(&begin)&&begin.QuadPart>=0);const auto started=sampling_now().ceil_ms;
-            MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);const bool ok=GlobalMemoryStatusEx(&memory)!=0;const auto finished=sampling_now().ceil_ms;StageRam sample{};
+            const auto deadline=sampling_now().floor_ms;
+            const auto started=obs8_native::aligned_high_sample_tick([](){return sampling_now();},[&](uint64_t tick){req(tick>=deadline&&tick-deadline<5);});
+            LARGE_INTEGER begin{},end{};req(QueryPerformanceCounter(&begin)&&begin.QuadPart>=0);
+            MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);req(sampling_now().ceil_ms==started);const bool ok=GlobalMemoryStatusEx(&memory)!=0;const auto finished=sampling_now().ceil_ms;StageRam sample{};
             // Halt on failed/invalid RAM arithmetic or crossed sensor tick;
             // no measurement can bypass the same strict raw resource gate.
             if(!project_high_ram(started,finished,ok,memory.ullTotalPhys,memory.ullAvailPhys,memory.ullTotalPageFile,memory.ullAvailPageFile,memory.dwMemoryLoad,sample)){

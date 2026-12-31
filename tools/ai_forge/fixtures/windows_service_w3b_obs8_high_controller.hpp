@@ -60,6 +60,33 @@ inline bool high_floor_needs_yield(StageU floor,StageU ceil,StageU last){
     stage_frame_v2::require(last-floor==1&&ceil==last);return true;
 }
 
+// Align BEFORE taking the one observation. Await the first fractional
+// instant in the next ceil-ms bucket, not an already-sampled receipt.
+// A skipped bucket, regression, invalid clock or exhausted budget HOLDs.
+// Neither the phase/whole deadline nor the measured sample is ever renewed.
+inline bool high_alignment_ready(startup_native::sampling_time initial,startup_native::sampling_time previous,startup_native::sampling_time observed){
+    using stage_frame_v2::require;
+    auto valid=[](startup_native::sampling_time x){return x.ceil_ms>=x.floor_ms&&x.ceil_ms-x.floor_ms<=1;};
+    require(valid(initial)&&valid(previous)&&valid(observed)&&initial.ceil_ms<UINT64_MAX&&
+        previous.floor_ms>=initial.floor_ms&&previous.ceil_ms>=initial.ceil_ms&&
+        observed.floor_ms>=previous.floor_ms&&observed.ceil_ms>=previous.ceil_ms);
+    if(observed.ceil_ms==initial.ceil_ms)return false;
+    require(observed.ceil_ms==initial.ceil_ms+1&&observed.floor_ms==initial.ceil_ms);
+    return true;
+}
+template<class ReadClock,class CheckDeadline>
+StageU aligned_high_sample_tick(ReadClock read,CheckDeadline check){
+    const auto initial=read();check(initial.ceil_ms);auto previous=initial;
+    // Bounded busy wait for one clock boundary (normally <1 ms). No Sleep
+    // scheduler quantum or priority changes; no sensor call during this wait.
+    for(unsigned poll=0;poll<100000;++poll){
+        const auto observed=read();check(observed.ceil_ms);
+        if(high_alignment_ready(initial,previous,observed))return observed.ceil_ms;
+        previous=observed;
+    }
+    stage_frame_v2::require(false);return 0;
+}
+
 class HighControllerObservation {
     const Pins& pins_;const startup_native::obs8_bundle& bundle_;
     startup_native::handle pipe_;
@@ -127,17 +154,21 @@ class HighControllerObservation {
         // Pre-CHALLENGE timing gate in the same one-shot connected fixture.
         // No frame, nonce, Session state or resource admission is granted by
         // this observation. It uses the original connection/whole deadlines.
-        (void)require_direct_ram(false,true);transfer_deadline(start);
+        (void)require_direct_ram(false,true,start);transfer_deadline(start);
     }
     // Call once before CHALLENGE, per LIVE and after FINAL; no retry on crossed tick.
     // Full artifact revalidation before sampling, retained full process and
     // pipe identity revalidation afterwards. Do NOT rehash artifacts during
     // the same-tick interval: the protected immutable leases are held by the
     // outer and must already prevent replacement or writes.
-    StageU require_direct_ram(bool before_stop,bool preflight=false){
+    StageU require_direct_ram(bool before_stop,bool preflight=false,StageU connection_start=0){
         startup_native::req(!preflight||(!before_stop&&!window_.active&&phases_==0));
         verify_channel();previous_window();
-        const auto started=now_tick();MEMORYSTATUSEX raw{};raw.dwLength=sizeof(raw);
+        const auto started=aligned_high_sample_tick([](){return startup_native::sampling_now();},[&](StageU tick){
+            whole(tick);if(preflight)startup_native::req(tick>=connection_start&&tick-connection_start<5000);if(window_.active)startup_native::req(window_.fresh(tick));
+        });
+        MEMORYSTATUSEX raw{};raw.dwLength=sizeof(raw);
+        startup_native::req(now_tick()==started);
         const bool ok=GlobalMemoryStatusEx(&raw)!=0;const auto finished=now_tick();StageRam sample{};
         startup_native::req(project_high_ram(started,finished,ok,raw.ullTotalPhys,raw.ullAvailPhys,raw.ullTotalPageFile,raw.ullAvailPageFile,raw.dwMemoryLoad,sample));
         // Complete retained identity check after capture may cross a tick.

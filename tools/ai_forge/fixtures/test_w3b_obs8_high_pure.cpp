@@ -21,6 +21,15 @@ int main(){using namespace obs8_native;using stage_frame_v2::Session;using stage
         bool late=false;try{window.accept(4990,5000,0,true);}catch(const stage_frame_v2::Rejected&){late=true;}if(!late)return 9;
         if(!high_floor_needs_yield(99,100,100)||high_floor_needs_yield(100,100,100)||high_floor_needs_yield(101,102,100))return 14;
         bool regression=false;try{(void)high_floor_needs_yield(98,99,100);}catch(const stage_frame_v2::Rejected&){regression=true;}if(!regression)return 15;
+        using startup_native::sampling_time;
+        if(high_alignment_ready({10,11},{10,11},{11,11})||!high_alignment_ready({10,11},{11,11},{11,12}))return 16;
+        auto alignment_reject=[](sampling_time a,sampling_time b,sampling_time c){try{(void)high_alignment_ready(a,b,c);return false;}catch(const stage_frame_v2::Rejected&){return true;}};
+        if(!alignment_reject({10,11},{10,11},{12,13})||!alignment_reject({10,11},{11,11},{10,11})||!alignment_reject({10,11},{10,11},{12,12})||!alignment_reject({10,12},{10,12},{11,12}))return 17;
+        const std::array<sampling_time,4> clock={{{10,11},{10,11},{11,11},{11,12}}};unsigned clock_index=0,checks=0;
+        if(aligned_high_sample_tick([&](){return clock.at(clock_index++);},[&](StageU now){++checks;stage_frame_v2::require(now<13);})!=12||clock_index!=4||checks!=4)return 18;
+        clock_index=0;bool expired=false;try{(void)aligned_high_sample_tick([&](){return clock.at(clock_index++);},[](StageU now){stage_frame_v2::require(now<12);});}catch(const stage_frame_v2::Rejected&){expired=true;}if(!expired||clock_index!=4)return 19;
+        if(!alignment_reject({UINT64_MAX,UINT64_MAX},{UINT64_MAX,UINT64_MAX},{UINT64_MAX,UINT64_MAX}))return 20;
+        unsigned stagnant_reads=0;bool stagnant=false;try{(void)aligned_high_sample_tick([&](){++stagnant_reads;return sampling_time{10,11};},[](StageU){});}catch(const stage_frame_v2::Rejected&){stagnant=true;}if(!stagnant||stagnant_reads!=100001)return 21;
         const StageTokens bound={StageText(32,'a'),StageText(64,'b'),"10","100","11","101","12","102"};
         Session codec(bound);
         const auto frame=[&](const char* verb,const StageTokens& tail){StageTokens t{verb};t.insert(t.end(),bound.begin(),bound.end());t.insert(t.end(),tail.begin(),tail.end());return canonical(t);};
