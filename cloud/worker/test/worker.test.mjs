@@ -327,7 +327,13 @@ test('request/response size caps, redirects, and deadlines are enforced', async 
     fetchImpl: async (_url, init) => {
       deadlineCalled += 1;
       return new Promise((_resolve, reject) => {
-        init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        // A real hung upstream holds a ref'd socket; the production deadline
+        // timer is unref'd, so simulate that ref'd handle until abort (L157).
+        const keepAlive = setInterval(() => {}, 1000);
+        init.signal.addEventListener('abort', () => {
+          clearInterval(keepAlive);
+          reject(new Error('aborted'));
+        });
       });
     },
   });
