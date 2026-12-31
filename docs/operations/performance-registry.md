@@ -277,6 +277,30 @@ continuous availability of proven methods, triggered by relevant events rather
 than an always-running model. This plan extends PIR, not a second scheduler or
 knowledge system.
 
+**Global verified learning, alongside Lean and Kaizen.** Record each distinct
+causal defect and where it was first detected (intake, preflight, independent
+review, test, or runtime); repeated signatures count as recurrence, not a new
+learning success. Track prevention coverage, subsequent matched recurrence,
+false blocks, false passes, actual avoided critical-path work where measured,
+and the cost of capture/retrieval/checking. A documented lesson is a candidate;
+a tested rule is scoped evidence; a subsequent independent replay or relevant
+observed decision verifies transfer. Report these separately. A verified rule
+must be reachable from the next relevant task brief, not merely searchable.
+Do not count presumed avoided incidents or time saved. Retire stale rules,
+prune duplicated retrieval, and revalidate on scope, input, verifier or policy
+change. No automatic changes to protected policy.
+
+For event-driven methods, consume an observation once using existing task,
+stage, attempt, method, input/candidate and evidence/policy/verifier identities
+plus monotonic state revision. Duplicate, stale or out-of-order signals abstain
+or HOLD; self-output, elapsed time or repeated status alone cannot trigger
+another reasoning cycle. Bound cumulative per-task interventions as well as
+per-state effort. Promotion is conjunctive: independent matched outcomes,
+no required quality/safety/resource regression, the predeclared throughput
+target, corroborated positive net benefit and break-even within a declared
+useful workload horizon. Unknown deployment volume or costs keep promotion
+unproven; negative net gain pauses/reverts. Reuse existing PIR receipts.
+
 References for the contract: [W3C Trace Context](https://www.w3.org/TR/trace-context/),
 [OpenTelemetry traces](https://opentelemetry.io/docs/concepts/signals/traces/),
 [Python monotonic performance counter](https://docs.python.org/3/library/time.html#time.perf_counter_ns),

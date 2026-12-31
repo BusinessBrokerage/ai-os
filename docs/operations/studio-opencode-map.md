@@ -118,6 +118,19 @@ Prioritize immediate Studio acceleration: predictable preflight failures,
 minimum sufficient intelligence and early deterministic verification before
 new reflective optimization experiments.
 
+**Verified-contract inheritance (L146, source-review discovery).** A successful
+narrow test does not license a partial carry-forward into a later stage. Reuse
+its complete independently reviewed closed dependency/environment contract,
+including exact required input set, identities, hashes, executable/loader,
+argv/env, public input and before/after invariants. Require set equality; reject
+missing, extra, duplicate, mismatched or stale evidence before side effects;
+a matching caller-supplied digest is not independent proof. The V3 candidate
+restores exact ten MSYS DLL pins and key-home metadata checks, 60 fixed inputs,
+with eight independently reviewed pure tests. V4 also preserves bounded
+original-process diagnostics on post-invariant failure without validity or
+authority. Native stage remains HOLD. This is a source review defect caught before launch, not a second
+native incident or a measured time saving.
+
 ## Native startup diagnostic prerequisites (candidate only, 2026-12-31)
 
 The Linux isolated OpenCode 2.6.7 initialization failure has not been localized to a syscall. Ubuntu Noble amd64 base `release-20261211`, kernel 6.8.0-155-generic, image digest `998917f30f02a11770923b651ee0b8526b54096b375981b4b3d1fbf232e59b60`; prior manifest identifies libc6 2.39-0ubuntu8.13 and no strace/libunwind8. Candidate packages: [strace 6.8-0ubuntu2](https://packages.ubuntu.com/noble/strace), [libunwind8 1.6.2-3build1](https://packages.ubuntu.com/noble/libs/libunwind8). Before staging: verify exact signed snapshot/InRelease and archive keyring independently, package/index digests and sizes, ELF dependencies, closed seed and exact offline fixture. See [Ubuntu archive verification](https://documentation.ubuntu.com/security/software-integrity/archive-verification/) and [snapshot](https://snapshot.ubuntu.com/). No tracer installation or native launch has occurred. Proposed diagnostic retains only bounded syscall/errno/category evidence; preserve existing kernel and isolation constraints, do not change Yama or assume Linux 6.15 Landlock audit features on 6.8. Separately authorize the reviewed native diagnostic after these prerequisites. Neither source findings nor package provenance authorize model dispatch.
