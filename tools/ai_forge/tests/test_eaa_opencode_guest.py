@@ -20,7 +20,7 @@ from tools.ai_forge.governor_jobs import process_identity
 from tools.ai_forge.tests.test_governor_lifecycle import wait_for
 from tools.ai_forge.tests.test_eaa_opencode_native import (
     AGENT_NAME, MAX_FRAME, VERSION, MODEL, ROLE, _frame, _result, _wire, require_guest, staged_requests,
-    validate_native_session,
+    MOUNT_DIAGNOSTIC_OPT_IN, validate_native_session,
 )
 
 NATIVE_OPT_IN = 'AIOS_EAA_NATIVE_INIT'
@@ -244,7 +244,6 @@ def project_diagnostic_mount_flags(raw, private_root, observed_devices=None):
         return result
 
 
-MOUNT_DIAGNOSTIC_OPT_IN = 'AIOS_EAA_MOUNT_DIAGNOSTIC'
 MOUNT_DIAGNOSTIC_MARKER = 'ONE_OFFLINE_MOUNT_OBSERVATION_ONLY'
 
 

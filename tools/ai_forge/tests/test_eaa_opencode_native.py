@@ -15,6 +15,7 @@ from tools.ai_forge.governor_ipc import _object_no_duplicates
 from tools.ai_forge.tests.test_governor_lifecycle import _require_isolated_guest
 
 OPT_IN = 'AIOS_EAA_OPENCODE_FIXTURE'
+MOUNT_DIAGNOSTIC_OPT_IN = 'AIOS_EAA_MOUNT_DIAGNOSTIC'
 MARKER = 'DISPOSABLE_ACP_INITIALIZE_ONLY'
 VERSION = '2.6.7'
 AGENT_NAME = 'OpenCode'  # exact name observed in pinned offline ACP response
@@ -42,6 +43,8 @@ def _effort_option():
 def require_guest():
     if os.environ.get(OPT_IN) != MARKER:
         raise RuntimeError('separate ACP fixture opt-in required')
+    if MOUNT_DIAGNOSTIC_OPT_IN in os.environ:
+        raise RuntimeError('conflicting mount diagnostic fixture authorization')
     _require_isolated_guest()
 
 
@@ -194,6 +197,15 @@ class AcpContractTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'not guest'):
                 require_guest()
             guard.assert_called_once_with()
+
+    def test_guest_rejects_mount_diagnostic_marker_before_isolated_guard(self):
+        for value in ('ONE_OFFLINE_MOUNT_OBSERVATION_ONLY', 'unexpected', ''):
+            with self.subTest(value=value), patch.dict(os.environ, {
+                    OPT_IN: MARKER, MOUNT_DIAGNOSTIC_OPT_IN: value}, clear=True), patch(
+                    __name__+'._require_isolated_guest') as guard:
+                with self.assertRaisesRegex(RuntimeError, 'conflicting mount diagnostic'):
+                    require_guest()
+                guard.assert_not_called()
 
     def test_requests_only_create_private_session_no_prompt_or_auth(self):
         requests = staged_requests('/tmp/eaa-acp-0123456789abcdef/work')
