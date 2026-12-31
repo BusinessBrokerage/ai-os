@@ -34,7 +34,7 @@ privileged scheduler, control plane, credential or admission decision.
 |---|---|---|
 | Below the existing Tier 0 floor | Deterministic/manual features only; autonomous AI suspended | Read-only planning and bounded deterministic tooling if separately qualified; no model dispatch on unqualified host |
 | CPU-only x86-64 | Small qualified model and tools, optional acceleration unavailable | Lightweight scout, retrieval, test and build jobs when independently admitted |
-| Laptop / 16 GB + RTX 3060 reference | One resident GPU model, existing RAM/VRAM caps and display/power rules | Current Studio target; independently admitted single GPU resident and resource-aware concurrent light lanes |
+| Laptop / i7-11800H + Intel UHD iGPU + RTX 3060 / 16 GB reference | Heterogeneous CPU/UMA/discrete topology; current one-resident-GPU-model policy and existing RAM/VRAM/display/power caps | Current Studio target; qualify all three engines individually, then test admitted concurrent placement |
 | Unified-memory APU | Shared physical RAM ledger, no double-counted GPU "free" memory; baseline UMA policy | Same measured resource topology, separate Studio admission and worker budgets |
 | High-memory workstation / multiple accelerators | Separate reviewed device profiles; model replicas, larger models or parallelism only after explicit qualification | Parallel independent verification/build/model jobs with per-device and aggregate reservations, output reconciliation |
 | ARM64, embedded, future NPU/GPU, other Linux bases | Port-specific image, boot chain, platform driver/backend and semantic/sandbox tests; no presumption of existing support | Worker adapter and deterministic verifier qualification per OS/ISA/runtime; unsupported => HOLD |
@@ -47,6 +47,57 @@ below 8,192 MB RAM or four physical cores. The existing UMA rule applies only
 as defined by the baseline. No extrapolation or upward learning of these limits.
 New classes require independently reviewed envelopes and a gated implementation.
 A stronger device cannot bypass policy, taint, human approval or verification.
+
+## Reference laptop heterogeneous compute
+
+Owner correction, 2026-12-31: Windows read-only video-controller census detected
+Intel UHD Graphics (driver 30.0.101.2079) and NVIDIA GeForce RTX 3060 Laptop GPU
+(driver 32.0.16.2140), both reporting OK. Intel [i7-11800H specifications](https://www.intel.com/content/www/us/en/products/sku/213803/intel-core-i711800h-processor-24m-cache-up-to-4-60-ghz/specifications.html)
+identify eight CPU cores, 16 threads and 32 graphics execution units. WMI
+AdapterRAM is not an authoritative live budget (32-bit field; UMA allocation
+varies); use proper per-adapter native telemetry. This is a hardware census,
+not proof of an inference runtime or usable concurrency.
+
+| Engine | Candidate assignment | Resource accounting |
+|---|---|---|
+| CPU | Deterministic tools, builds, tiny FIM models, orchestration | Shared host RAM, package power, threads |
+| Intel UHD iGPU | Embeddings, reranking, classification, small inference or draft tokens | Shared host RAM and bandwidth with CPU; display reserve |
+| RTX 3060 Laptop | CUDA generation, more expensive reasoning/coding | Dedicated 6 GB nominal VRAM; host staging, power and thermal caps |
+
+Prefer independent tasks and pipelined prefill/retrieval/verification over
+cross-vendor model sharding as the first experiment. Official candidates:
+[OpenVINO GPU plugin](https://docs.openvino.ai/2026/openvino-workflow/running-inference/inference-devices-and-modes/gpu-device.html),
+[OpenVINO AUTO cumulative throughput](https://docs.openvino.ai/2025/openvino-workflow/running-inference/inference-devices-and-modes/auto-device-selection.html)
+(distributes independent inference requests; not proof of faster single-token
+decode), [ONNX Runtime DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)
+(explicit adapter selection), and [llama.cpp multi-GPU](https://github.com/ggml-org/llama.cpp/blob/master/docs/multi-gpu.md)
+with explicit device selection and layer split as a distinct experiment. Pin
+runtime, driver, supported operations and model before any test; do not assume
+CUDA and Intel backends share tensors or that the installed driver is compatible.
+
+Qualification sequence (existing Studio PIR, separate Product A evidence):
+
+1. Read-only enumerate each engine and its backend/device identity, memory
+   budget, utilization, supported precision and versions; reject unknown
+   selection or implicit fallback. No driver installation in this step.
+2. After admission, benchmark the same held-out embedding/classifier or tiny
+   model corpus separately on CPU, iGPU and RTX where supported. Freeze model,
+   quantization, inputs, independent quality grader and cold/warm conditions.
+3. Only after aggregate and shared-memory admission is established, compare
+   CPU+RTX, iGPU+RTX and CPU+iGPU+RTX on identical pipeline tasks. Log time to
+   first token, throughput, verified tasks/hour, memory, queue/transfer,
+   correctness, temperature, energy where measurable, and rework. Do not count
+   UMA memory twice or infer a GPU gain from CPU fallback.
+4. Compare explicit cross-device layer placement separately, if supported;
+   promote only measured end-to-end gains with unchanged correctness and policy.
+   Revert to separately qualified baseline on any resource or quality failure.
+
+All heterogeneous execution results remain unmeasured. Existing one-resident-
+GPU-model rule, aggregate RAM and RTX ceilings stay unchanged; no inference,
+installation, concurrent dispatch, or admission change is authorized by this
+research. This packet informs both future AI-OS device profiles and Studio
+worker placement without coupling their authority. Immediate Studio qualification
+work stays on the critical path.
 
 ## Candidate portable capability record (conceptual; no schema/ABI change)
 

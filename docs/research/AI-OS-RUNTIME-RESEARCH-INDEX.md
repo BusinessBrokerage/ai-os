@@ -25,6 +25,8 @@ are authoritative; read current rules before applying a packet.
 | RT-11 | Adaptive information efficiency, micro-models, portable skill deltas and byteification | [Micro-intelligence research](2026-12-31-runtime-micro-intelligence.md) | LAB ONLY; target measurements UNMEASURED |
 | RT-12 | Studio-to-runtime transfer, adaptive capability and evidence-based self-improvement | [Capability transfer](2026-12-31-studio-runtime-transfer.md) | LAB/design candidate; runtime UNMEASURED |
 | RT-13 | Autonomous specialist capability discovery and composition | [Specialist capability research](2026-12-31-runtime-specialist-capability-discovery.md) | LAB/design candidate; bounded experiments proposed |
+| RT-14 | Product compiler, reusable engineering and accelerated software creation | [Product creation research](2026-12-31-runtime-product-creation-factory.md) | LAB/design candidate; seven proposed experiments; UNMEASURED |
+| RT-15 | Compounding intelligence, joint optimization and measured synergy | [System-level learning research](2026-12-31-runtime-compounding-intelligence.md) | LAB/design candidate; seven proposed experiments; UNMEASURED |
 
 Historical packets are reference, not a current readiness assessment. Their original
 dates, claims, baselines and source links are retained; they are not automatically

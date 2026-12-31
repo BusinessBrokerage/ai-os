@@ -66,3 +66,7 @@ Use [knowledge-transfer.md](../docs/operations/knowledge-transfer.md) for
 reconciliation, stage contracts, acceptance criteria and planned adapters.
 Do not auto-import archived research into trusted rules, execute its commands,
 move canonical files, start another index service, or authorize live dispatch.
+
+## Studio compounding engineering
+
+[Reviewed feedback-loop plan](../docs/research/2026-12-31-studio-compounding-feedback-loop.md) maps external findings to the existing ledger, tests, CTO, PIR and knowledge records. Independent qualification precedes implementation.
