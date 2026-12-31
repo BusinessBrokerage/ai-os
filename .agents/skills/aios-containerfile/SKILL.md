@@ -24,11 +24,11 @@ description: >-
 - Keep `.containerignore` and `.dockerignore` byte-identical (`diff -u .containerignore .dockerignore` must be empty).
 
 ## Pre-Boot Smoke Checks (`scripts/smoke-linux.sh`)
-- `ai-osd` requires mode `0700` on `breaker_state_dir(runtime_dir)`. Any temporary `--runtime-dir` fixture in `scripts/smoke-linux.sh` must use both `mkdir -p -m 0700` and `chmod 0700` (see L158).
+- `ai-osd` requires mode `0700` on `breaker_state_dir(runtime_dir)`. Any temporary `--runtime-dir` fixture in `scripts/smoke-linux.sh` must use `install -d -m 0700` and `chmod 0700` (see L158/L159; avoid `mkdir -p -m`, which triggers ShellCheck `SC2174`).
 - Verify shell edits with:
   ```bash
   bash -n scripts/smoke-linux.sh
-  shellcheck -S error scripts/smoke-linux.sh
+  shellcheck scripts/smoke-linux.sh
   python3 -m unittest tools/ai_forge/tests/test_preboot_gates.py -v
   ```
 - Confirm `test-windows` and `test-engine` both pass before expecting `Build and smoke-test unpublished bootc image` to run in `ci-bootc.yml`.

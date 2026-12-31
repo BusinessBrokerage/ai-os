@@ -318,5 +318,5 @@ class PrebootGateTests(unittest.TestCase):
         self.assertIn("systemctl is-enabled ai-os-first-boot.service", smoke)
         self.assertIn("test -s /usr/share/ai-os/hud/shaders/morphogenic_membrane.frag.qsb", smoke)
         self.assertIn("cli.probe_hardware()", smoke)
-        self.assertIn("mkdir -p -m 0700 /tmp/probe-fixture", smoke)
+        self.assertIn("install -d -m 0700 /tmp/probe-fixture", smoke)
         self.assertIn("chmod 0700 /tmp/probe-fixture", smoke)
