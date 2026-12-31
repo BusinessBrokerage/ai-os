@@ -31,6 +31,13 @@ _OUTER_FENCE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*)\n\1$", re.DOTALL)
 _GPU_LEASE_LOCK = threading.Lock()
 _GPU_LEASE_TTL_S = 300.0
 _GPU_PORTS = (12349, 8080)
+_LOCAL_CONTEXT = {("cpu", CPU_MODEL_ID): 4096, ("gpu", GPU_MODEL_ID): 8192}
+_LOCAL_SYSTEM_PROMPT = (
+    "You are a scoped local build worker. Return ONLY the complete updated "
+    "target file inside a single fenced code block."
+)
+# Conservative UTF-8 byte budget plus framing margin, not tokenizer/runtime proof.
+_LOCAL_FRAME_MARGIN = 128
 _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_CACHE: dict[
     tuple[object, ...], tuple[float, tuple[bool, str, str, bool, str]]
@@ -467,14 +474,16 @@ class LocalGatewayBackend:
         allow_remote: bool = False,
         role: str = "gpu",
         reasoning_effort: str = "none",
-        max_tokens: int = 5120,
+        max_tokens: int | None = None,
     ) -> None:
         if role not in ("gpu", "cpu"):
             raise ValueError(f"unsupported gateway role: {role!r}")
         if reasoning_effort not in ("", "none", "low", "medium", "high"):
             raise ValueError(f"unsupported reasoning_effort: {reasoning_effort!r}")
-        if max_tokens < 1:
-            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
+        if max_tokens is None:
+            max_tokens = 2048 if role == "cpu" else 4096
+        if type(max_tokens) is not int or max_tokens < 1:
+            raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
         validate_endpoint(endpoint, allow_remote=allow_remote)
         port = urlparse(endpoint).port
         if role == "cpu" and port in _GPU_PORTS:
@@ -550,6 +559,20 @@ class LocalGatewayBackend:
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             return None, str(exc), 0, ""
 
+    def _request_budget(self, prompt: str, cap: int) -> str:
+        context = _LOCAL_CONTEXT.get((self.role, self.model))
+        if context is None:
+            return "unqualified local role/model context"
+        if type(cap) is not int or cap < 1:
+            return "invalid output token cap"
+        try:
+            bound = len(prompt.encode("utf-8")) + len(_LOCAL_SYSTEM_PROMPT.encode("utf-8")) + _LOCAL_FRAME_MARGIN
+        except (AttributeError, UnicodeError):
+            return "invalid prompt encoding"
+        if bound + cap > context:
+            return "local context budget exceeded; decompose task"
+        return ""
+
     def _do_generate(
         self,
         prompt: str,
@@ -558,7 +581,10 @@ class LocalGatewayBackend:
         min_p: float = 0.05,
         max_tokens: int | None = None,
     ) -> WorkerResult:
-        cap = int(self.max_tokens if max_tokens is None else max_tokens)
+        cap = self.max_tokens if max_tokens is None else max_tokens
+        rejected = self._request_budget(prompt, cap)
+        if rejected:
+            return WorkerResult(False, "", self.model, 0, 0, rejected)
         payload: dict[str, Any] = {
             "model": self.model,
             "temperature": float(temperature),
@@ -567,10 +593,7 @@ class LocalGatewayBackend:
             "messages": [
                 {
                     "role": "system",
-                    "content": (
-                        "You are a scoped local build worker. Return ONLY the complete updated "
-                        "target file inside a single fenced code block."
-                    ),
+                    "content": _LOCAL_SYSTEM_PROMPT,
                 },
                 {"role": "user", "content": prompt},
             ],
@@ -592,18 +615,25 @@ class LocalGatewayBackend:
         if body is None:
             return WorkerResult(False, "", self.model, estimate_tokens(prompt), 0, err)
 
-        choices = body.get("choices") or []
-        content = ""
-        finish_reason = ""
-        if choices and isinstance(choices[0], dict):
-            msg = choices[0].get("message") or {}
-            content = str(msg.get("content") or "")
-            finish_reason = str(choices[0].get("finish_reason") or "")
-
-        usage = body.get("usage") or {}
-        p_tok = int(usage.get("prompt_tokens") or estimate_tokens(prompt))
-        o_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
-        return WorkerResult(True, content, self.model, p_tok, o_tok, "", finish_reason)
+        if type(body) is not dict or body.get("model") != self.model:
+            return WorkerResult(False, "", self.model, 0, 0, "missing or mismatched response model identity")
+        choices = body.get("choices")
+        if type(choices) is not list or len(choices) != 1 or type(choices[0]) is not dict:
+            return WorkerResult(False, "", self.model, 0, 0, "invalid response choice")
+        msg = choices[0].get("message")
+        if type(msg) is not dict or type(msg.get("content")) is not str:
+            return WorkerResult(False, "", self.model, 0, 0, "invalid response content")
+        usage = body.get("usage")
+        p_tok = usage.get("prompt_tokens") if type(usage) is dict else None
+        o_tok = usage.get("completion_tokens") if type(usage) is dict else None
+        context = _LOCAL_CONTEXT[(self.role, self.model)]
+        if (type(p_tok) is not int or type(o_tok) is not int or
+                p_tok < 1 or not 0 <= o_tok <= cap or p_tok + cap > context):
+            return WorkerResult(False, "", self.model, 0, 0, "invalid response token usage or context overflow")
+        finish_reason = choices[0].get("finish_reason", "")
+        if type(finish_reason) is not str:
+            return WorkerResult(False, "", self.model, 0, 0, "invalid response finish reason")
+        return WorkerResult(True, msg["content"], self.model, p_tok, o_tok, "", finish_reason)
 
     def generate(
         self,
@@ -616,8 +646,12 @@ class LocalGatewayBackend:
         ticket_id: str | None = None,
     ) -> WorkerResult:
         del current_file_content  # prompt already carries bounded file context
-        if max_tokens is not None and max_tokens < 1:
-            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
+            raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+        cap = self.max_tokens if max_tokens is None else max_tokens
+        rejected = self._request_budget(prompt, cap)
+        if rejected:
+            return WorkerResult(False, "", self.model, 0, 0, rejected)
         port = urlparse(self.endpoint).port
         route = "gpu_gateway" if port in _GPU_PORTS or self.role == "gpu" else "cpu_router"
         if self.role != "cpu" or port in _GPU_PORTS:

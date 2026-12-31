@@ -313,6 +313,72 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(summary["passed"], 1)
             self.assertGreater(summary["total_cloud_tokens_saved"], 0)
 
+    def test_no_apply_builder_cannot_verify_old_file_or_advance_supervisor(self) -> None:
+        from ai_forge.engine import SupervisionEngine
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            target = root / "hello.txt"
+            target.write_bytes(b"valid baseline\n")
+            engine = self._make_engine(root)
+            engine.queue.add(TaskTicket(id="T-PREVIEW", title="Unapplied review", tier="tier2_builder",
+                target_files=["hello.txt"], goal="Propose a change",
+                verify_cmd="python -c \"assert 'valid baseline' in open('hello.txt').read()\""))
+            backend = DryRunBackend("pass", replacement_text="invalid candidate\n")
+            sup = SupervisionEngine(engine)
+            before = engine.queue.get("T-PREVIEW").to_dict()
+            ledger_before = engine.ledger.summary()
+            learning_before = engine.ledger.learning_summary()
+            with (patch.object(backend, "health_check") as health,
+                  patch.object(backend, "generate") as generate,
+                  patch.object(engine, "_run_verify", return_value=(True, "old baseline passed")) as verify,
+                  patch.object(engine, "plan_ticket") as plan,
+                  patch("ai_forge.engine.LocalGatewayBackend") as factory,
+                  patch("ai_forge.engine.ThreadPoolExecutor") as pool):
+                results = [engine.run_ticket("T-PREVIEW", backend, apply_changes=False),
+                           engine.run_ticket_optimized("T-PREVIEW", {"route": "gpu_gateway"}, apply_changes=False),
+                           sup.supervise_ticket("T-PREVIEW", apply_changes=False, backend=backend),
+                           *engine.run_batch(1, backend, apply_changes=False),
+                           *engine.run_batch_optimized(1, True, True, apply_changes=False)]
+                sup._write_state("T-PREVIEW", {"stage": "reviewing"})
+                saved = sup._state_path("T-PREVIEW").read_bytes()
+                results.append(sup.supervise_ticket("T-PREVIEW", apply_changes=False, backend=backend))
+                self.assertEqual(sup._state_path("T-PREVIEW").read_bytes(), saved)
+                health.assert_not_called(); generate.assert_not_called(); verify.assert_not_called()
+                plan.assert_not_called(); factory.assert_not_called(); pool.assert_not_called()
+            self.assertEqual(len(results), 6)
+            for result in results:
+                self.assertEqual(result["status"], "review_only_unverified", result)
+                self.assertFalse(result["candidate_applied"])
+                self.assertFalse(result["candidate_verified"])
+                self.assertFalse(result["dispatch_allowed"])
+                self.assertEqual(result["cloud_tokens_saved"], 0)
+            self.assertEqual(target.read_bytes(), b"valid baseline\n")
+            self.assertEqual(engine.queue.get("T-PREVIEW").to_dict(), before)
+            self.assertEqual(engine.ledger.summary(), ledger_before)
+            self.assertEqual(engine.ledger.learning_summary(), learning_before)
+            self.assertEqual(sup.get_supervision_state("T-PREVIEW")["held_locks"], [])
+
+    def test_no_apply_preserves_explicit_read_only_tier0_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            target = root / "audit.txt"
+            target.write_bytes(b"audit baseline\n")
+            engine = self._make_engine(root)
+            for ticket_id in ("T-AUDIT-DIRECT", "T-AUDIT-OPTIMIZED"):
+                engine.queue.add(TaskTicket(id=ticket_id, title="Read-only audit", tier="tier0_audit",
+                    target_files=["audit.txt"], goal="Audit current source", verify_cmd="echo audit"))
+            backend = DryRunBackend("pass")
+            with (patch.object(backend, "health_check") as health,
+                  patch.object(backend, "generate") as generate,
+                  patch("ai_forge.engine.subprocess.run", return_value=subprocess.CompletedProcess("echo audit", 0, "audit", "")) as verify):
+                direct = engine.run_ticket("T-AUDIT-DIRECT", backend, apply_changes=False)
+                optimized = engine.run_ticket_optimized("T-AUDIT-OPTIMIZED", {"route": "tier0_local"}, apply_changes=False)
+                self.assertEqual(verify.call_count, 2)
+                health.assert_not_called(); generate.assert_not_called()
+            self.assertEqual(direct["status"], "passed")
+            self.assertEqual(optimized["status"], "passed")
+            self.assertEqual(target.read_bytes(), b"audit baseline\n")
+
     def test_failed_verify_rolls_back_file_and_escalates_after_two_strikes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -945,13 +1011,17 @@ class TestAiForge(unittest.TestCase):
 
                 def do_POST(self):
                     n = int(self.headers.get("Content-Length", 0))
-                    self.rfile.read(n)
+                    payload = json.loads(self.rfile.read(n).decode("utf-8"))
+                    if payload["model"] != (GPU_MODEL_ID if tag == "gpu" else CPU_MODEL_ID):
+                        self.send_error(400)
+                        return
                     if hold_gpu:
                         gpu_entered.set()
                         gpu_release.wait(timeout=3.0)
                     body = json.dumps(
                         {
-                            "choices": [{"message": {"content": f"```text\nfrom_{tag}\n```"}}],
+                            "model": GPU_MODEL_ID if tag == "gpu" else CPU_MODEL_ID,
+                            "choices": [{"message": {"content": f"```text\nfrom_{tag}\n```"}, "finish_reason": "stop"}],
                             "usage": {"prompt_tokens": 12, "completion_tokens": 6},
                         }
                     ).encode("utf-8")
@@ -979,8 +1049,8 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(pair["cpu"]["vram_mb"], 0)
 
             # Verify GPU lease locks during GPU generate while health_check & CPU generate do not block
-            gpu_gw = LocalGatewayBackend(endpoint=gpu_ep, model="gpu-mock", role="gpu")
-            cpu_gw = LocalGatewayBackend(endpoint=cpu_ep, model="cpu-mock", role="cpu")
+            gpu_gw = LocalGatewayBackend(endpoint=gpu_ep, model=GPU_MODEL_ID, role="gpu")
+            cpu_gw = LocalGatewayBackend(endpoint=cpu_ep, model=CPU_MODEL_ID, role="cpu")
             gpu_out: dict[str, object] = {}
 
             def run_gpu():
@@ -1053,9 +1123,9 @@ class TestAiForge(unittest.TestCase):
                     "127.0.0.1",
                     0,
                     endpoint=gpu_ep,
-                    model="gpu-mock",
+                    model=GPU_MODEL_ID,
                     cpu_endpoint=cpu_ep,
-                    cpu_model="cpu-mock",
+                    cpu_model=CPU_MODEL_ID,
                 )
                 st = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
                 st.start()
@@ -1088,7 +1158,16 @@ class TestAiForge(unittest.TestCase):
                         part_res = json.loads(resp.read().decode("utf-8"))
                     self.assertEqual(part_res["model"], "gpu-updated")
                     self.assertEqual(part_res["cpu_endpoint"], cpu_ep)
-                    self.assertEqual(part_res["cpu_model"], "cpu-mock")
+                    self.assertEqual(part_res["cpu_model"], CPU_MODEL_ID)
+                    # Restore the pinned role/model before exercising generation.
+                    reset_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/settings",
+                        data=json.dumps({"endpoint": gpu_ep, "model": GPU_MODEL_ID}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with opener.open(reset_req, timeout=3) as resp:
+                        self.assertEqual(json.loads(resp.read().decode("utf-8"))["model"], GPU_MODEL_ID)
 
                     capped_req = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/run",
@@ -1804,7 +1883,8 @@ class TestAiForge(unittest.TestCase):
                 else:
                     body = json.dumps(
                         {
-                            "choices": [{"message": {"content": "```text\nUPDATED\n```"}}],
+                            "model": GPU_MODEL_ID,
+                            "choices": [{"message": {"content": "```text\nUPDATED\n```"}, "finish_reason": "stop"}],
                             "usage": {"prompt_tokens": 10, "completion_tokens": 4},
                         }
                     ).encode()
@@ -2143,6 +2223,38 @@ class TestAiForge(unittest.TestCase):
             self.assertTrue(pathlib.Path(res["escalation_pack"]).exists())
 
 
+    def test_gateway_context_and_response_identity_fail_closed(self) -> None:
+        from ai_forge import backends as b
+
+        cpu = LocalGatewayBackend(endpoint=CPU_DEFAULT_ENDPOINT, role="cpu", model=CPU_MODEL_ID)
+        self.assertEqual(cpu.max_tokens, 2048)
+        with patch.object(cpu, "_post_chat") as post, patch.object(b, "HostGpuLease") as lease:
+            self.assertFalse(cpu.generate("hello", max_tokens=4096).ok)
+            self.assertFalse(cpu.generate("x" * 4096, max_tokens=1).ok)
+            self.assertFalse(cpu.generate("\U0001f600" * 1024, max_tokens=1).ok)
+            post.assert_not_called()
+            lease.assert_not_called()
+        gpu = LocalGatewayBackend(model=CPU_MODEL_ID)
+        with patch.object(gpu, "_post_chat") as post, patch.object(b, "HostGpuLease") as lease:
+            self.assertFalse(gpu.generate("hello").ok)
+            post.assert_not_called()
+            lease.assert_not_called()
+        exact = 4096 - len(b._LOCAL_SYSTEM_PROMPT.encode("utf-8")) - b._LOCAL_FRAME_MARGIN - 8
+        response = {"model": CPU_MODEL_ID, "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+        with patch.object(cpu, "_post_chat", return_value=(response, "", 200, "")) as post:
+            self.assertTrue(cpu.generate("x" * exact, max_tokens=8).ok)
+            self.assertFalse(cpu.generate("x" * (exact + 1), max_tokens=8).ok)
+            self.assertEqual(post.call_count, 1)
+        for bad in ({k: v for k, v in response.items() if k != "model"},
+                    dict(response, model=GPU_MODEL_ID), dict(response, model=None),
+                    dict(response, usage={"prompt_tokens": 10, "completion_tokens": 9}),
+                    dict(response, usage={"prompt_tokens": 4090, "completion_tokens": 2}),
+                    dict(response, usage={"prompt_tokens": True, "completion_tokens": 2})):
+            with self.subTest(bad=bad), patch.object(cpu, "_post_chat", return_value=(bad, "", 200, "")) as post:
+                self.assertFalse(cpu.generate("hello", max_tokens=8).ok)
+                self.assertEqual(post.call_count, 1)
+
     def test_local_gateway_request_cap_finish_reason_and_probe_cache(self) -> None:
         captured: list[dict] = []
         health_hits = {"n": 0}
@@ -2167,6 +2279,7 @@ class TestAiForge(unittest.TestCase):
                 finish = "length" if int(payload.get("max_tokens", 0)) == 123 else "stop"
                 body = json.dumps(
                     {
+                        "model": GPU_MODEL_ID,
                         "choices": [
                             {"message": {"content": "```text\nOK\n```"}, "finish_reason": finish}
                         ],
@@ -2185,7 +2298,7 @@ class TestAiForge(unittest.TestCase):
         try:
             port = srv.server_address[1]
             endpoint = f"http://127.0.0.1:{port}/v1/chat/completions"
-            gw = LocalGatewayBackend(endpoint=endpoint, model="m", max_tokens=2048)
+            gw = LocalGatewayBackend(endpoint=endpoint, model=GPU_MODEL_ID, max_tokens=2048)
             res = gw.generate("hello", temperature=0.2, min_p=0.03)
             self.assertTrue(res.ok)
             self.assertEqual(res.finish_reason, "stop")
@@ -2587,6 +2700,7 @@ class TestAiForge(unittest.TestCase):
                 self.rfile.read(n)
                 body = json.dumps(
                     {
+                        "model": GPU_MODEL_ID,
                         "choices": [
                             {"message": {"content": "benchmark-ok"}, "finish_reason": "stop"}
                         ],
@@ -2615,9 +2729,9 @@ class TestAiForge(unittest.TestCase):
             ):
                 res = gateway_benchmark(
                     gpu_endpoint=good_ep,
-                    gpu_model="gpu-mock",
+                    gpu_model=GPU_MODEL_ID,
                     cpu_endpoint=bad_ep,
-                    cpu_model="cpu-mock",
+                    cpu_model=CPU_MODEL_ID,
                     timeout_s=0.5,
                 )
                 self.assertTrue(res["gpu"]["ok"], res)
@@ -2644,7 +2758,7 @@ class TestAiForge(unittest.TestCase):
                 self.assertEqual(err_rec["endpoint"], bad_ep)
 
                 # Direct generation threads ticket_id through to the JSONL log.
-                direct = LocalGatewayBackend(endpoint=good_ep, model="gpu-mock").generate(
+                direct = LocalGatewayBackend(endpoint=good_ep, model=GPU_MODEL_ID).generate(
                     "hi", max_tokens=8, ticket_id="T-9"
                 )
                 self.assertTrue(direct.ok)

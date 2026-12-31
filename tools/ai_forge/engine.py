@@ -138,6 +138,14 @@ def _compact_previous_error(previous_error: str) -> str:
     return tail.strip()
 
 
+def _unapplied_review_hold(ticket_id: str, route: str = "unassigned") -> dict[str, Any]:
+    """No candidate verification or completion evidence from the unchanged file."""
+    return {"ticket_id": ticket_id, "status": "review_only_unverified",
+            "reason": "isolated unapplied builder review is not available; no work executed",
+            "route": route, "candidate_applied": False, "candidate_verified": False,
+            "dispatch_allowed": False, "cloud_tokens_saved": 0}
+
+
 def validate_output_content(new_content: str) -> str:
     """Deterministic quality gate applied before writing or verifying local output."""
     if not new_content.strip():
@@ -336,6 +344,8 @@ class ForgeEngine:
         from route_info (allows callers to override endpoints from config).
         """
         ticket = self.queue.get(ticket_id)
+        if not apply_changes and ticket.tier != "tier0_audit":
+            return _unapplied_review_hold(ticket_id, str(route_info.get("route", "unassigned")))
 
         # Validate policy first
         violations = validate_ticket_for_local(ticket.to_dict())
@@ -632,6 +642,8 @@ class ForgeEngine:
     ) -> dict[str, Any]:
         ticket = self.queue.get(ticket_id)
         route = _infer_route(backend)
+        if not apply_changes and ticket.tier != "tier0_audit":
+            return _unapplied_review_hold(ticket_id, route)
         violations = validate_ticket_for_local(ticket.to_dict())
         if violations:
             ticket.status = "escalated"
@@ -746,6 +758,8 @@ class ForgeEngine:
         verification, rollback, ledger recording, and escalation.
         """
         ticket_id = ticket.id
+        if not apply_changes:
+            return _unapplied_review_hold(ticket_id, route)
 
         healthy, health_msg = backend.health_check()
         if not healthy:
@@ -1093,6 +1107,11 @@ class ForgeEngine:
         pending = self.queue.next_local_pending(limit)
         if not pending:
             return []
+        if not apply_changes:
+            # No builder route assignment, thread pool or model construction.
+            return [self.run_ticket_optimized(ticket.id, {"route": "tier0_local"}, apply_changes=False)
+                    if ticket.tier == "tier0_audit" else _unapplied_review_hold(ticket.id)
+                    for ticket in pending]
 
         # Pre-compute route info for all tickets (uses policy + complexity scoring)
         route_infos: dict[str, dict[str, Any]] = {}
@@ -1466,6 +1485,9 @@ class SupervisionEngine:
         ticket = self._get_ticket(ticket_id)
         if ticket is None:
             return {"ticket_id": ticket_id, "status": "not_found"}
+        # Stop resumed review/QA/judge stages too, without changing their state.
+        if not apply_changes and ticket.tier != "tier0_audit":
+            return _unapplied_review_hold(ticket_id)
 
         state = self._read_state(ticket_id)
         if not state:

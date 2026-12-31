@@ -49,3 +49,18 @@ Source review candidate gaps (not verified fixes): enforce pinned per-attempt co
 - Stable prefix and exact source retrieval: measure useful retrieval (code-to-test, trace-to-code, edit ripple, no-context abstention), cached/uncached usage, wall time and verified outcomes; do not infer token savings from response bytes. Review [ContextBench](https://arxiv.org/abs/2602.05892), [cache-aware context study](https://arxiv.org/abs/2611.22238).
 - Measure actual critical path with fixed stage intervals and queue/review time, not agent count; [OpenTelemetry traces](https://opentelemetry.io/docs/specs/otel/trace/data-model/). Use [DORA fast feedback](https://dora.dev/capabilities/continuous-integration/) and [resource-aware test grouping](https://nexte.st/docs/configuration/test-groups/) as patterns. Full CI at checkpoint 185 took 178.8s; Python script and Forge suites took 167.1s, so investigate repeated fixture/setup time before adopting [sccache](https://github.com/mozilla/sccache) or a new build system. Only local disposable developer-artifact cache experiments after input/output parity, never cached native safety receipts or secrets.
 - Register each task, exact source revision, agent origin and claimed versus observed model ID, actual token/cache/price provenance, timing, retries/rework, result and independent verification; unknowns stay null. Keep knowledge in existing ledgers; product-runtime ideas go separately to `docs/research/AI-OS-RUNTIME-RESEARCH-INDEX.md`. No automatic fact or skills promotion from unverified model output.
+
+
+## Behavioral quality controls (AI Psychiatry reference; candidate, not installed)
+
+Treat agent-control skills as versioned, untrusted candidate guidance under ADR-007, not new authority. The installed Dot plugin can select a relevant control; that does not establish integration with OpenCode, Forge or the OS. Use the existing CTO brief, Forge runs/learning signals, independent CI and performance registry rather than another scheduler or a second learning store.
+
+| Observable condition | Cheapest intervention | Proof before credit |
+| --- | --- | --- |
+| Proposal exists but candidate was not applied | Keep proposal unverified; do not test original bytes as candidate | Candidate revision/diff identity and independent verifier receipt |
+| Same failure signature with unchanged inputs | Stop identical retry; retrieve prior lesson and prerequisite | Changed source, environment or verified strategy, not another agent report |
+| Controller or reviewer repeats requests without new evidence | Collapse duplicate review; require a concrete remaining requirement and owner | New evidence or an explicit real blocker |
+| Context or token budget exceeded | Decompose or retrieve only necessary source; never silently truncate invariants | Exact tokenizer/contract where available; conservative estimate otherwise |
+| Multiple workers claim same work | One owner per scope, independent reviews and one integrator | Verified artifact/revision, not process count |
+
+Controls operate on observed events with task/attempt IDs, input revision, candidate hash, action/result, elapsed time, token usage (nullable), failure signature and evidence ID. Choose at most one applicable intervention per task state; no repeated treatment without changed evidence. A failed gate does not grant authorization or modify deployment, provider, or native admission policy. Scope the first pilot to one deterministic regression; compare matched held-out tasks with/without controls by verified tasks/hour, repeated error count, false positives/blocks, tokens and review overhead. Keep controls only if measured net benefit and no correctness or safety regression. No speculative multi-agent or runtime claims.

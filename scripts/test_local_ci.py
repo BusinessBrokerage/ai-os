@@ -1,5 +1,6 @@
 """Verify Windows CI argument handling without recursively invoking validation."""
 import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -82,3 +83,146 @@ class LocalCiTest(unittest.TestCase):
                         self.assertNotIn(
                             "[LOCAL-CI-INCOMPLETE]" if studio_present else "[LOCAL-CI-COMPLETE]", output
                         )
+
+    @unittest.skipUnless(shutil.which("node.exe"), "Node required for disposable worker test")
+    def test_opt_in_stage_timing_preserves_exit_and_arguments(self):
+        for validate_exit, studio_present, studio_exit, worker_exit, timing, advice in (
+            (0, True, 0, 0, True, False),
+            (0, False, 0, 0, True, False),
+            (7, True, 0, 0, True, False),
+            (0, True, 17, 0, True, False),
+            (0, True, 0, 9, True, False),
+            (0, True, 0, 0, False, False),
+            (0, True, 0, 0, True, True),
+        ):
+            with self.subTest(validate_exit=validate_exit, studio_present=studio_present,
+                              studio_exit=studio_exit, worker_exit=worker_exit,
+                              timing=timing, advice=advice):
+                with tempfile.TemporaryDirectory(prefix="ci timing ") as tmp:
+                    root = Path(tmp)
+                    scripts = root / "scripts"
+                    scripts.mkdir()
+                    launcher = scripts / "local-ci.ps1"
+                    shutil.copyfile(Path(__file__).with_name(launcher.name), launcher)
+                    (scripts / "validate.py").write_text(
+                        'import sys\nprint("FORWARDED=" + repr(sys.argv[1:]))\n'
+                        f'raise SystemExit({validate_exit})\n', encoding="utf-8")
+                    if studio_present:
+                        (root / "studio" / "node_modules").mkdir(parents=True)
+                    (root / "npm.cmd").write_text(
+                        f"@echo off\nexit /b {studio_exit}\n", encoding="ascii")
+                    worker = root / "cloud" / "worker" / "test" / "worker.test.mjs"
+                    worker.parent.mkdir(parents=True)
+                    worker.write_text(f"process.exit({worker_exit});\n", encoding="ascii")
+                    flags = ["--impact-plan"] if advice else []
+                    if timing:
+                        flags.insert(0, "--ci-stage-timing")
+                    result = subprocess.run(
+                        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(launcher), *flags],
+                        env={**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"]},
+                        capture_output=True, timeout=30, check=False,
+                    )
+                    # node --test normalizes a failing test child process to
+                    # the test runner's exit (usually 1), not its raw exit(9).
+                    # Measure the exact disposable runner control separately.
+                    worker_runner_exit = 0
+                    if worker_exit:
+                        control = subprocess.run(
+                            ["node.exe", "--test", str(worker)],
+                            capture_output=True, timeout=10, check=False,
+                        )
+                        worker_runner_exit = control.returncode
+                        self.assertNotEqual(worker_runner_exit, 0)
+                    expected_exit = validate_exit or (studio_exit if studio_present else 0) or worker_runner_exit
+                    self.assertEqual(result.returncode, expected_exit, result.stderr)
+                    output = result.stdout.decode(errors="replace")
+                    self.assertIn("FORWARDED=" + repr(["--impact-plan"] if advice else []), output)
+                    lines = [line.removeprefix("[LOCAL-CI-TIMING] ")
+                             for line in output.splitlines() if line.startswith("[LOCAL-CI-TIMING] ")]
+                    if not timing or advice:
+                        self.assertEqual(lines, [])
+                        if advice:
+                            self.assertNotIn("[LOCAL-CI-COMPLETE]", output)
+                        continue
+                    self.assertEqual(len(lines), 1)
+                    receipt = json.loads(lines[0])
+                    self.assertFalse(receipt["authorizes_dispatch"])
+                    self.assertFalse(receipt["release_evidence"])
+                    self.assertIsNone(receipt["queue_ticks"])
+                    self.assertGreater(receipt["tick_frequency"], 0)
+                    stages = receipt["stages"]
+                    expected_ids = ["powershell.parse", "validate"]
+                    if not validate_exit:
+                        expected_ids.append("studio")
+                        if not studio_exit or not studio_present:
+                            expected_ids.append("worker")
+                    self.assertEqual([s["id"] for s in stages], expected_ids)
+                    last = 0
+                    for stage in stages:
+                        self.assertLessEqual(last, stage["start_ticks"])
+                        self.assertLessEqual(stage["start_ticks"], stage["end_ticks"])
+                        self.assertLessEqual(stage["end_ticks"], receipt["wall_ticks"])
+                        last = stage["end_ticks"]
+                    if expected_exit:
+                        self.assertEqual(stages[-1]["outcome"], "failed")
+                        self.assertEqual(stages[-1]["exit_code"], expected_exit)
+                        self.assertNotIn("[LOCAL-CI-COMPLETE]", output)
+                        self.assertNotIn("[LOCAL-CI-INCOMPLETE]", output)
+                    else:
+                        self.assertEqual([s["outcome"] for s in stages],
+                                         ["ok", "ok", "ok" if studio_present else "skipped", "ok"])
+                        marker = "[LOCAL-CI-COMPLETE]" if studio_present else "[LOCAL-CI-INCOMPLETE]"
+                        self.assertIn(marker, output)
+                        self.assertEqual(output.rstrip().splitlines()[-1],
+                                         marker + (" studio=PASS worker=PASS" if studio_present else " studio=SKIP worker=PASS"))
+
+    def test_timing_parse_failure_keeps_original_failure(self):
+        for fail_emit in (False, True):
+            with self.subTest(fail_emit=fail_emit), tempfile.TemporaryDirectory(prefix="ci parse ") as tmp:
+                root = Path(tmp)
+                launcher = root / "local-ci.ps1"
+                text = Path(__file__).with_name(launcher.name).read_text(encoding="utf-8")
+                if fail_emit:
+                    text = "function ConvertTo-Json { throw 'TIMING_EMISSION_FAILED' }\n" + text
+                launcher.write_text(text, encoding="utf-8")
+                (root / "broken.ps1").write_text("if (", encoding="utf-8")
+                (root / "validate.py").write_text('print("UNEXPECTED_VALIDATE")', encoding="utf-8")
+                result = subprocess.run(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(launcher),
+                     "--ci-stage-timing"], capture_output=True, timeout=30, check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                output = result.stdout.decode(errors="replace")
+                error = result.stderr.decode(errors="replace")
+                self.assertIn("broken.ps1", error)
+                self.assertNotIn("TIMING_EMISSION_FAILED", error)
+                self.assertNotIn("UNEXPECTED_VALIDATE", output)
+                self.assertNotIn("[LOCAL-CI-COMPLETE]", output)
+                lines = [line.removeprefix("[LOCAL-CI-TIMING] ")
+                         for line in output.splitlines() if line.startswith("[LOCAL-CI-TIMING] ")]
+                if fail_emit:
+                    self.assertEqual(lines, [])
+                else:
+                    self.assertEqual(len(lines), 1)
+                    receipt = json.loads(lines[0])
+                    self.assertEqual(len(receipt["stages"]), 1)
+                    self.assertEqual(receipt["stages"][0]["id"], "powershell.parse")
+                    self.assertEqual(receipt["stages"][0]["outcome"], "failed")
+                    self.assertIsNone(receipt["stages"][0]["exit_code"])
+
+    def test_timing_emission_failure_preserves_native_exit(self):
+        with tempfile.TemporaryDirectory(prefix="ci emit ") as tmp:
+            root = Path(tmp)
+            launcher = root / "local-ci.ps1"
+            original = Path(__file__).with_name(launcher.name).read_text(encoding="utf-8")
+            launcher.write_text("function ConvertTo-Json { throw 'TIMING_EMISSION_FAILED' }\n" + original,
+                                encoding="utf-8")
+            (root / "validate.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(launcher),
+                 "--ci-stage-timing"], capture_output=True, timeout=30, check=False,
+            )
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertNotIn(b"TIMING_EMISSION_FAILED", result.stderr)
+            self.assertNotIn(b"[LOCAL-CI-COMPLETE]", result.stdout)
+            self.assertNotIn(b"[LOCAL-CI-TIMING]", result.stdout)

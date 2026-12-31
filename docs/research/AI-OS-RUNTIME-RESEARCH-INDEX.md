@@ -23,6 +23,7 @@ are authoritative; read current rules before applying a packet.
 | RT-09 | Runtime speed, energy and observability | [Inference research](2026-12-27-deep-research-inference-efficiency-compatibility.md), [model manifest](../../benchmarks/models.manifest.json) | Future matched runtime measurements; Studio PIR is build-side only |
 | RT-10 | Device portability, heterogeneous inference and future scale | [Device portability and scale](2026-12-30-device-portability-and-scale.md) | Owner requirement / design candidate; additional profiles UNMEASURED |
 | RT-11 | Adaptive information efficiency, micro-models, portable skill deltas and byteification | [Micro-intelligence research](2026-12-31-runtime-micro-intelligence.md) | LAB ONLY; target measurements UNMEASURED |
+| RT-12 | Studio-to-runtime transfer, adaptive capability and evidence-based self-improvement | [Capability transfer](2026-12-31-studio-runtime-transfer.md) | LAB/design candidate; runtime UNMEASURED |
 
 Historical packets are reference, not a current readiness assessment. Their original
 dates, claims, baselines and source links are retained; they are not automatically

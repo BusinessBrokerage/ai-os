@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sup_run.add_argument("--cpu-endpoint", default="")
     p_sup_run.add_argument("--cpu-model", default="")
     p_sup_run.add_argument("--require-human", action="store_true")
-    p_sup_run.add_argument("--no-apply", action="store_true", help="Review without writing target files")
+    p_sup_run.add_argument("--no-apply", action="store_true", help="Hold unapplied builders until isolated review is supported; tier0 audits remain read-only")
     sub_sup.add_parser("list", help="List all supervision states")
     p_sup_status = sub_sup.add_parser("status", help="Show supervision state for a ticket")
     p_sup_status.add_argument("ticket_id")

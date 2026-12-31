@@ -351,13 +351,36 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(_prevention_checks({"nvml"}, ledger, "")[0]["source_status"], "UNKNOWN")
         self.assertEqual(_prevention_checks({"nvml"}, ledger + "\n" + ledger, lessons)[0]["source_status"], "UNKNOWN")
 
+    def test_acp_prevention_suggests_only_pure_diagnostic_checks(self) -> None:
+        from tools.ai_forge.cto.core import _prevention_checks
+        ledger = "| P2 | ACP initialize rejection lost bounded diagnostic streams | cause | fix | do not execute |"
+        lessons = json.dumps({"id": "L123", "signature": "Native ACP malformed initialize frame lost captured diagnostics"})
+        for keyword in ("opencode", "acp", "deny-text"):
+            with self.subTest(keyword=keyword):
+                checks = _prevention_checks({keyword}, ledger, lessons)
+                self.assertEqual(len(checks), 1)
+                check = checks[0]
+                self.assertEqual(check["check_id"], "opencode_acp_diagnostics")
+                self.assertEqual(check["suggested_argv"], [
+                    "python", "-B", "-m", "unittest",
+                    "tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_actual_capture_rejection_retains_only_bounded_diagnostic",
+                    "tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_initialize_failure_diagnostic_is_bounded_and_never_licenses_retry",
+                    "tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_peak_diagnostic_is_bounded_and_unknown_is_not_zero"])
+                self.assertEqual(check["lesson_id"], "L123")
+                self.assertEqual(check["source_status"], "HISTORICAL_MATCH")
+                self.assertEqual(check["status"], "NOT_RUN")
+                self.assertFalse(check["dispatch_allowed"])
+                self.assertNotIn("do not execute", json.dumps(checks))
+        self.assertEqual(_prevention_checks({"acp"}, ledger, "")[0]["source_status"], "UNKNOWN")
+        self.assertEqual(_prevention_checks({"acp"}, ledger, lessons + "\n" + lessons)[0]["source_status"], "UNKNOWN")
+
     def test_prevention_rules_link_current_repository_history(self) -> None:
         from tools.ai_forge.cto.core import _prevention_checks
         repo = CTO(pathlib.Path(__file__).resolve().parents[3])
-        checks = _prevention_checks({"forge", "openrouter", "optimization", "local-worker", "nvml"},
+        checks = _prevention_checks({"forge", "openrouter", "optimization", "local-worker", "nvml", "acp"},
                                     repo._prevention_source("docs/ERROR_LEDGER.md"),
                                     repo._prevention_source("knowledge/lessons.jsonl"))
-        self.assertEqual({row["lesson_id"] for row in checks}, {"L116", "L130", "L135", "L137", "L140", "L141"})
+        self.assertEqual({row["lesson_id"] for row in checks}, {"L116", "L123", "L130", "L135", "L137", "L140", "L141"})
         self.assertTrue(all(row["source_status"] == "HISTORICAL_MATCH"
                             and row["status"] == "NOT_RUN"
                             and row["dispatch_allowed"] is False for row in checks))
