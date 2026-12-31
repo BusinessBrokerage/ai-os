@@ -21,7 +21,7 @@ internal static partial class FixtureW3BObs8ActorIpcDraft {
     // Closed pure setup transcript. Values are shape-only here; the native
     // owner must authenticate retained process/pipe identities independently.
     internal sealed class SetupTranscript {
-        readonly G.Pin parent,actor;readonly string[] prefix;
+        readonly G.Pin parent,actor;readonly string[] prefix;readonly string verbPrefix;
         readonly HashSet<string> nonces=new HashSet<string>(StringComparer.Ordinal);
         int step;bool failed;string requestNonce;HighOffer high;NormalSamplingLiveSnapshot previous;
         internal bool Complete{get{return !failed&&step==7;}}
@@ -30,10 +30,10 @@ internal static partial class FixtureW3BObs8ActorIpcDraft {
         internal readonly string Decision="HOLD";
         internal int PreviousSequence{get{return previous==null?0:previous.Sequence;}}
         internal string[] Nonces{get{Check(Complete&&nonces.Count==4);var result=new string[4];nonces.CopyTo(result);return result;}}
-        internal SetupTranscript(string run,string manifest,G.Pin independentParent,G.Pin independentActor){
+        internal SetupTranscript(string run,string manifest,G.Pin independentParent,G.Pin independentActor,bool lifecycle=false){
             Check(HexRun(run)&&C.ValidNonce(manifest)&&independentParent!=null&&independentActor!=null&&independentParent.Valid(false)&&independentActor.Valid(false)&&
                 independentParent.Pid!=independentActor.Pid&&independentParent.Birth<=independentActor.Birth&&independentParent.Session==independentActor.Session&&independentParent.Sid==independentActor.Sid);
-            parent=independentParent;actor=independentActor;prefix=new[]{run,manifest,N(parent.Pid),N(parent.Birth),N(actor.Pid),N(actor.Birth)};
+            parent=independentParent;actor=independentActor;verbPrefix=lifecycle?"LIFECYCLE-SETUP-":"OBS8-SETUP-";prefix=new[]{run,manifest,N(parent.Pid),N(parent.Birth),N(actor.Pid),N(actor.Birth)};
         }
         static bool HexRun(string value){return value!=null&&value.Length==32&&C.ValidNonce(value+value);}
         static ulong Number(string value){ulong n;Check(UInt64.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out n)&&n>0&&N(n)==value);return n;}
@@ -44,11 +44,11 @@ internal static partial class FixtureW3BObs8ActorIpcDraft {
         void NewNonce(string value){Check(C.ValidNonce(value)&&nonces.Add(value));requestNonce=value;}
         internal void RejectTransport(){failed=true;requestNonce=null;}
         internal byte[] AcceptChallenge(byte[] frame){
-            try{Check(step==0);string[] f=Input(frame,"OBS8-SETUP-CHALLENGE",8);NewNonce(f[7]);byte[] ready=Output("OBS8-SETUP-READY",new[]{requestNonce});step=1;return ready;}
+            try{Check(step==0);string[] f=Input(frame,verbPrefix+"CHALLENGE",8);NewNonce(f[7]);byte[] ready=Output(verbPrefix+"READY",new[]{requestNonce});step=1;return ready;}
             catch(Exception){RejectTransport();throw;}
         }
         internal void AcceptGet(byte[] frame,bool post){
-            try{Check(step==(post?5:1));string[] f=Input(frame,"OBS8-SETUP-GET",10);Check(f[7]==(post?"POST":"PRE")&&f[9]==N((ulong)PreviousSequence));NewNonce(f[8]);step=post?6:2;}
+            try{Check(step==(post?5:1));string[] f=Input(frame,verbPrefix+"GET",10);Check(f[7]==(post?"POST":"PRE")&&f[9]==N((ulong)PreviousSequence));NewNonce(f[8]);step=post?6:2;}
             catch(Exception){RejectTransport();throw;}
         }
         internal byte[] EncodeLive(R receipt,long transfer){
@@ -56,12 +56,12 @@ internal static partial class FixtureW3BObs8ActorIpcDraft {
                 Check(!failed&&(step==2||step==6)&&receipt!=null&&receipt.Decision=="HOLD"&&!receipt.AuthorizesDispatch&&!receipt.InventoryVerified&&!receipt.NativeEvidence);
                 var s=receipt.Snapshot;NormalSamplingLiveSnapshot.RequireRequestFresh(s,PreviousSequence,previous==null?-1:previous.StartedMs,transfer,receipt.RequestCutoffMs);
                 if(previous!=null)Check(receipt.RequestCutoffMs>=previous.ElapsedMs&&s.ElapsedMs>=previous.ElapsedMs&&s.PeakRamMiB>=previous.PeakRamMiB&&s.PeakVramMiB>=previous.PeakVramMiB&&s.MinimumAvailableMiB<=previous.MinimumAvailableMiB&&s.MinimumCommitMiB<=previous.MinimumCommitMiB);
-                byte[] live=Output("OBS8-SETUP-LIVE",new[]{step==2?"PRE":"POST",requestNonce,N((ulong)s.Sequence),N((ulong)receipt.RequestCutoffMs),N((ulong)s.StartedMs),N((ulong)s.ElapsedMs),N((ulong)s.AgeMs),N(s.PeakRamMiB),N(s.PeakVramMiB),N(s.MinimumAvailableMiB),N(s.MinimumCommitMiB),"HOLD","0","0"});
+                byte[] live=Output(verbPrefix+"LIVE",new[]{step==2?"PRE":"POST",requestNonce,N((ulong)s.Sequence),N((ulong)receipt.RequestCutoffMs),N((ulong)s.StartedMs),N((ulong)s.ElapsedMs),N((ulong)s.AgeMs),N(s.PeakRamMiB),N(s.PeakVramMiB),N(s.MinimumAvailableMiB),N(s.MinimumCommitMiB),"HOLD","0","0"});
                 previous=s;step=step==2?3:7;return live;
             }catch(Exception){RejectTransport();throw;}
         }
         internal HighOffer AcceptHigh(byte[] frame){
-            try{Check(step==3);string[] f=Input(frame,"OBS8-SETUP-HIGH",10);ulong pid=Number(f[7]),birth=Number(f[8]);
+            try{Check(step==3);string[] f=Input(frame,verbPrefix+"HIGH",10);ulong pid=Number(f[7]),birth=Number(f[8]);
                 Check(pid<=UInt32.MaxValue&&pid!=parent.Pid&&pid!=actor.Pid&&birth>=actor.Birth);NewNonce(f[9]);high=new HighOffer((uint)pid,birth,requestNonce);step=4;return high;}
             catch(Exception){RejectTransport();throw;}
         }
@@ -69,7 +69,7 @@ internal static partial class FixtureW3BObs8ActorIpcDraft {
         // process observation. Merely receiving the offered PID is not proof.
         internal byte[] ConfirmHigh(G.Pin observed){
             try{Check(!failed&&step==4&&high!=null&&observed!=null&&observed.Valid(true)&&observed.Pid==high.Pid&&observed.Birth==high.Birth&&observed.Session==parent.Session&&observed.Sid==parent.Sid&&observed.ImageSha256==parent.ImageSha256);
-                byte[] ready=Output("OBS8-SETUP-HIGH-READY",new[]{N(high.Pid),N(high.Birth),high.Nonce});step=5;return ready;}
+                byte[] ready=Output(verbPrefix+"HIGH-READY",new[]{N(high.Pid),N(high.Birth),high.Nonce});step=5;return ready;}
             catch(Exception){RejectTransport();throw;}
         }
     }
@@ -77,17 +77,23 @@ internal static partial class FixtureW3BObs8ActorIpcDraft {
     // query/sync handle. High offer wait alone may span operator UAC; never
     // carry PRE freshness across that gap or restamp its receipt.
     internal static void ExchangeSetupAndStage(FixtureW3BManifestV2 manifest,NormalSamplingActorDraft actor,SafeWaitHandle parentHandle,P.Pin independentParent){
+        Check(manifest!=null&&manifest.IsObs8);ExchangeSetupCore(manifest,actor,parentHandle,independentParent,false);
+    }
+    internal static void ExchangeLifecycleSetupAndStage(FixtureW3BManifestV2 manifest,NormalSamplingActorDraft actor,SafeWaitHandle parentHandle,P.Pin independentParent){
+        Check(manifest!=null&&manifest.IsLifecycleActor);ExchangeSetupCore(manifest,actor,parentHandle,independentParent,true);
+    }
+    static void ExchangeSetupCore(FixtureW3BManifestV2 manifest,NormalSamplingActorDraft actor,SafeWaitHandle parentHandle,P.Pin independentParent,bool lifecycle){
         SafeFileHandle pipe=null;SafeWaitHandle highHandle=null;bool parentRef=false,highRef=false;SetupTranscript setup=null;
         try{
-            Check(manifest!=null&&manifest.IsObs8&&actor!=null&&parentHandle!=null&&!parentHandle.IsInvalid&&!parentHandle.IsClosed&&independentParent!=null);
+            Check(manifest!=null&&(lifecycle?manifest.IsLifecycleActor:manifest.IsObs8)&&actor!=null&&parentHandle!=null&&!parentHandle.IsInvalid&&!parentHandle.IsClosed&&independentParent!=null);
             P.Pin self=actor.Identity;Check(self!=null&&!self.High&&!independentParent.High&&self.Image==manifest.Image&&independentParent.Image==manifest.BootstrapImage);
-            setup=new SetupTranscript(manifest.Run,manifest.ManifestSha256,ToShape(independentParent,manifest.BootstrapSha256),ToShape(self,manifest.ImageSha256));
+            setup=new SetupTranscript(manifest.Run,manifest.ManifestSha256,ToShape(independentParent,manifest.BootstrapSha256),ToShape(self,manifest.ImageSha256),lifecycle);
             Clock clock=new Clock();Window initial=new Window(clock.Now(false),0);parentHandle.DangerousAddRef(ref parentRef);Check(parentRef);IntPtr parent=parentHandle.DangerousGetHandle();Check(parent!=IntPtr.Zero&&parent!=Invalid);
             using(Process current=Process.GetCurrentProcess()){
                 IntPtr actorHandle=current.Handle;Check(actorHandle!=IntPtr.Zero&&actorHandle!=Invalid);
                 Action observeMedium=delegate{manifest.Verify();Check(P.Same(independentParent,P.Observe(parent,manifest.BootstrapImage,false,self.Sid))&&P.Same(self,P.Observe(actorHandle,manifest.Image,false,self.Sid)));manifest.Verify();};
                 observeMedium();actor.RequireSamplingHealthy();RequireWindow(initial,clock);
-                pipe=CreateFileW(@"\\.\pipe\aios-w3b-obs8-actor-"+manifest.Run,ClientAccess,0,IntPtr.Zero,3,0x00110000,IntPtr.Zero);Check(pipe!=null&&!pipe.IsInvalid);uint mode=3;Check(SetNamedPipeHandleState(pipe,ref mode,IntPtr.Zero,IntPtr.Zero));PipePeer(pipe,independentParent.Pid);observeMedium();RequireWindow(initial,clock);
+                pipe=CreateFileW((lifecycle?@"\\.\pipe\aios-w3b-lifecycle-actor-":@"\\.\pipe\aios-w3b-obs8-actor-")+manifest.Run,ClientAccess,0,IntPtr.Zero,3,0x00110000,IntPtr.Zero);Check(pipe!=null&&!pipe.IsInvalid);uint mode=3;Check(SetNamedPipeHandleState(pipe,ref mode,IntPtr.Zero,IntPtr.Zero));PipePeer(pipe,independentParent.Pid);observeMedium();RequireWindow(initial,clock);
                 Received challenge=Read(pipe,independentParent.Pid,clock,initial,actor,observeMedium);Window challengeWindow=new Window(challenge.StartFloor,0);byte[] ready=setup.AcceptChallenge(challenge.Bytes);Write(pipe,independentParent.Pid,clock,challengeWindow,initial,actor,observeMedium,ready,true);
                 Received pre=Read(pipe,independentParent.Pid,clock,challengeWindow,actor,observeMedium);Window preRequest=new Window(pre.StartFloor,0);setup.AcceptGet(pre.Bytes,false);observeMedium();RequireWindow(challengeWindow,clock);
                 Check(actor.SetupPreviousSequence==setup.PreviousSequence);int wait=Math.Min(4000,preRequest.Remaining(clock.Now(true))-1);Check(wait>0);

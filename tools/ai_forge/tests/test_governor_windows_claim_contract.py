@@ -502,6 +502,64 @@ class ProtectedClaimContractTests(unittest.TestCase):
         self.assertEqual(phases, ["preopen", "preopen", "preopen", "dirty", "clean", "clean"])
         self.assertEqual(self.rows(), ([(self.job, "UNCERTAIN")], []))
 
+    def test_retained_restart_rejects_valid_looking_ownership_and_replay_rewrites(self):
+        from tools.ai_forge.governor_windows_store_lease import LeaseObservation
+        from unittest.mock import patch
+
+        token = self.check(self.claim(), "SHADOW_RESERVED")["token"]
+        self.check(self.bind(token), "SHADOW_BOUND")
+        self.check(self.consume(token), "SHADOW_REQUEST_CONSUMED")
+        self.check(self.release(token), "SHADOW_RELEASED")
+        self.check(self.claim(job_id="next", request_sha256="e"*64), "SHADOW_RESERVED")
+        info=self.store.path.lstat()
+        ids=tuple(f"12345678:{n:016x}:{n+10:016x}" for n in (1,2,3))
+        journal="12345678:0000000000000004:000000000000000e"
+        journal_path=Path(str(self.store.path)+"-journal")
+        phases=[]
+        def observe(phase):
+            phases.append(phase)
+            self.assertEqual(journal_path.exists(),phase=="dirty")
+            return LeaseObservation(self.store.store_id,*ids,journal if phase=="dirty" else None,phase)
+        def reconcile():
+            return ProtectedClaimRehearsal._reconcile_retained_rehearsal(self.store.path,
+                expected_store_id=self.store.store_id,expected_file_id=(info.st_dev,info.st_ino),
+                expected_lease_ids=ids,observe_lease=observe)
+        def snapshot():
+            with closing(sqlite3.connect(self.store.path)) as db:
+                return tuple(db.execute(sql).fetchall() for sql in (
+                    "SELECT * FROM managed_jobs ORDER BY job_id","SELECT * FROM protected_claims ORDER BY job_id",
+                    "SELECT * FROM released_jobs ORDER BY job_id","SELECT * FROM collector_round_claims ORDER BY round_sha256",
+                    "SELECT * FROM events ORDER BY id"))
+        original=self.store._reconcile_rows
+        before=snapshot()
+        # Each injected write can leave a semantically valid-looking UNCERTAIN
+        # row set. It must still be rejected because restart releases nothing
+        # and cannot rewrite ownership, request or terminal replay evidence.
+        for sql in ("UPDATE managed_jobs SET ram_mib=0 WHERE job_id='next'",
+                    "UPDATE managed_jobs SET token='replacement-token' WHERE job_id='next'",
+                    "UPDATE protected_claims SET generation='dddddddddddddddddddddddddddddddd' WHERE job_id='next'",
+                    "DELETE FROM released_jobs WHERE job_id='job-a'"):
+            with self.subTest(sql=sql):
+                def rewrite(db,probe):
+                    result=original(db,probe)
+                    db.execute(sql)
+                    return result
+                with patch.object(ProtectedClaimRehearsal,"_reconcile_rows",side_effect=rewrite):
+                    with self.assertRaises(sqlite3.DatabaseError):reconcile()
+                self.assertEqual(snapshot(),before)
+                self.assertFalse(journal_path.exists())
+                self.assertEqual(phases,["preopen","preopen","preopen"])
+                phases.clear()
+        self.assertEqual(reconcile(),[{"job_id":"next","state":"UNCERTAIN","authorizes_dispatch":False,
+            "releases_resources":False,"inventory_verified":False}])
+        after=snapshot()
+        self.assertEqual(after[1:4],before[1:4])
+        self.assertEqual(after[0][0][:2],before[0][0][:2])
+        self.assertEqual(after[0][0][3:-1],before[0][0][3:-1])
+        self.assertEqual(after[4][:-1],before[4])
+        self.assertEqual(phases,["preopen","preopen","preopen","dirty","clean","clean"])
+        self.check(self.claim(job_id="new",request_sha256="b"*64),"HOLD")
+
     def test_gpu_release_and_changed_owner(self):
         token = self.check(self.claim(gpu=True, vram_mib=1), "SHADOW_RESERVED")["token"]
         self.check(

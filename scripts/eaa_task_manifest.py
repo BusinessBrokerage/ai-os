@@ -73,8 +73,8 @@ def _order(entries):
     return order
 
 
-def inspect_manifest(cto, manifest, *, historical=False):
-    """All inputs pinned to a single Git commit; no working-tree fallback."""
+def _inspect_manifest(cto, manifest, *, historical=False):
+    """Return the report and this invocation's validated immutable snapshot."""
     _fields(manifest, ("schema_version", "revision", "tasks"))
     if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
         raise ValueError("unsupported schema version")
@@ -145,7 +145,13 @@ def inspect_manifest(cto, manifest, *, historical=False):
     return {"scope": "offline_manifest_only", "revision": revision, "historical": historical,
             "queue_sha256": queue["sha256"], "task_order": order, "tasks": reports,
             "decision": "HOLD", "dependency_completeness": "UNKNOWN",
-            "dispatch_allowed": False, "release_evidence": False}
+            "dispatch_allowed": False, "release_evidence": False}, snapshot
+
+
+def inspect_manifest(cto, manifest, *, historical=False):
+    """All inputs pinned to a single Git commit; no working-tree fallback."""
+    report, _ = _inspect_manifest(cto, manifest, historical=historical)
+    return report
 
 
 def main(argv=None):

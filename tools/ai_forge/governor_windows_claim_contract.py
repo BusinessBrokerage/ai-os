@@ -69,6 +69,50 @@ def _check(ok):
         raise sqlite3.DatabaseError("protected rehearsal evidence mismatch")
 
 
+# Internal restart evidence, never returned as a receipt (tokens and request
+# pins remain in memory). Caller owns one validated SQLite transaction. Existing
+# semantic inventory and v4 table bounds are checked before collecting rows;
+# terminal content is independently checked by _check_store, so retain its
+# digest rather than a second potentially 64 MiB payload copy.
+def _restart_snapshot(db):
+    _inventory_rows(db)
+    queries = (
+        """SELECT job_id,token,state,ram_mib,vram_mib,gpu,platform,pid,epoch,birth,
+            owner_platform,owner_pid,owner_epoch,owner_birth,created,updated
+            FROM managed_jobs ORDER BY job_id""",
+        "SELECT job_id,generation,source,request_sha256,binding_id,request_consumed FROM protected_claims ORDER BY job_id",
+        "SELECT round_sha256,generation,job_id,request_sha256 FROM collector_round_claims ORDER BY round_sha256",
+        "SELECT job_id,token,request_sha256,payload_sha256 FROM released_jobs ORDER BY job_id",
+        "SELECT id,job_id,state,reason,ts FROM events ORDER BY id",
+    )
+    return tuple(tuple(db.execute(sql)) for sql in queries)
+
+
+def _restart_conservation(before, after):
+    """Allow only PENDING/OBSERVED -> UNCERTAIN and exact appended events."""
+    old_jobs, old_claims, old_rounds, old_terminal, old_events = before
+    jobs, claims, rounds, terminal, events = after
+    _check(len(jobs)==len(old_jobs) and (claims,rounds,terminal)==(old_claims,old_rounds,old_terminal)
+           and events[:len(old_events)]==old_events)
+    appended=[]; result=[]
+    for old,new in zip(old_jobs,jobs):
+        # Only state (index 2) and updated timestamp (last field) may change.
+        _check(old[0:2]==new[0:2] and old[3:-1]==new[3:-1] and new[2]=="UNCERTAIN")
+        if old[2]=="UNCERTAIN":
+            _check(old==new)
+        else:
+            _check(old[2] in ("PENDING","OBSERVED") and _number(new[-1]) and new[-1]>=old[-1])
+            appended.append((new[0],"UNCERTAIN","restart_or_identity_unverified",new[-1]))
+        result.append({"job_id":new[0],"state":"UNCERTAIN","authorizes_dispatch":False,"releases_resources":False})
+    tail=events[len(old_events):]
+    _check(tuple(row[1:] for row in tail)==tuple(appended))
+    previous=old_events[-1][0] if old_events else 0
+    for row in tail:
+        _check(type(row[0]) is int and row[0]>previous)
+        previous=row[0]
+    return result
+
+
 @dataclass(frozen=True)
 class InventoryEvidence:
     # Controller-collected immutable inputs, never request JSON. Native
@@ -561,11 +605,18 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
             db.execute("BEGIN IMMEDIATE")
             try:
                 store._check_store(db)
-                dirty = db.execute("SELECT 1 FROM managed_jobs WHERE state!='UNCERTAIN' LIMIT 1").fetchone() is not None
-                result = store._reconcile_rows(db, lambda _: None)
+                before = _restart_snapshot(db)
+                dirty = any(row[2] != "UNCERTAIN" for row in before[0])
+                reported = store._reconcile_rows(db, lambda _: None)
                 store._check_store(db)
-                _check(all(row["state"] == "UNCERTAIN" for row in result))
+                committed = _restart_snapshot(db)
+                result = _restart_conservation(before, committed)
+                _check(reported == result)
                 verify("dirty" if dirty else "clean")
+                # A fixture callback must not perform an unobserved rewrite
+                # between the conservation check and commit.
+                store._check_store(db)
+                _check(_restart_snapshot(db) == committed)
                 db.commit()
             except BaseException:
                 db.rollback()
@@ -577,8 +628,7 @@ class ProtectedClaimRehearsal(ShadowManagedStore):
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             store._check_store(db)
-            actual = db.execute("SELECT job_id,state FROM managed_jobs ORDER BY job_id").fetchall()
-            _check(actual == [(row["job_id"],row["state"]) for row in result])
+            _check(_restart_snapshot(db) == committed)
             store._check_store(db)
         verify("clean")
         return [{**row, "inventory_verified": False} for row in result]

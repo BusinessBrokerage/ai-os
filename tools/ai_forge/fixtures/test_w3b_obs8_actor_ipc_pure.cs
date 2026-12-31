@@ -96,6 +96,16 @@ internal static class W3BObs8ActorIpcPure {
         string temp=FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files",run);Check(temp==@"C:\Program Files\AIOSGovernorW3BOBS8Temp-"+run&&FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,temp,temp));
         Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files\..",run));Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"\\server\Program Files",run));Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files",new string('0',32)));Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files",run+"\\other"));
         Check(!FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,null,temp)&&!FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,temp,temp+"\\")&&!FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,temp,temp.Replace("OBS8Temp","StartupTemp"))&&!FixtureW3BManifestV2.MatchesObs8TempEnvironment(@"C:\Temp",@"C:\Temp",@"C:\Temp"));
+        string lifecycleManifest="AIOS_GOVERNOR_W3B_LIFECYCLE_V1\nrun "+run+"\nstage_control_sha256 "+new string('d',64)+"\nlifecycle_control_sha256 "+new string('f',64)+"\nfixture_sha256 "+new string('e',64)+"\nbootstrap_sha256 "+new string('c',64)+"\n";
+        var lifecyclePins=FixtureW3BManifestV2.ParseLifecycleActorPins(Raw(lifecycleManifest));Check(lifecyclePins.Length==5&&lifecyclePins[2]==new string('f',64));
+        Reject(()=>FixtureW3BManifestV2.ParseObs8Pins(Raw(lifecycleManifest)));Reject(()=>FixtureW3BManifestV2.ParseLifecycleActorPins(Raw(lifecycleManifest.Replace("lifecycle_control_sha256","actor_sha256"))));
+        Reject(()=>FixtureW3BManifestV2.ParseLifecycleActorPins(Raw(lifecycleManifest.Replace(new string('f',64),new string('d',64)))));
+        var lifecycleArgs=Changed(args,0,"--lifecycle-actor");Check(E.ParseLifecycle(lifecycleArgs).Run==run);Reject(()=>E.Parse(lifecycleArgs));Reject(()=>E.ParseLifecycle(args));
+        string lifecycleTemp=FixtureW3BManifestV2.LifecycleActorTempPath(@"C:\Program Files",run);Check(lifecycleTemp==@"C:\Program Files\AIOSGovernorW3BLifecycleTemp-"+run&&FixtureW3BManifestV2.MatchesLifecycleActorTempEnvironment(lifecycleTemp,lifecycleTemp,lifecycleTemp));
+        Check(!FixtureW3BManifestV2.MatchesObs8TempEnvironment(lifecycleTemp,lifecycleTemp,lifecycleTemp)&&!FixtureW3BManifestV2.MatchesLifecycleActorTempEnvironment(temp,temp,temp));
+        string lifecyclePrefix=run+" "+manifest+" 10 100 11 101";var lifecycleSetup=new I.SetupTranscript(run,manifest,binding.Parent,binding.Actor,true);
+        Check(Encoding.ASCII.GetString(lifecycleSetup.AcceptChallenge(Raw("LIFECYCLE-SETUP-CHALLENGE "+lifecyclePrefix+" "+nonce+"\n")))=="LIFECYCLE-SETUP-READY "+lifecyclePrefix+" "+nonce+"\n");
+        var wrongPurpose=new I.SetupTranscript(run,manifest,binding.Parent,binding.Actor,true);Reject(()=>wrongPurpose.AcceptChallenge(Raw("OBS8-SETUP-CHALLENGE "+lifecyclePrefix+" "+nonce+"\n")));
         IntegrityShape();
         return 0;
     }

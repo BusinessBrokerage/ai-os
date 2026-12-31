@@ -1,5 +1,6 @@
 """Pure Studio proposal contract regression; no actual governor, Studio, network or model."""
 import unittest
+from unittest.mock import patch
 import json
 import subprocess
 import tempfile
@@ -90,7 +91,18 @@ class ActualFixtureTests(unittest.TestCase):
         observed=shared|dict(source="studio_authenticated_controller",started_ms=1100,finished_ms=2000,input_tokens=100,output_tokens=20,external_requests=0,cost_microunits=0,attempts=1,applied=False,fallback=False,inference_executed=True,output_sha256=c.sha(raw),release_sha256=D)
         return admit,observed,raw
     def test_actual_prepare_finish_no_verifier_leak_no_apply(self):
-        scope,prompt=self.prepare()
+        # Run the existing actual fixture with a transparent Git call counter;
+        # do not change output, skip any assertions, or mock a Git result.
+        with patch.object(self.cto, "_git", wraps=self.cto._git) as calls:
+            scope,prompt=self.prepare()
+        for path in (self.path, "AGENTS.md", "llms.txt"):
+            reads = [call for call in calls.call_args_list
+                     if "ls-tree" in call.args and call.args[-1] == path]
+            self.assertEqual(len(reads), 1, path)
+        # The independent strict queue read remains intact.
+        reads = [call for call in calls.call_args_list
+                 if "ls-tree" in call.args and call.args[-1] == "tasks/queue.json"]
+        self.assertEqual(len(reads), 2)
         self.assertNotIn(b"PRIVATE_VERIFIER_SENTINEL",prompt)
         self.assertNotIn(b"verify_cmd",prompt)
         self.assertEqual(c.sha(prompt),scope.input_sha256)

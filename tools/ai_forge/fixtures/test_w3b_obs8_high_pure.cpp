@@ -4,6 +4,7 @@
 #include "windows_service_w3b_native_sampling_parent_candidate.cpp"
 #undef wmain
 #include "windows_service_w3b_obs8_high_controller.hpp"
+#include "windows_service_w3b_lifecycle_parent_setup.hpp"
 
 int main(){using namespace obs8_native;using stage_frame_v2::Session;using stage_frame_v2::canonical;
     try{
@@ -48,6 +49,13 @@ int main(){using namespace obs8_native;using stage_frame_v2::Session;using stage
         codec.accept(frame("STAGE-SAMPLE-FINAL",{"9",stop_nonce,"8","8",std::to_string(tick+100),"100","12000","1000","1000","1000","1","1","0","HOLD","0","0"}),tick+3);
         if(!ram_ok(tick+3,tick+3,true,total,margin,total,margin,94))return 11;
         codec.require_current(tick+3,direct);if(!codec.shape_complete()||codec.authorizes_dispatch||codec.native_evidence||codec.complete_inventory)return 12;
+        using w3b_lifecycle_native::PostReceipt;using w3b_lifecycle_native::encode_post;
+        auto postPrefix=bound;postPrefix.push_back("13");postPrefix.push_back("103");PostReceipt post{5,1000,1100,1200,100,2000,4500,{12000,500,1000,1000}};
+        auto postNonce=StageText(64,'a');if(!post.fresh(2000)||post.left(2001)!=4499||post.fresh(6500))return 14;
+        auto postWire=stage_frame_v2::tokenize(encode_post(postPrefix,postNonce,post,2100));
+        if(postWire.size()!=25||postWire[0]!="W3B-LIFECYCLE-POST-LIVE"||postWire[11]!=postNonce||postWire[12]!="5"||postWire[13]!="1000"||postWire[21]!="4400"||postWire[22]!="HOLD"||postWire[23]!="0"||postWire[24]!="0")return 15;
+        bool held=false;try{(void)encode_post(postPrefix,postNonce,post,6500);}catch(...){held=true;}if(!held)return 16;
+        auto badPost=post;badPost.cutoff=1101;held=false;try{(void)encode_post(postPrefix,postNonce,badPost,2100);}catch(...){held=true;}if(!held)return 17;
         return 0;
     }catch(...){return 13;}
 }

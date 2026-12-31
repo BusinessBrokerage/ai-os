@@ -3125,3 +3125,25 @@ Focused regression and compilation checks are not a substitute for native
 security, runtime or approval evidence. No model dispatch, installation,
 service/account mutation, promotion or recovery; readiness 38/100, release
 HOLD, approval AWAITING_HUMAN.
+
+### 2026-12-31: parent POST relay and restart conservation source wave
+
+- A dedicated lifecycle actor purpose pins five protected artifacts and exact
+  separate TEMP and pipe domains. The parent setup receiver authenticates the
+  retained four roles and preserves the actual original POST cutoff, age,
+  sequence, extrema and remaining window. One-use handoff preserves exact
+  handles and receipt; the actual stage relay, suspended protected child
+  launch and independent terminal archive/absence check remain unimplemented
+  or unverified. OBS8 execution authority is unchanged.
+- Clean retained disposable-store restart now compares exact job, budget,
+  identity, request, collector and terminal replay records before and after the
+  transaction and clean readback. Only the expected UNCERTAIN transitions and
+  corresponding journal events may change; a valid-looking rewrite rolls
+  back. No live recovery, native protected store or automatic dispatch.
+- Scoped engineering proposal preparation reuses validated immutable Git
+  reads within one call; the independent queue read, final HEAD check and
+  all verification remain. The actual fixture regression checks read counts,
+  not a claimed wall-clock speedup.
+
+All changes are recommendation-only source and disposable fixture checks.
+Readiness 38/100; release HOLD; approval AWAITING_HUMAN.

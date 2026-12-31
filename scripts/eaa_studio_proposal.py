@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 from scripts.eaa_context import pinned_text, POLICIES
-from scripts.eaa_task_manifest import inspect_manifest
+from scripts.eaa_task_manifest import _inspect_manifest
 from scripts.eaa_edit import validate_candidate, MAX_REQUEST_BYTES
 from tools.ai_forge.queue import TaskTicket
 
@@ -103,7 +103,7 @@ def prepare(cto, manifest_bytes, route, runtime_sha256, request_id,
             or type(output_limit) is not int or not 1 <= output_limit <= 1024):
         raise ValueError("bad route or bounded input")
     manifest = load(manifest_bytes, 65536)
-    report = inspect_manifest(cto, manifest, historical=False)
+    report, snapshot = _inspect_manifest(cto, manifest, historical=False)
     entries = manifest["tasks"]
     if (len(entries) != 1 or len(entries[0]["required_symbols"]) != 1
             or entries[0]["depends_on"] or report["tasks"][0]["split_required"]):
@@ -115,12 +115,14 @@ def prepare(cto, manifest_bytes, route, runtime_sha256, request_id,
     ticket, queue_sha, row_sha = pinned_ticket(cto, rev, tid)
     if queue_sha != report["queue_sha256"] or ticket.target_files != [path]:
         raise ValueError("manifest queue binding mismatch")
-    source = pinned_text(cto, rev, path)
+    # Reuse only source and policy bytes already SHA-verified for this exact
+    # invocation/commit. The strict queue re-read and final HEAD check remain.
+    source = snapshot.read(path)
     prompt_bytes = canonical({"schema":"studio_proposal_v1", "revision":rev,
         "ticket_id":tid,"path":path,"base_sha256":source["sha256"],
         "symbol":entry["required_symbols"][0], "goal":ticket.goal,
         "constraints":ticket.constraints, "source":source["text"],
-        "policy_sha256":{name:pinned_text(cto,rev,name)["sha256"] for name in POLICIES},
+        "policy_sha256":{name:snapshot.read(name)["sha256"] for name in POLICIES},
         "public_policy":"Single scoped local builder proposal only; preserve signature and unrelated code; never modify protected paths, tests, verifier, or release controls; no tool, system, or network operations; independent verifier decides.",
         "output":"One exact LF complete-line JSON edit with commit,path,base_sha256,first_line,last_line,old,new; max 40 lines each, 4096 bytes each. No tools, no execution, no apply."})
     # Byte count is a conservative planning bound, not a measured tokenizer result.

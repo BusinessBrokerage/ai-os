@@ -1604,3 +1604,19 @@ Cargo build cache (https://doc.rust-lang.org/stable/cargo/reference/build-cache.
 Bazel content-addressed caching (https://bazel.build/versions/9.4.0/remote/caching),
 SLSA provenance (https://slsa.dev/spec/v1.2/provenance). These are research
 references, not verification of local performance.
+
+
+### Scoped proposal immutable-read reuse (candidate)
+
+The manifest inspector already constructs a bounded `PinnedSnapshot`. Reuse
+its validated source and policy bytes in the same proposal preparation call,
+instead of opening each exact Git blob a second time. No persistent cache,
+caller-supplied snapshot, CI skip, or reuse across requests/commits. A fresh
+snapshot is created on each invocation; validated bytes are tied to the exact
+commit and repository. Final HEAD validation and independent typed queue row
+re-read remain mandatory, as do all finish-time reconstruction and verifier
+checks. Existing actual-fixture regression records the exact `ls-tree` call
+count (one per source/policy and two for queue) without substituting Git
+results. Expected reduction: 12 Git subprocesses per successful prepare (three
+immutable paths, four commands per previous repeated read). No elapsed time
+improvement claimed until measured on identical fixture inputs.

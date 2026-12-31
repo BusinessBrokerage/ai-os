@@ -52,7 +52,7 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
     internal void RequireSamplingHealthy(){try{Check(!failed&&!disposed&&!stopped);watchdog.RequireHealthy();}catch(Exception){LatchFailure();throw;}}
     // OBS8 only: separate cutoff before accepting its GET, not a sample or sequence mutation.
     internal long CaptureStageRequestCutoff(){
-        try{Check(manifest.IsObs8&&setupSealed);RequirePin();return watchdog.CaptureRequestCutoff();}
+        try{Check(manifest.IsStageObservation&&setupSealed);RequirePin();return watchdog.CaptureRequestCutoff();}
         catch(Exception){LatchFailure();throw;}
     }
     internal NormalSamplingLiveSnapshot ReadLive(){return WaitForFreshLive(sequence,4000);}
@@ -64,22 +64,22 @@ internal sealed class NormalSamplingActorDraft : IDisposable {
     // Two OBS8-only setup requests (pre-UAC and post-UAC) share the
     // existing watchdog, but never mutate the stage protocol sequence.
     internal RequestSnapshot WaitForFreshSetupRequest(int requestedPrevious,int maxWaitMs){
-        try{Check(manifest.IsObs8&&!setupSealed&&setupCount<2&&sequence==0&&requestedPrevious==setupSequence);
+        try{Check(manifest.IsStageObservation&&!setupSealed&&setupCount<2&&sequence==0&&requestedPrevious==setupSequence);
             var receipt=WaitForFreshPair(setupSequence,setupStarted,maxWaitMs);
             setupSequence=receipt.Snapshot.Sequence;setupStarted=receipt.Snapshot.StartedMs;setupCount++;return receipt;
         }catch(Exception){LatchFailure();throw;}
     }
     internal int SetupPreviousSequence {get{return setupSequence;}}
     internal void SealObs8Setup(){
-        try{Check(manifest.IsObs8&&!setupSealed&&setupCount==2&&setupSequence>=2&&setupStarted>=0&&sequence==0);RequirePin();watchdog.RequireHealthy();setupSealed=true;}
+        try{Check(manifest.IsStageObservation&&!setupSealed&&setupCount==2&&setupSequence>=2&&setupStarted>=0&&sequence==0);RequirePin();watchdog.RequireHealthy();setupSealed=true;}
         catch(Exception){LatchFailure();throw;}
     }
     internal RequestSnapshot WaitForFreshRequest(int requestedPrevious,int maxWaitMs){
-        try{Check(requestedPrevious==sequence&&(!manifest.IsObs8||setupSealed));
+        try{Check(requestedPrevious==sequence&&(!manifest.IsStageObservation||setupSealed));
             // OBS8 first stage GET still names sequence zero, but the actual
             // sample must be strictly newer than the two setup observations.
-            int baseline=manifest.IsObs8&&sequence==0?setupSequence:sequence;
-            long baselineStart=manifest.IsObs8&&sequence==0?setupStarted:started;
+            int baseline=manifest.IsStageObservation&&sequence==0?setupSequence:sequence;
+            long baselineStart=manifest.IsStageObservation&&sequence==0?setupStarted:started;
             var receipt=WaitForFreshPair(baseline,baselineStart,maxWaitMs);
             sequence=receipt.Snapshot.Sequence;started=receipt.Snapshot.StartedMs;return receipt;
         }catch(Exception){LatchFailure();throw;}

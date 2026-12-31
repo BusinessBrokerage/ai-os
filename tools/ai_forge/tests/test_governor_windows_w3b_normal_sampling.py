@@ -289,6 +289,12 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
                                                    cwd=temp, capture_output=True, text=True, timeout=30)
                             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
                             self.assertTrue(candidate.is_file())
+                            # Separate purpose-specific actor entry, compile only.
+                            lifecycle_candidate = Path(temp) / "lifecycle-actor.compile.exe"
+                            built = subprocess.run([*common, "/main:FixtureW3BLifecycleActorEntryDraft", f"/out:{lifecycle_candidate}", *production, *extra[1:]],
+                                                   cwd=temp, capture_output=True, text=True, timeout=30)
+                            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                            self.assertTrue(lifecycle_candidate.is_file())
                     built = subprocess.run([*common, f"/main:{main}", f"/out:{pure}", str(source), *sources, *extra],
                                            cwd=temp, capture_output=True, text=True, timeout=30)
                     self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
