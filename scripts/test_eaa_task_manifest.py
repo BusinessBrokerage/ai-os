@@ -1,5 +1,6 @@
 """Offline manifest boundary and scope regressions."""
 import copy
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -105,3 +106,99 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(task["retrieved_symbols"], ["work"])
         self.assertFalse(task["split_diagnostics"][0]["fits_estimate"])
         self.assertEqual(task["verify_cmd"], self.rows[0]["verify_cmd"])
+
+
+    def v2(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["schema_version"] = 2
+        for entry in manifest["tasks"]:
+            entry.update(read_dependencies=[], contracts=[])
+        return manifest
+
+    def dependency(self, path="scripts/shared.py", body=b"shared contract text"):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        self.commit()
+        self.manifest["revision"] = self.rev
+        return {"path": path, "sha256": hashlib.sha256(body).hexdigest()}
+
+    def test_v2_read_read_and_contract_reads_compatible(self):
+        dependency = self.dependency()
+        manifest = self.v2()
+        for entry in manifest["tasks"]:
+            entry["read_dependencies"] = [dict(dependency)]
+            entry["contracts"] = [{"id": "Shared.API", "access": "read"}]
+        report = inspect_manifest(self.cto, manifest)
+        self.assertEqual(report["reservation_status"], "DECLARED_CONFLICT_FREE")
+        self.assertEqual(report["dependency_completeness"], "UNKNOWN")
+        self.assertFalse(report["reservation_acquired"])
+        self.assertFalse(report["dispatch_allowed"])
+        for task in report["tasks"]:
+            self.assertEqual(task["declared_reservation"]["read_dependencies"], [dependency])
+            self.assertEqual(task["declared_reservation"]["contracts"], [{"id": "shared.api", "access": "read"}])
+
+    def test_v2_shared_contract_writes_conflict(self):
+        for modes in (("read", "write"), ("write", "read"), ("write", "write")):
+            manifest = self.v2()
+            manifest["tasks"][0]["contracts"] = [{"id": "Shared.API", "access": modes[0]}]
+            manifest["tasks"][1]["contracts"] = [{"id": "shared.api", "access": modes[1]}]
+            with self.subTest(modes=modes):
+                with self.assertRaisesRegex(ValueError, "overlapping contract reservation: a, b"):
+                    inspect_manifest(self.cto, manifest)
+
+    def test_v2_path_case_and_segment_conflicts_precede_deps(self):
+        digest = "a" * 64
+        for path in ("scripts/a.py", "scripts/A.py", "scripts", "scripts/a.py/child"):
+            manifest = self.v2()
+            manifest["tasks"][0]["read_dependencies"] = [{"path": path, "sha256": digest}]
+            with self.subTest(path=path):
+                # "scripts" intersects its own write too; both are invalid.
+                with self.assertRaisesRegex(ValueError, "overlapping path|redundant read"):
+                    inspect_manifest(self.cto, manifest)
+
+    def test_v1_prefix_write_write_conflict_early(self):
+        self.rows[1]["target_files"] = ["scripts/A.py/child.py"]
+        self.commit()
+        self.manifest["revision"] = self.rev
+        with self.assertRaisesRegex(ValueError, "overlapping path reservation: a, b"):
+            inspect_manifest(self.cto, self.manifest)
+
+    def test_v2_path_prefix_is_segment_aware(self):
+        dependency = self.dependency("scripts/a.py-copy")
+        manifest = self.v2()
+        manifest["tasks"][0]["read_dependencies"] = [dependency]
+        manifest["tasks"][0]["contracts"] = [{"id": "contract.1", "access": "write"}]
+        manifest["tasks"][1]["contracts"] = [{"id": "contract.2", "access": "write"}]
+        self.assertEqual(inspect_manifest(self.cto, manifest)["reservation_status"], "DECLARED_CONFLICT_FREE")
+
+    def test_v2_stale_read_digest_requires_fresh_manifest(self):
+        dependency = self.dependency()
+        manifest = self.v2()
+        manifest["tasks"][0]["read_dependencies"] = [dependency]
+        # Dirty working tree is not trusted and historic pin is exact.
+        (self.root / dependency["path"]).write_bytes(b"dirty")
+        inspect_manifest(self.cto, manifest)
+        self.commit()
+        manifest["revision"] = self.rev
+        with self.assertRaisesRegex(ValueError, "stale dependency digest: b"):
+            inspect_manifest(self.cto, manifest)
+        manifest["tasks"][0]["read_dependencies"][0]["sha256"] = hashlib.sha256(b"dirty").hexdigest()
+        self.assertFalse(inspect_manifest(self.cto, manifest)["reservation_acquired"])
+
+    def test_v2_reject_malformed_or_ambiguous_reservations(self):
+        dependency = self.dependency()
+        for mutation in (
+                lambda e: e.pop("contracts"),
+                lambda e: e.update(read_dependencies=[dependency, dict(dependency, path=dependency["path"].upper())]),
+                lambda e: e.update(read_dependencies=[dict(dependency, path="scripts/../shared.py")]),
+                lambda e: e.update(read_dependencies=[dict(dependency, sha256="x"*64)]),
+                lambda e: e.update(read_dependencies=[dict(dependency, mode="read")]),
+                lambda e: e.update(contracts=[{"id": "a", "access": "unknown"}]),
+                lambda e: e.update(contracts=[{"id": "a", "access": "read"}, {"id": "A", "access": "read"}]),
+                lambda e: e.update(contracts=[{"id": "a", "access": "read", "authority": True}])):
+            manifest = self.v2()
+            mutation(manifest["tasks"][0])
+            with self.subTest(mutation=mutation):
+                with self.assertRaises(ValueError):
+                    inspect_manifest(self.cto, manifest)

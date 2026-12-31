@@ -13,6 +13,9 @@ from tools.ai_forge.policy import is_protected_path
 MAX_MANIFEST_BYTES = 64 * 1024
 ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")
 DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])", re.I)
+SHA256 = re.compile(r"[0-9a-f]{64}")
+V1_TASK_FIELDS = ("ticket_id", "required_symbols", "depends_on", "evidence_ids")
+V2_TASK_FIELDS = (*V1_TASK_FIELDS, "read_dependencies", "contracts")
 
 
 def _unique_pairs(pairs):
@@ -45,13 +48,92 @@ def _target(row):
     paths = row.get("target_files")
     if not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], str):
         raise ValueError("one explicit Python target required")
-    path = paths[0]
-    if (not re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
-            or any(part in ("", ".", "..") or part.endswith(".")
-                   or DEVICE.fullmatch(part.split(".")[0]) for part in path.split("/"))
-            or is_protected_path(path.casefold())):
+    path = _scope_path(paths[0])
+    if is_protected_path(path.casefold()):
         raise ValueError("unsafe or protected path")
     return path
+
+
+def _scope_path(path):
+    if (not isinstance(path, str) or not 1 <= len(path) <= 1024
+            or not re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
+            or any(part in ("", ".", "..") or part.endswith(".")
+                   or DEVICE.fullmatch(part.split(".")[0]) for part in path.split("/"))):
+        raise ValueError("unsafe reservation path")
+    return path
+
+
+def _intersects(left, right):
+    """Case-insensitive exact or segment-ancestor relationship, not stem prefix."""
+    left, right = left.casefold(), right.casefold()
+    return left == right or left.startswith(right + "/") or right.startswith(left + "/")
+
+
+def _reservation(entry, path, version):
+    """Declared access only. No actual lease, authorization, or dependency coverage claim."""
+    reads, contracts = [], []
+    if version == 2:
+        for field in ("read_dependencies", "contracts"):
+            if not isinstance(entry[field], list) or len(entry[field]) > 16:
+                raise ValueError("invalid reservation list")
+        seen = set()
+        for row in entry["read_dependencies"]:
+            _fields(row, ("path", "sha256"))
+            dependency = _scope_path(row["path"])
+            digest = row["sha256"]
+            if (not isinstance(digest, str) or not SHA256.fullmatch(digest)
+                    or dependency.casefold() in seen or _intersects(dependency, path)):
+                raise ValueError("invalid, duplicate or redundant read dependency")
+            seen.add(dependency.casefold())
+            reads.append({"path": dependency, "sha256": digest})
+        seen = set()
+        for row in entry["contracts"]:
+            _fields(row, ("id", "access"))
+            key = row["id"]
+            _ids([key], 1, nonempty=True)
+            key = key.casefold()
+            if key in seen or row["access"] not in ("read", "write"):
+                raise ValueError("invalid or duplicate contract reservation")
+            seen.add(key)
+            contracts.append({"id": key, "access": row["access"]})
+    return {"write_target": path,
+            "read_dependencies": sorted(reads, key=lambda x: x["path"].casefold()),
+            "contracts": sorted(contracts, key=lambda x: x["id"])}
+
+
+def _reservation_conflict(left, right):
+    # Every explicit target is a write. Read/read is deliberately compatible.
+    a, b = left["write_target"], right["write_target"]
+    if (_intersects(a, b)
+            or any(_intersects(a, item["path"]) for item in right["read_dependencies"])
+            or any(_intersects(b, item["path"]) for item in left["read_dependencies"])):
+        return "overlapping path reservation"
+    rights = {item["id"]: item["access"] for item in right["contracts"]}
+    if any(item["id"] in rights and "write" in (item["access"], rights[item["id"]])
+           for item in left["contracts"]):
+        return "overlapping contract reservation"
+    return None
+
+
+def _prepare_reservations(entries, by_id, snapshot, version):
+    """Reject conflicts before capsule work; resolve declared read pins at exact commit."""
+    result = {}
+    for entry in entries:
+        key = entry["ticket_id"]
+        if key not in by_id:
+            raise ValueError("unknown pinned ticket")
+        result[key] = _reservation(entry, _target(by_id[key]), version)
+    ordered = sorted(result)
+    for i, key in enumerate(ordered):
+        for other in ordered[i + 1:]:
+            conflict = _reservation_conflict(result[key], result[other])
+            if conflict:
+                raise ValueError(f"{conflict}: {key}, {other}")
+    for key in ordered:
+        for dependency in result[key]["read_dependencies"]:
+            if snapshot.read(dependency["path"])["sha256"] != dependency["sha256"]:
+                raise ValueError(f"stale dependency digest: {key}")
+    return result
 
 
 def _order(entries):
@@ -76,7 +158,8 @@ def _order(entries):
 def _inspect_manifest(cto, manifest, *, historical=False):
     """Return the report and this invocation's validated immutable snapshot."""
     _fields(manifest, ("schema_version", "revision", "tasks"))
-    if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
+    version = manifest["schema_version"]
+    if type(version) is not int or version not in (1, 2):
         raise ValueError("unsupported schema version")
     revision = manifest["revision"]
     head = cto._git("rev-parse", "HEAD").decode("ascii").strip()
@@ -86,7 +169,7 @@ def _inspect_manifest(cto, manifest, *, historical=False):
     if not isinstance(entries, list) or not 1 <= len(entries) <= 8:
         raise ValueError("require 1-8 explicit tasks")
     for entry in entries:
-        _fields(entry, ("ticket_id", "required_symbols", "depends_on", "evidence_ids"))
+        _fields(entry, V1_TASK_FIELDS if version == 1 else V2_TASK_FIELDS)
         _ids([entry["ticket_id"]], 1, nonempty=True)
         _ids(entry["required_symbols"], 16, nonempty=True)
         _ids(entry["depends_on"], 8)
@@ -102,17 +185,13 @@ def _inspect_manifest(cto, manifest, *, historical=False):
         if key in by_id:
             raise ValueError("ambiguous pinned ticket")
         by_id[key] = row
-    paths = set()
+    reservations = _prepare_reservations(entries, by_id, snapshot, version)
     reports = []
     for entry in entries:
         key = entry["ticket_id"]
-        if key not in by_id:
-            raise ValueError("unknown pinned ticket")
         row = by_id[key]
-        path = _target(row)
-        if path.casefold() in paths:
-            raise ValueError("overlapping target ownership")
-        paths.add(path.casefold())
+        reservation = reservations[key]
+        path = reservation["write_target"]
         if (row.get("tier") != "tier2_builder"
                 or any(not isinstance(row.get(k), str) or not row[k].strip()
                        for k in ("title", "goal", "verify_cmd"))
@@ -135,6 +214,7 @@ def _inspect_manifest(cto, manifest, *, historical=False):
         report.update({"capsule_sha256": hashlib.sha256(result["compact_capsule"].encode()).hexdigest(),
                        "allowed_files": [path], "verify_cmd": ticket.verify_cmd,
                        "depends_on": entry["depends_on"], "evidence_ids": entry["evidence_ids"],
+                       "declared_reservation": reservation,
                        "evidence_verified": False, "model_provider_policy": "OFFLINE_ONLY_NO_DISPATCH",
                        "decision": "HOLD", "split_required": oversized,
                        "split_diagnostics": split,
@@ -145,7 +225,8 @@ def _inspect_manifest(cto, manifest, *, historical=False):
     return {"scope": "offline_manifest_only", "revision": revision, "historical": historical,
             "queue_sha256": queue["sha256"], "task_order": order, "tasks": reports,
             "decision": "HOLD", "dependency_completeness": "UNKNOWN",
-            "dispatch_allowed": False, "release_evidence": False}, snapshot
+            "reservation_status": "DECLARED_CONFLICT_FREE" if version == 2 else "LEGACY_TARGETS_ONLY",
+            "reservation_acquired": False, "dispatch_allowed": False, "release_evidence": False}, snapshot
 
 
 def inspect_manifest(cto, manifest, *, historical=False):

@@ -10,6 +10,40 @@ import unittest
 from tools.ai_forge.tests import test_governor_windows_w3b_startup as startup
 
 
+def nominated_direct_pseudo_calls(source):
+    """Narrow lexical review candidates; not a C++ parser or alias analysis."""
+    return tuple(re.findall(r"\b(process_birth|exact_role_process)\s*\(\s*GetCurrentProcess\s*\(\s*\)", source))
+
+
+def compatible_record_headers(producer, consumer):
+    """Necessary exact ordered header agreement, not full protocol validity."""
+    return (type(producer) is tuple and type(consumer) is tuple
+            and len(producer) == 3 and all(type(x) is str and x for x in producer)
+            and len(set(producer)) == 3 and producer == consumer)
+
+
+class W3BSemanticContractReviewTests(unittest.TestCase):
+    def test_direct_pseudo_handle_nominations(self):
+        for bad in ("process_birth(GetCurrentProcess(),pid)",
+                    "exact_role_process( GetCurrentProcess ( ), high)"):
+            self.assertEqual(len(nominated_direct_pseudo_calls(bad)), 1)
+        self.assertEqual(nominated_direct_pseudo_calls(
+            "handle self=open_self_process(); process_birth(self.h,pid); exact_role_process(self.h,high);"), ())
+        self.assertEqual(nominated_direct_pseudo_calls("TerminateProcess(GetCurrentProcess(),47);"), ())
+        # Alias / macros are intentionally not proven by this lexical check.
+        self.assertEqual(nominated_direct_pseudo_calls("auto x=GetCurrentProcess(); process_birth(x,pid);"), ())
+
+    def test_record_header_contract_mismatch_is_not_compatible(self):
+        names = ("AIOS_INERT_STAGE_INTENT", "AIOS_INERT_STAGE_COMPLETE", "AIOS_INERT_LAUNCH_CONSUMED")
+        v2 = tuple(x + "_V2" for x in names)
+        lifetime = tuple(x + "_ACTOR_LIFETIME_V3" for x in names)
+        self.assertTrue(compatible_record_headers(v2, v2))
+        self.assertTrue(compatible_record_headers(lifetime, lifetime))
+        for bad in (lifetime, v2[:-1], v2+(v2[0],), v2[::-1], (v2[0]+" ",)+v2[1:], [*v2], None):
+            self.assertFalse(compatible_record_headers(v2, bad))
+        self.assertFalse(compatible_record_headers(("", "", ""), ("", "", "")))
+
+
 @unittest.skipUnless(os.name == "nt", "Windows MSVC x64 compiler required")
 class W3BNormalSamplingNativeTests(unittest.TestCase):
     def test_w3a_retained_archive_observer_compile_only(self):
