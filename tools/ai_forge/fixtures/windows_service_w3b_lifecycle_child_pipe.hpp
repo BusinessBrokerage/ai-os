@@ -16,6 +16,12 @@ class ArtifactLease {
 public:
     explicit ArtifactLease(shape::Scope s):scope_(checked(std::move(s))),ancestors_(roots(scope_)),manifest_(scope_.root()+L"\\approved-run.txt",false,true,false),actor_(scope_.actor(),false,true,false),controller_(scope_.controller(),false,true,false),fixture_(scope_.root()+L"\\fixture.exe",false,true,false),bootstrap_(scope_.bootstrap(),false,true,false),temp_(temp_path(),true,true,false){verify();}
     const shape::Scope& pins()const{return scope_;}
+    // Runtime bootstrap self-check is separate from the independent artifact
+    // observer; a protected directory/hash alone does not identify this image.
+    void verify_bootstrap_self()const{
+        verify();std::array<wchar_t,4096> image{};DWORD n=GetModuleFileNameW(nullptr,image.data(),static_cast<DWORD>(image.size()));
+        req(n>0&&n<image.size()&&std::wstring(image.data(),n)==scope_.bootstrap());verify();
+    }
     void verify()const{
         for(const auto&a:ancestors_)a.verify();manifest_.verify();actor_.verify();controller_.verify();fixture_.verify();bootstrap_.verify();temp_.verify();
         exact_inventory(scope_.root(),{L"approved-run.txt",L"stage-control.exe",L"lifecycle-control.exe",L"fixture.exe",L"startup-bootstrap.exe"});exact_inventory(temp_path(),{});
@@ -87,6 +93,10 @@ private:
     // high observer may bind this exact pending request to its authenticated
     // stage session and native RAM-only observation; not a synthetic callback.
     friend class LifecycleHighObserver;
+    friend class SuspendedChildStartupDraft;
+    // Called only while exact child is still suspended: no peer endpoint can
+    // be authenticated yet. Recheck retained server ACL/roles and old window.
+    void require_before_resume(){req(good(pipe_.h)&&!connected_&&!failed_&&!awaiting_);roles();acl();deadline(handoff_,15000);}
     // Fixed response bytes only. The caller's actual native OBS session must
     // independently establish original freshness and direct RAM; this channel
     // is not an observer or admission authority. No response is a GO to mutate.

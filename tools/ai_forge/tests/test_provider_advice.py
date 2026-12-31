@@ -786,6 +786,24 @@ class CloudPreflightTests(unittest.TestCase):
         self.account["data"].update(reset_at=NOW.isoformat(), coverage_complete=True, scope="untrusted-assertion")
         self.assertEqual(self.project()["missing_prerequisites"], result["missing_prerequisites"])
 
+    def test_fresh_catalog_and_endpoint_cannot_replace_stale_account(self):
+        row = self.endpoint["data"]["endpoints"][0]
+        row["pricing"] = dict.fromkeys(self.wire._PRICE_AXES, "0")
+        row["max_prompt_tokens"] = 128
+        # A fresh-looking, bounded free catalog and complete endpoint cannot
+        # replace the account proof; exact missing bits remain attributable.
+        result = self.project(account_at=NOW-timedelta(minutes=6))
+        self.assertTrue(result["catalog_exact_candidate"])
+        self.assertTrue(result["endpoint_exact_fresh"])
+        self.assertTrue(result["endpoint_all_listed_prices_zero"])
+        self.assertTrue(result["endpoint_request_limits"])
+        self.assertFalse(result["account_observation_fresh"])
+        self.assertFalse(result["quota_rpd_positive_counter"])
+        self.assertTrue({"account_observation_fresh", "quota_rpd_positive_counter",
+                         "quota_rpm_remaining", "quota_rpm_reset", "quota_rpd_reset",
+                         "account_credential_scope", "quota_pool_binding",
+                         "trusted_admission"}.issubset(result["missing_prerequisites"]))
+
     def test_mismatched_malformed_and_stale_observations(self):
         stale = NOW - timedelta(minutes=6)
         future = NOW + timedelta(seconds=1)
@@ -834,6 +852,19 @@ class CloudRegistryPresentationTests(unittest.TestCase):
         self.assertIn("trusted_admission", r["missing_prerequisites"])
         self.assertIn("quota_rpm_remaining", r["missing_prerequisites"])
         self.assertFalse(r["catalog_exact_candidate"])
+        optimistic = dict(account, windows=[{"axis": "rpm", "remaining": 10,
+                                          "reset_at": (NOW+timedelta(seconds=30)).isoformat()},
+                                         {"axis": "rpd", "remaining": 50,
+                                          "reset_at": (NOW+timedelta(hours=1)).isoformat()}],
+                          free_entitlement=True, account_credential_scope=True, quota_pool_binding=True,
+                          trusted_admission=True, verified_egress=True, probe_authorization=True)
+        endpoint_claim = dict(endpoint, listed_prices_all_zero=True, account_addons_disabled=True,
+                              account_zdr_only=True, conditional_pricing_absent=True)
+        self.assertEqual(present(account_views=json.dumps([optimistic]).encode(),
+                                 endpoint_view=json.dumps(endpoint_claim).encode()), r)
+        future = present(now=NOW-timedelta(seconds=1))
+        self.assertTrue(all(v["status"] == "UNAVAILABLE_OR_INVALID"
+                            for v in future["registry_receipts"].values()))
         stale = present(now=NOW+timedelta(minutes=6))
         self.assertTrue(all(v["status"] == "HISTORICAL_STALE" for v in stale["registry_receipts"].values()))
         self.assertEqual(stale["missing_prerequisites"], r["missing_prerequisites"])

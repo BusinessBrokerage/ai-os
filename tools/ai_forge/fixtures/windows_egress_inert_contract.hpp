@@ -24,6 +24,26 @@ inline Text frame(const Scope& s,const Text& verb,const Text& nonce){
 inline Text challenge_nonce(const Scope& s,const Text& raw){
     auto t=stage_frame_v2::tokenize(raw);require(t.size()==10&&raw==frame(s,"EGRESS-INERT-CHALLENGE",t.back()));return t.back();
 }
+// Source-produced success receipt, not authenticated evidence. Independently
+// supplied expected scope and actual wrapper exit must be checked by the owner.
+struct Receipt {
+    const U high_exit,parent_elapsed_ms;
+    static constexpr bool authorizes_dispatch=false,native_evidence=false,network_allowed=false;
+};
+inline Text success_receipt(const Scope& s,U high_exit,U elapsed){
+    require(high_exit==46&&elapsed>0&&elapsed<240000);
+    Tokens t{"EGRESS_INERT_V2"};auto fields=s.fields();t.insert(t.end(),fields.begin(),fields.end());
+    t.push_back(std::to_string(high_exit));t.push_back(std::to_string(elapsed));
+    t.insert(t.end(),{"HOLD","1","0","0"});
+    auto raw=stage_frame_v2::canonical(t);require(raw.size()<=512);return raw;
+}
+inline Receipt parse_success_receipt(const Scope& expected,const Text& raw,U actual_parent_exit){
+    require(actual_parent_exit==46);
+    auto t=stage_frame_v2::tokenize(raw);require(t.size()==15);
+    Receipt r{stage_frame_v2::number(t[9],UINT32_MAX),stage_frame_v2::number(t[10],239999)};
+    require(raw==success_receipt(expected,r.high_exit,r.parent_elapsed_ms));
+    return r;
+}
 class Consume {
     const Scope scope_;const Text nonce_;const U started_;
     U last_;bool spent_=false,failed_=false;unsigned sink_count_=0;

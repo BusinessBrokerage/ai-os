@@ -19,6 +19,7 @@ inline Text encode_post(const Tokens&prefix,const Text&challenge,const PostRecei
     auto raw=stage_frame_v2::canonical(t);req(raw.size()<=512);return raw;
 }
 class LifecycleParentSetup;
+class LifecycleParentStageRelay;
 // Exact medium actor server is created once before the independently reviewed
 // actor launch. Later setup owns the SAME connected handle. No launch here.
 class LifecycleActorServer {
@@ -94,8 +95,19 @@ public:
     }catch(...){poison();throw;}}
     // This is a fixed observation-only transfer. Future stage relay must
     // consume these exact same handles and original receipt once; no new POST.
-    struct Handoff {handle actor,high;PostReceipt post;std::set<Text> nonces;};
-    Handoff handoff(){try{req(state_==State::post_forwarded);actor_peer();high_peer();req(post_.fresh(now()));state_=State::handed;return Handoff{std::move(server_.pipe_),std::move(high_pipe_),post_,nonces_};}catch(...){poison();throw;}}
+    class Handoff {
+        friend class LifecycleParentSetup;friend class LifecycleParentStageRelay;
+        const ArtifactLease* bundle_;const shape::Pins pins_;const std::array<HANDLE,4> handles_;const U born_;
+        handle actor_,high_;const PostReceipt post_;const std::set<Text> nonces_;bool consumed_=false;
+        Handoff(const ArtifactLease&bundle,shape::Pins pins,std::array<HANDLE,4> handles,U born,handle actor,handle high,PostReceipt post,std::set<Text> nonces)
+            :bundle_(&bundle),pins_(std::move(pins)),handles_(handles),born_(born),actor_(std::move(actor)),high_(std::move(high)),post_(post),nonces_(std::move(nonces)){}
+    public:
+        Handoff(const Handoff&)=delete;Handoff&operator=(const Handoff&)=delete;
+        Handoff(Handoff&&)=delete;Handoff&operator=(Handoff&&)=delete;
+    };
+    // C++17 guaranteed elision: only the verified setup can construct this
+    // exact noncopyable handoff; the relay consumes both owned pipes once.
+    Handoff handoff(){try{req(state_==State::post_forwarded);actor_peer();high_peer();req(post_.fresh(now())&&nonces_.size()==5);state_=State::handed;return Handoff(bundle_,full_,handles_,born_,std::move(server_.pipe_),std::move(high_pipe_),post_,nonces_);}catch(...){poison();throw;}}
     static constexpr bool authorizes_dispatch=false,native_evidence=false,inventory_verified=false;
 };
 } // namespace w3b_lifecycle_native

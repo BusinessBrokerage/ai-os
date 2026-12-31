@@ -3147,3 +3147,9 @@ HOLD, approval AWAITING_HUMAN.
 
 All changes are recommendation-only source and disposable fixture checks.
 Readiness 38/100; release HOLD; approval AWAITING_HUMAN.
+
+### Next source-only lifecycle and evidence checks
+
+- Fourth-child suspended-startup and ordered parent stage-relay source are compile/pure-test candidates only. Activation remains disabled; no independent terminal archive/absence or native dispatch proof.
+- Disposable-store restart binds positive clean metadata to exact store, file and stage pins and rejects a hot journal; no protected native store is provisioned.
+- Cloud preflight mixed-evidence and inert receipt checks reject unpaired or stale evidence. No provider request, native execution or dispatch is authorized.

@@ -18,3 +18,6 @@ static_assert(!w3b_lifecycle_native::ChildPipe::native_evidence,"source only");
 
 #include "windows_service_w3b_lifecycle_parent_setup.hpp"
 static_assert(!w3b_lifecycle_native::LifecycleParentSetup::authorizes_dispatch,"no dispatch");
+
+#include "windows_service_w3b_lifecycle_parent_stage_relay.hpp"
+static_assert(!w3b_lifecycle_native::LifecycleParentStageRelay::authorizes_dispatch,"no dispatch");

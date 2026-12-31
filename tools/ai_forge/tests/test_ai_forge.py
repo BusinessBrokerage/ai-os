@@ -512,14 +512,17 @@ class TestAiForge(unittest.TestCase):
             "Expected Impact",
             "Dimension",
             "Priority / Risk",
+            "Implementation evidence",
         )
         header_lines = [ln for ln in text.splitlines() if ln.strip().startswith("| ID |")]
         self.assertTrue(header_lines, "Optimization tables must include required header")
-        for col in required_headers:
-            self.assertIn(col, header_lines[0])
+        for header in header_lines:
+            for col in required_headers:
+                self.assertIn(col, header)
 
         opt_ids: list[str] = []
         dims: set[str] = set()
+        historical = {f"OPT-{i:03d}" for i in (21, 22, 23, 24, 25, 26, 28, 29, 97)}
         for ln in text.splitlines():
             m = re.match(r"^\|\s*`(OPT-\d{3})`\s*\|", ln.strip())
             if not m:
@@ -529,10 +532,16 @@ class TestAiForge(unittest.TestCase):
                 c.strip().strip("`")
                 for c in re.split(r"(?<!\\)\|", ln.strip().strip("|"))
             ]
-            self.assertEqual(len(cells), 7, f"Malformed catalog row: {ln}")
+            self.assertEqual(len(cells), 8, f"Malformed catalog row: {ln}")
             dims.add(cells[5])
+            expected = (
+                "HISTORICAL_DETERMINISTIC" if m.group(1) in historical
+                else "PLANNED_WIRING_NOT_FOUND" if m.group(1) == "OPT-050"
+                else "UNVERIFIED"
+            )
+            self.assertEqual(cells[7], expected, f"Unsupported evidence claim: {m.group(1)}")
 
-        self.assertGreaterEqual(len(opt_ids), 100)
+        self.assertEqual(set(opt_ids), {f"OPT-{i:03d}" for i in range(1, 109)})
         self.assertEqual(len(opt_ids), len(set(opt_ids)), "OPT-### IDs must be unique")
         self.assertEqual(
             dims,

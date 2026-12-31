@@ -83,6 +83,101 @@ def _bind_existing_handle(api, handle, pins):
     return handle_pin
 
 
+# Positive-store restart uses a different, stricter stat phase than creation.
+# Neither this helper nor its caller opens SQLite or authorizes recovery.
+def _positive_fingerprint(info):
+    pin = _stat_pin(info)
+    birth = getattr(info,"st_birthtime_ns",None)
+    m._check(type(info.st_size) is int and info.st_size>0 and
+             type(info.st_mtime_ns) is int and (birth is None or type(birth) is int),
+             "invalid positive store stat evidence")
+    return (*pin,info.st_size,info.st_mtime_ns,birth)
+
+
+def _bind_positive_handle(api,handle,pins,expected_file_id):
+    path=ntpath.join(pins.root,"managed.sqlite")
+    def native():
+        value=api.metadata(handle)
+        m.validate_member(value,path,pins.service_sid,pins.database_id,positive=True)
+        return value
+    before=native()
+    fingerprint=_positive_fingerprint(api.stat_duplicate(handle))
+    m._check(fingerprint[:2]==expected_file_id and fingerprint[2]==before.size and
+             _positive_fingerprint(os.lstat(path))==fingerprint and native()==before and
+             _positive_fingerprint(api.stat_duplicate(handle))==fingerprint and
+             _positive_fingerprint(os.lstat(path))==fingerprint,
+             "positive retained DB identity or metadata changed")
+    return fingerprint
+
+
+def _bind_clean_restart(lease, *, previous_pins, previous_stage_id,
+                        previous_file_id, previous_exit_identity, previous_exit_signaled):
+    """Private source-only clean-restart metadata binding.
+
+    Previous pins and exit facts are a controller-held *shape*, not proof of
+    an authenticated old retained-process signal. A future exact service
+    launcher must independently establish them before opening existing-only
+    lease. This helper never opens the lease, SQLite, or an arbitrary path;
+    it may only observe the already retained direct members. It never grants
+    claim/recovery authority. Failure closes/poisons, preserving artifacts.
+    """
+    try:
+        m._check(not lease.closed and not lease.poisoned and lease._empty_init_state is None,
+                 "healthy reopened existing lease required")
+        pins=lease.pins
+        m._check(type(previous_pins) is m.StorePins and type(pins) is m.StorePins and
+                 type(previous_exit_identity) is m.ProcessIdentity and previous_exit_identity==previous_pins.broker and
+                 previous_exit_signaled is True and previous_pins.broker!=pins.broker and
+                 int(pins.broker.birth)>int(previous_pins.broker.birth) and
+                 (pins.run,pins.service_sid,pins.store_id,pins.root,pins.root_id,pins.database_id,pins.lock_id)==
+                 (previous_pins.run,previous_pins.service_sid,previous_pins.store_id,previous_pins.root,
+                  previous_pins.root_id,previous_pins.database_id,previous_pins.lock_id),"restart owner or native member pins differ")
+        m._check(type(previous_file_id) is tuple and len(previous_file_id)==2 and
+                 all(type(n) is int and n>=0 for n in previous_file_id) and previous_file_id[1]>0 and
+                 m._identity(previous_stage_id) and previous_stage_id.split(":")[0]==pins.root_id.split(":")[0] and
+                 previous_stage_id not in (pins.root_id,pins.database_id,pins.lock_id),"missing independent previous file/stage pin")
+        stage=ntpath.dirname(pins.root)
+        m._check(bool(lease.ancestors),"retained stage ancestor unavailable")
+        stage_path,stage_handle,stage_id=lease.ancestors[-1]
+        members=(lease.root,lease.db,lease.lock)
+        all_handles=(*members,stage_handle)
+        m._check(stage_path==stage and stage_id==previous_stage_id and
+                 all(type(h) is int and 0<h<m._INVALID for h in all_handles) and len(set(all_handles))==4 and
+                 all(h in lease.handles for h in all_handles),"retained stage/member handles unavailable")
+        path=ntpath.join(pins.root,"managed.sqlite")
+        expected=m.LeaseObservation(pins.store_id,pins.root_id,pins.database_id,pins.lock_id,None,"clean")
+
+        def retained():
+            m._check(not lease.closed and not lease.poisoned and lease.pins==pins and lease._empty_init_state is None and
+                     (lease.root,lease.db,lease.lock)==members and bool(lease.ancestors) and
+                     lease.ancestors[-1]==(stage,stage_handle,previous_stage_id) and all(h in lease.handles for h in all_handles),
+                     "reopened lease or member handle changed")
+
+        def clean():
+            retained()
+            observed=lease.observe_clean()  # rejects existing hot journal, WAL/SHM and uncertain metadata
+            retained()
+            m._check(type(observed) is m.LeaseObservation and observed==expected,"clean existing lease observation differs")
+            stage_meta=lease._api.metadata(stage_handle)
+            m.validate_ancestor(stage_meta,stage)
+            m._check(stage_meta.identity==previous_stage_id,"retained restart stage changed")
+            return observed
+
+        clean()  # no pathname stat before verified existing clean metadata
+        fingerprint=_bind_positive_handle(lease._api,members[1],pins,previous_file_id)
+        observation=clean()
+        m._check(_positive_fingerprint(os.lstat(path))==fingerprint,"positive restart DB changed after clean observation")
+        retained()
+        return observation  # metadata only; no SQLite store object or dispatch authority
+    except BaseException as original:
+        lease.poisoned=True
+        try:
+            lease.close()
+        except BaseException as cleanup:
+            raise PermissionError("restart binding failed; retained-handle closure unverified") from cleanup
+        raise original
+
+
 def _initialize_retained_empty(lease, file_id, path):
     """Private W4 empty-store handoff. Never return an openable store object.
 
@@ -172,27 +267,6 @@ class _ProvisionApi(m._LeaseApi):
         self.ConvertSD = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
         self.ConvertSD.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.DWORD)]
         self.ConvertSD.restype = w.BOOL
-
-    def stat_duplicate(self, retained):
-        # Duplicate only, noninheritable; CRT owns the duplicate after a
-        # successful conversion. Never pass the retained lease handle itself.
-        import msvcrt
-        duplicate = w.HANDLE()
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        fn = kernel.DuplicateHandle
-        fn.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, ctypes.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
-        fn.restype = w.BOOL
-        current = self.GetCurrentProcess()
-        self.check(fn(current, retained, current, ctypes.byref(duplicate), 0, False, 2))
-        try:
-            fd = msvcrt.open_osfhandle(duplicate.value, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
-        except BaseException:
-            self.check(self.CloseHandle(duplicate))
-            raise
-        try:
-            return os.fstat(fd)
-        finally:
-            os.close(fd)
 
     def create_private_root(self, path, sid):
         class SA(ctypes.Structure):

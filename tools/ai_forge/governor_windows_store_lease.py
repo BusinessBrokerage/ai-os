@@ -214,6 +214,27 @@ class _LeaseApi:
         bind(shell,"SHGetKnownFolderPath",[ptr,w.DWORD,w.HANDLE,ctypes.POINTER(ptr)],ctypes.c_long)
         bind(ole,"CoTaskMemFree",[ptr],None)
 
+    def stat_duplicate(self, retained):
+        # Duplicate only, noninheritable; CRT owns the duplicate after a
+        # successful conversion. Never pass the retained lease handle itself.
+        import msvcrt
+        duplicate = w.HANDLE()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        fn = kernel.DuplicateHandle
+        fn.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, ctypes.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
+        fn.restype = w.BOOL
+        current = self.GetCurrentProcess()
+        self.check(fn(current, retained, current, ctypes.byref(duplicate), 0, False, 2))
+        try:
+            fd = msvcrt.open_osfhandle(duplicate.value, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+        except BaseException:
+            self.check(self.CloseHandle(duplicate))
+            raise
+        try:
+            return os.fstat(fd)
+        finally:
+            os.close(fd)
+
     def known_common(self):
         guid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97").bytes_le)
         result = ctypes.c_void_p()

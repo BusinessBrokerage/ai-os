@@ -52,6 +52,76 @@ class Fresh(unittest.TestCase):
         with patch.object(p.os,'lstat',return_value=SimpleNamespace(**{**vars(info),'st_ino':124})):
             with self.assertRaises(PermissionError):p._bind_existing_handle(Api(),42,pins)
 
+    def test_clean_positive_restart_binds_retained_database_and_new_owner_only(self):
+        prior=self.pins()
+        current=replace(prior,broker=replace(prior.broker,pid=124,birth="457"))
+        info=SimpleNamespace(st_mode=stat.S_IFREG,st_nlink=1,st_size=4096,st_dev=17,st_ino=123,
+                             st_mtime_ns=987,st_birthtime_ns=456,st_file_attributes=0)
+        stage=self.stage
+        db=replace(self.db,size=4096)
+        observation=m.LeaseObservation(prior.store_id,prior.root_id,prior.database_id,prior.lock_id,None,"clean")
+        class Api:
+            def metadata(self,handle):
+                assert handle in (41,42)
+                return stage if handle==41 else db
+            def stat_duplicate(self,handle):
+                assert handle==42
+                return info
+        class Lease:
+            def __init__(self):
+                self._api=Api();self.pins=current;self.closed=False;self.poisoned=False;self._empty_init_state=None
+                self.root=40;self.db=42;self.lock=43;self.handles=[40,41,42,43]
+                self.ancestors=[(stage.final_path,41,stage.identity)];self.clean_count=0;self.fail=None
+            def observe_clean(self):
+                self.clean_count+=1
+                if self.fail=='hot' and self.clean_count==1:
+                    return replace(observation,journal_id='12345678:000000000000000f:0100000000000000')
+                if self.fail=='drift' and self.clean_count==2:self.db=49
+                if self.fail=='poison' and self.clean_count==2:self.poisoned=True
+                return observation
+            def close(self):self.closed=True
+        def call(lease,**changes):
+            kwargs=dict(previous_pins=prior,previous_stage_id=stage.identity,previous_file_id=(17,123),
+                        previous_exit_identity=prior.broker,previous_exit_signaled=True)
+            with patch("tools.ai_forge.governor_windows_claim_contract.sqlite3.connect") as sqlite:
+                try:return p._bind_clean_restart(lease,**(kwargs|changes))
+                finally:sqlite.assert_not_called()
+        lease=Lease()
+        with patch.object(p.os,"lstat",return_value=info) as lstat:
+            self.assertEqual(call(lease),observation)
+            self.assertEqual(lease.clean_count,2);self.assertFalse(lease.closed);self.assertFalse(lease.poisoned)
+            self.assertFalse(observation.authorizes_dispatch);self.assertFalse(observation.releases_resources)
+            self.assertTrue(all(x.args==(prior.root+r"\managed.sqlite",) for x in lstat.call_args_list))
+        # Prior owner exit/pin failures, missing stage pin and hot metadata all
+        # stop before pathname stat, duplicate DB stat or SQLite.
+        for fault,changes in ((None,{"previous_exit_signaled":False}),
+                              (None,{"previous_exit_identity":current.broker}),
+                              (None,{"previous_pins":current}),
+                              (None,{"previous_file_id":(17,0)}),
+                              (None,{"previous_stage_id":prior.root_id}),("hot",{})):
+            with self.subTest(fault=fault,changes=changes):
+                lease=Lease();lease.fail=fault
+                with patch.object(p.os,"lstat") as lstat, patch.object(lease._api,"stat_duplicate") as dup:
+                    with self.assertRaises(PermissionError):call(lease,**changes)
+                    lstat.assert_not_called();dup.assert_not_called()
+                self.assertTrue(lease.closed and lease.poisoned)
+        for field,value in (("st_ino",999),("st_size",0),("st_size",4095),("st_mtime_ns",988),
+                            ("st_birthtime_ns",457),("st_nlink",2),("st_file_attributes",0x400)):
+            with self.subTest(field=field):
+                lease=Lease();changed=SimpleNamespace(**(vars(info)|{field:value}))
+                with patch.object(p.os,"lstat",return_value=changed):
+                    with self.assertRaises(PermissionError):call(lease)
+                self.assertTrue(lease.closed and lease.poisoned)
+        for fault in ("drift","poison"):
+            lease=Lease();lease.fail=fault
+            with patch.object(p.os,"lstat",return_value=info):
+                with self.assertRaises(PermissionError):call(lease)
+            self.assertTrue(lease.closed and lease.poisoned)
+        lease=Lease()
+        with patch.object(p.os,"lstat",return_value=info):
+            with self.assertRaises(PermissionError):call(lease,previous_file_id=(17,124))
+        self.assertTrue(lease.closed and lease.poisoned)
+
     def test_inplace_handoff_success_and_poisoned_failure(self):
         class Lease:
             def __init__(self):

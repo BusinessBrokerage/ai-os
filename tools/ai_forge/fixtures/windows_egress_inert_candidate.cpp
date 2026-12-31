@@ -37,9 +37,16 @@ inline int run_high(Bundle& b,const wchar_t* parentPid,const wchar_t* parentBirt
     req(!WaitNamedPipeW(b.pipe_name().c_str(),1)&&GetLastError()==ERROR_FILE_NOT_FOUND);req(exact_close(peer));req(exact_close(self));
     return intentional_hold;
 }
-inline void report_inert(const Bundle& b){
-    const auto text=Text("EGRESS_INERT_V1 ")+obs8_native::narrow(b.run)+" "+obs8_native::narrow(b.manifest_sha)+" HOLD 1 0 0\n";
+inline void report_inert(const Bundle& b,const identity& own,const identity& high,int high_exit,U born){
+    const U completed=obs8_native::ceil_now();obs8_native::within(born,completed,240000);
+    req(w3b_startup::role(own,b.image,b.bootstrap_sha,false)&&w3b_startup::role(high,b.image,b.bootstrap_sha,true)&&
+        own.session==high.session&&own.user==high.user&&high_exit==intentional_hold);
+    const inert_egress::Scope scope{obs8_native::narrow(b.run),obs8_native::narrow(b.manifest_sha),own.pid,own.birth,high.pid,high.birth};
+    const auto text=inert_egress::success_receipt(scope,static_cast<U>(high_exit),completed-born);
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);DWORD n=0;req(good(out)&&text.size()<=512&&WriteFile(out,text.data(),static_cast<DWORD>(text.size()),&n,nullptr)&&n==text.size());
+    // If stdout blocks past the original bound an emitted line is not a pass:
+    // the actual parent exit must also be exactly intentional HOLD 46.
+    obs8_native::within(born,obs8_native::ceil_now(),240000);
 }
 inline int run_parent(Bundle& b){
     require_parent_optin(b);handle self=open_self_process();auto own=self_role(b,self.h,false);
@@ -58,7 +65,7 @@ inline int run_parent(Bundle& b){
         U before_wait=obs8_native::ceil_now();obs8_native::within(born,before_wait,240000);req(before_wait-born<=210000);
         result=retained_exit_once(high.h,&peer,waited);req(result==intentional_hold);req(exact_close(high));
         req(!WaitNamedPipeW(b.pipe_name().c_str(),1)&&GetLastError()==ERROR_FILE_NOT_FOUND);
-        b.verify();memory_margin();exact_role_process(self.h,own);obs8_native::within(born,obs8_native::ceil_now(),240000);req(exact_close(self));report_inert(b);return intentional_hold;
+        b.verify();memory_margin();exact_role_process(self.h,own);obs8_native::within(born,obs8_native::ceil_now(),240000);req(exact_close(self));report_inert(b,own,peer,result,born);return intentional_hold;
     }catch(...){
         bool close_failed=false;
         if(good(high.h)&&!waited)result=retained_exit_once(high.h,pinned?&peer:nullptr,waited);

@@ -63,6 +63,21 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
                 self.assertTrue(obj.is_file())
             self.assertFalse(any(Path(temp).glob("*.exe")))
+            # Link and inspect the actual dedicated image without loading or
+            # executing it. Pure harness below remains the only executable run.
+            candidate = Path(temp) / "egress-inert.compile.exe"
+            linkmap = Path(temp) / "egress-inert.map"
+            linked = subprocess.run([*common, "/guard:cf", "/Gy",
+                                     str(fixtures / "windows_egress_inert_candidate.cpp"), f"/Fe:{candidate}",
+                                     "/link", "/DEPENDENTLOADFLAG:0x800", "/DYNAMICBASE", "/NXCOMPAT", "/Brepro",
+                                     "/OPT:REF", f"/MAP:{linkmap}"], cwd=temp, env=env,
+                                    capture_output=True, text=True, timeout=45)
+            self.assertEqual(linked.returncode, 0, linked.stdout + linked.stderr)
+            self.assertTrue(candidate.is_file())
+            self._audit_parent_imports(compiler, env, temp, candidate, allow_create_process=False)
+            symbols = linkmap.read_text(encoding="utf-8", errors="strict")
+            self.assertRegex(symbols, r"\bwmain\b")
+            self.assertNotRegex(symbols, r"aios_legacy_control_compile_only|run_normal_sampling_parent|run_obs8_parent|run_obs8_high")
             pure = Path(temp) / "egress-shape.pure.exe"
             built = subprocess.run([*common, str(fixtures / "test_windows_egress_inert_contract.cpp"),
                                     f"/Fe:{pure}"], cwd=temp, env=env,
@@ -92,7 +107,7 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
             # Dedicated OBS8 candidate and optional lower-bound timing helper:
             # compile only; neither native Main is invoked here.
             for name in ("windows_service_w3b_obs8_native_candidate.cpp", "test_w3b_obs8_ordinary_ram_timing.cpp",
-                         "windows_service_w3b_obs8_artifact_verify.cpp"):
+                         "windows_service_w3b_obs8_artifact_verify.cpp", "test_w3b_lifecycle_child_startup_compile.cpp"):
                 obj = Path(temp) / (name + ".obj")
                 built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
                                         "/DUNICODE", "/D_UNICODE", "/c", str(fixtures / name), f"/Fo{obj}"],
@@ -162,7 +177,7 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
             self._audit_parent_imports(compiler, env, temp, native)
 
-    def _audit_parent_imports(self, compiler, env, temp, native):
+    def _audit_parent_imports(self, compiler, env, temp, native, *, allow_create_process=True):
         dumpbin = compiler.with_name("dumpbin.exe")
         if not dumpbin.is_file():
             self.skipTest("dumpbin unavailable; direct native import audit not observed")
@@ -175,8 +190,15 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
         for expected in ("8664 machine (x64)", "PE32+", "Dynamic base", "NX compatible",
                          "Control Flow Guard", "0800 Dependent Load Flag", "CF instrumented",
                          "BCryptGenRandom", "CreateNamedPipeW", "ConnectNamedPipe",
-                         "CreateProcessW", "ShellExecuteExW"):
+                         "ShellExecuteExW"):
             self.assertIn(expected, output)
+        if allow_create_process:
+            self.assertIn("CreateProcessW", output)
+        else:
+            self.assertNotIn("CreateProcessW", output)
+            # Impersonation-revert failure must retain the exact existing
+            # SELF-only fail-safe; a PE import cannot prove its target.
+            self.assertIn("TerminateProcess", output)
         self.assertRegex(output, r"0\s+\[\s*0\] RVA \[size\] of Delay Import Directory")
         self.assertRegex(output, r"0\s+\[\s*0\] RVA \[size\] of COM Descriptor Directory")
         # Direct-import audit only; not proof of behavior or absence of all
