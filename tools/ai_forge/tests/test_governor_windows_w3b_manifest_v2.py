@@ -8,6 +8,33 @@ import unittest
 
 @unittest.skipUnless(os.name == "nt", "Windows Framework x64 compiler required")
 class W3BManifestV2Tests(unittest.TestCase):
+    def test_lifecycle_child_entry_pure_and_compile_only(self):
+        compiler = (Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" /
+                    "v4.0.30319" / "csc.exe")
+        if not compiler.is_file():
+            self.skipTest("Windows Framework x64 compiler unavailable")
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        sources = [str(fixtures / name) for name in (
+            "windows_service_w3b_manifest_v2.cs",
+            "windows_service_w3b_lifecycle_child_entry_draft.cs")]
+        common = [str(compiler), "/nologo", "/target:exe", "/platform:x64", "/warnaserror+"]
+        with tempfile.TemporaryDirectory(prefix="aios-w3b-child-entry-") as temp:
+            candidate = Path(temp) / "child.compile.exe"
+            built = subprocess.run(
+                [*common, "/main:FixtureW3BLifecycleChildEntryDraft", f"/out:{candidate}", *sources],
+                cwd=temp, capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            self.assertTrue(candidate.is_file())
+            # Never load or execute candidate Main. Only pure argument parsing runs.
+            pure = Path(temp) / "pure.exe"
+            built = subprocess.run(
+                [*common, "/main:W3BLifecycleChildEntryPure", f"/out:{pure}", *sources,
+                 str(fixtures / "test_w3b_lifecycle_child_entry_pure.cs")],
+                cwd=temp, capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            checked = subprocess.run([str(pure)], cwd=temp, capture_output=True, text=True, timeout=5)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
     def test_exact_v2_manifest_and_protected_acl(self):
         compiler = (Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" /
                     "v4.0.30319" / "csc.exe")

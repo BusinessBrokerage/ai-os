@@ -32,6 +32,7 @@ HARD_INVARIANTS:
 KEY_PATHS:
 - docs/ROADMAP.md
 - docs/operations/performance-registry.md (measurement adoption and compact agent navigation; use CTO brief with PIR)
+- docs/operations/studio-opencode-map.md (Studio-only numbered navigation, OpenCode current evidence and next gates; read on demand)
 - docs/adr/001-kernel-and-os-base.md
 - docs/adr/002-hardware-and-model-matrix.md
 - docs/adr/003-taint-security-and-sandbox.md

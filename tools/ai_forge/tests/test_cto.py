@@ -308,13 +308,56 @@ class TestCTO(unittest.TestCase):
         self.assertFalse(result["onboarding"]["preventive_checks"][0]["dispatch_allowed"])
         self.assertEqual(result["project"]["ci_status"], "UNKNOWN")
 
+    def test_local_worker_prevention_suggests_only_pure_budget_checks(self) -> None:
+        from tools.ai_forge.cto.core import _prevention_checks
+        ledger = ("| P2 | Local worker responses could exhaust the 512-token JSON budget on thinking tokens "
+                  "or overrun the single-model profile context | cause | fix | do not execute |")
+        lessons = json.dumps({"id": "L135", "signature": "Local worker could burn its output budget on "
+                              "thinking tokens or overrun the single-model profile context"})
+        checks = _prevention_checks({"local-worker"}, ledger, lessons)
+        self.assertEqual(len(checks), 1)
+        check = checks[0]
+        self.assertEqual(check["check_id"], "local_profile_budget")
+        self.assertEqual(check["suggested_argv"], [
+            "python", "-B", "-m", "unittest",
+            "scripts.test_local_worker.LocalWorkerContractTests.test_role_models_and_context_match_single_model_profiles",
+            "scripts.test_local_worker.LocalWorkerContractTests.test_oversize_and_budget_rejections_send_no_request", "-v"])
+        self.assertEqual(check["source_status"], "HISTORICAL_MATCH")
+        self.assertEqual(check["status"], "NOT_RUN")
+        self.assertFalse(check["dispatch_allowed"])
+        self.assertNotIn("do not execute", json.dumps(checks))
+        self.assertEqual(_prevention_checks({"local-worker"}, ledger, "")[0]["source_status"], "UNKNOWN")
+
+    def test_nvml_prevention_suggests_only_environment_contract_check(self) -> None:
+        from tools.ai_forge.cto.core import _prevention_checks
+        ledger = ("| P2 | Third disposable Windows service HOLD after high-integrity handshake and outer "
+                  "lifecycle error | cause | fix | do not execute |")
+        lessons = json.dumps({"id": "L116", "signature": "Native Windows service outer HOLD; "
+                              "exact-source normal GPU telemetry subprocess fails"})
+        for keyword in ("nvml", "nvidia", "telemetry", "programfiles", "sensor"):
+            with self.subTest(keyword=keyword):
+                checks = _prevention_checks({keyword}, ledger, lessons)
+                self.assertEqual(len(checks), 1)
+                check = checks[0]
+                self.assertEqual(check["check_id"], "windows_nvml_environment")
+                self.assertEqual(check["suggested_argv"], [
+                    "python", "-B", "-m", "unittest",
+                    "tools.ai_forge.tests.test_governor_windows_service_plan.ServiceFixtureCompileTests.test_controller_exact_receipts_without_native_execution"])
+                self.assertEqual(check["lesson_id"], "L116")
+                self.assertEqual(check["source_status"], "HISTORICAL_MATCH")
+                self.assertEqual(check["status"], "NOT_RUN")
+                self.assertFalse(check["dispatch_allowed"])
+                self.assertNotIn("do not execute", json.dumps(checks))
+        self.assertEqual(_prevention_checks({"nvml"}, ledger, "")[0]["source_status"], "UNKNOWN")
+        self.assertEqual(_prevention_checks({"nvml"}, ledger + "\n" + ledger, lessons)[0]["source_status"], "UNKNOWN")
+
     def test_prevention_rules_link_current_repository_history(self) -> None:
         from tools.ai_forge.cto.core import _prevention_checks
         repo = CTO(pathlib.Path(__file__).resolve().parents[3])
-        checks = _prevention_checks({"forge", "openrouter", "optimization"},
+        checks = _prevention_checks({"forge", "openrouter", "optimization", "local-worker", "nvml"},
                                     repo._prevention_source("docs/ERROR_LEDGER.md"),
                                     repo._prevention_source("knowledge/lessons.jsonl"))
-        self.assertEqual({row["lesson_id"] for row in checks}, {"L130", "L137", "L140", "L141"})
+        self.assertEqual({row["lesson_id"] for row in checks}, {"L116", "L130", "L135", "L137", "L140", "L141"})
         self.assertTrue(all(row["source_status"] == "HISTORICAL_MATCH"
                             and row["status"] == "NOT_RUN"
                             and row["dispatch_allowed"] is False for row in checks))

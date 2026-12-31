@@ -17,6 +17,13 @@ struct Scope {
     wstring actor()const{return root()+L"\\stage-control.exe";}
     wstring controller()const{return root()+L"\\lifecycle-control.exe";}
 };
+// Pure shared pre-child shape: same birth and signed-clock bounds as managed argv.
+inline bool valid_prechild(const Scope&s,const identity&n,const identity&a,const identity&h){
+    return s.valid()&&role(n,s.bootstrap(),s.bootstrap_sha,false)&&role(a,s.actor(),s.actor_sha,false)&&role(h,s.bootstrap(),s.bootstrap_sha,true)&&
+        a.parent_pid==n.pid&&n.birth<=a.birth&&a.birth<=h.birth&&n.session==a.session&&n.session==h.session&&n.user==a.user&&n.user==h.user&&
+        std::set<uint32_t>{n.pid,a.pid,h.pid}.size()==3;
+}
+inline bool valid_child_entry_window(uint64_t born,uint64_t handoff){return born>0&&handoff>=born&&handoff-born<240000&&handoff<=static_cast<uint64_t>(INT64_MAX);}
 inline bool same_scope(const Scope&a,const Scope&b){return a.purpose==b.purpose&&a.drive==b.drive&&a.run==b.run&&a.manifest_sha==b.manifest_sha&&a.bootstrap_sha==b.bootstrap_sha&&a.actor_sha==b.actor_sha&&a.controller_sha==b.controller_sha&&a.fixture_sha==b.fixture_sha;}
 struct Pins {identity parent,actor,high,child;};
 inline bool same(const Pins&a,const Pins&b){return exact(a.parent,b.parent)&&exact(a.actor,b.actor)&&exact(a.high,b.high)&&exact(a.child,b.child);}

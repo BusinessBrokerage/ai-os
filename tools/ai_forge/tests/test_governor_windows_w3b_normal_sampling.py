@@ -12,6 +12,47 @@ from tools.ai_forge.tests import test_governor_windows_w3b_startup as startup
 
 @unittest.skipUnless(os.name == "nt", "Windows MSVC x64 compiler required")
 class W3BNormalSamplingNativeTests(unittest.TestCase):
+    def test_w3a_retained_archive_observer_compile_only(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        # Dedicated observer image only; never load it or read ProgramData.
+        with tempfile.TemporaryDirectory(prefix="aios-w3a-archive-compile-") as temp:
+            observer = Path(temp) / "w3a-retained-archive.compile.exe"
+            linkmap = Path(temp) / "w3a-retained-archive.map"
+            linked = subprocess.run(
+                [str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                 "/guard:cf", "/Gy", "/DUNICODE", "/D_UNICODE",
+                 str(fixtures / "windows_service_w3a_retained_archive_verify.cpp"), f"/Fe:{observer}",
+                 "/link", "/DEPENDENTLOADFLAG:0x800", "/DYNAMICBASE", "/NXCOMPAT", "/Brepro",
+                 "/OPT:REF", f"/MAP:{linkmap}"], cwd=temp, env=env, capture_output=True,
+                text=True, timeout=45)
+            self.assertEqual(linked.returncode, 0, linked.stdout + linked.stderr)
+            self.assertTrue(observer.is_file())
+            dumpbin = compiler.with_name("dumpbin.exe")
+            if not dumpbin.is_file():
+                self.skipTest("dumpbin unavailable; W3-A archive observer PE audit unobserved")
+            audit = subprocess.run([str(dumpbin), "/headers", "/imports", "/loadconfig", str(observer)],
+                                   cwd=temp, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(audit.returncode, 0, audit.stderr)
+            imports = {name.lower() for name in re.findall(r"^\s+([A-Za-z0-9._-]+\.dll)\s*$", audit.stdout, re.I | re.M)}
+            self.assertEqual(imports, {"advapi32.dll", "bcrypt.dll", "kernel32.dll", "shell32.dll"})
+            for expected in ("8664 machine (x64)", "PE32+", "Dynamic base", "NX compatible",
+                             "Control Flow Guard", "0800 Dependent Load Flag", "CF instrumented",
+                             "GetFileInformationByHandle", "GetSecurityInfo", "BCryptHashData", "SHGetFolderPathW"):
+                self.assertIn(expected, audit.stdout)
+            self.assertRegex(audit.stdout, r"0\s+\[\s*0\] RVA \[size\] of Delay Import Directory")
+            self.assertRegex(audit.stdout, r"0\s+\[\s*0\] RVA \[size\] of COM Descriptor Directory")
+            forbidden = (r"CreateProcess\w*|ShellExecute\w*|WinExec|OpenProcess|OpenProcessToken|"
+                         r"CreateNamedPipe\w*|ConnectNamedPipe|ImpersonateNamedPipeClient|OpenSCManager\w*|"
+                         r"OpenService\w*|CreateService\w*|StartService\w*|ControlService\w*|"
+                         r"ChangeServiceConfig\w*|DeleteService|NetUser\w*|NetLocalGroup\w*|"
+                         r"DeleteFile\w*|MoveFile\w*|RemoveDirectory\w*|CreateDirectory\w*|SetSecurityInfo|"
+                         r"SetFileInformationByHandle|WriteProcessMemory|CreateRemoteThread\w*|WSA\w*|WinHttp\w*")
+            self.assertIsNone(re.search(r"\b(?:" + forbidden + r")\b", audit.stdout, re.I))
+            symbols = linkmap.read_text(encoding="utf-8", errors="strict")
+            self.assertRegex(symbols, r"\bwmain\b")
+            self.assertNotRegex(symbols, r"aios_legacy_control_compile_only|run_normal_sampling_parent|run_obs8_parent|run_obs8_high")
+
     def test_account_archive_json_pure(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
@@ -27,6 +68,22 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
                                     text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("account JSON pure: 1 positive", result.stdout)
+
+    def test_stage_receipts_pure(self):
+        compiler, env = startup.W3BStartupTests._compiler_environment(self)
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        with tempfile.TemporaryDirectory(prefix="aios-w3b-stage-receipts-pure-") as temp:
+            binary = Path(temp) / "stage-receipts.pure.exe"
+            built = subprocess.run(
+                [str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                 str(fixtures / "test_w3b_lifecycle_stage_receipts.cpp"), f"/Fe:{binary}"],
+                cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            # In-memory receipt vectors only; no protected reads or native lifecycle actions.
+            result = subprocess.run([str(binary)], cwd=temp, capture_output=True,
+                                    text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("stage receipts pure: 1 positive, 69 negatives", result.stdout)
 
     def test_native_self_handle_read_only(self):
         compiler, env = startup.W3BStartupTests._compiler_environment(self)

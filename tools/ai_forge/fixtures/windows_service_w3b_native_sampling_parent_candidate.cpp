@@ -91,7 +91,7 @@ static wstring digest(HANDLE file,uint64_t limit){
     req(total==static_cast<uint64_t>(size.QuadPart));std::array<unsigned char,32> bytes{};req(BCryptFinishHash(hash.h,bytes.data(),static_cast<ULONG>(bytes.size()),0)>=0);
     static constexpr wchar_t hex[]=L"0123456789abcdef";wstring ret;for(unsigned char b:bytes){ret.push_back(hex[b>>4]);ret.push_back(hex[b&15]);}req(SetFilePointerEx(file,zero,nullptr,FILE_BEGIN));return ret;
 }
-static wstring ascii_manifest(HANDLE h){
+[[maybe_unused]] static wstring ascii_manifest(HANDLE h){
     LARGE_INTEGER size{},zero{};req(GetFileSizeEx(h,&size)&&size.QuadPart>0&&size.QuadPart<=512&&SetFilePointerEx(h,zero,nullptr,FILE_BEGIN));
     std::array<unsigned char,513> buf{};DWORD n=0;req(ReadFile(h,buf.data(),static_cast<DWORD>(buf.size()),&n,nullptr)&&n==static_cast<DWORD>(size.QuadPart));wstring text;
     for(DWORD i=0;i<n;++i){req(buf[i]==10||(buf[i]>=32&&buf[i]<=126));text.push_back(static_cast<wchar_t>(buf[i]));}return text;

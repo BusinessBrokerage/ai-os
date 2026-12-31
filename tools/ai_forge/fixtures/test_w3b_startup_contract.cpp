@@ -22,6 +22,10 @@ int main(){
     namespace L=w3b_lifecycle_shape;
     L::Scope ls{L"AIOS_GOVERNOR_W3B_LIFECYCLE_V1",L"C:",wstring(32,L'a'),wstring(64,L'b'),wstring(64,L'c'),wstring(64,L'd'),wstring(64,L'e'),wstring(64,L'f')};
     L::Pins lp{make(10,100,1,ls.bootstrap(),ls.bootstrap_sha,false),make(11,101,10,ls.actor(),ls.actor_sha,false),make(12,102,2,ls.bootstrap(),ls.bootstrap_sha,true),make(13,103,12,ls.controller(),ls.controller_sha,true)};
+    check(L::valid_prechild(ls,lp.parent,lp.actor,lp.high));auto earlierHigh=lp.high;earlierHigh.birth=lp.parent.birth;check(!L::valid_prechild(ls,lp.parent,lp.actor,earlierHigh));
+    earlierHigh.birth=lp.actor.birth;check(L::valid_prechild(ls,lp.parent,lp.actor,earlierHigh));
+    check(L::valid_child_entry_window(1000,1100)&&L::valid_child_entry_window(1000,240999));check(!L::valid_child_entry_window(1000,241000)&&!L::valid_child_entry_window(1000,999)&&!L::valid_child_entry_window(0,1));
+    const auto signedMax=static_cast<uint64_t>(INT64_MAX);check(L::valid_child_entry_window(signedMax-1,signedMax));check(!L::valid_child_entry_window(signedMax,signedMax+1)&&!L::valid_child_entry_window(1,UINT64_MAX));
     check(L::valid(ls,lp));auto wrongscope=ls;wrongscope.purpose=L"AIOS_GOVERNOR_W3B_OBS8_V1";check(!L::valid(wrongscope,lp));
     auto wrongpin=lp;wrongpin.child.path=ls.actor();check(!L::valid(ls,wrongpin));wrongpin=lp;wrongpin.child.parent_pid=lp.parent.pid;check(!L::valid(ls,wrongpin));wrongpin=lp;wrongpin.child.pid=lp.actor.pid;check(!L::valid(ls,wrongpin));
     auto nonce_at=[](unsigned n){return std::string(64-std::to_string(n).size(),'0')+std::to_string(n);};

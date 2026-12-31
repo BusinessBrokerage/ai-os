@@ -28,7 +28,8 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
     [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid folder,uint flags,IntPtr token,out IntPtr path);
     const string BA="S-1-5-32-544", SY="S-1-5-18", BU="S-1-5-32-545", AU="S-1-5-11", TI="S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
     const string LaunchPrefix="AIOSGovernorW3B-", Obs8LaunchPrefix="AIOSGovernorW3BOBS8-", Obs8TempPrefix="AIOSGovernorW3BOBS8Temp-", LifecycleLaunchPrefix="AIOSGovernorW3BLifecycle-", LifecycleTempPrefix="AIOSGovernorW3BLifecycleTemp-";
-    internal readonly bool IsObs8,IsLifecycleActor;
+    internal readonly bool IsObs8,IsLifecycleActor,IsLifecycleChild;
+    bool IsLifecycleBundle{get{return IsLifecycleActor||IsLifecycleChild;}}
     internal bool IsStageObservation{get{return IsObs8||IsLifecycleActor;}}
     readonly List<DirectoryPin> directories=new List<DirectoryPin>();
     DirectoryPin obs8TempPin;
@@ -120,9 +121,9 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
     internal static bool MatchesLifecycleActorTempEnvironment(string expected,string temp,string tmp){
         return expected!=null&&Regex.IsMatch(expected,@"\A[A-Za-z]:\\Program Files\\"+LifecycleTempPrefix+@"[0-9a-f]{32}\z")&&!expected.EndsWith(new string('0',32),StringComparison.Ordinal)&&temp!=null&&tmp!=null&&String.Equals(expected,temp,StringComparison.Ordinal)&&String.Equals(expected,tmp,StringComparison.Ordinal);
     }
-    bool MatchesObservationTemp(){return IsLifecycleActor?MatchesLifecycleActorTempEnvironment(obs8Temp,Environment.GetEnvironmentVariable("TEMP"),Environment.GetEnvironmentVariable("TMP")):MatchesObs8TempEnvironment(obs8Temp,Environment.GetEnvironmentVariable("TEMP"),Environment.GetEnvironmentVariable("TMP"));}
+    bool MatchesObservationTemp(){return IsLifecycleBundle?MatchesLifecycleActorTempEnvironment(obs8Temp,Environment.GetEnvironmentVariable("TEMP"),Environment.GetEnvironmentVariable("TMP")):MatchesObs8TempEnvironment(obs8Temp,Environment.GetEnvironmentVariable("TEMP"),Environment.GetEnvironmentVariable("TMP"));}
     void VerifyObs8Temp(){
-        if(!IsStageObservation)return;Check(obs8TempPin!=null&&MatchesObservationTemp(),"OBS8 TEMP environment or retained pin changed");
+        if(!IsStageObservation&&!IsLifecycleChild)return;Check(obs8TempPin!=null&&MatchesObservationTemp(),"OBS8 TEMP environment or retained pin changed");
         obs8TempPin.Verify();using(var entries=Directory.EnumerateFileSystemEntries(obs8Temp).GetEnumerator()){Check(!entries.MoveNext(),"OBS8 TEMP must remain empty");}
         obs8TempPin.Verify();Check(MatchesObservationTemp(),"OBS8 TEMP environment changed");
     }
@@ -182,40 +183,41 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
         var distinct=new HashSet<string>(StringComparer.Ordinal);for(int i=2;i<=5;i++)Check(Digest(m.Groups[i].Value)&&distinct.Add(m.Groups[i].Value),"distinct lifecycle artifact hash required");
         return new[]{m.Groups[1].Value,m.Groups[2].Value,m.Groups[3].Value,m.Groups[4].Value,m.Groups[5].Value};
     }
-    FixtureW3BManifestV2(string expectedManifestHash,string expectedBootstrapHash,bool obs8,bool lifecycle=false){
-        Check(!(obs8&&lifecycle),"one manifest purpose");IsObs8=obs8;IsLifecycleActor=lifecycle;string prefix=lifecycle?LifecycleLaunchPrefix:(obs8?Obs8LaunchPrefix:LaunchPrefix);
+    FixtureW3BManifestV2(string expectedManifestHash,string expectedBootstrapHash,bool obs8,bool lifecycle=false,bool child=false){
+        Check(!(obs8&&lifecycle)&&(!child||lifecycle),"one manifest purpose");IsObs8=obs8;IsLifecycleActor=lifecycle&&!child;IsLifecycleChild=lifecycle&&child;string prefix=lifecycle?LifecycleLaunchPrefix:(obs8?Obs8LaunchPrefix:LaunchPrefix);
         Check(Digest(expectedManifestHash)&&Digest(expectedBootstrapHash),"independent manifest and bootstrap digests required");
         string image=Assembly.GetExecutingAssembly().Location;
         Check(image==Path.GetFullPath(image)&&Regex.IsMatch(image,@"\A[A-Za-z]:\\")&&!image.Substring(2).Contains(":")&&
             new DriveInfo(Path.GetPathRoot(image)).DriveType==DriveType.Fixed&&new DriveInfo(Path.GetPathRoot(image)).DriveFormat=="NTFS","fixed local NTFS controller executable required");
         string directory=Path.GetDirectoryName(image),programFiles=ProgramFilesRoot();
-        Check(Path.GetFileName(image)=="stage-control.exe"&&String.Equals(Path.GetDirectoryName(directory),programFiles,StringComparison.Ordinal)&&Regex.IsMatch(Path.GetFileName(directory),@"\A"+prefix+@"[0-9a-f]{32}\z"),"exact run-scoped protected Program Files launch directory required");
+        Check(Path.GetFileName(image)==(child?"lifecycle-control.exe":"stage-control.exe")&&String.Equals(Path.GetDirectoryName(directory),programFiles,StringComparison.Ordinal)&&Regex.IsMatch(Path.GetFileName(directory),@"\A"+prefix+@"[0-9a-f]{32}\z"),"exact run-scoped protected Program Files launch directory required");
         try{
             Stack<string> stack=new Stack<string>();for(DirectoryInfo d=new DirectoryInfo(directory);d!=null;d=d.Parent)stack.Push(d.FullName);
             while(stack.Count>0){string path=stack.Pop();directories.Add(new DirectoryPin(path,path==directory,path==programFiles));}
-            VerifyDirectories();ExactLaunchSet(directory,IsLifecycleActor);
+            VerifyDirectories();ExactLaunchSet(directory,IsLifecycleBundle);
             manifest=new FilePin(Path.Combine(directory,"approved-run.txt"),512);
             byte[] bytes=ReadExact(manifest.Stream,512);using(SHA256 sha=SHA256.Create())ManifestSha256=Hex(sha.ComputeHash(bytes));
             Check(ManifestSha256==expectedManifestHash,"reviewed manifest digest mismatch");string[] pins=lifecycle?ParseLifecycleActorPins(bytes):ParsePurposePins(bytes,obs8);
-            Run=pins[0];ImageSha256=pins[1];FixtureSha256=pins[lifecycle?3:2];BootstrapSha256=pins[lifecycle?4:3];Image=image;BootstrapImage=Path.Combine(directory,"startup-bootstrap.exe");
+            Run=pins[0];ImageSha256=pins[1];FixtureSha256=pins[lifecycle?3:2];BootstrapSha256=pins[lifecycle?4:3];Image=child?Path.Combine(directory,"stage-control.exe"):image;BootstrapImage=Path.Combine(directory,"startup-bootstrap.exe");
             if(lifecycle){LifecycleControllerSha256=pins[2];LifecycleControllerImage=Path.Combine(directory,"lifecycle-control.exe");Check(ManifestSha256!=ImageSha256&&ManifestSha256!=FixtureSha256&&ManifestSha256!=BootstrapSha256&&ManifestSha256!=LifecycleControllerSha256,"distinct lifecycle manifest digest required");}
             Check(BootstrapSha256==expectedBootstrapHash&&Path.GetFileName(directory)==prefix+Run,"independent bootstrap/manifest run mismatch");
             // Dedicated read-only sibling lease (no create, delete or repair).
             // Legacy V2 manifests keep precisely their prior launch bundle.
-            if(IsStageObservation){obs8Temp=lifecycle?LifecycleActorTempPath(programFiles,Run):Obs8TempPath(programFiles,Run);obs8TempPin=new DirectoryPin(obs8Temp,true,false);VerifyObs8Temp();}
+            if(IsStageObservation||IsLifecycleChild){obs8Temp=lifecycle?LifecycleActorTempPath(programFiles,Run):Obs8TempPath(programFiles,Run);obs8TempPin=new DirectoryPin(obs8Temp,true,false);VerifyObs8Temp();}
             controllerImage=new FilePin(Image,64*1024*1024);fixtureImage=new FilePin(Path.Combine(directory,"fixture.exe"),4194304);bootstrapImage=new FilePin(BootstrapImage,4194304);if(lifecycle)lifecycleControllerImage=new FilePin(LifecycleControllerImage,64*1024*1024);Verify();
         }catch{Dispose();throw;}
     }
     void VerifyDirectories(){Check(!disposed&&directories.Count>0,"protected launch leases missing");foreach(DirectoryPin p in directories)p.Verify();}
     internal void Verify(){
-        VerifyDirectories();VerifyObs8Temp();string directory=Path.GetDirectoryName(Image);ExactLaunchSet(directory,IsLifecycleActor);
-        manifest.Verify(ManifestSha256);controllerImage.Verify(ImageSha256);fixtureImage.Verify(FixtureSha256);bootstrapImage.Verify(BootstrapSha256);if(IsLifecycleActor)lifecycleControllerImage.Verify(LifecycleControllerSha256);
-        ExactLaunchSet(directory,IsLifecycleActor);VerifyObs8Temp();VerifyDirectories();
+        VerifyDirectories();VerifyObs8Temp();string directory=Path.GetDirectoryName(Image);ExactLaunchSet(directory,IsLifecycleBundle);
+        manifest.Verify(ManifestSha256);controllerImage.Verify(ImageSha256);fixtureImage.Verify(FixtureSha256);bootstrapImage.Verify(BootstrapSha256);if(IsLifecycleBundle)lifecycleControllerImage.Verify(LifecycleControllerSha256);
+        ExactLaunchSet(directory,IsLifecycleBundle);VerifyObs8Temp();VerifyDirectories();
     }
     internal static FixtureW3BManifestV2 Open(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,false);}
     // Separate purpose and protected root; source-only until an approved entry exists.
     internal static FixtureW3BManifestV2 OpenObs8(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,true);}
     internal static FixtureW3BManifestV2 OpenLifecycleActor(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,false,true);}
+    internal static FixtureW3BManifestV2 OpenLifecycleChild(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,false,true,true);}
     public void Dispose(){if(disposed)return;disposed=true;
         if(lifecycleControllerImage!=null)lifecycleControllerImage.Dispose();
         if(obs8TempPin!=null)obs8TempPin.Dispose();

@@ -8,15 +8,12 @@ namespace w3b_lifecycle_native {
 using namespace startup_native;
 struct PreChildPins {identity parent,actor,high;};
 inline bool valid_prechild(const shape::Scope&s,const PreChildPins&p){
-    const auto&n=p.parent;const auto&a=p.actor;const auto&h=p.high;
-    return s.valid()&&role(n,s.bootstrap(),s.bootstrap_sha,false)&&role(a,s.actor(),s.actor_sha,false)&&role(h,s.bootstrap(),s.bootstrap_sha,true)&&
-        a.parent_pid==n.pid&&n.birth<=a.birth&&n.birth<=h.birth&&n.session==a.session&&n.session==h.session&&n.user==a.user&&n.user==h.user&&
-        std::set<uint32_t>{n.pid,a.pid,h.pid}.size()==3;
+    return shape::valid_prechild(s,p.parent,p.actor,p.high);
 }
 struct FixedChildSpec {std::wstring image,directory,command;std::vector<wchar_t> environment;};
 // Pure fixed launch description, no native call or arbitrary command/path/env.
 inline bool child_spec(const shape::Scope&s,const PreChildPins&p,uint64_t born,uint64_t handoff,FixedChildSpec&out){
-    out=FixedChildSpec{};if(!valid_prechild(s,p)||born==0||handoff<born||handoff-born>=240000)return false;
+    out=FixedChildSpec{};if(!valid_prechild(s,p)||!shape::valid_child_entry_window(born,handoff))return false;
     const auto&n=p.parent;const auto&a=p.actor;const auto&h=p.high;
     out.image=s.controller();out.directory=s.root();
     out.command=L"\""+out.image+L"\" --lifecycle-child "+s.run+L" "+s.manifest_sha+L" "+s.actor_sha+L" "+s.controller_sha+L" "+s.fixture_sha+L" "+s.bootstrap_sha+
