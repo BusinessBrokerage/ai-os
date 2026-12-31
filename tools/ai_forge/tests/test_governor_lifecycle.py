@@ -3,6 +3,7 @@
 Guest observations protect against accidental execution; they do not attest
 host isolation. The reviewed offline VM configuration is a prerequisite.
 """
+from scripts.ci_test_env import patched_environment
 import hashlib
 import json
 import os
@@ -399,7 +400,7 @@ class LifecycleGuardTests(unittest.TestCase):
                     _check_guest(self.facts, pin)
 
     def test_no_opt_in_stops_before_observation(self):
-        with patch.dict(os.environ, {_OPT_IN: ""}), patch(__name__ + "._observe_guest") as observe:
+        with patched_environment({_OPT_IN: ""}), patch(__name__ + "._observe_guest") as observe:
             with self.assertRaises(RuntimeError):
                 _run_lifecycle_fixture()
             observe.assert_not_called()
@@ -407,7 +408,7 @@ class LifecycleGuardTests(unittest.TestCase):
     def test_opt_in_invalid_guest_stops_before_mutation(self):
         facts = {**self.facts, "network": {"lo", "eth0"}}
         with (
-            patch.dict(os.environ, {_OPT_IN: _MARKER, _INSTANCE: self.instance}),
+            patched_environment({_OPT_IN: _MARKER, _INSTANCE: self.instance}),
             patch.object(sys, "platform", "linux"),
             patch.object(os, "geteuid", return_value=0, create=True),
             patch.object(socket, "SO_PEERCRED", 17, create=True),
@@ -423,7 +424,7 @@ class LifecycleGuardTests(unittest.TestCase):
             mkdir.assert_not_called()
 
     def test_opt_in_wrong_platform_stops_before_observation(self):
-        with patch.dict(os.environ, {_OPT_IN: _MARKER}), patch.object(sys, "platform", "win32"), patch(__name__ + "._observe_guest") as observe:
+        with patched_environment({_OPT_IN: _MARKER}), patch.object(sys, "platform", "win32"), patch(__name__ + "._observe_guest") as observe:
             with self.assertRaises(RuntimeError):
                 _run_lifecycle_fixture()
             observe.assert_not_called()

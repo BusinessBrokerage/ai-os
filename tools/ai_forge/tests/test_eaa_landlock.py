@@ -4,6 +4,7 @@ The fixture establishes only selected kernel-enforced filesystem operations.
 It does not confine metadata operations, reads, network, IPC, or arbitrary
 programs. A reviewed disposable offline VM is an independent prerequisite.
 """
+from scripts.ci_test_env import patched_environment
 import ctypes
 import errno
 import inspect
@@ -281,14 +282,14 @@ def run_landlock_fixture():
 
 class LandlockGuardTests(unittest.TestCase):
     def test_missing_opt_in_stops_before_guest_or_mutation(self):
-        with patch.dict(os.environ,{OPT_IN:''}), patch(__name__+'._require_isolated_guest') as guard, patch.object(subprocess,'Popen') as launch:
+        with patched_environment({OPT_IN:''}), patch(__name__+'._require_isolated_guest') as guard, patch.object(subprocess,'Popen') as launch:
             with self.assertRaises(RuntimeError):
                 run_landlock_fixture()
             guard.assert_not_called()
             launch.assert_not_called()
 
     def test_invalid_guest_stops_before_files_or_workers(self):
-        with patch.dict(os.environ,{OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest',side_effect=RuntimeError('guard')), patch.object(tempfile,'TemporaryDirectory') as mkdir, patch.object(subprocess,'Popen') as launch:
+        with patched_environment({OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest',side_effect=RuntimeError('guard')), patch.object(tempfile,'TemporaryDirectory') as mkdir, patch.object(subprocess,'Popen') as launch:
             with self.assertRaises(RuntimeError):
                 run_landlock_fixture()
             mkdir.assert_not_called()

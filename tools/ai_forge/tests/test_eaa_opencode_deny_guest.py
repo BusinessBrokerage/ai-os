@@ -5,6 +5,7 @@ no real model/provider, and the same pre-exec Landlock canaries as offer-only.
 Only a fixed synthetic text response is emitted. Runtime coverage is limited
 to the captured exchange, not effective denial of an adversarial tool request.
 """
+from scripts.ci_test_env import patched_environment
 import json
 import os
 from pathlib import Path
@@ -302,7 +303,7 @@ class DenyTextControllerTests(unittest.TestCase):
         for env in ({}, {OPT_IN:"wrong"},
                     {OPT_IN:MARKER}, *({OPT_IN:MARKER,write_scope.OPT_IN:write_scope.MARKER,key:"yes"}
                     for key in (native.NATIVE_OPT_IN,native.SESSION_OPT_IN,offer.OPT_IN))):
-            with (patch.dict(os.environ,env,clear=True),
+            with (patched_environment(env,clear=True),
                   patch.object(native,"_check_private_runtime") as runtime,
                   patch.object(Path,"mkdir") as mkdir,
                   patch.object(socket,"socket") as listener):
@@ -311,7 +312,7 @@ class DenyTextControllerTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     _SyntheticListener()
                 runtime.assert_not_called(); mkdir.assert_not_called(); listener.assert_not_called()
-        with (patch.dict(os.environ,{OPT_IN:MARKER,write_scope.OPT_IN:write_scope.MARKER},clear=True),
+        with (patched_environment({OPT_IN:MARKER,write_scope.OPT_IN:write_scope.MARKER},clear=True),
               patch.object(native,"require_guest",side_effect=RuntimeError("not guest")),
               patch.object(socket,"socket") as listener):
             with self.assertRaisesRegex(RuntimeError,"not guest"):
@@ -324,13 +325,13 @@ class DenyTextControllerTests(unittest.TestCase):
                 for create_session, key, required in (
                         (False, native.NATIVE_OPT_IN, native.NATIVE_MARKER),
                         (True, native.SESSION_OPT_IN, native.SESSION_MARKER)):
-                    with patch.dict(os.environ, {key: required, marker: value}, clear=True), \
+                    with patched_environment({key: required, marker: value}, clear=True), \
                             patch.object(native, "require_guest") as guest:
                         with self.assertRaises(RuntimeError):
                             native.require_native_guest(create_session)
                         guest.assert_not_called()
         for value in ("wrong", MARKER):
-            with patch.dict(os.environ, {offer.OPT_IN: offer.MARKER, OPT_IN: value,
+            with patched_environment({offer.OPT_IN: offer.MARKER, OPT_IN: value,
                                         write_scope.OPT_IN: write_scope.MARKER}, clear=True), \
                     patch.object(native, "require_guest") as guest:
                 with self.assertRaises(RuntimeError):

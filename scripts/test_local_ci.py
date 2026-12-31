@@ -6,6 +6,57 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+import ast
+
+
+class EnvironmentIsolationTests(unittest.TestCase):
+    def test_git_inherits_empty_and_nonempty_values_after_teardown(self):
+        # Use a fresh interpreter so an empty entry reaches Windows intact.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+        env.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="aios.empty",
+                   GIT_CONFIG_VALUE_0="", GIT_CONFIG_KEY_1="aios.other",
+                   GIT_CONFIG_VALUE_1="retained")
+        code = """
+import subprocess
+from scripts.ci_test_env import patched_environment
+
+def verify():
+    for key, expected in (("aios.empty", ""), ("aios.other", "retained")):
+        result = subprocess.check_output(["git", "config", "--get", key], text=True)
+        if result.splitlines() != [expected]:
+            raise RuntimeError("Git configuration changed")
+
+verify()
+for clear in (False, True):
+    try:
+        with patched_environment({"AIOS_STATE_DIR": "fixture"}, clear=clear):
+            raise LookupError
+    except LookupError:
+        pass
+    verify()
+"""
+        subprocess.run([sys.executable, "-B", "-c", code], env=env, check=True,
+                       cwd=Path(__file__).resolve().parents[1])
+
+    def test_no_whole_environment_reset_in_ci_suites(self):
+        root = Path(__file__).resolve().parents[1]
+        for suite in ("scripts", "benchmarks", "tools/ai_forge/tests"):
+            for path in (root / suite).glob("test*.py"):
+                source = path.read_bytes()
+                if b"environ" not in source or b"dict" not in source:
+                    continue
+                tree = ast.parse(source, filename=str(path))
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call) or not node.args:
+                        continue
+                    if not (isinstance(node.func, ast.Attribute) and node.func.attr == "dict"
+                            and ast.unparse(node.func.value).split(".")[-1] == "patch"):
+                        continue
+                    target = node.args[0]
+                    if (ast.unparse(target) == "os.environ" or
+                            getattr(target, "value", None) == "os.environ"):
+                        self.fail(f"{path}:{node.lineno} use patched_environment")
 
 
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell launcher")

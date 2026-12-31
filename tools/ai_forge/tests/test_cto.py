@@ -1,5 +1,6 @@
 """Regression tests for the advisory CTO and local checkpoint store."""
 
+from scripts.ci_test_env import patched_environment
 import contextlib
 import hashlib
 import io
@@ -51,7 +52,7 @@ class TestCTO(unittest.TestCase):
         self.root = pathlib.Path(self.tmp) / "repo"
         shutil.copytree(self._seed_repo, self.root)
         self.state = pathlib.Path(self.tmp) / "state"
-        self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(self.state)}))
+        self.enterContext(patched_environment({"AIOS_STATE_DIR": str(self.state)}))
         self.cto = CTO(self.root)
         self.manager = CheckpointManager(self.cto)
 

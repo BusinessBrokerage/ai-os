@@ -10,6 +10,7 @@ Pure stdlib unittest. Verifies:
 
 from __future__ import annotations
 
+from scripts.ci_test_env import patched_environment
 import os
 import pathlib
 import sys
@@ -49,7 +50,7 @@ class TestJudgeEvaluateIntent(unittest.TestCase):
         self.td = self.enterContext(tempfile.TemporaryDirectory())
         self.repo_root = pathlib.Path(self.td) / "repo"
         self.repo_root.mkdir()
-        self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(pathlib.Path(self.td) / "state")}))
+        self.enterContext(patched_environment({"AIOS_STATE_DIR": str(pathlib.Path(self.td) / "state")}))
         self.judge = JudgeExpert(self.repo_root)
 
     def test_safe_non_mutating_intent_auto_approve(self):
@@ -110,7 +111,7 @@ class TestJudgeStrikeLock(unittest.TestCase):
         self.td = self.enterContext(tempfile.TemporaryDirectory())
         self.repo_root = pathlib.Path(self.td) / "repo"
         self.repo_root.mkdir()
-        self.enterContext(patch.dict(os.environ, {"AIOS_STATE_DIR": str(pathlib.Path(self.td) / "state")}))
+        self.enterContext(patched_environment({"AIOS_STATE_DIR": str(pathlib.Path(self.td) / "state")}))
         self.judge = JudgeExpert(self.repo_root)
 
     def test_not_locked_initially(self):
@@ -156,8 +157,7 @@ class TestJudgeStrikeLock(unittest.TestCase):
 
 class TestJudgeCLIArgs(unittest.TestCase):
     def test_cli_judge_status(self):
-        with tempfile.TemporaryDirectory() as td, patch.dict(
-            os.environ, {"AIOS_STATE_DIR": str(pathlib.Path(td) / "state")}
+        with tempfile.TemporaryDirectory() as td, patched_environment({"AIOS_STATE_DIR": str(pathlib.Path(td) / "state")}
         ):
             judge = JudgeExpert(pathlib.Path(td))
             data = judge._load_strikes()

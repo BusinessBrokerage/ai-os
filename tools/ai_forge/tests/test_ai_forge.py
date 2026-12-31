@@ -1,3 +1,4 @@
+from scripts.ci_test_env import patched_environment
 import json
 import os
 import pathlib
@@ -1979,7 +1980,7 @@ class TestAiForge(unittest.TestCase):
         from unittest import mock
 
         from ai_forge.cli import _resolve_gateway_config
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {}, clear=True):
+        with tempfile.TemporaryDirectory() as td, patched_environment({}, clear=True):
             root = pathlib.Path(td)
             args = SimpleNamespace(endpoint="", model="", cpu_endpoint="", cpu_model="")
             # No saved settings: align with policy defaults (:12349 / qwen), never dead :8080 daily-flow.
@@ -2773,8 +2774,7 @@ class TestAiForge(unittest.TestCase):
             port = srv.server_address[1]
             good_ep = f"http://127.0.0.1:{port}/v1/chat/completions"
             bad_ep = f"http://127.0.0.1:{closed_port}/v1/chat/completions"
-            with tempfile.TemporaryDirectory() as td, mock.patch.dict(
-                os.environ, {"AIOS_STATE_DIR": td}
+            with tempfile.TemporaryDirectory() as td, patched_environment({"AIOS_STATE_DIR": td}
             ):
                 res = gateway_benchmark(
                     gpu_endpoint=good_ep,
@@ -2889,7 +2889,7 @@ class TestAiForge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             (root / "tasks").mkdir(parents=True)
-            with mock.patch.dict(os.environ, {"AIOS_STATE_DIR": str(root / "logs")}):
+            with patched_environment({"AIOS_STATE_DIR": str(root / "logs")}):
                 with mock.patch.object(
                     HealEngine, "_read_vram_used_mb", return_value=512
                 ), mock.patch.object(HealEngine, "_check_services", return_value=None):
@@ -2976,7 +2976,7 @@ class TestAiForge(unittest.TestCase):
                     "AIOS_STATE_DIR": str(root / "logs"),
                     "AIOS_GPU_UNLOAD_URL": unload_url,
                 }
-                with mock.patch.dict(os.environ, env), mock.patch.object(
+                with patched_environment(env), mock.patch.object(
                     HealEngine, "_read_vram_used_mb", return_value=6000
                 ), mock.patch.object(HealEngine, "_check_services", return_value=None):
                     heal = HealEngine(root)
@@ -2990,8 +2990,7 @@ class TestAiForge(unittest.TestCase):
                     hw_path.write_text(
                         json.dumps({"vram_cap_mb": 4800}), encoding="utf-8"
                     )
-                    with mock.patch.dict(
-                        os.environ, {"AIOS_HARDWARE_JSON": str(hw_path)}
+                    with patched_environment({"AIOS_HARDWARE_JSON": str(hw_path)}
                     ), mock.patch.object(
                         HealEngine, "_read_vram_used_mb", return_value=4900
                     ):

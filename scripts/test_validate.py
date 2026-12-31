@@ -60,7 +60,7 @@ class ContainerfileChecks(unittest.TestCase):
                 self.assertRaises(subprocess.CalledProcessError),
             ):
                 validate.main()
-            tests.assert_called_once_with(target, "-v")
+            tests.assert_called_once_with(target, "scripts.test_local_ci.EnvironmentIsolationTests", "-v")
             run.assert_not_called()
             fast.assert_not_called()
             preflight.assert_not_called()

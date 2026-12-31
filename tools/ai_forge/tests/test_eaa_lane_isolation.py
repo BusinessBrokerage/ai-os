@@ -3,6 +3,7 @@
 Requires a separately authorized disposable offline QEMU guest. Guest-only
 DAC/cgroup evidence does not establish host isolation or provider egress.
 """
+from scripts.ci_test_env import patched_environment
 import json
 import os
 from pathlib import Path
@@ -311,21 +312,21 @@ class TwoLaneGuardTests(unittest.TestCase):
         cg.rmdir.assert_not_called()
 
     def test_no_opt_in_stops_before_guest_or_launch(self):
-        with patch.dict(os.environ, {OPT_IN:''}), patch(__name__+'._require_isolated_guest') as guard, patch.object(subprocess, 'Popen') as launch:
+        with patched_environment({OPT_IN:''}), patch(__name__+'._require_isolated_guest') as guard, patch.object(subprocess, 'Popen') as launch:
             with self.assertRaises(RuntimeError):
                 run_fixed_pair()
             guard.assert_not_called()
             launch.assert_not_called()
 
     def test_old_approval_cannot_enable_crash_variant(self):
-        with patch.dict(os.environ, {OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest') as guard, patch.object(subprocess,'Popen') as launch:
+        with patched_environment({OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest') as guard, patch.object(subprocess,'Popen') as launch:
             with self.assertRaises(RuntimeError):
                 run_fixed_pair(recovery=True)
             guard.assert_not_called()
             launch.assert_not_called()
 
     def test_wrong_guest_stops_before_files_or_workers(self):
-        with patch.dict(os.environ, {OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest', side_effect=RuntimeError('guard')), patch.object(tempfile,'TemporaryDirectory') as mkdir, patch.object(subprocess,'Popen') as launch:
+        with patched_environment({OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest', side_effect=RuntimeError('guard')), patch.object(tempfile,'TemporaryDirectory') as mkdir, patch.object(subprocess,'Popen') as launch:
             with self.assertRaises(RuntimeError):
                 run_fixed_pair()
             mkdir.assert_not_called()

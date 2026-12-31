@@ -1,3 +1,4 @@
+from scripts.ci_test_env import patched_environment
 import json
 import io
 import os
@@ -150,7 +151,7 @@ class GovernorTests(unittest.TestCase):
         args = ["--model", "m", "--quantization", "q4", "--runtime", "r",
                 "--context", "4096", "--agent", "cline", "--job-type", "coding",
                 "--residency", "cold", "--ram-mib", "100", "--vram-mib", "50"]
-        with patch.dict(os.environ, {"AIOS_STATE_DIR": self.tmp.name}), \
+        with patched_environment({"AIOS_STATE_DIR": self.tmp.name}), \
              patch("tools.ai_forge.governor.live_snapshot", return_value=self.snapshot), \
              redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli_main(args), 0)

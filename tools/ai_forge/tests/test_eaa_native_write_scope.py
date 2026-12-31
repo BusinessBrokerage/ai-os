@@ -5,6 +5,7 @@ verify the disposable guest, pin process/cgroup identities and observe cleanup.
 These canaries concern selected write operations, not read/tool policy, network,
 metadata operations, or a complete sandbox.
 """
+from scripts.ci_test_env import patched_environment
 import ctypes
 import errno
 import inspect
@@ -193,15 +194,15 @@ def verify_canaries(runtime, allowed, outside):
 
 class NativeWriteScopeTests(unittest.TestCase):
     def test_guard_requires_separate_opt_in_and_verified_guest(self):
-        with patch.dict(os.environ,{OPT_IN:''}), patch(__name__+'._require_isolated_guest') as guard:
+        with patched_environment({OPT_IN:''}), patch(__name__+'._require_isolated_guest') as guard:
             with self.assertRaises(RuntimeError):
                 require_write_scope_guest()
             guard.assert_not_called()
-        with patch.dict(os.environ,{OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest',side_effect=RuntimeError('guard')), patch.object(platform,'machine') as machine:
+        with patched_environment({OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest',side_effect=RuntimeError('guard')), patch.object(platform,'machine') as machine:
             with self.assertRaisesRegex(RuntimeError,'guard'):
                 require_write_scope_guest()
             machine.assert_not_called()
-        with patch.dict(os.environ,{OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest'), patch.object(platform,'machine',return_value='arm64'):
+        with patched_environment({OPT_IN:MARKER}), patch(__name__+'._require_isolated_guest'), patch.object(platform,'machine',return_value='arm64'):
             with self.assertRaises(RuntimeError):
                 require_write_scope_guest()
 

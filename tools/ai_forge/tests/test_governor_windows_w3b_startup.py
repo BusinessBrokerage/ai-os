@@ -1,4 +1,5 @@
 """Compile-only native W3-B HOLD preparation; execute only pure C++ harness."""
+from scripts.ci_test_env import patched_environment
 import os
 from pathlib import Path
 import re
@@ -39,7 +40,7 @@ class CompilerSetupTimingTests(unittest.TestCase):
         from unittest.mock import patch
         result = subprocess.CompletedProcess(["private-path"], 7, stdout="private-env")
         for enabled in ("0", "1"):
-            with patch.dict(os.environ, {"AIOS_CI_MSVC_SETUP_TIMING": enabled}), \
+            with patched_environment({"AIOS_CI_MSVC_SETUP_TIMING": enabled}), \
                     patch.object(subprocess, "run", return_value=result) as invoke, \
                     redirect_stdout(StringIO()) as output:
                 self.assertIs(_timed_compiler_setup("vswhere", ["private-path"], timeout=10), result)
@@ -50,7 +51,7 @@ class CompilerSetupTimingTests(unittest.TestCase):
             else:
                 self.assertEqual(output.getvalue(), "")
         failure = subprocess.TimeoutExpired("private-path", 10)
-        with patch.dict(os.environ, {"AIOS_CI_MSVC_SETUP_TIMING": "1"}), \
+        with patched_environment({"AIOS_CI_MSVC_SETUP_TIMING": "1"}), \
                 patch.object(subprocess, "run", side_effect=failure), \
                 redirect_stdout(StringIO()) as output:
             with self.assertRaises(subprocess.TimeoutExpired) as caught:

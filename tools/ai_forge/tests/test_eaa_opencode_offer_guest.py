@@ -4,6 +4,7 @@ Requires separate guest approval, pinned native ACP runtime and pre-exec
 Landlock write-operation proof. Never use on the live workstation. The only
 HTTP endpoint is a controller-owned guest loopback synthetic responder.
 """
+from scripts.ci_test_env import patched_environment
 import hashlib
 import io
 import json
@@ -563,12 +564,12 @@ def run_native_offer():
 
 class OfferControllerTests(unittest.TestCase):
     def test_guard_before_files_runtime_or_listener(self):
-        with patch.dict(os.environ,{OPT_IN:''}), patch(__name__+'._SyntheticListener') as listener, \
+        with patched_environment({OPT_IN:''}), patch(__name__+'._SyntheticListener') as listener, \
                 patch.object(native,'_check_private_runtime') as runtime, patch.object(Path,'mkdir') as mkdir:
             with self.assertRaises(RuntimeError):
                 run_native_offer()
             listener.assert_not_called(); runtime.assert_not_called(); mkdir.assert_not_called()
-        with patch.dict(os.environ,{OPT_IN:MARKER,write_scope.OPT_IN:write_scope.MARKER,
+        with patched_environment({OPT_IN:MARKER,write_scope.OPT_IN:write_scope.MARKER,
                                    native.NATIVE_OPT_IN:'',native.SESSION_OPT_IN:''}), \
                 patch.object(native,'require_guest',side_effect=RuntimeError('not guest')), \
                 patch.object(socket,'socket') as listener:

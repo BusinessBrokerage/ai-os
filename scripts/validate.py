@@ -629,7 +629,11 @@ def main() -> None:
     # Check the canonical exact Forge inventory (including ignored files)
     # before any expensive or scoped verification. Keep the existing full
     # discovery test as an independent later check; never filter by Git.
-    run_unittest("tools.ai_forge.tests.test_ai_forge.TestAiForge.test_repo_structural_constraints", "-v")
+    run_unittest(
+        "tools.ai_forge.tests.test_ai_forge.TestAiForge.test_repo_structural_constraints",
+        "scripts.test_local_ci.EnvironmentIsolationTests",
+        "-v",
+    )
     check_text_preflight()
     if args.fast and run_fast(path):
         return

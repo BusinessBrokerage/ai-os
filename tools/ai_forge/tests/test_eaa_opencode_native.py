@@ -4,6 +4,7 @@ The synthetic transcript establishes parser/identity rules only. A future
 controller must enforce process, filesystem, network and request accounting
 independently in an authorized offline guest before using these requests.
 """
+from scripts.ci_test_env import patched_environment
 import json
 import os
 import re
@@ -241,11 +242,11 @@ def _fixture_frames():
 
 class AcpContractTests(unittest.TestCase):
     def test_guest_requires_explicit_opt_in(self):
-        with patch.dict(os.environ, {OPT_IN: ''}), patch(__name__+'._require_isolated_guest') as guard:
+        with patched_environment({OPT_IN: ''}), patch(__name__+'._require_isolated_guest') as guard:
             with self.assertRaises(RuntimeError):
                 require_guest()
             guard.assert_not_called()
-        with patch.dict(os.environ, {OPT_IN: MARKER}), patch(__name__+'._require_isolated_guest',
+        with patched_environment({OPT_IN: MARKER}), patch(__name__+'._require_isolated_guest',
                 side_effect=RuntimeError('not guest')) as guard:
             with self.assertRaisesRegex(RuntimeError, 'not guest'):
                 require_guest()
@@ -253,7 +254,7 @@ class AcpContractTests(unittest.TestCase):
 
     def test_guest_rejects_mount_diagnostic_marker_before_isolated_guard(self):
         for value in ('ONE_OFFLINE_MOUNT_OBSERVATION_ONLY', 'unexpected', ''):
-            with self.subTest(value=value), patch.dict(os.environ, {
+            with self.subTest(value=value), patched_environment({
                     OPT_IN: MARKER, MOUNT_DIAGNOSTIC_OPT_IN: value}, clear=True), patch(
                     __name__+'._require_isolated_guest') as guard:
                 with self.assertRaisesRegex(RuntimeError, 'conflicting mount diagnostic'):

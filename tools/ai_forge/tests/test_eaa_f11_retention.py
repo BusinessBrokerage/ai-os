@@ -1,4 +1,5 @@
 """Zero-inference native retention control; never model fit or dispatch evidence."""
+from scripts.ci_test_env import patched_environment
 import json
 import os
 from pathlib import Path
@@ -463,7 +464,7 @@ class F11RetentionControlTests(unittest.TestCase):
             preserve_cleanup_failure(None,cleanup)
 
     def test_default_gate_no_subprocess(self):
-        with patch.dict(os.environ, {}, clear=True), patch.object(subprocess,'Popen') as launch:
+        with patched_environment({}, clear=True), patch.object(subprocess,'Popen') as launch:
             with self.assertRaises(RuntimeError):
                 run_control()
             launch.assert_not_called()

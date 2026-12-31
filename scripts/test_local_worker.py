@@ -1,4 +1,5 @@
 """Offline regression tests for the local worker client (loopback fixtures only)."""
+from scripts.ci_test_env import patched_environment
 import contextlib
 import http.server
 import json
@@ -159,7 +160,7 @@ class LocalWorkerLoopbackTests(unittest.TestCase):
     def test_loopback_payload_reasoning_effort_compat_retry_and_response_validation(self):
         state = {"mode": "ok", "calls": []}
         with _loopback(state) as endpoint, tempfile.TemporaryDirectory() as td, \
-                patch.dict(os.environ, {"AIOS_STATE_DIR": td}):
+                patched_environment({"AIOS_STATE_DIR": td}):
             rc, out = lw.run_worker("scout", "prompt", endpoint=endpoint)
             self.assertEqual((rc, out["attempts"]), (0, 1))
             self.assertEqual(state["calls"][-1].get("reasoning_effort"), lw.REASONING_EFFORT)
@@ -190,7 +191,7 @@ class LocalWorkerLoopbackTests(unittest.TestCase):
     def test_loopback_builder_retry_injects_lesson_and_capsule_stays_bounded(self):
         state = {"mode": "bad_json", "calls": []}
         with _loopback(state) as endpoint, tempfile.TemporaryDirectory() as td, \
-                patch.dict(os.environ, {"AIOS_STATE_DIR": td}):
+                patched_environment({"AIOS_STATE_DIR": td}):
             endpoint = {**endpoint, "model": lw.ROLE_MODELS["builder"]}
             cap = pathlib.Path(td) / "capsule.json"
             rc, out = lw.run_worker(

@@ -1,4 +1,5 @@
 """Deterministic, fixture-only provider advice regression checks."""
+from scripts.ci_test_env import patched_environment
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import unittest
@@ -602,7 +603,7 @@ class ProviderQuotaReceiptTests(unittest.TestCase):
 
     def test_live_collector_requires_explicit_opt_in_and_fixed_path(self):
         transport = Mock(return_value=(200,json.dumps(self.router_payload()).encode()))
-        with patch.dict("os.environ", {"OPENROUTER_API_KEY":"fixture-only-key"}, clear=True):
+        with patched_environment({"OPENROUTER_API_KEY":"fixture-only-key"}, clear=True):
             self.assertEqual(collect_account("openrouter",transport=transport)["reason"], "manual_read_only_opt_in_required")
             transport.assert_not_called()
             view = collect_account("openrouter",allow_read_only=True,transport=transport)
@@ -610,11 +611,11 @@ class ProviderQuotaReceiptTests(unittest.TestCase):
             transport.assert_called_once_with("openrouter.ai","/api/v1/key","fixture-only-key")
             self.assertNotIn("fixture-only-key", json.dumps(view))
             self.assertEqual(collect_account("https://other.invalid",allow_read_only=True,transport=transport)["provider"],"unknown")
-        with patch.dict("os.environ", {},clear=True):
+        with patched_environment({},clear=True):
             self.assertEqual(collect_account("openrouter",allow_read_only=True,transport=transport)["reason"],"credential_missing_or_invalid")
 
     def test_rejections_do_not_follow_redirect_or_expose_errors(self):
-        with patch.dict("os.environ", {"OPENROUTER_API_KEY":"fixture-only-key"},clear=True):
+        with patched_environment({"OPENROUTER_API_KEY":"fixture-only-key"},clear=True):
             for status in (302,401,403,429,500):
                 transport=Mock(return_value=(status,b"SECRET_NOT_FOR_OUTPUT"))
                 r=collect_account("openrouter",allow_read_only=True,transport=transport)

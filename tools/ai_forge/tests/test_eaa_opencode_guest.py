@@ -1,4 +1,5 @@
 """Separate offline native ACP initialize/session fixtures; never a model dispatcher."""
+from scripts.ci_test_env import patched_environment
 import base64
 import hashlib
 import json
@@ -689,7 +690,7 @@ def _run_native(create_session):
 
 class NativeControllerTests(unittest.TestCase):
     def test_missing_native_opt_in_stops_before_guest_or_runtime(self):
-        with patch.dict(os.environ,{NATIVE_OPT_IN:''}), patch(__name__+'.require_guest') as guard, patch(__name__+'._check_private_runtime') as runtime:
+        with patched_environment({NATIVE_OPT_IN:''}), patch(__name__+'.require_guest') as guard, patch(__name__+'._check_private_runtime') as runtime:
             with self.assertRaises(RuntimeError):
                 run_native_initialize()
             guard.assert_not_called()
@@ -699,11 +700,11 @@ class NativeControllerTests(unittest.TestCase):
         for env in ({NATIVE_OPT_IN:NATIVE_MARKER,SESSION_OPT_IN:''},
                     {NATIVE_OPT_IN:NATIVE_MARKER,SESSION_OPT_IN:SESSION_MARKER},
                     {NATIVE_OPT_IN:'',SESSION_OPT_IN:'wrong'}):
-            with patch.dict(os.environ,env), patch(__name__+'.require_guest') as guard:
+            with patched_environment(env), patch(__name__+'.require_guest') as guard:
                 with self.assertRaises(RuntimeError):
                     run_native_session()
                 guard.assert_not_called()
-        with patch.dict(os.environ,{NATIVE_OPT_IN:'',SESSION_OPT_IN:SESSION_MARKER}), \
+        with patched_environment({NATIVE_OPT_IN:'',SESSION_OPT_IN:SESSION_MARKER}), \
                 patch(__name__+'.require_guest',side_effect=RuntimeError('guard')) as guard:
             with self.assertRaisesRegex(RuntimeError,'guard'):
                 run_native_session()
@@ -757,7 +758,7 @@ class NativeControllerTests(unittest.TestCase):
         child.stdin.write.assert_not_called()
 
     def test_wrong_guest_stops_before_runtime_or_worker(self):
-        with patch.dict(os.environ,{NATIVE_OPT_IN:NATIVE_MARKER}), patch(__name__+'.require_guest',side_effect=RuntimeError('guard')), patch(__name__+'._check_private_runtime') as runtime, patch.object(subprocess,'Popen') as launch:
+        with patched_environment({NATIVE_OPT_IN:NATIVE_MARKER}), patch(__name__+'.require_guest',side_effect=RuntimeError('guard')), patch(__name__+'._check_private_runtime') as runtime, patch.object(subprocess,'Popen') as launch:
             with self.assertRaises(RuntimeError):
                 run_native_initialize()
             runtime.assert_not_called()
@@ -822,13 +823,13 @@ class NativeControllerTests(unittest.TestCase):
         planned=_fixture_environment(Path(root))
         self.assertEqual(planned['TMPDIR'],str(Path(root)/'tmp'))
         self.assertNotIn('BUN_TMPDIR',planned)
-        with (patch.dict(os.environ,{},clear=True),patch(__name__+'._observe_existing_mount_diagnostic') as observe,
+        with (patched_environment({},clear=True),patch(__name__+'._observe_existing_mount_diagnostic') as observe,
               patch.object(subprocess,'Popen') as launch,patch.object(Path,'mkdir') as mkdir,
               patch('builtins.print')):
             self.assertEqual(mount_diagnostic_main(['--mount-diagnostic-only',root]),1)
             observe.assert_not_called(); launch.assert_not_called(); mkdir.assert_not_called()
         for conflict in (NATIVE_OPT_IN,SESSION_OPT_IN,OFFER_OPT_IN,DENY_TEXT_OPT_IN,'AIOS_EAA_NATIVE_WRITE_SCOPE','AIOS_EAA_OPENCODE_FIXTURE'):
-            with (patch.dict(os.environ,{MOUNT_DIAGNOSTIC_OPT_IN:MOUNT_DIAGNOSTIC_MARKER,conflict:'yes'},clear=True),
+            with (patched_environment({MOUNT_DIAGNOSTIC_OPT_IN:MOUNT_DIAGNOSTIC_MARKER,conflict:'yes'},clear=True),
                   patch(__name__+'._observe_existing_mount_diagnostic') as observe,patch('builtins.print')):
                 self.assertEqual(mount_diagnostic_main(['--mount-diagnostic-only',root]),1)
                 observe.assert_not_called()
