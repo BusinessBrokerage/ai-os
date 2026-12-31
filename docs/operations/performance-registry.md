@@ -438,3 +438,23 @@ preparation); planned-but-unmeasured record fields map to model.load,
 model.ttft, model.generation, model.tokens, verify.command, host.ram and
 host.vram. No live measurements, speedup, ranking or policy change is
 claimed.
+
+
+### Manual cloud proposal handoff (read-only, one record)
+
+The existing EAA adapter may display one optional normalized historical manual
+handoff from the fixed ignored state file `pir-cloud-proposal-v1.json`. The
+integrator may supply only schema 1 with linked task/attempt IDs, exact base
+and candidate revisions, proposal hash, declared allowed/changed paths,
+nullable actual model identity and usage with source hashes, proposal duration,
+nullable deterministic verification kind/revision/log hash/exit/duration,
+and reported accepted/rejected/blocked outcome. See `projectCloudProposal` in
+`studio/eaa-evidence.js` for exact fields. The source links are not opened or
+authenticated, paths are not returned, the record is explicitly reported and
+unverified, and a passing verifier receipt cannot approve or dispatch work.
+No code consumes these fields for learning, cost calculation, ranking, or
+verified throughput; unknown usage/cost and matched baseline remain null.
+This is a convenience projection of one manually supplied attribution record,
+not a second ledger, writer, or scheduler. Preserve attempts in the existing
+change-attribution register rather than replacing that history. No receipt is
+created by this implementation. Existing registry coverage counts are unchanged.

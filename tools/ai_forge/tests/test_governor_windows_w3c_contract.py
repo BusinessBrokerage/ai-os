@@ -51,6 +51,9 @@ class W3CPure {
         var r=C.Evaluate(p,Scenario(p));Safe(r);Check(!r.MatchesPureContract&&Array.IndexOf(r.Failures,"independent_pins")>=0,"accepted invalid independent pin");
     }
     static int Main(){
+        Check(C.EmptyCandidatePair(0,0)&&!C.EmptyCandidatePair(1,1)&&!C.EmptyCandidatePair(0,null)&&!C.EmptyCandidatePair(null,0)&&!C.EmptyCandidatePair(-1,0),"empty-only native comparison differs");
+        Check(C.CandidateName("fixture.exe")&&C.CandidateName("FIXTURE.EXE")&&!C.CandidateName("fixture.exe.old")&&!C.CandidateName(null),"candidate basename scope differs");
+        Check(C.WithinCandidateCaptureDeadline(0)&&C.WithinCandidateCaptureDeadline(1999)&&!C.WithinCandidateCaptureDeadline(2000)&&!C.WithinCandidateCaptureDeadline(-1)&&!C.WithinCandidateCaptureDeadline(Int64.MaxValue),"capture deadline changed");
         var p=Pins();Check(C.ServiceSid(Run)==Broker,"service SID derivation differs");
         Check(C.ServiceSid(new string('0',32))==null&&C.ServiceSid("bad")==null,"invalid namespace");
         Check(p.Name=="AIOSGovernorFixture-"+Run&&p.Image=="C:\\ProgramData\\AIOSGovernorFixture-"+Run+"\\fixture.exe"&&

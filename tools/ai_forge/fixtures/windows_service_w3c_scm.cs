@@ -20,7 +20,6 @@ using C=FixtureW3CNeverStartedService;
 using J=W3CNeverStartedJournalDraft;
 
 internal sealed class W3CStoppedServiceDraft : IDisposable {
-    const uint QuerySync=0x101000;
     sealed class ScmHandle:SafeHandleZeroOrMinusOneIsInvalid {
         public ScmHandle():base(true){}
         protected override bool ReleaseHandle(){return CloseServiceHandle(handle);}
@@ -65,12 +64,8 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
     static extern bool Process32FirstW(IntPtr snapshot,ref ProcessEntry entry);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     static extern bool Process32NextW(IntPtr snapshot,ref ProcessEntry entry);
-    [DllImport("kernel32.dll",SetLastError=true)]static extern IntPtr OpenProcess(uint a,bool inherit,uint pid);
     [DllImport("kernel32.dll",SetLastError=true)]static extern uint GetProcessId(IntPtr h);
     [DllImport("kernel32.dll",SetLastError=true)]static extern bool GetProcessTimes(IntPtr h,out FT c,out FT e,out FT k,out FT u);
-    [DllImport("kernel32.dll",SetLastError=true)]static extern uint WaitForSingleObject(IntPtr h,uint ms);
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
-    static extern bool QueryFullProcessImageNameW(IntPtr h,uint flags,StringBuilder name,ref uint size);
     [DllImport("kernel32.dll",SetLastError=true)]static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr attrs,uint disposition,uint flags,IntPtr template);
@@ -180,40 +175,35 @@ internal sealed class W3CStoppedServiceDraft : IDisposable {
         return new W3CStoppedServiceDraft(expected.Run,expected.StoreId,expected.Broker,expected.Client,expected.Denied,
             expected.RootIdentity,expected.ImageIdentity,expected.BinaryHash,requireApprovedPeerAndResources,expected,durable);
     }
-    static ulong Birth(IntPtr h,uint pid){
-        FT c=new FT(),e=new FT(),k=new FT(),u=new FT();
-        Check(GetProcessId(h)==pid&&GetProcessTimes(h,out c,out e,out k,out u)&&c.Value!=0&&WaitForSingleObject(h,0)==258,"matching image process identity uncertain");
-        return c.Value;
-    }
-    C.Census Census(){
-        VerifyLease();int total=0,candidates=0,inspected=0,matches=0;
+    static void CensusBudget(Stopwatch clock){Check(C.WithinAbsenceDeadline(clock.ElapsedMilliseconds),"candidate census elapsed budget exceeded");}
+    static void CaptureBudget(Stopwatch total,Stopwatch capture){CensusBudget(total);Check(C.WithinCandidateCaptureDeadline(capture.ElapsedMilliseconds),"candidate capture elapsed budget exceeded");}
+    static int CaptureEmptyCandidateNames(Stopwatch total){
+        CensusBudget(total);var capture=Stopwatch.StartNew();int count=0;
         IntPtr snap=CreateToolhelp32Snapshot(2,0);Native(snap!=IntPtr.Zero&&snap!=new IntPtr(-1));
         try{
             ProcessEntry e=new ProcessEntry();e.size=(uint)Marshal.SizeOf(typeof(ProcessEntry));Native(Process32FirstW(snap,ref e));
             while(true){
-                Check(++total<=65536&&!String.IsNullOrEmpty(e.executable),"process snapshot incomplete");
-                if(String.Equals(e.executable,"fixture.exe",StringComparison.OrdinalIgnoreCase)){
-                    candidates++;IntPtr h=OpenProcess(QuerySync,false,e.pid);Native(h!=IntPtr.Zero);
-                    try{
-                        ulong birth=Birth(h,e.pid);uint size=4096;StringBuilder path=new StringBuilder((int)size);
-                        Native(QueryFullProcessImageNameW(h,0,path,ref size));Check(size>0&&size<4096,"matching image path unavailable");
-                        string actual=path.ToString();bool match=String.Equals(actual,image,StringComparison.OrdinalIgnoreCase);
-                        if(!match){
-                            // Resolve a same-basename candidate by file identity,
-                            // not a guessed different path. Read attributes only.
-                            using(SafeFileHandle f=CreateFileW(actual,0x80,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero)){
-                                Native(!f.IsInvalid);match=Identity(f,false,false)==imageId;
-                            }
-                        }
-                        Check(Birth(h,e.pid)==birth,"candidate process changed");inspected++;if(match)matches++;
-                    }finally{CloseHandle(h);}
-                }
+                CaptureBudget(total,capture);Check(++count<=65536&&!String.IsNullOrEmpty(e.executable),"process snapshot incomplete");
+                // No safe local NTFS + direct ancestor relative-handle adapter
+                // for arbitrary candidate paths exists yet. Even an unrelated
+                // fixture.exe must HOLD BEFORE opening its process or file.
+                Check(!C.CandidateName(e.executable),"fixture candidate present; path disambiguation unsupported");
                 e.size=(uint)Marshal.SizeOf(typeof(ProcessEntry));
                 if(!Process32NextW(snap,ref e)){Check(Marshal.GetLastWin32Error()==18,"process snapshot enumeration incomplete");break;}
             }
-        }finally{CloseHandle(snap);}
-        Check(candidates==inspected&&matches==0,"fixture image process exists or unknown");VerifyLease();
-        return new C.Census{Complete=true,Image=image,ImageIdentity=imageId,Candidates=candidates,Inspected=inspected,MatchingProcesses=matches};
+        }finally{Native(CloseHandle(snap));}
+        // Synchronous Win32 calls may block; these elapsed bounds reject late
+        // returns after verified snapshot closure, not hard wall-clock limits.
+        CaptureBudget(total,capture);return 0;
+    }
+    C.Census Census(){
+        Stopwatch total=Stopwatch.StartNew();VerifyLease();
+        int first=CaptureEmptyCandidateNames(total),second=CaptureEmptyCandidateNames(total);
+        Check(C.EmptyCandidatePair(first,second),"candidate empty pair incomplete");
+        VerifyLease();CensusBudget(total);
+        // Two complete empty candidate-name snapshots; no claim that renamed
+        // images, nonempty candidates, or total host inventory were verified.
+        return new C.Census{Complete=true,Image=image,ImageIdentity=imageId,Candidates=0,Inspected=0,MatchingProcesses=0};
     }
     static void CloseQueryHandle(ScmHandle h){
         // Never retry an uncertain close, including on the query-only path.

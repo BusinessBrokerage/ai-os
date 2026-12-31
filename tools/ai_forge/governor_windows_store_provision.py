@@ -59,6 +59,7 @@ def _stat_pin(info, *, empty=False):
     m._check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
              type(info.st_dev) is int and info.st_dev >= 0 and
              type(info.st_ino) is int and info.st_ino > 0 and
+             not (getattr(info, "st_file_attributes", 0) & 0x400) and
              (not empty or info.st_size == 0), "invalid pinned DB stat identity")
     return info.st_dev, info.st_ino
 
@@ -83,23 +84,73 @@ def _bind_existing_handle(api, handle, pins):
 
 
 def _initialize_retained_empty(lease, file_id, path):
-    """Private handoff from exclusively created retained handles. No native
-    entrypoint calls this yet. Failure poisons/closes; no artifact removal.
-    The path is fixed in actual provisioner below; temp path only in tests.
+    """Private W4 empty-store handoff. Never return an openable store object.
+
+    This is still a disabled native path; disposable tests may supply fake
+    observations. No use as a reservation or recovery authority. Failure after
+    commit preserves the uncertain artifact instead of retrying or removing it.
     """
     try:
         m._check(not lease.closed and not lease.poisoned and lease._empty_init_state is None,
                  "fresh lease required")
-        m._check(_stat_pin(Path(path).lstat(), empty=True) == file_id, "fresh file pin mismatch")
+        pins = lease.pins
+        m._check(type(pins) is m.StorePins, "exact retained store pins required")
+        path = Path(path)
+        m._check(_stat_pin(path.lstat(), empty=True) == file_id, "fresh file pin mismatch")
         lease._empty_init_file_id = file_id
         lease._empty_init_state = 0
+
+        def retained():
+            m._check(not lease.closed and not lease.poisoned and lease.pins == pins and
+                     lease._empty_init_file_id == file_id, "retained empty lease changed")
+
+        def init_phase(phase):
+            retained()
+            result = lease._observe_empty_init(phase, file_id)
+            retained()
+            return result
+
         store = ProtectedClaimRehearsal._initialize_pinned_empty_rehearsal(
-            Path(path), expected_store_id=lease.pins.store_id, expected_file_id=file_id,
-            observe_lease=lambda phase: lease._observe_empty_init(phase, file_id))
-        m._check(lease._empty_init_state == 5 and not lease.poisoned and not lease.closed and
-                 store.store_id == lease.pins.store_id and store._file_id == file_id,
+            path, expected_store_id=pins.store_id, expected_file_id=file_id,
+            observe_lease=init_phase)
+        retained()
+        m._check(lease._empty_init_state == 5 and
+                 store.store_id == pins.store_id and store._file_id == file_id,
                  "incomplete retained empty initialization")
-        return store
+
+        def clean_path():
+            info = path.lstat()
+            m._check(_stat_pin(info) == file_id and info.st_size > 0,
+                     "clean retained database identity changed")
+            for suffix in ("-journal", "-wal", "-shm"):
+                try:
+                    Path(str(path) + suffix).lstat()
+                except FileNotFoundError:
+                    continue
+                raise PermissionError("unexpected clean store sidecar")
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                    getattr(info, "st_birthtime_ns", None))
+
+        def clean_boundary():
+            retained()
+            m._check(lease._empty_init_state == 5, "retained empty state changed")
+            before = clean_path()
+            observed = lease.observe_clean()
+            retained()
+            m._check(lease._empty_init_state == 5, "retained empty state changed")
+            expected = m.LeaseObservation(pins.store_id, pins.root_id, pins.database_id,
+                                          pins.lock_id, None, "clean")
+            m._check(type(observed) is m.LeaseObservation and observed == expected and
+                     clean_path() == before, "clean retained readback boundary changed")
+            return observed, before
+
+        # All SQL readback remains between exact retained clean boundaries.
+        # Never let the path-openable rehearsal escape the handoff.
+        before = clean_boundary()
+        m._check(store.inventory_rows_fixture() == [], "fresh active inventory not empty")
+        after = clean_boundary()
+        m._check(after == before, "fresh empty readback changed")
+        return after[0]
     except BaseException as original:
         lease.poisoned = True
         try:
@@ -252,9 +303,10 @@ def _provision_reviewed_future(request):
         lease.pins = first
         file_id = _bind_existing_handle(api, lease.db, first)
         ancestors_check()
-        store = _initialize_retained_empty(lease, file_id, ntpath.join(root, "managed.sqlite"))
-        # Caller must retain lease until done; success is fixture-only.
-        return lease, store
+        observation = _initialize_retained_empty(lease, file_id, ntpath.join(root, "managed.sqlite"))
+        # Caller must retain lease until independent readback is done; only
+        # metadata escapes, never a path-openable SQL store or authority.
+        return lease, observation
     except BaseException:
         lease.poisoned = True
         lease.close()  # close only retained handles; never remove partial objects

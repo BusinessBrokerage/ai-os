@@ -46,6 +46,24 @@ class ContainerfileChecks(unittest.TestCase):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 validate.validate_copies(line, self.root)
 
+    def test_structural_failure_stops_before_any_build_or_targeted_plan(self):
+        target = "tools.ai_forge.tests.test_ai_forge.TestAiForge.test_repo_structural_constraints"
+        for args in ([], ["--fast"], ["--preflight"]):
+            with (
+                self.subTest(args=args),
+                patch.object(validate.sys, "argv", ["validate.py", *args]),
+                patch.object(validate, "run_unittest", side_effect=subprocess.CalledProcessError(1, target)) as tests,
+                patch.object(validate, "run") as run,
+                patch.object(validate, "run_fast") as fast,
+                patch.object(validate, "preflight") as preflight,
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                validate.main()
+            tests.assert_called_once_with(target, "-v")
+            run.assert_not_called()
+            fast.assert_not_called()
+            preflight.assert_not_called()
+
     def test_only_absolute_executables_can_run(self):
         self.assertTrue(Path(validate.executable("git")).is_absolute())
         for result in (None, "git", "./git"):

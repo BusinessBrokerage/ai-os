@@ -808,6 +808,47 @@ class CloudPreflightTests(unittest.TestCase):
         self.assertFalse(self.project()["quota_rpd_positive_counter"])
 
 
+class CloudRegistryPresentationTests(unittest.TestCase):
+    def test_normalized_registry_cannot_supply_actual_preflight_proof(self):
+        from tools.ai_forge import provider_wire as wire
+        stamp = NOW.astimezone(timezone(timedelta(hours=2))).isoformat()
+        base = {"status": "HOLD", "dispatch_allowed": False, "observed_at": stamp}
+        catalog = dict(base, schema_version=1, catalog_valid=True, trust="CALLER_SUPPLIED_UNVERIFIED", models=[
+            {"provider": "openrouter", "model": wire.MODEL, "adapter": "openrouter", "active": True, "dispatch_allowed": False}])
+        endpoint = dict(base, receipt_valid=True, trust="OBSERVATIONAL_ONLY", model=wire.MODEL,
+                        endpoint_slug=wire.ENDPOINT_SLUG, source_url=wire.ENDPOINT_METADATA_URL)
+        account = dict(base, schema_version=1, receipt_valid=True, trust="OBSERVATIONAL_ONLY", provider="openrouter", coverage_complete=False,
+                       private="SECRET_NOT_FOR_OUTPUT")
+        def present(**kw):
+            args = dict(catalog_view=json.dumps(catalog).encode(), endpoint_view=json.dumps(endpoint).encode(),
+                        account_views=json.dumps([account]).encode(), now=NOW)
+            args.update(kw)
+            result = wire.present_cloud_registry(**args)
+            self.assertEqual(result["status"], "HOLD")
+            self.assertFalse(result["dispatch_allowed"])
+            self.assertFalse(result["coverage_complete"])
+            self.assertNotIn("SECRET_NOT_FOR_OUTPUT", json.dumps(result))
+            return result
+        r = present()
+        self.assertTrue(all(v["status"] == "RECENT_UNVERIFIED" for v in r["registry_receipts"].values()))
+        self.assertIn("trusted_admission", r["missing_prerequisites"])
+        self.assertIn("quota_rpm_remaining", r["missing_prerequisites"])
+        self.assertFalse(r["catalog_exact_candidate"])
+        stale = present(now=NOW+timedelta(minutes=6))
+        self.assertTrue(all(v["status"] == "HISTORICAL_STALE" for v in stale["registry_receipts"].values()))
+        self.assertEqual(stale["missing_prerequisites"], r["missing_prerequisites"])
+        bad = present(account_views=json.dumps([account, account]).encode(), endpoint_view=b"bad",
+                      catalog_view=json.dumps(dict(catalog, dispatch_allowed=True)).encode())
+        self.assertTrue(all(v["status"] == "UNAVAILABLE_OR_INVALID" for v in bad["registry_receipts"].values()))
+        unpinned = dict(catalog, models=[dict(catalog["models"][0], dispatch_allowed=True)])
+        self.assertEqual(present(catalog_view=json.dumps(unpinned).encode())["registry_receipts"]["catalog"]["status"],
+                         "UNAVAILABLE_OR_INVALID")
+        unknown = present(catalog_view=json.dumps(dict(catalog, schema_version=True)).encode(),
+                          account_views=json.dumps([dict(account, schema_version=2)]).encode())
+        self.assertEqual(unknown["registry_receipts"]["catalog"]["status"], "UNAVAILABLE_OR_INVALID")
+        self.assertEqual(unknown["registry_receipts"]["account"]["status"], "UNAVAILABLE_OR_INVALID")
+
+
 class EndpointMetadataTests(unittest.TestCase):
     def setUp(self):
         from tools.ai_forge import provider_wire as wire

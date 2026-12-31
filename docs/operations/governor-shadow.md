@@ -3088,3 +3088,11 @@ actual claims remain disabled. Focused 23-test run passed (structural guard,
 W3-B/W3-C pure contracts and disposable store/claim regressions). The next
 native lifecycle, service, store, complete inventory and admission remain
 separate gates. No model or ISO dispatch.
+
+### 2026-12-31: next native lifecycle source preparation (not runtime evidence)
+
+- W3-B: distinct lifecycle-only fourth-role message shape, original 15 s handoff and 240 s whole deadline, eight non-renewing phase windows and exact 28 outer checks. The private managed bridge leaves the existing legacy caller unchanged; it has no scheduled caller. A concrete authenticated child observer must prove nested checks remain in the original window and do not consume outer ordinals; no activation or new GPU sensing path is approved.
+- W3-C: two bounded empty `fixture.exe` basename snapshots with checked handle closure. A nonempty match is HOLD before opening an arbitrary process or filesystem path; no mapped-drive/ancestor traversal, no nonempty disambiguation, no proof of renamed images or complete inventory. Synchronous OS operations can block; elapsed rejection is not a hard wall-clock guarantee.
+- W4: private retained-empty handoff returns non-authorizing metadata, never a path-openable SQLite object. Exact store/file pins and clean state bracket the one empty readback; uncertainty poisons/closes the lease, without deleting evidence or retrying mutations. Native provisioning remains disabled; actual protection/denial and transaction lifetime binding remain unverified.
+
+These are source/pure checks only. OBS8 is still narrow native observation evidence, not dispatch authority or a global job census. Readiness 38/100; release HOLD; approval AWAITING_HUMAN.

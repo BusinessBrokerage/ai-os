@@ -55,27 +55,53 @@ class Fresh(unittest.TestCase):
     def test_inplace_handoff_success_and_poisoned_failure(self):
         class Lease:
             def __init__(self):
-                self.closed=False;self.poisoned=False;self._empty_init_state=None;self.pins=self_pins;self.calls=[]
+                self.closed=False;self.poisoned=False;self._empty_init_state=None;self.pins=self_pins;self.calls=[];self.clean_count=0
             def _observe_empty_init(self,phase,file_id):
                 self.calls.append(phase)
                 if phase==self.fail:raise PermissionError('synthetic observation failed')
                 assert self._empty_init_file_id==file_id
                 self._empty_init_state+=1
                 return True
+            def observe_clean(self):
+                self.clean_count += 1
+                phase = f'clean-{self.clean_count}'
+                self.calls.append(phase)
+                if phase==self.fail:raise PermissionError('synthetic clean observation failed')
+                if self.fail=='poison-before-read' and self.clean_count==1:self.poisoned=True
+                if self.fail==f'state-reset-{self.clean_count}':self._empty_init_state=None
+                if self.fail=='pin-after-read' and self.clean_count==2:
+                    self.pins=replace(self.pins,store_id='d'*32)
+                pins=self.pins
+                return m.LeaseObservation(pins.store_id,pins.root_id,pins.database_id,pins.lock_id,None,'clean')
             def close(self):self.closed=True
         self_pins=self.pins()
-        for fault in (None,'dirty_precommit','committed_clean'):
-            with tempfile.TemporaryDirectory() as td:
+        inventory = p.ProtectedClaimRehearsal.inventory_rows_fixture
+        for fault in (None,'dirty_precommit','committed_clean','clean-1','clean-2','poison-before-read','pin-after-read','state-reset-1','state-reset-2'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as td:
                 path=Path(td)/'managed.sqlite';path.touch();identity=p._stat_pin(path.lstat(),empty=True)
                 lease=Lease();lease.fail=fault
-                if fault is None:
-                    store=p._initialize_retained_empty(lease,identity,path)
-                    self.assertEqual(store.store_id,self_pins.store_id);self.assertEqual(store.inventory_rows_fixture(),[])
-                    self.assertEqual(lease._empty_init_state,5);self.assertFalse(lease.closed);self.assertFalse(lease.poisoned)
-                else:
-                    with self.assertRaises(PermissionError):p._initialize_retained_empty(lease,identity,path)
-                    self.assertTrue(lease.closed);self.assertTrue(lease.poisoned);self.assertTrue(path.exists())
-                    if fault=='committed_clean':self.assertGreater(path.stat().st_size,0)
+                readback_calls=[]
+                def readback(store):
+                    readback_calls.append(lease.clean_count)
+                    return inventory(store)
+                with patch.object(p.ProtectedClaimRehearsal,'inventory_rows_fixture',readback):
+                    if fault is None:
+                        observation=p._initialize_retained_empty(lease,identity,path)
+                        self.assertEqual(observation,m.LeaseObservation(self_pins.store_id,self_pins.root_id,
+                            self_pins.database_id,self_pins.lock_id,None,'clean'))
+                        self.assertFalse(observation.authorizes_dispatch)
+                        self.assertFalse(observation.releases_resources)
+                        self.assertEqual(lease._empty_init_state,5)
+                        self.assertFalse(lease.closed);self.assertFalse(lease.poisoned)
+                        self.assertEqual(readback_calls,[1]);self.assertEqual(lease.clean_count,2)
+                    else:
+                        with self.assertRaises(PermissionError):p._initialize_retained_empty(lease,identity,path)
+                        self.assertTrue(lease.closed);self.assertTrue(lease.poisoned);self.assertTrue(path.exists())
+                        if fault!='dirty_precommit':self.assertGreater(path.stat().st_size,0)
+                        self.assertEqual(readback_calls,[1] if fault in ('clean-2','pin-after-read','state-reset-2') else [])
+                        with self.assertRaises(PermissionError):p._initialize_retained_empty(lease,identity,path)
+                        self.assertEqual(readback_calls,[1] if fault in ('clean-2','pin-after-read','state-reset-2') else [])
+
 
 @unittest.skipUnless(os.name == "nt", "Windows duplicate handle unit test")
 class NativeDuplicateStat(unittest.TestCase):

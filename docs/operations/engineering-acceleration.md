@@ -1561,6 +1561,17 @@ All are candidates, not achieved throughput gains or new approvals.
 
 - Python test suites print the twelve slowest test durations when supported.
   The existing suite selection and check-failure propagation are unchanged.
+- Forge's canonical structural check runs before expensive CI or any targeted
+  edit-loop verification. The existing strict recursive `*.py` inventory is
+  unchanged and still runs during full discovery. Ignored state beneath
+  `tools/ai_forge/` is included: do not create executable Python helpers there.
+  Keep review-only drafts as clearly labelled non-executable `.patch`, `.md`
+  or `.txt` files; do not disguise an executable helper with a text extension
+  to evade the check. Promote reusable Python helpers to reviewed tracked
+  `scripts/` (or explicitly register a necessary Forge module in the canonical
+  inventory), with tests and preserved admission checks. Before placing a new
+  file under Forge, check its full relative path and intended type. Never
+  broaden the allowlist or exclude ignored directories to clear a failure.
 - `python scripts/validate.py --impact-plan` or `scripts/local-ci.ps1
   --impact-plan` emits an advisory JSON plan and runs no tests. Separate
   NUL-delimited cached/unstaged changes and untracked paths are considered;

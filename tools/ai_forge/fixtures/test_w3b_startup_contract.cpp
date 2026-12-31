@@ -1,4 +1,5 @@
 #include "windows_service_w3b_startup_contract.hpp"
+#include "windows_service_w3b_lifecycle_role_contract.hpp"
 #include <cstdlib>
 using namespace w3b_startup;
 static void check(bool yes){if(!yes)std::exit(1);}
@@ -18,5 +19,36 @@ int main(){
     std::string suffix,nonce(64,'a');check(consent_suffix(s,p.elevated_bootstrap,p.normal_parent,nonce,suffix));check(suffix==" "+std::string(32,'a')+" "+std::string(64,'b')+" 12 102 11 101 "+nonce);
     check(!consent_suffix(s,p.elevated_bootstrap,p.normal_parent,std::string(64,'0'),suffix));check(!consent_suffix(s,p.elevated_bootstrap,p.normal_parent,std::string(64,'A'),suffix));check(!consent_suffix(s,p.elevated_bootstrap,p.normal_parent,"short",suffix));
     q=p;q.normal_parent.birth=0;check(!consent_suffix(s,q.elevated_bootstrap,q.normal_parent,nonce,suffix));q=p;q.normal_parent.session++;check(!consent_suffix(s,q.elevated_bootstrap,q.normal_parent,nonce,suffix));q=p;q.normal_parent.pid=q.elevated_bootstrap.pid;check(!consent_suffix(s,q.elevated_bootstrap,q.normal_parent,nonce,suffix));q=p;q.normal_parent.admin_enabled=true;check(!consent_suffix(s,q.elevated_bootstrap,q.normal_parent,nonce,suffix));
+    namespace L=w3b_lifecycle_shape;
+    L::Scope ls{L"AIOS_GOVERNOR_W3B_LIFECYCLE_V1",L"C:",wstring(32,L'a'),wstring(64,L'b'),wstring(64,L'c'),wstring(64,L'd'),wstring(64,L'e'),wstring(64,L'f')};
+    L::Pins lp{make(10,100,1,ls.bootstrap(),ls.bootstrap_sha,false),make(11,101,10,ls.actor(),ls.actor_sha,false),make(12,102,2,ls.bootstrap(),ls.bootstrap_sha,true),make(13,103,12,ls.controller(),ls.controller_sha,true)};
+    check(L::valid(ls,lp));auto wrongscope=ls;wrongscope.purpose=L"AIOS_GOVERNOR_W3B_OBS8_V1";check(!L::valid(wrongscope,lp));
+    auto wrongpin=lp;wrongpin.child.path=ls.actor();check(!L::valid(ls,wrongpin));wrongpin=lp;wrongpin.child.parent_pid=lp.parent.pid;check(!L::valid(ls,wrongpin));wrongpin=lp;wrongpin.child.pid=lp.actor.pid;check(!L::valid(ls,wrongpin));
+    auto nonce_at=[](unsigned n){return std::string(64-std::to_string(n).size(),'0')+std::to_string(n);};
+    auto handshake=[&](L::Schedule&x){auto n=nonce_at(1);check(x.handoff(L::frame(ls,lp,"READY",0,n),lp,0,n,1));check(x.handoff(L::frame(ls,lp,"GO",0,n),lp,1,n,2));check(x.handoff(L::frame(ls,lp,"ACK",0,n),lp,2,n,3));};
+    L::Schedule complete(ls,lp,0,0);handshake(complete);unsigned nc=2;uint64_t now=10;
+    const unsigned counts[]={3,4,4,3,6,3,3,2};
+    for(unsigned phase=1;phase<=8;++phase){auto n=nonce_at(nc++);check(complete.begin(L::frame(ls,lp,"BEGIN",phase,n),lp,phase,n,now,now+20));
+        for(unsigned j=0;j<counts[phase-1];++j){n=nonce_at(nc++);check(complete.check_current(L::frame(ls,lp,"CURRENT",phase,n),lp,phase,n,++now));}++now;}
+    auto n=nonce_at(nc++);check(complete.finish(L::frame(ls,lp,"FINISH",8,n),lp,n,now)&&complete.shape_complete()&&!complete.authorizes_dispatch&&!complete.native_evidence&&!complete.authenticated_transport&&!complete.inventory_verified);
+    check(!complete.finish(L::frame(ls,lp,"FINISH",8,n),lp,n,now)&&complete.failed());
+    L::Schedule stale(ls,lp,0,0);handshake(stale);n=nonce_at(2);check(stale.begin(L::frame(ls,lp,"BEGIN",1,n),lp,1,n,10,20));
+    for(unsigned j=0;j<3;j++){n=nonce_at(j+3);check(stale.check_current(L::frame(ls,lp,"CURRENT",1,n),lp,1,n,11+j));}
+    n=nonce_at(6);check(!stale.begin(L::frame(ls,lp,"BEGIN",2,n),lp,2,n,20,30)&&stale.failed());
+    L::Schedule early(ls,lp,0,0);handshake(early);n=nonce_at(2);check(early.begin(L::frame(ls,lp,"BEGIN",1,n),lp,1,n,10,20));n=nonce_at(3);check(!early.begin(L::frame(ls,lp,"BEGIN",2,n),lp,2,n,11,30));
+    L::Schedule replay(ls,lp,0,0);handshake(replay);n=nonce_at(1);check(!replay.begin(L::frame(ls,lp,"BEGIN",1,n),lp,1,n,10,20));
+    L::Schedule peer(ls,lp,0,0);handshake(peer);n=nonce_at(2);wrongpin=lp;wrongpin.child.birth++;check(!peer.begin(L::frame(ls,lp,"BEGIN",1,n),wrongpin,1,n,10,20));
+    L::Schedule bytes(ls,lp,0,0);handshake(bytes);n=nonce_at(2);check(!bytes.begin(L::frame(ls,lp,"BEGIN",1,n)+"\n",lp,1,n,10,20));
+    // First handshake budget starts before READY, never on a late frame.
+    L::Schedule noReady(ls,lp,100,200);n=nonce_at(1);check(!noReady.handoff(L::frame(ls,lp,"READY",0,n),lp,0,n,15200)&&noReady.failed());
+    L::Schedule lateAck(ls,lp,0,0);check(lateAck.handoff(L::frame(ls,lp,"READY",0,n),lp,0,n,14998));check(lateAck.handoff(L::frame(ls,lp,"GO",0,n),lp,1,n,14999));check(!lateAck.handoff(L::frame(ls,lp,"ACK",0,n),lp,2,n,15000));
+    L::Schedule overall(ls,lp,0,0);handshake(overall);n=nonce_at(2);check(overall.begin(L::frame(ls,lp,"BEGIN",1,n),lp,1,n,239999,240005));n=nonce_at(3);check(!overall.check_current(L::frame(ls,lp,"CURRENT",1,n),lp,1,n,240000)&&overall.failed());
+    L::Schedule invalidClock(ls,lp,100,99);check(invalidClock.failed());
+    L::Schedule lateHandoffStart(ls,lp,0,240000);check(lateHandoffStart.failed());
+    L::Schedule noPhase(ls,lp,0,0);handshake(noPhase);n=nonce_at(2);check(!noPhase.check_current("",lp,0,n,4)&&noPhase.failed());
+    L::Schedule badExpiry(ls,lp,0,0);handshake(badExpiry);check(!badExpiry.begin(L::frame(ls,lp,"BEGIN",1,n),lp,1,n,4,5005));
+    L::Schedule extraCurrent(ls,lp,0,0);handshake(extraCurrent);check(extraCurrent.begin(L::frame(ls,lp,"BEGIN",1,n),lp,1,n,4,20));
+    for(unsigned j=0;j<3;j++){n=nonce_at(j+3);check(extraCurrent.check_current(L::frame(ls,lp,"CURRENT",1,n),lp,1,n,5+j));}n=nonce_at(6);check(!extraCurrent.check_current(L::frame(ls,lp,"CURRENT",1,n),lp,1,n,8));
+    L::Schedule badAck(ls,lp,0,0);n=nonce_at(1);check(badAck.handoff(L::frame(ls,lp,"READY",0,n),lp,0,n,1));n=nonce_at(2);check(!badAck.handoff(L::frame(ls,lp,"GO",0,n),lp,1,n,2));
     return 0;
 }

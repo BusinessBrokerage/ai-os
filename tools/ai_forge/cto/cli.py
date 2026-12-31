@@ -28,6 +28,7 @@ def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentP
         "handoff",
         "export",
         "review-pack",
+        "cloud-preflight",
     ):
         command = commands.add_parser(name)
         command.add_argument("--root", default=str(default_root or pathlib.Path.cwd()))
@@ -73,7 +74,65 @@ def _read_note(path: pathlib.Path | None) -> str | None:
         raise CTOError("Checkpoint note must be UTF-8") from exc
 
 
+def _read_cloud_preflight(root: pathlib.Path) -> dict[str, Any]:
+    """Read only the three known normalized observation files, no collector."""
+    import os
+    import stat
+    from datetime import datetime, timezone
+    from ..provider_wire import present_cloud_registry
+
+    base = root.absolute() / "tools" / "ai_forge" / "state" / "model-comparison"
+
+    def read(name: str, limit: int) -> bytes:
+        path = base / name
+        try:
+            def ancestors():
+                if os.name == "nt":
+                    import ctypes
+                    import re
+                    if re.fullmatch(r"[A-Za-z]:\\", path.anchor) is None:
+                        raise ValueError("unsupported observation root")
+                    if ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(path.anchor)) != 3:
+                        raise ValueError("unsupported observation drive")
+                if not path.is_absolute() or ".." in path.parts:
+                    raise ValueError("unsupported path")
+                ids = []
+                for parent in reversed(path.parents):
+                    info = parent.lstat()
+                    if (not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0 or
+                            getattr(info, "st_file_attributes", 0) & 0x400):
+                        raise ValueError("unsafe observation ancestor")
+                    ids.append((info.st_dev, info.st_ino))
+                return ids
+            parents = ancestors()
+            def pin(info):
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_ino <= 0 or
+                        getattr(info, "st_file_attributes", 0) & 0x400 or not 0 < info.st_size <= limit):
+                    raise ValueError("unsafe observation file")
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+            before = pin(path.lstat())
+            with path.open("rb") as stream:
+                if pin(os.fstat(stream.fileno())) != before:
+                    return b""
+                raw = stream.read(limit + 1)
+                if pin(os.fstat(stream.fileno())) != before:
+                    return b""
+            # Best-effort identity check, never authenticated evidence.
+            if ancestors() != parents or pin(path.lstat()) != before or len(raw) != before[2]:
+                return b""
+            return raw
+        except (OSError, ValueError, RuntimeError):
+            return b""
+
+    return present_cloud_registry(catalog_view=read("provider-catalog-current.json", 2 * 1024 * 1024),
+                                  endpoint_view=read("provider-endpoint-observation.json", 65536),
+                                  account_views=read("provider-account-observations.json", 65536),
+                                  now=datetime.now(timezone.utc))
+
+
 def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if args.command == "cloud-preflight":
+        return _read_cloud_preflight(pathlib.Path(args.root)), 0
     cto = CTO(args.root)
     manager = CheckpointManager(cto)
     if args.command == "brief" and args.cache:

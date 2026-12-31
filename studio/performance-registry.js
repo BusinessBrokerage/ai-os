@@ -130,6 +130,7 @@ export function performanceRegistry(eaa) {
   });
   return { schema_version: 1, mode: 'READ_ONLY_SHADOW', live_instrumentation: false,
     dispatch_authorized: false, release_evidence: false, optimization_rank: null,
+    proposal_handoff_status: eaa?.cloud_proposal?.status === 'REPORTED_LOCAL_HANDOFF' ? 'REPORTED_LOCAL_HANDOFF' : 'UNAVAILABLE_OR_INVALID',
     coverage: { registered: operations.length, historical: observations.size,
       live: 0, unmeasured: operations.length - observations.size }, operations };
 }

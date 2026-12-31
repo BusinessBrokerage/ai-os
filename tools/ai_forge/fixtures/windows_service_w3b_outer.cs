@@ -15,6 +15,13 @@ internal sealed partial class W3BProtectedBoundaryDraft {
         readonly uint controllerPid;readonly ulong controllerBirth;
         readonly Action requirePeer;
         readonly ServiceFixtureWatchdog watchdog;
+        // Private, uncalled lifecycle seam. A future concrete protected child
+        // must own authenticated phase IPC and the original observation window.
+        // Nested checks do not advance the mandatory 28 outer CURRENT checks.
+        interface LifecycleObservations : C.PhaseObservations {
+            void RequireNestedCurrent();
+        }
+        readonly LifecycleObservations lifecycle;
         RecoveryRootDraft recovery;
         DisposableDeniedAccount account;
         FixedStageHost stage;
@@ -35,21 +42,28 @@ internal sealed partial class W3BProtectedBoundaryDraft {
                 Complete=result!=null&&result.Complete&&closed&&journalHash!=null&&accountHash!=null;
             }
         }
-        OuterStageAdapter(string r,string expectedSid,uint pid,ulong birth,string manifestSha,string fixtureSha,Action peer,ServiceFixtureWatchdog monitor){
-            Check(r!=null&&Regex.IsMatch(r,@"\A[0-9a-f]{32}\z")&&r!=new String('0',32)&&pid>0&&birth>0&&peer!=null&&monitor!=null&&
+        OuterStageAdapter(string r,string expectedSid,uint pid,ulong birth,string manifestSha,string fixtureSha,Action peer,ServiceFixtureWatchdog monitor,LifecycleObservations observation){
+            Check(r!=null&&Regex.IsMatch(r,@"\A[0-9a-f]{32}\z")&&r!=new String('0',32)&&pid>0&&birth>0&&peer!=null&&((monitor!=null)!=(observation!=null))&&
                 Regex.IsMatch(manifestSha??"",@"\A[0-9a-f]{64}\z")&&Regex.IsMatch(fixtureSha??"",@"\A[0-9a-f]{64}\z"),"independent W3-B launch pins required");
             run=r;client=expectedSid;controllerPid=pid;controllerBirth=birth;manifestHash=manifestSha;binaryHash=fixtureSha;broker=ServiceSid(r);
-            requirePeer=peer;watchdog=monitor;common=CommonRoot();
+            requirePeer=peer;watchdog=monitor;lifecycle=observation;common=CommonRoot();
         }
         // No production/launcher caller exists. Future reviewed Main must own
         // human manifest consent, watchdog lifetime and authenticated peer;
         // it must not infer native proof from an exit code or this report.
         internal static Report Execute(string run,string expectedClientSid,uint controllerPid,ulong controllerBirth,
             string independentlyPinnedManifestSha,string independentlyPinnedFixtureSha,Action requireAuthenticatedPeer,ServiceFixtureWatchdog watchdog){
-            var ops=new OuterStageAdapter(run,expectedClientSid,controllerPid,controllerBirth,independentlyPinnedManifestSha,independentlyPinnedFixtureSha,requireAuthenticatedPeer,watchdog);
+            return ExecuteCore(run,expectedClientSid,controllerPid,controllerBirth,independentlyPinnedManifestSha,independentlyPinnedFixtureSha,requireAuthenticatedPeer,watchdog,null);
+        }
+        // Only the legacy null-observer caller exists. Do not expose this
+        // overload until a distinct manifest, concrete retained high-child
+        // entry, authenticated protocol and authorized native preflight exist.
+        static Report ExecuteCore(string run,string expectedClientSid,uint controllerPid,ulong controllerBirth,
+            string independentlyPinnedManifestSha,string independentlyPinnedFixtureSha,Action requireAuthenticatedPeer,ServiceFixtureWatchdog watchdog,LifecycleObservations observation){
+            var ops=new OuterStageAdapter(run,expectedClientSid,controllerPid,controllerBirth,independentlyPinnedManifestSha,independentlyPinnedFixtureSha,requireAuthenticatedPeer,watchdog,observation);
             C.Result result=null;bool closed=true;string journalPath=null,journalHash=null,stagePath=null,accountPath=null,accountHash=null;
             try{
-                result=C.Run(ops);
+                result=observation==null?C.Run(ops):C.RunWithObservationSchedule(ops,observation);
                 if(ops.stageJournal!=null){journalPath=ops.stageJournal.PathName;if(result.Complete)journalHash=ops.stageJournal.FinalHash;}
                 if(ops.binding!=null)stagePath=ops.binding.ArchiveRoot;
                 if(ops.archive!=null){accountPath=ops.archive.PathName;if(result.Complete)accountHash=ops.archive.ManifestHash;}
@@ -71,8 +85,11 @@ internal sealed partial class W3BProtectedBoundaryDraft {
             Check(GetProcessId(self)==controllerPid&&GetProcessTimes(self,out c,out e,out k,out u)&&c.Value==controllerBirth,"controller identity changed");
         }
         void Fresh(){
-            RequireController();requirePeer();watchdog.RequireHealthy();ServiceHostGuard.RequireFreshSetup();
-            requirePeer();RequireController();watchdog.RequireHealthy();
+            RequireController();requirePeer();
+            if(lifecycle==null){watchdog.RequireHealthy();ServiceHostGuard.RequireFreshSetup();}
+            else lifecycle.RequireNestedCurrent(); // no additional high GPU sensor
+            requirePeer();RequireController();
+            if(lifecycle==null)watchdog.RequireHealthy();else lifecycle.RequireNestedCurrent();
         }
         string FixedPath(string prefix){
             Check(prefix=="AIOSGovernorFixture-"||prefix=="AIOSGovernorServiceEvidence-"||prefix=="AIOSGovernorAccountJournal-"||

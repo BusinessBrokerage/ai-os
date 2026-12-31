@@ -1445,3 +1445,58 @@ test('matched CPU pilot registry preserves both outcomes and rejects incomplete 
     assert.equal(readEaaEvidence(tmp).cpu_pilots.status, 'UNAVAILABLE_OR_INVALID');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+
+test('manual cloud proposal links remain unverified and never create performance measurements', async () => {
+  const { projectCloudProposal, readEaaEvidence } = await import('../eaa-evidence.js');
+  const { performanceRegistry } = await import('../performance-registry.js');
+  const record = { schema_version: 1, source_kind: 'manual_handoff', task_id: 'PIR-SYNTHETIC', attempt_id: 'a1',
+    base_revision: 'a'.repeat(40), candidate_revision: 'b'.repeat(40), proposal_sha256: 'c'.repeat(64),
+    allowed_paths: ['scripts/a.py'], changed_paths: ['scripts/a.py'], actual_model: null,
+    model_identity_source_sha256: null, input_tokens: null, output_tokens: null, usage_source_sha256: null,
+    proposal_wall_ms: null, verification: { candidate_revision: 'b'.repeat(40), log_sha256: 'd'.repeat(64),
+      exit_code: 0, wall_ms: 125, kind: 'targeted_ci' }, outcome: 'accepted', dispatch_authorized: false, release_evidence: false };
+  const p = projectCloudProposal(record);
+  assert.equal(p.status, 'REPORTED_LOCAL_HANDOFF');
+  assert.equal(p.source_verified, false);
+  assert.equal(p.actual_model, null);
+  assert.equal(p.input_tokens, null);
+  assert.equal(p.proposal_wall_ms, null);
+  assert.equal(p.cost, null);
+  assert.equal(p.matched_baseline, null);
+  assert.equal(p.verification.wall_ms, 125);
+  assert.equal(p.changed_path_count, 1);
+  assert.equal('allowed_paths' in p, false);
+  assert.equal('changed_paths' in p, false);
+  const registry = performanceRegistry({ cloud_proposal: p });
+  assert.equal(registry.proposal_handoff_status, 'REPORTED_LOCAL_HANDOFF');
+  assert.equal(registry.coverage.historical, 0);
+  assert.equal(registry.coverage.live, 0);
+  assert.equal(registry.dispatch_authorized, false);
+  assert.equal(registry.release_evidence, false);
+  for (const patch of [{ unknown_field: 'do not echo' }, { changed_paths: ['scripts/b.py'] },
+    { allowed_paths: ['scripts/a.py', 'SCRIPTS/A.PY'] }, { allowed_paths: ['../a.py'] },
+    { input_tokens: 0 }, { actual_model: 'unverified' }, { proposal_wall_ms: -1 }, { proposal_sha256: '0'.repeat(64) },
+    { base_revision: '0'.repeat(40) }, { candidate_revision: '0'.repeat(40) },
+    { verification: { ...record.verification, candidate_revision: 'd'.repeat(40) } },
+    { verification: { ...record.verification, exit_code: 1 } }, { verification: null },
+    { dispatch_authorized: true }, { release_evidence: true }]) {
+    assert.equal(projectCloudProposal({ ...record, ...patch }).status, 'UNAVAILABLE_OR_INVALID');
+  }
+  const failed = projectCloudProposal({ ...record, verification: { ...record.verification, exit_code: 1 }, outcome: 'rejected' });
+  assert.equal(failed.reported_outcome, 'rejected');
+  assert.equal(failed.verification.exit_code, 1);
+  assert.equal(projectCloudProposal({ ...record, verification: null, outcome: 'blocked' }).reported_outcome, 'blocked');
+  const os = await import('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eaa-cloud-proposal-'));
+  try {
+    const dir = path.join(tmp, 'tools', 'ai_forge', 'state');
+    fs.mkdirSync(dir, { recursive: true });
+    assert.equal(readEaaEvidence(tmp).cloud_proposal.status, 'UNAVAILABLE_OR_INVALID');
+    const file = path.join(dir, 'pir-cloud-proposal-v1.json');
+    fs.writeFileSync(file, JSON.stringify(record));
+    assert.equal(readEaaEvidence(tmp).cloud_proposal.status, 'REPORTED_LOCAL_HANDOFF');
+    fs.writeFileSync(file, 'x'.repeat(65537));
+    assert.equal(readEaaEvidence(tmp).cloud_proposal.status, 'UNAVAILABLE_OR_INVALID');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

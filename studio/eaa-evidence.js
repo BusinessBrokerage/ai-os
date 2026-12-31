@@ -219,6 +219,60 @@ export function projectCpuPilots(lfm, qwen) {
     dispatch_authorized: false, release_evidence: false };
 }
 
+// One normalized manual handoff record. No source/log is opened from its content;
+// the SHA fields are links, NOT authenticated evidence of the asserted facts.
+const PROPOSAL = 'pir-cloud-proposal-v1.json';
+const exactFields = (value, fields) => value !== null && typeof value === 'object'
+  && !Array.isArray(value) && Object.keys(value).length === fields.length
+  && fields.every(k => Object.hasOwn(value, k));
+const hex64 = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v) && !/^0+$/.test(v);
+const proposalId = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(v);
+const safeDuration = v => v === null || (count(v) && v <= 86400000);
+const safeTokens = v => v === null || (count(v) && v <= 10000000);
+const targetSet = v => Array.isArray(v) && v.length > 0 && v.length <= 8
+  && v.every(p => typeof p === 'string' && p.length <= 240 && /^[A-Za-z0-9_./-]+$/.test(p)
+    && p.split('/').every(part => part && part !== '.' && part !== '..' && !part.endsWith('.')))
+  && new Set(v.map(p => p.toLowerCase())).size === v.length;
+
+// Keep all reported quantities nullable and separate. No aggregate speed, savings,
+// quality, dispatch, or acceptance claim; this is one proposal/verification link.
+export function projectCloudProposal(r) {
+  const fields = ['schema_version', 'source_kind', 'task_id', 'attempt_id', 'base_revision',
+    'candidate_revision', 'proposal_sha256', 'allowed_paths', 'changed_paths', 'actual_model',
+    'model_identity_source_sha256', 'input_tokens', 'output_tokens', 'usage_source_sha256',
+    'proposal_wall_ms', 'verification', 'outcome', 'dispatch_authorized', 'release_evidence'];
+  if (!exactFields(r, fields) || r.schema_version !== 1 || r.source_kind !== 'manual_handoff'
+      || !proposalId(r.task_id) || !proposalId(r.attempt_id) || !sha(r.base_revision)
+      || !sha(r.candidate_revision) || /^0+$/.test(r.base_revision) || /^0+$/.test(r.candidate_revision)
+      || r.base_revision === r.candidate_revision || !hex64(r.proposal_sha256)
+      || !targetSet(r.allowed_paths) || !targetSet(r.changed_paths)
+      || !r.changed_paths.every(p => r.allowed_paths.includes(p))
+      || !(r.actual_model === null || (typeof r.actual_model === 'string'
+        && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/.test(r.actual_model) && hex64(r.model_identity_source_sha256)))
+      || (r.actual_model === null && r.model_identity_source_sha256 !== null)
+      || !safeTokens(r.input_tokens) || !safeTokens(r.output_tokens)
+      || ((r.input_tokens !== null || r.output_tokens !== null) && (r.actual_model === null || !hex64(r.usage_source_sha256)))
+      || (r.input_tokens === null && r.output_tokens === null && r.usage_source_sha256 !== null)
+      || !safeDuration(r.proposal_wall_ms) || !['accepted', 'rejected', 'blocked'].includes(r.outcome)
+      || r.dispatch_authorized !== false || r.release_evidence !== false) return unavailable();
+  const v = r.verification;
+  if (v !== null && (!exactFields(v, ['candidate_revision', 'log_sha256', 'exit_code', 'wall_ms', 'kind'])
+      || v.candidate_revision !== r.candidate_revision || !hex64(v.log_sha256)
+      || !Number.isSafeInteger(v.exit_code) || v.exit_code < 0 || v.exit_code > 255
+      || !safeDuration(v.wall_ms) || !['targeted_ci', 'full_ci'].includes(v.kind))) return unavailable();
+  if (r.outcome === 'accepted' && (v === null || v.exit_code !== 0)) return unavailable();
+  return { status: 'REPORTED_LOCAL_HANDOFF', source: PROPOSAL, source_verified: false,
+    task_id: r.task_id, attempt_id: r.attempt_id, base_revision: r.base_revision,
+    candidate_revision: r.candidate_revision, proposal_sha256: r.proposal_sha256,
+    allowed_path_count: r.allowed_paths.length, changed_path_count: r.changed_paths.length,
+    actual_model: r.actual_model, model_identity_source_sha256: r.model_identity_source_sha256,
+    input_tokens: r.input_tokens, output_tokens: r.output_tokens, usage_source_sha256: r.usage_source_sha256,
+    cost: null, proposal_wall_ms: r.proposal_wall_ms,
+    verification: v === null ? null : { kind: v.kind, candidate_revision: v.candidate_revision,
+      log_sha256: v.log_sha256, exit_code: v.exit_code, wall_ms: v.wall_ms },
+    reported_outcome: r.outcome, matched_baseline: null, dispatch_authorized: false, release_evidence: false };
+}
+
 export function readEaaEvidence(root) {
   const read = (name, validate, digest = null) => {
     try { return validate(readReceipt(root, name, digest)); } catch { return unavailable(); }
@@ -229,6 +283,7 @@ export function readEaaEvidence(root) {
     retrieval: read('eaa08-retrieval-paired-ee12981.json', retrieval),
     profile: read('eaa03-profile-3b0c371.json', profile),
     replay: read('eaa10-replay-readiness.json', replay),
+    cloud_proposal: read(PROPOSAL, projectCloudProposal),
     governor: read(GOVERNOR_RECEIPT, projectGovernorLifecycle, GOVERNOR_DIGEST),
     cpu_pilots: (() => {
       try {

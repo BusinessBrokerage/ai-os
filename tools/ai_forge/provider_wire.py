@@ -390,3 +390,74 @@ def project_cloud_preflight(*, catalog: bytes, catalog_at: datetime,
         "quota_rpd_positive_counter": daily_counter,
         "missing_prerequisites": sorted(missing),
     }
+
+
+def present_cloud_registry(*, catalog_view: bytes, endpoint_view: bytes,
+                           account_views: bytes, now: datetime) -> dict:
+    """Present normalized historical registry receipts, never reconstruct raw evidence.
+
+    Existing registry files deliberately omit raw responses and scope proofs.
+    Recompute observation age, show only pinned identities, and retain every
+    actual preflight blocker. A recent normalized row is still unverified.
+    """
+    from datetime import timezone
+    def parse(raw, limit):
+        if type(raw) is not bytes or not 0 < len(raw) <= limit:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs,
+                              parse_constant=_reject_constant)
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            return None
+
+    def observe(row, applicable):
+        missing = {"status": "UNAVAILABLE_OR_INVALID", "observed_at": None}
+        if (not applicable or not isinstance(row, dict) or row.get("status") != "HOLD"
+                or row.get("dispatch_allowed") is not False or not _utc(now)):
+            return missing
+        try:
+            stamp = row.get("observed_at")
+            if type(stamp) is not str or len(stamp) > 40:
+                return missing
+            observed = datetime.fromisoformat(stamp)
+            if observed.utcoffset() is None:
+                return missing
+            observed = observed.astimezone(timezone.utc)
+            if observed > now:
+                return missing
+            return {"status": "RECENT_UNVERIFIED" if _fresh(observed, now) else "HISTORICAL_STALE",
+                    "observed_at": observed.isoformat()}
+        except (ValueError, OverflowError, TypeError):
+            return missing
+
+    catalog = parse(catalog_view, 2 * 1024 * 1024)
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    rows = ([row for row in models if isinstance(row, dict) and row.get("provider") == "openrouter"
+             and row.get("model") == MODEL] if isinstance(models, list) and len(models) <= 4096 else [])
+    catalog_ok = bool(isinstance(catalog, dict) and catalog.get("catalog_valid") is True
+                      and type(catalog.get("schema_version")) is int and catalog["schema_version"] == 1
+                      and catalog.get("trust") == "CALLER_SUPPLIED_UNVERIFIED" and len(rows) == 1
+                      and rows[0].get("adapter") == "openrouter" and rows[0].get("active") is True
+                      and rows[0].get("dispatch_allowed") is False)
+    endpoint = parse(endpoint_view, MAX_BODY)
+    endpoint_ok = bool(isinstance(endpoint, dict) and endpoint.get("receipt_valid") is True
+                       and endpoint.get("trust") == "OBSERVATIONAL_ONLY"
+                       and endpoint.get("model") == MODEL and endpoint.get("endpoint_slug") == ENDPOINT_SLUG
+                       and endpoint.get("source_url") == ENDPOINT_METADATA_URL)
+    accounts = parse(account_views, MAX_BODY)
+    matches = ([row for row in accounts if isinstance(row, dict) and row.get("provider") == "openrouter"]
+               if isinstance(accounts, list) and len(accounts) <= 32 else [])
+    account = matches[0] if len(matches) == 1 else None
+    account_ok = bool(account is not None and account.get("receipt_valid") is True
+                      and type(account.get("schema_version")) is int and account["schema_version"] == 1
+                      and account.get("trust") == "OBSERVATIONAL_ONLY" and account.get("coverage_complete") is False)
+
+    # No raw evidence is retained in this registry. Never feed projected
+    # caller assertions back into the raw preflight as reconstructed facts.
+    result = project_cloud_preflight(catalog=b"", catalog_at=now, endpoint=b"", endpoint_at=now,
+                                     account_provider="openrouter", account=b"", account_at=now, now=now)
+    result["registry_receipts"] = {"catalog": observe(catalog, catalog_ok),
+                                   "endpoint": observe(endpoint, endpoint_ok),
+                                   "account": observe(account, account_ok)}
+    result["registry_scope"] = "NORMALIZED_OBSERVATIONS_ONLY_RAW_EVIDENCE_UNAVAILABLE"
+    return result

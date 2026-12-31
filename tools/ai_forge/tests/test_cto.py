@@ -72,6 +72,16 @@ class TestCTO(unittest.TestCase):
         self.assertFalse((self.root / ".cto").exists())
         self.assertEqual(self.cto.bootstrap().worktree_fingerprint, state.worktree_fingerprint)
 
+    def test_cloud_preflight_is_read_only_without_registry_or_engine(self) -> None:
+        before = set(self.root.rglob("*"))
+        with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")):
+            code, result = self.run_cli("cloud-preflight")
+        self.assertEqual(code, 0)  # read-only report, not a qualification exit
+        self.assertEqual(result["status"], "HOLD")
+        self.assertFalse(result["dispatch_allowed"])
+        self.assertTrue(all(v["status"] == "UNAVAILABLE_OR_INVALID" for v in result["registry_receipts"].values()))
+        self.assertEqual(set(self.root.rglob("*")), before)
+
     def test_cli_dispatch_does_not_initialize_forge_or_mutate_argv(self) -> None:
         before = sys.argv[:]
         with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")):

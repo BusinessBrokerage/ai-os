@@ -34,6 +34,11 @@ internal static class FixtureW3CNeverStartedService {
     }
     // Query-only image census has explicit completeness and count evidence.
     // Unknown counts are nullable, not silently zero. These are synthetic inputs.
+    // Current native scope is deliberately empty candidate-name snapshots only.
+    // Unsupported nonempty candidates HOLD before any process or file access.
+    internal static bool CandidateName(string name){return String.Equals(name,"fixture.exe",StringComparison.OrdinalIgnoreCase);}
+    internal static bool EmptyCandidatePair(int? first,int? second){return first==0&&second==0;}
+    internal static bool WithinCandidateCaptureDeadline(long elapsedMilliseconds){return elapsedMilliseconds>=0&&elapsedMilliseconds<2000;}
     internal sealed class Census {
         internal bool Complete;
         internal string Image,ImageIdentity;
