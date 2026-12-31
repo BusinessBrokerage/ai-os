@@ -121,6 +121,21 @@ def _session_config():
                           ('tool.use','mcp.use','skill.use','plugin.use','websearch.use')]}
 
 
+_PRIVATE_ENV_FOLDERS = (('HOME','home'), ('XDG_CONFIG_HOME','xdg-config'),
+                        ('XDG_DATA_HOME','xdg-data'), ('XDG_CACHE_HOME','xdg-cache'),
+                        ('XDG_STATE_HOME','xdg-state'), ('TMPDIR','tmp'),
+                        ('XDG_RUNTIME_DIR','xdg-runtime'))
+
+
+def _fixture_environment(root):
+    env = {'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'TERM':'dumb',
+           'OPENCODE_CONFIG':str(root/'config'/'opencode.json'), 'OPENCODE_CONFIG_DIR':str(root/'config'),
+           'OPENCODE_DISABLE_AUTOUPDATE':'true', 'OPENCODE_DISABLE_LSP':'true',
+           'OPENCODE_DISABLE_DEFAULT_PLUGINS':'true'}
+    env.update((key,str(root/name)) for key,name in _PRIVATE_ENV_FOLDERS)
+    return env
+
+
 def _prepare(root, create_session=False):
     root.chmod(0o711)
     runtime = root/'opencode'
@@ -133,22 +148,178 @@ def _prepare(root, create_session=False):
     config = config_dir/'opencode.json'
     config.write_text(json.dumps(_session_config() if create_session else _config()), encoding='utf-8')
     config.chmod(0o444)
-    env = {'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'TERM':'dumb',
-           'OPENCODE_CONFIG':str(config), 'OPENCODE_CONFIG_DIR':str(config_dir),
-           'OPENCODE_DISABLE_AUTOUPDATE':'true', 'OPENCODE_DISABLE_LSP':'true',
-           'OPENCODE_DISABLE_DEFAULT_PLUGINS':'true'}
-    for key, name in [('HOME','home'), ('XDG_CONFIG_HOME','xdg-config'),
-                      ('XDG_DATA_HOME','xdg-data'), ('XDG_CACHE_HOME','xdg-cache'),
-                      ('XDG_STATE_HOME','xdg-state'), ('TMPDIR','tmp'),
-                      ('XDG_RUNTIME_DIR','xdg-runtime')]:
+    env = _fixture_environment(root)
+    for _, name in _PRIVATE_ENV_FOLDERS:
         folder = root/name
         folder.mkdir(mode=0o700)
         os.chown(folder, UID, UID)
-        env[key] = str(folder)
     work=root/'work'
     work.mkdir(mode=0o700)
     os.chown(work, UID, UID)
     return runtime, work, env
+
+
+def project_diagnostic_mount_flags(raw, private_root, observed_devices=None):
+    """Pure mountinfo projection, not actual path/DAC/Landlock or execution proof.
+
+    Call only from a separately approved diagnostic observer in the same mount
+    namespace, after independently verifying direct existing root/temp paths.
+    No path, source name, mount ID or parser exception is exported.
+    """
+    keys = ('private_root', 'private_tmp', 'system_tmp')
+    unknown = {key: {'exec_by_mount_flags': None, 'write_by_mount_flags': None} for key in keys}
+    result = {'status': 'UNKNOWN', 'mount_flags': unknown, 'path_identity_verified': False,
+              'native_execution_verified': False, 'dispatch_allowed': False}
+    def decode_path(value):
+        if re.search(r'\\(?!040|011|012|134)', value):
+            raise ValueError('unknown mount escape')
+        value = re.sub(r'\\(040|011|012|134)', lambda m: chr(int(m[1], 8)), value)
+        if not value.startswith('/') or (value != '/' and any(p in ('', '.', '..') for p in value[1:].split('/'))):
+            raise ValueError('noncanonical mount path')
+        return value
+    def options(value):
+        values = value.split(',')
+        if (not values or any(not v for v in values) or len(values) != len(set(values))
+                or len({'ro', 'rw'} & set(values)) != 1 or {'exec', 'noexec'} <= set(values)):
+            raise ValueError('ambiguous mount options')
+        return set(values)
+    def under(path, mount):
+        return mount == '/' or path == mount or path.startswith(mount + '/')
+    try:
+        if (type(private_root) is not str or not re.fullmatch(r'/tmp/eaa-acp-[0-9a-f]{16}', private_root)
+                or type(raw) is not bytes or not 0 < len(raw) <= 1024*1024 or not raw.endswith(b'\n')
+                or any(c < 32 and c != 10 or c == 127 for c in raw)):
+            return result
+        lines = raw.decode('utf-8', errors='strict')[:-1].split('\n')
+        if len(lines) > 4096:
+            return result
+        mounts = {}
+        for line in lines:
+            if not line or len(line) > 16384 or line.count(' - ') != 1:
+                return result
+            left, right = (part.split(' ') for part in line.split(' - '))
+            if (len(left) < 6 or len(right) != 3 or any(not f for f in left+right)
+                    or not all(re.fullmatch(r'[1-9][0-9]{0,9}', f) for f in left[:2])
+                    or left[0] == left[1] or left[0] in mounts
+                    or not re.fullmatch(r'[0-9]{1,10}:[0-9]{1,10}', left[2])):
+                return result
+            decode_path(left[3])  # filesystem root (not necessarily namespace root)
+            point = decode_path(left[4])
+            opts, superopts = options(left[5]), options(right[2])
+            mounts[left[0]] = (left[1], point, opts, superopts, left[2])
+        values = {}
+        for key, path in zip(keys, (private_root, private_root+'/tmp', '/tmp')):
+            matches = [(ident, row) for ident, row in mounts.items() if under(path, row[1])]
+            # A stacked mount anywhere on the target's ancestry could hide a
+            # more-specific child mount. Do not guess visibility/order.
+            if (not matches or len({row[1] for _, row in matches}) != len(matches)
+                    or sum(row[1] == '/' for _, row in matches) != 1):
+                return result
+            ident, selected = max(matches, key=lambda pair: len(pair[1][1]))
+            # Check every relevant parent link reaches the sole namespace root;
+            # a root's parent may be outside the visible namespace.
+            for identity, row in matches:
+                seen = {identity}
+                while row[1] != '/':
+                    parent = row[0]
+                    if parent in seen or parent not in mounts:
+                        return result
+                    seen.add(parent)
+                    above = mounts[parent]
+                    if above[1] == row[1] or not under(row[1], above[1]):
+                        return result
+                    row = above
+                # Device equality alone cannot disambiguate same-device bind
+                # mounts. Selected ancestry must contain every relevant prefix;
+                # a skipped prefix may be hidden by an overmount.
+                if identity == ident and seen != {mount_id for mount_id, _ in matches}:
+                    return result
+            if observed_devices is not None and (type(observed_devices) is not dict or set(observed_devices)!=set(keys) or observed_devices[key]!=selected[4]):
+                return result
+            opts, superopts = selected[2:4]
+            values[key] = {'exec_by_mount_flags': 'noexec' not in opts and 'noexec' not in superopts,
+                           'write_by_mount_flags': 'rw' in opts and 'rw' in superopts}
+        return {**result, 'status': 'MOUNT_FLAGS_ONLY', 'mount_flags': values}
+    except (ValueError, UnicodeError):
+        return result
+
+
+MOUNT_DIAGNOSTIC_OPT_IN = 'AIOS_EAA_MOUNT_DIAGNOSTIC'
+MOUNT_DIAGNOSTIC_MARKER = 'ONE_OFFLINE_MOUNT_OBSERVATION_ONLY'
+
+
+def _require_mount_diagnostic_guest():
+    # No ACP opt-in on this mode: ordinary native ACP entrypoints remain denied.
+    from tools.ai_forge.tests.test_governor_lifecycle import _require_isolated_guest
+    from tools.ai_forge.tests.test_eaa_opencode_native import OPT_IN as ACP_OPT_IN
+    if (os.environ.get(MOUNT_DIAGNOSTIC_OPT_IN) != MOUNT_DIAGNOSTIC_MARKER
+            or any(os.environ.get(key) for key in (ACP_OPT_IN, NATIVE_OPT_IN, SESSION_OPT_IN,
+                    OFFER_OPT_IN, DENY_TEXT_OPT_IN, 'AIOS_EAA_NATIVE_WRITE_SCOPE'))):
+        raise RuntimeError('separate read-only diagnostic authorization required')
+    _require_isolated_guest()
+
+
+def _observe_existing_mount_diagnostic(private_root):
+    """Existing prepared fixture only; no mkdir, writes, worker or network."""
+    if type(private_root) is not str or not re.fullmatch(r'/tmp/eaa-acp-[0-9a-f]{16}',private_root):
+        raise ValueError('invalid fixed diagnostic scope')
+    flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+    names=('/', 'tmp', private_root.rsplit('/',1)[1], 'tmp')
+    handles=[]
+    def identity(info):
+        if not stat.S_ISDIR(info.st_mode) or info.st_ino<=0:
+            raise RuntimeError('direct diagnostic directory required')
+        return (info.st_dev,info.st_ino,info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode))
+    def read_mounts():
+        with open('/proc/self/mountinfo','rb') as stream:
+            return stream.read(1024*1024+1)
+    try:
+        for name in names:
+            handles.append(os.open(name,flags,**({'dir_fd':handles[-1]} if handles else {})))
+        saved=[identity(os.fstat(fd)) for fd in handles]
+        if (len({i[:2] for i in saved})!=4 or saved[0][2]!=0 or saved[1][2]!=0 or not saved[1][4]&stat.S_ISVTX
+                or saved[2][2:]!=(0,0,0o711) or saved[3][2:]!=(UID,UID,0o700)):
+            raise RuntimeError('unexpected diagnostic directory metadata')
+        def recheck():
+            for i,fd in enumerate(handles):
+                named=os.stat(names[i],follow_symlinks=False,**({'dir_fd':handles[i-1]} if i else {}))
+                if identity(os.fstat(fd))!=saved[i] or identity(named)!=saved[i]:
+                    raise RuntimeError('diagnostic directory changed')
+        recheck(); first=read_mounts(); recheck(); second=read_mounts(); recheck()
+        if first!=second:
+            raise RuntimeError('mount snapshot changed')
+        def device(index):
+            return f'{os.major(saved[index][0])}:{os.minor(saved[index][0])}'
+        devices={'private_root':device(2),'private_tmp':device(3),'system_tmp':device(1)}
+        result=project_diagnostic_mount_flags(first,private_root,devices)
+        planned=_fixture_environment(Path(private_root))
+        # Do not export ambient environment or the planned path values. This
+        # describes the actual shared source projection, not a worker env.
+        result.update(path_identity_verified=True, planned_environment={
+            'tmpdir_matches_private_tmp':planned.get('TMPDIR')==private_root+'/tmp',
+            'bun_tmpdir_present':'BUN_TMPDIR' in planned,
+            'worker_environment_observed':False}, diagnostic_only=True)
+        return result
+    finally:
+        for fd in reversed(handles):
+            os.close(fd)
+
+
+def mount_diagnostic_main(argv):
+    """Explicit read-only entry for an already-prepared offline guest."""
+    # A missing/invalid guard, root, mount observation or cleanup yields HOLD.
+    try:
+        if len(argv)!=2 or argv[0]!='--mount-diagnostic-only':
+            raise ValueError('diagnostic scope required')
+        _require_mount_diagnostic_guest()
+        result=_observe_existing_mount_diagnostic(argv[1])
+        result['decision']='HOLD'
+        print(json.dumps(result,sort_keys=True),flush=True)
+        return 0 if result['status']=='MOUNT_FLAGS_ONLY' else 1
+    except (OSError,ValueError,RuntimeError,AttributeError):
+        print(json.dumps({'status':'UNKNOWN','decision':'HOLD','diagnostic_only':True,
+                          'native_execution_verified':False,'dispatch_allowed':False}),flush=True)
+        return 1
 
 
 def _require_headroom():
@@ -597,6 +768,110 @@ class NativeControllerTests(unittest.TestCase):
             launch.assert_not_called()
             mkdir.assert_not_called()
 
+    def test_diagnostic_mount_flags_are_exact_bounded_and_non_authorizing(self):
+        root='/tmp/eaa-acp-0123456789abcdef'
+        row0=b'10 1 8:1 / / rw,relatime - ext4 /dev/vda rw\n'
+        row1=b'20 10 0:42 / /tmp rw,noexec - tmpfs tmpfs rw\n'
+        row2=('30 20 8:1 /fixture '+root+' rw,relatime - ext4 /dev/vda rw\n').encode()
+        row3=('40 30 8:1 /fixture/sub '+root+'/tmp ro,noexec - ext4 /dev/vda rw\n').encode()
+        good=project_diagnostic_mount_flags(row0+row1+row2+row3,root)
+        self.assertEqual(good['status'],'MOUNT_FLAGS_ONLY')
+        self.assertEqual(good['mount_flags'],{'private_root':{'exec_by_mount_flags':True,'write_by_mount_flags':True},
+            'private_tmp':{'exec_by_mount_flags':False,'write_by_mount_flags':False},
+            'system_tmp':{'exec_by_mount_flags':False,'write_by_mount_flags':True}})
+        self.assertFalse(good['path_identity_verified']); self.assertFalse(good['native_execution_verified']); self.assertFalse(good['dispatch_allowed'])
+        devices={'private_root':'8:1','private_tmp':'8:1','system_tmp':'0:42'}
+        self.assertEqual(project_diagnostic_mount_flags(row0+row1+row2+row3,root,devices),good)
+        # All paths still use the same device IDs, but selected mount ancestry
+        # skips a more general visible prefix. Never guess which mount is live.
+        skipped_parent = (row0+row1+row2+row3.replace(b'40 30',b'40 20'))
+        self.assertEqual(project_diagnostic_mount_flags(skipped_parent,root,devices)['status'],'UNKNOWN')
+        same_device_tmp = row1.replace(b'0:42',b'8:1')
+        same_devices = dict(devices,system_tmp='8:1')
+        skipped_tmp = row0+same_device_tmp+row2.replace(b'30 20',b'30 10')+row3
+        result=project_diagnostic_mount_flags(skipped_tmp,root,same_devices)
+        self.assertEqual(result['status'],'UNKNOWN')
+        self.assertFalse(result['dispatch_allowed'])
+        devices['private_tmp']='0:42'
+        self.assertEqual(project_diagnostic_mount_flags(row0+row1+row2+row3,root,devices)['status'],'UNKNOWN')
+        self.assertNotIn(root,json.dumps(good)); self.assertNotIn('/dev/vda',json.dumps(good))
+        # Mount prefix boundary, and valid encoded unrelated mount path.
+        siblings=b'50 20 8:1 /fixture /tmp/other\\040name rw - ext4 /dev/vda rw\n'
+        siblings+=('60 20 8:1 /fixture '+root+'-other ro,noexec - ext4 /dev/vda ro\n').encode()
+        self.assertEqual(project_diagnostic_mount_flags(row0+row1+row2+row3+siblings,root),good)
+        self.assertEqual(project_diagnostic_mount_flags(row0+row1,root)['mount_flags']['private_tmp'],good['mount_flags']['system_tmp'])
+        # Read-only superblock cannot be made writable by a per-mount rw flag.
+        self.assertFalse(project_diagnostic_mount_flags(row0.replace(b'/dev/vda rw',b'/dev/vda ro'),root)['mount_flags']['private_tmp']['write_by_mount_flags'])
+        for bad in (None,b'',row0[:-1], row0+b'\n', row0+b'x'*(1024*1024),row0.replace(b'rw,relatime',b'rw,ro'),
+                    row0.replace(b'rw,relatime',b'rw,exec,noexec'),row0.replace(b'8:1',b'bad'),row0.replace(b'/dev/vda',b'\xff'),
+                    row0+row1+row1,row0+row1+row2+row2.replace(b'30 20',b'31 30'),row0+row2,
+                    row0+row1+row2.replace(b'30 20',b'30 999'),row1,row0+row1.replace(b'/tmp ',b'/tmp\\999 '),
+                    row0+row1.replace(b'/tmp ',b'/tmp/../tmp '),row0+row1.replace(b'20 10',b'20 20')):
+            with self.subTest(kind=type(bad).__name__):
+                unknown=project_diagnostic_mount_flags(bad,root)
+                self.assertEqual(unknown['status'],'UNKNOWN')
+                self.assertTrue(all(v is None for fields in unknown['mount_flags'].values() for v in fields.values()))
+                self.assertFalse(unknown['dispatch_allowed'])
+        for bad_path in ('/tmp','/tmp/eaa-acp-0123456789abcdef/../other','/tmp/eaa-acp-denied-0123456789abcdef',None):
+            self.assertEqual(project_diagnostic_mount_flags(row0,bad_path)['status'],'UNKNOWN')
+
+    def test_mount_diagnostic_entry_guard_and_shared_environment_no_launch(self):
+        root='/tmp/eaa-acp-0123456789abcdef'
+        planned=_fixture_environment(Path(root))
+        self.assertEqual(planned['TMPDIR'],str(Path(root)/'tmp'))
+        self.assertNotIn('BUN_TMPDIR',planned)
+        with (patch.dict(os.environ,{},clear=True),patch(__name__+'._observe_existing_mount_diagnostic') as observe,
+              patch.object(subprocess,'Popen') as launch,patch.object(Path,'mkdir') as mkdir,
+              patch('builtins.print')):
+            self.assertEqual(mount_diagnostic_main(['--mount-diagnostic-only',root]),1)
+            observe.assert_not_called(); launch.assert_not_called(); mkdir.assert_not_called()
+        for conflict in (NATIVE_OPT_IN,SESSION_OPT_IN,OFFER_OPT_IN,DENY_TEXT_OPT_IN,'AIOS_EAA_NATIVE_WRITE_SCOPE','AIOS_EAA_OPENCODE_FIXTURE'):
+            with (patch.dict(os.environ,{MOUNT_DIAGNOSTIC_OPT_IN:MOUNT_DIAGNOSTIC_MARKER,conflict:'yes'},clear=True),
+                  patch(__name__+'._observe_existing_mount_diagnostic') as observe,patch('builtins.print')):
+                self.assertEqual(mount_diagnostic_main(['--mount-diagnostic-only',root]),1)
+                observe.assert_not_called()
+        result={'status':'MOUNT_FLAGS_ONLY','dispatch_allowed':False,'native_execution_verified':False}
+        with (patch(__name__+'._require_mount_diagnostic_guest') as guard,
+              patch(__name__+'._observe_existing_mount_diagnostic',return_value=result) as observe,
+              patch.object(subprocess,'Popen') as launch,patch.object(Path,'mkdir') as mkdir,patch('builtins.print') as report):
+            self.assertEqual(mount_diagnostic_main(['--mount-diagnostic-only',root]),0)
+            guard.assert_called_once_with();observe.assert_called_once_with(root)
+            launch.assert_not_called();mkdir.assert_not_called()
+            self.assertEqual(json.loads(report.call_args.args[0])['decision'],'HOLD')
+            self.assertNotIn(root,report.call_args.args[0])
+
+    def test_mount_diagnostic_observer_retains_paths_and_rejects_replacement(self):
+        from types import SimpleNamespace
+        from io import BytesIO
+        root='/tmp/eaa-acp-0123456789abcdef'
+        mounts=b'10 1 8:1 / / rw - ext4 /dev/vda rw\n'
+        def info(i):
+            mode=(0o755,0o1777,0o711,0o700)[i]
+            return SimpleNamespace(st_mode=stat.S_IFDIR|mode,st_dev=8,st_ino=100+i,st_uid=UID if i==3 else 0,st_gid=UID if i==3 else 0)
+        names=('/', 'tmp', root.rsplit('/',1)[1], 'tmp')
+        def named(name,**kw):
+            i=kw.get('dir_fd',9)-9
+            self.assertEqual(name,names[i]);self.assertFalse(kw['follow_symlinks'])
+            return info(i)
+        with (patch.object(os,'O_DIRECTORY',1,create=True),patch.object(os,'O_NOFOLLOW',2,create=True),
+              patch.object(os,'O_CLOEXEC',4,create=True),patch.object(os,'major',return_value=8,create=True),
+              patch.object(os,'minor',return_value=1,create=True),patch.object(os,'open',side_effect=[10,11,12,13]) as opened,
+              patch.object(os,'fstat',side_effect=lambda fd: info(fd-10)),patch.object(os,'stat',side_effect=named),
+              patch.object(os,'close') as closed,patch('builtins.open',side_effect=[BytesIO(mounts),BytesIO(mounts)]),
+              patch.object(subprocess,'Popen') as launch):
+            result=_observe_existing_mount_diagnostic(root)
+            self.assertEqual(result['status'],'MOUNT_FLAGS_ONLY')
+            self.assertTrue(result['path_identity_verified'])
+            self.assertFalse(result['planned_environment']['worker_environment_observed'])
+            self.assertEqual([x.args[0] for x in opened.call_args_list],list(names))
+            self.assertEqual([x.args[0] for x in closed.call_args_list],[13,12,11,10]);launch.assert_not_called()
+        with (patch.object(os,'O_DIRECTORY',1,create=True),patch.object(os,'O_NOFOLLOW',2,create=True),
+              patch.object(os,'O_CLOEXEC',4,create=True),patch.object(os,'open',side_effect=[10,11,12,13]),
+              patch.object(os,'fstat',side_effect=lambda fd: info(fd-10)),patch.object(os,'stat',return_value=info(3)),
+              patch.object(os,'close') as closed,patch('builtins.open') as mounts_read):
+            with self.assertRaises(RuntimeError):_observe_existing_mount_diagnostic(root)
+            mounts_read.assert_not_called();self.assertEqual([x.args[0] for x in closed.call_args_list],[13,12,11,10])
+
     def test_guest_headroom_missing_duplicate_and_low_block(self):
         with patch.object(Path,'read_text',return_value='MemAvailable: 655360 kB'+chr(10)):
             _require_headroom()
@@ -722,3 +997,7 @@ class NativeSessionFixture(unittest.TestCase):
         self.assertFalse(receipt['prompt_sent'])
         self.assertFalse(receipt['tool_permissions_verified'])
         self.assertEqual(receipt['request_count'],2)
+
+
+if __name__ == '__main__':
+    raise SystemExit(mount_diagnostic_main(sys.argv[1:]))
