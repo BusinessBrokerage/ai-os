@@ -2,9 +2,9 @@
 // This fixed role-only fixture launches at most the ordinary actor and one
 // elevated observation bootstrap. No account/service/stage operation or
 // inference dispatch. Existing legacy entrypoint is not selected by this wmain.
-#define wmain aios_legacy_control_compile_only
+#define AIOS_W3B_NO_LEGACY_ENTRY
 #include "windows_service_w3b_native_sampling_parent_candidate.cpp"
-#undef wmain
+#undef AIOS_W3B_NO_LEGACY_ENTRY
 #include "windows_service_w3b_obs8_native_transport.hpp"
 #include "windows_service_w3b_obs8_high_controller.hpp"
 namespace obs8_native {

@@ -99,11 +99,13 @@ static wstring ascii_manifest(HANDLE h){
 static wstring field(const wstring &text,size_t &pos,const wchar_t *prefix,size_t length){
     const wstring label(prefix);req(text.compare(pos,label.size(),label)==0);pos+=label.size();req(pos+length<text.size()&&text[pos+length]==L'\n');wstring value=text.substr(pos,length);req(lower_hex(value,length));pos+=length+1;return value;
 }
+#if !defined(AIOS_W3B_NO_LEGACY_ENTRY) && !defined(AIOS_W3B_ARTIFACT_PRIMITIVES_ONLY)
 static fixed_scope parse_manifest(const wstring& text,const wstring& drive,const wstring& run,const wstring& manifest,const wstring& boot){
     const wstring magic=L"AIOS_GOVERNOR_W3B_STAGE_ONLY_V2\n";req(text.compare(0,magic.size(),magic)==0);size_t pos=magic.size();fixed_scope s{};s.drive=drive;
     s.run=field(text,pos,L"run ",32);s.controller_sha=field(text,pos,L"stage_control_sha256 ",64);s.fixture_sha=field(text,pos,L"fixture_sha256 ",64);s.bootstrap_sha=field(text,pos,L"bootstrap_sha256 ",64);s.manifest_sha=manifest;
     req(pos==text.size()&&s.valid()&&s.run==run&&s.bootstrap_sha==boot);return s;
 }
+#endif
 static void exact_inventory(const wstring& folder,std::set<wstring> expected){
     WIN32_FIND_DATAW data{};HANDLE search=FindFirstFileW((folder+L"\\*").c_str(),&data);req(good(search));
     try{do{wstring n=data.cFileName;if(n==L"."||n==L"..")continue;req(expected.erase(n)==1);}while(FindNextFileW(search,&data));req(GetLastError()==ERROR_NO_MORE_FILES&&expected.empty());}catch(...){FindClose(search);throw;}req(FindClose(search)!=0);
@@ -114,6 +116,7 @@ static wstring system_drive(){
 }
 // Sampling canary only: keep empty protected TEMP under the same retained
 // Program Files ancestor, never weaken ProgramData ACL requirements.
+#if !defined(AIOS_W3B_NO_LEGACY_ENTRY) && !defined(AIOS_W3B_ARTIFACT_PRIMITIVES_ONLY)
 static wstring sampling_temp(const fixed_scope& s){wstring out;req(w3b_sampling_protocol::normal_temp_path(s,out));return out;}
 class prepared_bundle {
     fixed_scope scope;std::vector<pin> ancestors;pin manifest,controller,fixture,boot,temp;
@@ -132,9 +135,12 @@ public:
         for(const auto &a:ancestors)a.verify();manifest.verify();controller.verify();fixture.verify();boot.verify();temp.verify();
     }
 };
+#endif
 }
+#if !defined(AIOS_W3B_ARTIFACT_PRIMITIVES_ONLY)
 #include "windows_service_w3b_native_prepare_identity.hpp"
 #include "windows_service_w3b_native_sampling_parent.hpp"
+#ifndef AIOS_W3B_NO_LEGACY_ENTRY
 int wmain(int argc,wchar_t**argv){
     if(argc<2||!native_prepare_protocol::mode(argc,argv[1]))return 2;
     try{startup_native::req(SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)!=0);
@@ -144,3 +150,5 @@ int wmain(int argc,wchar_t**argv){
         return 2;
     }catch(...){return 47;}
 }
+#endif // AIOS_W3B_NO_LEGACY_ENTRY
+#endif // AIOS_W3B_ARTIFACT_PRIMITIVES_ONLY

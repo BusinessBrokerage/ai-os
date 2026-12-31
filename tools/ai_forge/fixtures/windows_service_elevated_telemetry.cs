@@ -37,18 +37,11 @@ internal static class FixtureElevatedTelemetry {
     }
 
     internal static uint ParseIntegrity(IntPtr data,uint used){
-        Check(data!=IntPtr.Zero&&used>=IntPtr.Size+12&&used<=4096);
-        IntPtr sid=Marshal.ReadIntPtr(data);
-        ulong start=unchecked((ulong)data.ToInt64()),addr=unchecked((ulong)sid.ToInt64());
-        Check(addr>=start);
-        ulong offset=addr-start;
-        Check(offset>=(ulong)Marshal.SizeOf(typeof(Label))&&offset<=used-12u&&offset%4==0);
-        Check(Marshal.ReadByte(sid,0)==1&&Marshal.ReadByte(sid,1)==1);
-        for(int i=2;i<7;i++)Check(Marshal.ReadByte(sid,i)==0);
-        Check(Marshal.ReadByte(sid,7)==16);
-        return unchecked((uint)Marshal.ReadInt32(sid,8));
+        // Legacy API retained; share exact read-only token validation with
+        // normal actor builds that exclude this elevated telemetry worker.
+        try{return FixtureTokenGroups.ParseIntegrity(data,used);}
+        catch(InvalidOperationException){throw new InvalidOperationException("W2 telemetry HOLD");}
     }
-    [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Sid; public uint Attributes; }
     static uint Integrity(IntPtr token){
         uint length;Check(!GetTokenInformation(token,25,IntPtr.Zero,0,out length)&&
             Marshal.GetLastWin32Error()==122&&length>=IntPtr.Size+12&&length<=4096);

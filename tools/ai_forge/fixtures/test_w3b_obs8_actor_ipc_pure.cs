@@ -1,6 +1,7 @@
 // Pure helpers only. Never invoke Exchange, native APIs or actual actor/watchdog.
 using System;
 using System.Text;
+using System.Runtime.InteropServices;
 using I=FixtureW3BObs8ActorIpcDraft;
 using G=FixtureW3BStageObservationGate;
 using R=NormalSamplingActorDraft.RequestSnapshot;
@@ -39,6 +40,19 @@ internal static class W3BObs8ActorIpcPure {
         bad=begin();Poison(bad,()=>bad.AcceptChallenge(Raw(challengeFrame.Replace("\n","\r\n"))));bad=begin();Poison(bad,()=>bad.AcceptChallenge(Raw(challengeFrame.Replace(" 10 "," 13 "))));
     }
     static string[] Changed(string[] input,int index,string value){string[] other=(string[])input.Clone();other[index]=value;return other;}
+    static void IntegrityShape(){
+        // Synthetic returned TOKEN_MANDATORY_LABEL buffer only. No token API.
+        IntPtr data=Marshal.AllocHGlobal(64);
+        try{
+            for(int i=0;i<64;i++)Marshal.WriteByte(data,i,0);int offset=IntPtr.Size==8?16:8;uint used=(uint)(offset+12);IntPtr sid=IntPtr.Add(data,offset);
+            Marshal.WriteIntPtr(data,sid);Marshal.WriteByte(sid,0,1);Marshal.WriteByte(sid,1,1);Marshal.WriteByte(sid,7,16);Marshal.WriteInt32(sid,8,8192);
+            Check(FixtureTokenGroups.ParseIntegrity(data,used)==8192);Marshal.WriteInt32(sid,8,12288);Check(FixtureTokenGroups.ParseIntegrity(data,used)==12288);
+            Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used-1));Reject(()=>FixtureTokenGroups.ParseIntegrity(data,4097));Reject(()=>FixtureTokenGroups.ParseIntegrity(IntPtr.Zero,used));
+            Marshal.WriteByte(sid,7,15);Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));Marshal.WriteByte(sid,7,16);
+            Marshal.WriteByte(sid,1,2);Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));Marshal.WriteByte(sid,1,1);
+            Marshal.WriteIntPtr(data,IntPtr.Add(data,4));Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));Marshal.WriteIntPtr(data,IntPtr.Add(data,63));Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));Marshal.WriteIntPtr(data,IntPtr.Zero);Reject(()=>FixtureTokenGroups.ParseIntegrity(data,used));
+        }finally{Marshal.FreeHGlobal(data);}
+    }
     static int Main(){
         string run=new string('a',32),manifest=new string('b',64),sid="S-1-5-21-1-2-3-1001",nonce=(100).ToString("x64");
         var binding=new G.Binding(run,manifest,new G.Pin(10,100,2,sid,new string('c',64),false),new G.Pin(11,101,2,sid,new string('d',64),false),new G.Pin(12,102,2,sid,new string('c',64),true));
@@ -60,6 +74,10 @@ internal static class W3BObs8ActorIpcPure {
         string[] args={"--obs8-actor",run,manifest,new string('d',64),new string('c',64),"10","100","2",sid};
         var parsed=E.Parse(args);Check(parsed.Run==run&&parsed.ManifestSha==manifest&&parsed.ParentPid==10&&parsed.ParentBirth==100&&parsed.Session==2&&parsed.Sid==sid);
         Reject(()=>E.Parse(null));Reject(()=>E.Parse(new string[10]));Reject(()=>E.Parse(Changed(args,0,"--normal-sampling")));Reject(()=>E.Parse(Changed(args,2,new string('0',64))));Reject(()=>E.Parse(Changed(args,5,"4294967296")));Reject(()=>E.Parse(Changed(args,6,"0100")));Reject(()=>E.Parse(Changed(args,7,"0")));Reject(()=>E.Parse(Changed(args,8,"S-1-5-21-1-2-3-01001")));
+        string temp=FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files",run);Check(temp==@"C:\Program Files\AIOSGovernorW3BOBS8Temp-"+run&&FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,temp,temp));
+        Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files\..",run));Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"\\server\Program Files",run));Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files",new string('0',32)));Reject(()=>FixtureW3BManifestV2.Obs8TempPath(@"C:\Program Files",run+"\\other"));
+        Check(!FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,null,temp)&&!FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,temp,temp+"\\")&&!FixtureW3BManifestV2.MatchesObs8TempEnvironment(temp,temp,temp.Replace("OBS8Temp","StartupTemp"))&&!FixtureW3BManifestV2.MatchesObs8TempEnvironment(@"C:\Temp",@"C:\Temp",@"C:\Temp"));
+        IntegrityShape();
         return 0;
     }
 }

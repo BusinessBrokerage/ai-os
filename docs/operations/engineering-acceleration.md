@@ -1529,3 +1529,30 @@ coverage are always false. No new provider calls or model authority.
 
 PIR task.route and verify.command only; actual latency, token usage, RAM/VRAM
 peaks and native qualification remain unmeasured for these changes.
+
+
+### Research delta review: next measurable increments (2026-12-31)
+
+The planner reconciliation above remains current; no replacement scheduler or
+planner rewrite is proposed. Ranked follow-ups after the canary critical path:
+
+1. **Studio, failure-inclusive benchmark**: retain the strict PASS-only
+   comparability gate in `tools/ai_forge/bench_parallel.py`; add a separate
+   observational summary counting every assigned episode, including failed
+   attempts and rework. Use matched task manifests, rotated cold/warm runs,
+   identical independent verification, end-to-end wall time, token/cost and
+   resource receipts; report N, median/P95 only where supported, verified
+   tasks/hour and critical path. No execution before admission.
+2. **Studio, advisory dependency map**: `tools/ai_forge/queue.py` currently
+   selects pending tiers without explicit prerequisite metadata; queue prose
+   carries dependencies. Validate exact task-ID edges in a reviewed sidecar
+   for the qualification subset. Unknown IDs, cycles, failed prerequisites
+   and writer conflicts HOLD. Compute deterministic ready waves and critical
+   path without adding a dispatch path or competing scheduler.
+3. **Product, interface parity**: keep the shared `hardware::plan_inference`
+   introduced by 2e66bc2. Add frozen cross-surface serialization cases for
+   battery/AC, internal/external, exact manifest revisions, UMA, missing or
+   invalid telemetry. Native boot/rollback and hardware enforcement are
+   independent gates; no inference, boot, or release claim from pure cases.
+
+All are candidates, not achieved throughput gains or new approvals.

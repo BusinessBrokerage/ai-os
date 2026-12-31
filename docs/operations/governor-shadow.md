@@ -3000,3 +3000,34 @@ Pure regression cases cover ordinary alignment, exact boundary, skip,
 regression, overflow, expiry, and stagnant clock. The ordinary candidate uses
 the identical helper and remains explicitly opt-in. Actual high-trio timing
 and other native canary gates remain UNMEASURED/HOLD.
+
+
+The corrected ordinary preflight from `e6be6a2` was run once, exit 0:
+nine of nine samples stayed within the required tick (169.5–226.2 us).
+Receipt: `obs8-ordinary-timing-aligned-20261231-0205/receipt.json`.
+This removes the observed lower-bound phase failure, not the native
+high-trio evidence gate.
+
+### OBS8 package compile and inspection controls
+
+The OBS8-specific entry excludes the legacy native entry at compile time.
+The dedicated managed actor excludes the legacy actor entry/IPC and service
+watchdog/telemetry sources; shared integrity parsing remains read-only. It
+retains a direct protected OBS8 TEMP sibling identity and exact TEMP/TMP
+environment checks, verifies ACL/emptiness around manifest reads, and never
+writes to the directory. The inert fixture has a separate explicit entry.
+
+An independent artifact-only observer checks the exact protected direct
+paths, retained identities, ACLs, single file links, manifest/artifact hashes,
+root inventory and empty TEMP. The actual runtime bundle separately enforces
+its own pinned startup image. An external artifact readback is not transport
+or process evidence. A separate exact-run absence census checks the known
+candidate basenames and stable process identities, exact SAM/SCM and three scoped pipe
+absences, and scoped historical roots; this is not a complete host inventory. Its medium
+role uses the existing query-only group and integrity parsers, never token
+duplication or WindowsPrincipal.IsInRole.
+
+These are package source/compile checks, not protected staging or native
+execution. Static PE audits do not prove managed P/Invoke or dynamic loader
+behavior. Native protected readback and controlled canary remain separately
+gated. No dispatch, release, or approval follows.

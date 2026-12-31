@@ -17,6 +17,18 @@ internal static class FixtureTokenGroups {
     static void Check(bool good){if(!good)throw new InvalidOperationException("token group observation unavailable or malformed");}
     static ulong Address(IntPtr p){return IntPtr.Size==4?unchecked((uint)p.ToInt32()):unchecked((ulong)p.ToInt64());}
 
+    // Read-only mandatory integrity SID parser, shared by medium/high role
+    // observations. The pointer must be within the returned token buffer.
+    // No elevated telemetry/watchdog dependency is needed for token query.
+    internal static uint ParseIntegrity(IntPtr data,uint used){
+        Check(data!=IntPtr.Zero&&used>=IntPtr.Size+12&&used<=4096);
+        IntPtr sid=Marshal.ReadIntPtr(data);ulong start=Address(data),addr=Address(sid);Check(addr>=start);
+        ulong offset=addr-start;Check(offset>=(ulong)Marshal.SizeOf(typeof(SidAndAttributes))&&offset<=used-12u&&offset%4==0);
+        Check(Marshal.ReadByte(sid,0)==1&&Marshal.ReadByte(sid,1)==1);
+        for(int i=2;i<7;i++)Check(Marshal.ReadByte(sid,i)==0);
+        Check(Marshal.ReadByte(sid,7)==16);return unchecked((uint)Marshal.ReadInt32(sid,8));
+    }
+
     // Native-format validation is separate from the query for adversarial
     // fixtures, and uses the returned byte count rather than allocation size.
     internal static bool ParseEnabledAdministrator(IntPtr buffer,uint used){

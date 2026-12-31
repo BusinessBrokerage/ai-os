@@ -18,7 +18,9 @@ inline obs8_scope parse_obs8_manifest(const wstring& text,const wstring& drive,c
     s.fixture_sha=field(text,pos,L"fixture_sha256 ",64);s.bootstrap_sha=field(text,pos,L"bootstrap_sha256 ",64);s.manifest_sha=manifest;
     req(pos==text.size()&&s.valid()&&s.run==run&&s.bootstrap_sha==boot);return s;
 }
-class obs8_bundle {
+// Strict retained artifact facts; no process/role/launch evidence.
+struct obs8_artifact_fact {DWORD volume,index_high,index_low,links;};
+class obs8_artifact_pins {
     obs8_scope scope; std::vector<pin> ancestors; pin manifest,controller,fixture,boot,temp;
     static obs8_scope initial(const wstring& run,const wstring& manifest,const wstring& boot){
         obs8_scope s{};s.drive=system_drive();s.run=run;s.manifest_sha=manifest;s.bootstrap_sha=boot;
@@ -26,11 +28,10 @@ class obs8_bundle {
     }
     static std::vector<pin> roots(const obs8_scope& s){std::vector<pin> v;v.emplace_back(s.drive+L"\\",true,false,false);v.emplace_back(s.drive+L"\\Program Files",true,false,true);v.emplace_back(s.directory(),true,true,false);return v;}
 public:
-    obs8_bundle(const wstring& run,const wstring& manifest_hash,const wstring& bootstrap_hash):scope(initial(run,manifest_hash,bootstrap_hash)),ancestors(roots(scope)),manifest(scope.directory()+L"\\approved-run.txt",false,true,false),controller(scope.controller(),false,true,false),fixture(scope.directory()+L"\\fixture.exe",false,true,false),boot(scope.bootstrap(),false,true,false),temp(scope.temp(),true,true,false){
+    obs8_artifact_pins(const wstring& run,const wstring& manifest_hash,const wstring& bootstrap_hash):scope(initial(run,manifest_hash,bootstrap_hash)),ancestors(roots(scope)),manifest(scope.directory()+L"\\approved-run.txt",false,true,false),controller(scope.controller(),false,true,false),fixture(scope.directory()+L"\\fixture.exe",false,true,false),boot(scope.bootstrap(),false,true,false),temp(scope.temp(),true,true,false){
         req(digest(manifest.lease.h,512)==manifest_hash);
         scope=parse_obs8_manifest(ascii_manifest(manifest.lease.h),scope.drive,run,manifest_hash,bootstrap_hash);
-        std::array<wchar_t,4096> path{};DWORD n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
-        req(n>0&&n<path.size()&&same_path(wstring(path.data(),n),scope.bootstrap()));verify();
+        verify();
     }
     const obs8_scope& pins() const{return scope;}
     void verify() const {
@@ -39,5 +40,30 @@ public:
         req(digest(manifest.lease.h,512)==scope.manifest_sha&&digest(controller.lease.h,64u*1024u*1024u)==scope.controller_sha&&digest(fixture.lease.h,4u*1024u*1024u)==scope.fixture_sha&&digest(boot.lease.h,4u*1024u*1024u)==scope.bootstrap_sha);
         for(const auto& a:ancestors)a.verify();manifest.verify();controller.verify();fixture.verify();boot.verify();temp.verify();
     }
+    std::array<obs8_artifact_fact,6> facts() const {
+        // Reobserve the exact same named and retained direct paths immediately
+        // before reporting their immutable pins. Files were independently
+        // checked for single links; directory link counts are informational.
+        verify();
+        const pin* const observe[]={&ancestors.back(),&temp,&manifest,&controller,&fixture,&boot};
+        std::array<obs8_artifact_fact,6> result{};
+        for(std::size_t i=0;i<result.size();++i){const auto& saved=observe[i]->identity;
+            result[i]={saved.dwVolumeSerialNumber,saved.nFileIndexHigh,saved.nFileIndexLow,saved.nNumberOfLinks};}
+        return result;
+    }
+};
+// Actual runtime type still requires its own image to be the independently
+// pinned startup bootstrap; external artifact observers use the distinct
+// read-only type above and cannot be passed to any runtime role.
+class obs8_bundle {
+    obs8_artifact_pins artifacts;
+    void require_own_module() const {
+        std::array<wchar_t,4096> path{};DWORD n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
+        req(n>0&&n<path.size()&&same_path(wstring(path.data(),n),artifacts.pins().bootstrap()));
+    }
+public:
+    obs8_bundle(const wstring& run,const wstring& manifest_hash,const wstring& bootstrap_hash):artifacts(run,manifest_hash,bootstrap_hash){require_own_module();artifacts.verify();}
+    const obs8_scope& pins() const{return artifacts.pins();}
+    void verify() const {require_own_module();artifacts.verify();}
 };
 }

@@ -65,18 +65,50 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
                                    cwd=temp, env=env, capture_output=True, text=True, timeout=45)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             self.assertTrue(target.is_file())
-            # No executable is linked or run; no native transport evidence.
+            # The transport unit above is object-only; no native transport evidence.
             self.assertFalse(any(Path(temp).glob("*.exe")))
             # Dedicated OBS8 candidate and optional lower-bound timing helper:
             # compile only; neither native Main is invoked here.
-            for name in ("windows_service_w3b_obs8_native_candidate.cpp", "test_w3b_obs8_ordinary_ram_timing.cpp"):
+            for name in ("windows_service_w3b_obs8_native_candidate.cpp", "test_w3b_obs8_ordinary_ram_timing.cpp",
+                         "windows_service_w3b_obs8_artifact_verify.cpp"):
                 obj = Path(temp) / (name + ".obj")
                 built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
                                         "/DUNICODE", "/D_UNICODE", "/c", str(fixtures / name), f"/Fo{obj}"],
                                        cwd=temp, env=env, capture_output=True, text=True, timeout=45)
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
                 self.assertTrue(obj.is_file())
-            # Explicit pure main, legacy wmain renamed, no native API reached.
+            # Link the actual dedicated entry with native loader hardening;
+            # static PE checks are not runtime evidence. Never execute it.
+            candidate = Path(temp) / "obs8-native.compile.exe"
+            linkmap = Path(temp) / "obs8-native.map"
+            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                                    "/guard:cf", "/Gy", "/DUNICODE", "/D_UNICODE",
+                                    str(fixtures / "windows_service_w3b_obs8_native_candidate.cpp"), f"/Fe:{candidate}",
+                                    "/link", "/DEPENDENTLOADFLAG:0x800", "/DYNAMICBASE", "/NXCOMPAT", "/Brepro", "/OPT:REF", f"/MAP:{linkmap}"],
+                                   cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            self.assertTrue(candidate.is_file())
+            self._audit_parent_imports(compiler, env, temp, candidate)
+            symbols = linkmap.read_text(encoding="utf-8", errors="strict")
+            self.assertRegex(symbols, r"\bwmain\b")
+            self.assertNotRegex(symbols, r"aios_legacy_control_compile_only|run_normal_sampling_parent")
+            # Link the separate artifact readback observer; no process launch.
+            verifier = Path(temp) / "obs8-artifacts.compile.exe"
+            built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
+                                    "/guard:cf", "/Gy", "/DUNICODE", "/D_UNICODE",
+                                    str(fixtures / "windows_service_w3b_obs8_artifact_verify.cpp"), f"/Fe:{verifier}",
+                                    "/link", "/DEPENDENTLOADFLAG:0x800", "/DYNAMICBASE", "/NXCOMPAT", "/Brepro", "/OPT:REF"],
+                                   cwd=temp, env=env, capture_output=True, text=True, timeout=45)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            dumpbin = compiler.with_name("dumpbin.exe")
+            audit = subprocess.run([str(dumpbin), "/headers", "/imports", "/loadconfig", str(verifier)],
+                                   cwd=temp, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(audit.returncode, 0, audit.stderr)
+            for expected in ("8664 machine (x64)", "PE32+", "Dynamic base", "NX compatible",
+                             "Control Flow Guard", "0800 Dependent Load Flag"):
+                self.assertIn(expected, audit.stdout)
+            self.assertNotRegex(audit.stdout, r"\b(CreateProcessW|ShellExecuteExW|CreateNamedPipeW|ConnectNamedPipe|OpenSCManagerW|NetUserAdd)\b")
+            # Explicit pure main, no native API reached.
             for name in ("test_w3b_obs8_high_pure.cpp", "test_w3b_obs8_entry_pure.cpp"):
                 pure = Path(temp) / (name + ".pure.exe")
                 built = subprocess.run([str(compiler), "/nologo", "/std:c++17", "/W4", "/WX", "/EHsc", "/MT",
@@ -106,33 +138,36 @@ class W3BNormalSamplingNativeTests(unittest.TestCase):
             checked = subprocess.run([str(pure)], cwd=temp, capture_output=True,
                                      text=True, timeout=5)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-            dumpbin = compiler.with_name("dumpbin.exe")
-            if not dumpbin.is_file():
-                self.skipTest("dumpbin unavailable; direct native import audit not observed")
-            audit = subprocess.run([str(dumpbin), "/headers", "/imports", "/loadconfig", str(native)],
-                                   cwd=temp, env=env, capture_output=True, text=True, timeout=20)
-            self.assertEqual(audit.returncode, 0, audit.stderr)
-            output = audit.stdout
-            imports = {name.lower() for name in re.findall(r"^\s+([A-Za-z0-9._-]+\.dll)\s*$", output, re.I | re.M)}
-            self.assertEqual(imports, {"advapi32.dll", "bcrypt.dll", "kernel32.dll", "shell32.dll"})
-            for expected in ("8664 machine (x64)", "PE32+", "Dynamic base", "NX compatible",
-                             "Control Flow Guard", "0800 Dependent Load Flag", "CF instrumented",
-                             "BCryptGenRandom", "CreateNamedPipeW", "ConnectNamedPipe",
-                             "CreateProcessW", "ShellExecuteExW"):
-                self.assertIn(expected, output)
-            self.assertRegex(output, r"0\s+\[\s*0\] RVA \[size\] of Delay Import Directory")
-            self.assertRegex(output, r"0\s+\[\s*0\] RVA \[size\] of COM Descriptor Directory")
-            # Direct-import audit only; not proof of behavior or absence of all
-            # dynamic resolution. Parent's two fixed launch APIs are intentional.
-            forbidden = (r"nvml\w*|_CorExeMain|_CorDllMain|CLRCreateInstance|CorBindToRuntime\w*|"
-                         r"OpenSCManager\w*|OpenService\w*|CreateService\w*|StartService\w*|"
-                         r"ChangeServiceConfig\w*|ControlService\w*|DeleteService|"
-                         r"NetUser\w*|NetLocalGroup\w*|CreateProcessAsUser\w*|CreateProcessWithLogon\w*|"
-                         r"CreateProcessWithToken\w*|VirtualAllocEx\w*|VirtualProtectEx\w*|"
-                         r"WriteProcessMemory|CreateRemoteThread\w*|NtCreateThreadEx|QueueUserAPC\w*|"
-                         r"SetThreadContext|ResumeThread|SetWindowsHookEx\w*")
-            self.assertIsNone(re.search(r"\b(?:" + forbidden + r")\b", output, re.I),
-                              "unexpected direct privileged/injection/telemetry import")
+            self._audit_parent_imports(compiler, env, temp, native)
+
+    def _audit_parent_imports(self, compiler, env, temp, native):
+        dumpbin = compiler.with_name("dumpbin.exe")
+        if not dumpbin.is_file():
+            self.skipTest("dumpbin unavailable; direct native import audit not observed")
+        audit = subprocess.run([str(dumpbin), "/headers", "/imports", "/loadconfig", str(native)],
+                               cwd=temp, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(audit.returncode, 0, audit.stderr)
+        output = audit.stdout
+        imports = {name.lower() for name in re.findall(r"^\s+([A-Za-z0-9._-]+\.dll)\s*$", output, re.I | re.M)}
+        self.assertEqual(imports, {"advapi32.dll", "bcrypt.dll", "kernel32.dll", "shell32.dll"})
+        for expected in ("8664 machine (x64)", "PE32+", "Dynamic base", "NX compatible",
+                         "Control Flow Guard", "0800 Dependent Load Flag", "CF instrumented",
+                         "BCryptGenRandom", "CreateNamedPipeW", "ConnectNamedPipe",
+                         "CreateProcessW", "ShellExecuteExW"):
+            self.assertIn(expected, output)
+        self.assertRegex(output, r"0\s+\[\s*0\] RVA \[size\] of Delay Import Directory")
+        self.assertRegex(output, r"0\s+\[\s*0\] RVA \[size\] of COM Descriptor Directory")
+        # Direct-import audit only; not proof of behavior or absence of all
+        # dynamic resolution. Parent's two fixed launch APIs are intentional.
+        forbidden = (r"nvml\w*|_CorExeMain|_CorDllMain|CLRCreateInstance|CorBindToRuntime\w*|"
+                     r"OpenSCManager\w*|OpenService\w*|CreateService\w*|StartService\w*|"
+                     r"ChangeServiceConfig\w*|ControlService\w*|DeleteService|"
+                     r"NetUser\w*|NetLocalGroup\w*|CreateProcessAsUser\w*|CreateProcessWithLogon\w*|"
+                     r"CreateProcessWithToken\w*|VirtualAllocEx\w*|VirtualProtectEx\w*|"
+                     r"WriteProcessMemory|CreateRemoteThread\w*|NtCreateThreadEx|QueueUserAPC\w*|"
+                     r"SetThreadContext|ResumeThread|SetWindowsHookEx\w*")
+        self.assertIsNone(re.search(r"\b(?:" + forbidden + r")\b", output, re.I),
+                          "unexpected direct privileged/injection/telemetry import")
 
 
 @unittest.skipUnless(os.name == "nt", "Windows Framework x64 compiler required")
@@ -167,6 +202,29 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
                                    capture_output=True, text=True, timeout=30)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             self.assertTrue(candidate.is_file())
+            # The pinned inert artifact is compile-only and never called by OBS8.
+            inert = Path(temp) / "obs8-fixture.compile.exe"
+            compiled = subprocess.run([*common, "/main:FixtureW3BObs8Inert", f"/out:{inert}",
+                                       str(fixtures / "windows_service_w3b_obs8_inert_fixture.cs")],
+                                      cwd=temp, capture_output=True, text=True, timeout=30)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            self.assertTrue(inert.is_file())
+            # Independent read-only observer: compile actual Main, run only pure Main.
+            census = fixtures / "windows_service_w3b_obs8_absence_census.cs"
+            self.assertNotIn(".IsInRole(", census.read_text(encoding="utf-8"))
+            census_exe = Path(temp) / "obs8-census.compile.exe"
+            census_pure = Path(temp) / "obs8-census.pure.exe"
+            for main, output, inputs in (
+                ("Obs8AbsenceCensus", census_exe, [census, fixtures / "windows_service_token_groups.cs"]),
+                ("Obs8AbsencePure", census_pure, [census, fixtures / "windows_service_token_groups.cs",
+                                                fixtures / "test_w3b_obs8_absence_census_pure.cs"]),
+            ):
+                built = subprocess.run([*common, f"/main:{main}", f"/out:{output}", *(str(x) for x in inputs)],
+                                       cwd=temp, capture_output=True, text=True, timeout=30)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                self.assertTrue(output.is_file())
+            checked = subprocess.run([str(census_pure)], cwd=temp, capture_output=True, text=True, timeout=5)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
             # The normal actor candidate must NEVER execute here. Harnesses
             # select explicit pure Main types and exercise only static parsers,
             # synthetic snapshots/results and invalid input before native APIs.
@@ -198,7 +256,13 @@ class W3BNormalSamplingActorTests(unittest.TestCase):
                                 "windows_service_w3b_obs8_actor_entry_draft.cs",
                             ))
                             candidate = Path(temp) / "obs8-actor.compile.exe"
-                            built = subprocess.run([*common, "/main:FixtureW3BObs8ActorEntryDraft", f"/out:{candidate}", *sources, *extra],
+                            production = [str(fixtures / name) for name in names if name not in (
+                                "windows_service_normal_sampling_actor_ipc_draft.cs",
+                                "windows_service_normal_sampling_entry_draft.cs",
+                                "windows_service_elevated_telemetry.cs",
+                                "windows_service_host_watchdog.cs",
+                            )]
+                            built = subprocess.run([*common, "/main:FixtureW3BObs8ActorEntryDraft", f"/out:{candidate}", *production, *extra[1:]],
                                                    cwd=temp, capture_output=True, text=True, timeout=30)
                             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
                             self.assertTrue(candidate.is_file())

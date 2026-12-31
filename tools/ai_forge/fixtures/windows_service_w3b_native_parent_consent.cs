@@ -73,7 +73,7 @@ internal static class FixtureW3BParentConsent {
         uint length;Check(!GetTokenInformation(token,25,IntPtr.Zero,0,out length)&&
             Marshal.GetLastWin32Error()==122&&length>=IntPtr.Size+12&&length<=4096);
         IntPtr p=Marshal.AllocHGlobal((int)length);
-        try{uint used;Check(GetTokenInformation(token,25,p,length,out used)&&used<=length);return FixtureElevatedTelemetry.ParseIntegrity(p,used);}
+        try{uint used;Check(GetTokenInformation(token,25,p,length,out used)&&used<=length);return FixtureTokenGroups.ParseIntegrity(p,used);}
         finally{Marshal.FreeHGlobal(p);}
     }
     static ulong Birth(IntPtr h,uint pid,bool live){

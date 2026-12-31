@@ -27,9 +27,11 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
     [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
     [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid folder,uint flags,IntPtr token,out IntPtr path);
     const string BA="S-1-5-32-544", SY="S-1-5-18", BU="S-1-5-32-545", AU="S-1-5-11", TI="S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-    const string LaunchPrefix="AIOSGovernorW3B-", Obs8LaunchPrefix="AIOSGovernorW3BOBS8-";
+    const string LaunchPrefix="AIOSGovernorW3B-", Obs8LaunchPrefix="AIOSGovernorW3BOBS8-", Obs8TempPrefix="AIOSGovernorW3BOBS8Temp-";
     internal readonly bool IsObs8;
     readonly List<DirectoryPin> directories=new List<DirectoryPin>();
+    DirectoryPin obs8TempPin;
+    readonly string obs8Temp;
     FilePin manifest,controllerImage,fixtureImage,bootstrapImage;
     bool disposed;
     internal readonly string Run,ImageSha256,ManifestSha256,Image,FixtureSha256,BootstrapSha256,BootstrapImage;
@@ -100,6 +102,20 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
         foreach(string path in Directory.EnumerateFileSystemEntries(directory))Check(expected.Remove(Path.GetFileName(path)),"unexpected launch sidecar");
         Check(expected.Count==0,"launch artifact missing");
     }
+    // Pure purpose-specific path/environment checks. Native construction only
+    // supplies the verified system Program Files root and manifest run here.
+    internal static string Obs8TempPath(string programFiles,string run){
+        Check(programFiles!=null&&Regex.IsMatch(programFiles,@"\A[A-Za-z]:\\Program Files\z")&&run!=null&&Regex.IsMatch(run,@"\A[0-9a-f]{32}\z")&&run!=new string('0',32),"exact OBS8 TEMP path required");
+        return programFiles+"\\"+Obs8TempPrefix+run;
+    }
+    internal static bool MatchesObs8TempEnvironment(string expected,string temp,string tmp){
+        return expected!=null&&Regex.IsMatch(expected,@"\A[A-Za-z]:\\Program Files\\"+Obs8TempPrefix+@"[0-9a-f]{32}\z")&&!expected.EndsWith(new string('0',32),StringComparison.Ordinal)&&temp!=null&&tmp!=null&&String.Equals(expected,temp,StringComparison.Ordinal)&&String.Equals(expected,tmp,StringComparison.Ordinal);
+    }
+    void VerifyObs8Temp(){
+        if(!IsObs8)return;Check(obs8TempPin!=null&&MatchesObs8TempEnvironment(obs8Temp,Environment.GetEnvironmentVariable("TEMP"),Environment.GetEnvironmentVariable("TMP")),"OBS8 TEMP environment or retained pin changed");
+        obs8TempPin.Verify();using(var entries=Directory.EnumerateFileSystemEntries(obs8Temp).GetEnumerator()){Check(!entries.MoveNext(),"OBS8 TEMP must remain empty");}
+        obs8TempPin.Verify();Check(MatchesObs8TempEnvironment(obs8Temp,Environment.GetEnvironmentVariable("TEMP"),Environment.GetEnvironmentVariable("TMP")),"OBS8 TEMP environment changed");
+    }
     static bool SameId(FI a,FI b){return a.volume==b.volume&&a.indexHigh==b.indexHigh&&a.indexLow==b.indexLow;}
     static FI Inspect(SafeFileHandle h,string path,bool directory,int bound){
         FI info;Native(!h.IsInvalid);Native(GetFileInformationByHandle(h,out info));
@@ -166,19 +182,23 @@ internal sealed class FixtureW3BManifestV2 : IDisposable {
             Check(ManifestSha256==expectedManifestHash,"reviewed manifest digest mismatch");string[] pins=ParsePurposePins(bytes,obs8);
             Run=pins[0];ImageSha256=pins[1];FixtureSha256=pins[2];BootstrapSha256=pins[3];Image=image;BootstrapImage=Path.Combine(directory,"startup-bootstrap.exe");
             Check(BootstrapSha256==expectedBootstrapHash&&Path.GetFileName(directory)==prefix+Run,"independent bootstrap/manifest run mismatch");
+            // Dedicated read-only sibling lease (no create, delete or repair).
+            // Legacy V2 manifests keep precisely their prior launch bundle.
+            if(IsObs8){obs8Temp=Obs8TempPath(programFiles,Run);obs8TempPin=new DirectoryPin(obs8Temp,true,false);VerifyObs8Temp();}
             controllerImage=new FilePin(Image,64*1024*1024);fixtureImage=new FilePin(Path.Combine(directory,"fixture.exe"),4194304);bootstrapImage=new FilePin(BootstrapImage,4194304);Verify();
         }catch{Dispose();throw;}
     }
     void VerifyDirectories(){Check(!disposed&&directories.Count>0,"protected launch leases missing");foreach(DirectoryPin p in directories)p.Verify();}
     internal void Verify(){
-        VerifyDirectories();string directory=Path.GetDirectoryName(Image);ExactLaunchSet(directory);
+        VerifyDirectories();VerifyObs8Temp();string directory=Path.GetDirectoryName(Image);ExactLaunchSet(directory);
         manifest.Verify(ManifestSha256);controllerImage.Verify(ImageSha256);fixtureImage.Verify(FixtureSha256);bootstrapImage.Verify(BootstrapSha256);
-        ExactLaunchSet(directory);VerifyDirectories();
+        ExactLaunchSet(directory);VerifyObs8Temp();VerifyDirectories();
     }
     internal static FixtureW3BManifestV2 Open(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,false);}
     // Separate purpose and protected root; source-only until an approved entry exists.
     internal static FixtureW3BManifestV2 OpenObs8(string manifestDigest,string bootstrapDigest){return new FixtureW3BManifestV2(manifestDigest,bootstrapDigest,true);}
     public void Dispose(){if(disposed)return;disposed=true;
+        if(obs8TempPin!=null)obs8TempPin.Dispose();
         if(bootstrapImage!=null)bootstrapImage.Dispose();if(fixtureImage!=null)fixtureImage.Dispose();if(controllerImage!=null)controllerImage.Dispose();if(manifest!=null)manifest.Dispose();
         for(int i=directories.Count-1;i>=0;i--)directories[i].Dispose();directories.Clear();
     }

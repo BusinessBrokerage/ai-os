@@ -9,13 +9,16 @@ static uint64_t number(const wchar_t* text){uint64_t n=0;req(text&&canonical_num
 // GetCurrentProcess() is the -1 pseudo-handle, intentionally rejected by
 // good(). Retain a genuine exact-self query/synchronize handle instead.
 static handle open_self_process(){DWORD pid=GetCurrentProcessId();handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));req(pid&&good(h.h)&&GetProcessId(h.h)==pid);return h;}
+#ifndef AIOS_W3B_NO_LEGACY_ENTRY
 static identity self_pin(const fixed_scope& scope,bool high,HANDLE self_handle){identity p{};p.pid=GetCurrentProcessId();req(good(self_handle)&&GetProcessId(self_handle)==p.pid);p.birth=process_birth(self_handle,p.pid);DWORD session=0;req(ProcessIdToSessionId(p.pid,&session)&&session>0);p.session=session;
     HANDLE raw=nullptr;req(OpenProcessToken(self_handle,TOKEN_QUERY,&raw));handle token(raw);auto user=token_blob(token.h,TokenUser);req(user.size()>=sizeof(TOKEN_USER));p.user=sid_text(bound_sid(user,reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid));
     p.path=scope.bootstrap();p.sha=scope.bootstrap_sha;p.elevated=high;p.limited=!high;p.admin_enabled=high;p.integrity=high?12288u:8192u;req(role(p,scope.bootstrap(),scope.bootstrap_sha,high));exact_role_process(self_handle,p);return p;}
 static identity peer_pin(HANDLE process,const fixed_scope& scope,const identity& own,bool high){identity p=own;p.pid=GetProcessId(process);p.birth=process_birth(process,p.pid);p.path=scope.bootstrap();p.sha=scope.bootstrap_sha;p.elevated=high;p.limited=!high;p.admin_enabled=high;p.integrity=high?12288u:8192u;req(p.pid!=own.pid);exact_role_process(process,p);return p;}
+#endif
 static void memory_margin(){MEMORYSTATUSEX m{};m.dwLength=sizeof(m);constexpr uint64_t MiB=1048576;req(GlobalMemoryStatusEx(&m)&&m.ullTotalPhys>=8192*MiB&&m.ullAvailPhys<=m.ullTotalPhys&&m.ullAvailPageFile<=m.ullTotalPageFile&&m.ullTotalPageFile>0&&m.dwMemoryLoad<=100);
     req(m.ullTotalPhys-m.ullAvailPhys<=12732*MiB&&m.ullAvailPhys>=768*MiB&&m.ullAvailPageFile>=768*MiB);}
 static std::string nonce(){std::array<unsigned char,32> bytes{};req(BCryptGenRandom(nullptr,bytes.data(),static_cast<ULONG>(bytes.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0);std::string value;const char *h="0123456789abcdef";for(auto b:bytes){value.push_back(h[b>>4]);value.push_back(h[b&15]);}return value;}
+#ifndef AIOS_W3B_NO_LEGACY_ENTRY
 static std::string fixed_prefix(const fixed_scope& s,const identity& shim,const identity& parent){std::string out;req(native_prepare_protocol::prefix(s,shim,parent,out));return out;}
 class prepare_pipe {
     const fixed_scope scope;const identity own,peer;const HANDLE self_handle,peer_handle;const bool server;handle pipe;
@@ -38,6 +41,7 @@ public:
             auto frame=read();std::string challenge;req(native_prepare_protocol::challenge(frame,fixed_prefix(scope,peer,own),challenge));req(static_cast<bool>(before_consent)&&static_cast<bool>(immediately_before_consent));before_consent();memory_margin();check();write("W3B-NATIVE-PREPARE-CONSENT"+fixed_prefix(scope,peer,own)+challenge+"\n",true,immediately_before_consent);
         }}
 };
+#endif
 // Distinct terminal HOLD outcomes. No retry or termination. An original
 // returned handle may be safely waited even if independent pinning failed,
 // but such an exit must never be reported as identity-verified.
@@ -61,7 +65,9 @@ static int retained_exit_once(HANDLE process,const identity* expected,bool& atte
 // Dedicated sampling server. Existing native prepare shim transport remains
 // separate. No generic command, thread/process start other than the fixed
 // medium actor, child offer or replay.
+#ifndef AIOS_W3B_NO_LEGACY_ENTRY
 static wstring sampling_pipe_name(const fixed_scope& s){return L"\\\\.\\pipe\\aios-w3b-sampling-"+s.run;}
+#endif
 static wstring sampling_sddl(const identity& own){
     // Medium filtered token cannot require Administrators ownership. Exact
     // normal user owns this local pipe; access is bound separately to actual
@@ -84,6 +90,7 @@ static void sampling_acl(HANDLE pipe,const identity& own){
         req(aa->AceSize>=sizeof(ACCESS_ALLOWED_ACE)&&aa->AceSize==bb->AceSize&&std::memcmp(a,b,aa->AceSize)==0);
     }
 }
+#ifndef AIOS_W3B_NO_LEGACY_ENTRY
 static handle new_sampling_server(const fixed_scope& s,const identity& own){
     PSECURITY_DESCRIPTOR sd=nullptr;wstring sddl=sampling_sddl(own);
     req(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,&sd,nullptr));
@@ -118,6 +125,7 @@ static identity actor_pin(HANDLE process,const fixed_scope& s,const identity& ow
     actor.birth=process_birth(process,actor.pid);actor.path=s.controller();actor.sha=s.controller_sha;
     req(actor.birth>=own.birth&&role(actor,s.controller(),s.controller_sha,false));exact_role_process(process,actor);return actor;
 }
+#endif
 // QPC is the same monotonic clock family used by the actor Stopwatch.
 // Floor transfer start/end pin, ceil transfer finish/action observation;
 // avoid optimistic GetTickCount64 resolution and arithmetic overflow.
@@ -130,6 +138,7 @@ static sampling_time sampling_now(){
     req(whole<=UINT64_MAX-fraction/f);uint64_t floor=whole+fraction/f;
     req(fraction%f==0||floor<UINT64_MAX);return sampling_time{floor,floor+(fraction%f?1u:0u)};
 }
+#ifndef AIOS_W3B_NO_LEGACY_ENTRY
 static bool sampling_within(uint64_t start){const uint64_t now=sampling_now().ceil_ms;return now>=start&&now-start<5000;}
 class sampling_server {
     const prepared_bundle& bundle;const identity own,actor;const HANDLE self_handle,actor_handle;handle& server;
@@ -176,9 +185,11 @@ public:
         empty();check();
     }
 };
+#endif
 static bool exact_close(handle& h){
     if(!good(h.h))return false;HANDLE original=h.h;h.h=INVALID_HANDLE_VALUE;return CloseHandle(original)!=0;
 }
+#ifndef AIOS_W3B_NO_LEGACY_ENTRY
 static int run_native_parent(prepared_bundle& p){
     auto scope=p.pins();handle self=open_self_process();auto own=self_pin(scope,false,self.h);std::array<wchar_t,64> opt{};DWORD n=GetEnvironmentVariableW(L"AIOS_GOVERNOR_W3B_NATIVE_PREPARE",opt.data(),static_cast<DWORD>(opt.size()));req(n==32&&wstring(opt.data(),n)==scope.run);
     // Source-only prepared canary; no native inference or elevated sensor.
@@ -232,4 +243,5 @@ static int run_native_shim(prepared_bundle& p,const wchar_t* pidText,const wchar
     // High shim performs only bounded direct memory readback and consent.
     memory_margin();p.verify();prepare_pipe exchange(scope,own,parent,self.h,process.h,true);exchange.exchange();p.verify();memory_margin();return 46;
 }
+#endif
 }
