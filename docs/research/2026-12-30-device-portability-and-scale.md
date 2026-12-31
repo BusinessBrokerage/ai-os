@@ -99,6 +99,91 @@ research. This packet informs both future AI-OS device profiles and Studio
 worker placement without coupling their authority. Immediate Studio qualification
 work stays on the critical path.
 
+### OEM firmware and storage preflight (2026-12-31)
+
+Read-only Windows census: HP OMEN 16-b0xxx, SKU 4N8M9EA#AB7, system board
+88F4, AMI BIOS F.51 (SMBIOS 2025-08-12), Windows 11 Home build 26300,
+2 x 8 GiB DDR4 at 3200 MT/s. `HypervisorPresent=True`; WMI processor
+virtualization/SLAT flags reported False under the running hypervisor and
+are not accepted as proof that virtualization is disabled in firmware.
+Intel UHD driver 30.0.101.2079 (2022-05-26); RTX driver 32.0.16.2140.
+Both Samsung and Crucial NVMe disks reported Healthy/OK with RAID bus type;
+Intel RST VMD controllers report 18.6.1.1016. Preserve working VMD/RAID,
+boot/EFI, Secure Boot and graphics settings. Do not equate PnP firmware
+package version with SMBIOS version or infer firmware settings from WMI.
+
+Official HP references: [OMEN family support/manuals](https://support.hp.com/us-en/product/setup-user-guides/omen-16-1-inch-gaming-laptop-pc-16-b0000/2100371510),
+[HP regional driver selector](https://support.hp.com/emea_middle_east-en/drivers/omen-16.1-inch-gaming-laptop-pc-16-b0000/2100371510),
+[OMEN graphics modes](https://support.hp.com/gb-en/document/ish_3912817-3737596-16),
+[11th-generation storage-driver recovery](https://support.hp.com/us-en/document/ish_4859717-4859823-16),
+[BIOS update requirements](https://support.hp.com/ie-en/document/ish_3894564-1633733-16),
+[BIOS security bulletin F.48](https://support.hp.com/us-en/document/ish_11456594-11456619-16/hpsbhf03980),
+[virtualization settings](https://support.hp.com/ee-en/document/ish_5637142-5637191-16).
+F.51 is later than the referenced F.48 minimum; current exact-board latest
+revision and all applicable security advisories are not established. Verify
+HP-supported product/SKU, system board ID, release notes, signature and
+recovery prerequisites before any proposed firmware or graphics driver change.
+Intel's [11th-14th Gen graphics driver](https://www.intel.com/content/www/us/en/download/864990/intel-11th-14th-gen-processor-graphics-windows.html)
+lists generic WHQL 32.0.101.7095 (2026-12-04); this is a candidate, not an
+HP-certified replacement for this SKU. [OpenVINO requirements](https://docs.openvino.ai/2026/about-openvino/release-notes-openvino/system-requirements.html)
+list Intel UHD and Windows 11 GPU support, but OpenCL driver requirements vary.
+Qualify installed driver first, then compare HP OEM and generic candidates
+only with explicit review, preserving OEM hybrid/display configuration.
+No firmware, storage, driver, hypervisor or power policy changes authorized.
+Avoid hardware serial numbers, recovery keys or raw device identifiers in
+shared telemetry; retain only necessary model/board/version facts locally.
+
+## RT-10-C05: power-on intelligence continuum (Product A)
+
+Owner requirement (2026-12-31): AI-OS should respond at the earliest safe
+moment after power reaches a supported device, from tiny microcontrollers
+and low-cost wearables through computers and spacecraft-class platforms.
+Interpret this as a measurable boot-to-first-valid-response goal, not a
+promise of full general intelligence at electrical energization, arbitrary
+firmware compatibility, or autonomous control of critical equipment.
+
+| Stage | Available intelligence | Safety/readiness boundary |
+|---|---|---|
+| Power/reset | Hardware reset, boot ROM, minimal board initialization | No query service until processor, clock, memory and required I/O are initialized |
+| Verified early runtime | Small deterministic intent/status responder, bounded cached facts, explicit unavailable responses | Signed boot chain, trusted device profile, minimal authenticated interface; no model/remote authority |
+| Resource-ready | TinyML or specialist capability; constrained task/intent record, local state and safe queue | Only verified hardware/backend, model and thermal/power envelope; no guess about unavailable tools |
+| Full AI-OS | Rich retrieval, tool selection, models and qualified cooperation as capacity allows | Existing capability-specific policies, permissions, independent verification and rollback |
+
+Use a common minimal response contract across native, hosted and isolated
+profiles: ready capabilities, bounded answer or reasoned deferred/unavailable
+status, request ID, provenance/version, deadline and permission scope. Buffer
+only authorized bounded requests; no blind replay across restart, no secrets
+before protected storage/authentication, no command execution simply because
+an early responder is online. Integrate with existing RT-10 capability records
+and product semantic protocol, not a second privileged runtime.
+
+Research precedents: [UEFI boot services](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)
+separate firmware-managed preboot from operating-system control;
+[Zephyr device model](https://docs.zephyrproject.org/latest/kernel/drivers/index.html)
+initializes board-specific drivers in defined stages;
+[LiteRT for Microcontrollers](https://developers.google.com/edge/litert/microcontrollers/overview)
+reports a 16 KB core on Cortex-M3 for selected basic models without an OS,
+not a full LLM or a universal footprint; [NASA core Flight System](https://etd.gsfc.nasa.gov/capabilities/core-flight-system/)
+illustrates portable platform and OS abstractions in mission software.
+Spacecraft research is limited to safe information/status interfaces,
+non-actuating simulation, fault isolation and reliable resource accounting;
+mission-critical control stays with separately certified systems.
+Closed wearables require authorized documented interfaces, not bypassing
+boot/security restrictions. Unknown hardware gets a safe unsupported result.
+
+Benchmark per admitted device class: external power/reset reference to first
+verified status, first valid typed query, first specialist result, full
+availability; include missed deadlines, tail latency, energy to response,
+boot failures, cold/warm runs, offline behavior, brownout/restart recovery,
+model/resource ceilings and invalid input/authentication controls. Linux
+[systemd-analyze](https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html)
+can help attribute firmware/loader/kernel/initrd/userspace time but does not
+establish application readiness; require an independent end-to-end responder
+probe. Define deadlines and pass criteria per class, not a fabricated universal
+latency. Keep critical hardware and storage safeguards intact. No firmware
+changes, deployment or device port authorized by this design. Product B may
+later build and verify profiles; current OpenCode qualification remains first.
+
 ## Candidate portable capability record (conceptual; no schema/ABI change)
 
 - Version, device/worker ID, trust domain, OS/ISA, boot/driver/runtime and binary
