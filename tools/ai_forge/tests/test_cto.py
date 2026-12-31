@@ -260,6 +260,32 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(onboarding["error_ledger_matches"][0]["citation"], "docs/ERROR_LEDGER.md:3")
         self.assertEqual(len(onboarding["invariant_matches"]), 1)
 
+    def test_kaizen_card_for_all_briefs_keeps_unknown_and_no_authority(self) -> None:
+        expected = {
+            "baseline": None, "target": None, "acceptance": None,
+            "end_to_end_ms": None, "verified_tasks_per_hour": None,
+            "wait_ms": None, "rework_ms": None, "avoidable_waste_ms": None,
+            "optimization_cost_ms": None, "net_savings_ms": None, "payback_batches": None,
+            "evidence_maturity": "UNMEASURED",
+            "missing_reason": "Brief only; no task-specific measurement or acceptance supplied.",
+            "contract": "docs/operations/performance-registry.md",
+            "dispatch_allowed": False,
+        }
+        for objective in ("Review hardware", "Write documentation", "Fix parser",
+                          "Verify candidate", "Research options", "Review approval"):
+            with self.subTest(objective=objective):
+                code, brief = self.run_cli("brief", objective)
+                self.assertEqual(code, 0)
+                self.assertEqual(brief["kaizen"], expected)
+                self.assertEqual(brief["enforcement"], "ADVISORY_ONLY")
+                self.assertEqual(brief["project"]["ci_status"], "UNKNOWN")
+        self.assertFalse(self.state.exists())
+        for cache_hit in (False, True):
+            code, brief = self.run_cli("brief", "Review hardware", "--cache")
+            self.assertEqual(code, 0)
+            self.assertEqual(brief["kaizen"], expected)
+            self.assertIs(brief["cache_hit"], cache_hit)
+
     def test_prevention_checks_cite_history_not_commands_or_live_pass(self) -> None:
         from tools.ai_forge.cto.core import _prevention_checks
 
@@ -374,13 +400,117 @@ class TestCTO(unittest.TestCase):
         self.assertEqual(_prevention_checks({"acp"}, ledger, "")[0]["source_status"], "UNKNOWN")
         self.assertEqual(_prevention_checks({"acp"}, ledger, lessons + "\n" + lessons)[0]["source_status"], "UNKNOWN")
 
+    def test_l145_prevention_cites_history_and_invalidates_source_identity(self) -> None:
+        from tools.ai_forge.cto.core import _prevention_checks, _tokenize_objective
+        issue = "V8 offline mount diagnostic stopped at Ubuntu signature verifier (L145)"
+        ledger = f"| P2 | {issue} | probable cause | reviewed fix | forbidden-command |"
+        row = {"id": "L145", "signature":
+               "V8 offline mount diagnostic stopped at Ubuntu GPGv signature verification",
+               "verified_fix": "historical only", "regression_check": "forbidden-command"}
+        lessons = json.dumps(row)
+        test_source = "class SignaturePreflightTests:\n    def test_pure_check(self): pass"
+        implementation_source = "def signature_preflight(): pass"
+        rule_source = "_PREVENTION_RULES = ()"
+        def selected(objective, ledger_text=ledger, lesson_text=lessons, test_text=test_source,
+                     impl_text=implementation_source, rule_text=rule_source):
+            checks = _prevention_checks(_tokenize_objective(objective), ledger_text, lesson_text,
+                                        l145_test_source=test_text, l145_implementation_source=impl_text,
+                                        l145_rule_source=rule_text)
+            matches = [check for check in checks if check["check_id"] == "host_signature_preflight"]
+            self.assertEqual(len(matches), 1)
+            check = matches[0]
+            self.assertEqual(check["status"], "NOT_RUN")
+            self.assertFalse(check["dispatch_allowed"])
+            self.assertEqual(check["source_trust"], "LOCAL_WORKTREE_UNVERIFIED")
+            self.assertEqual(check["suggested_argv"], [
+                "python", "-B", "-m", "unittest",
+                "scripts.test_eaa_signature_preflight.SignaturePreflightTests", "-v"])
+            self.assertNotIn("forbidden-command", json.dumps(check))
+            return check
+        for objective in ("CPU-pilot preparation", "OpenCode seed", "Ubuntu gpgv",
+                          "MSYS", "cygdrive", "signature", "qemu mount"):
+            with self.subTest(objective=objective):
+                self.assertEqual(selected(objective)["source_status"], "HISTORICAL_MATCH")
+        first = selected("OpenCode seed")
+        self.assertEqual(first["citations"], ["knowledge/lessons.jsonl:1", "docs/ERROR_LEDGER.md:1"])
+        self.assertEqual(first["source_sha256"], {
+            "knowledge/lessons.jsonl": hashlib.sha256(lessons.encode()).hexdigest(),
+            "docs/ERROR_LEDGER.md": hashlib.sha256(ledger.encode()).hexdigest(),
+            "scripts/test_eaa_signature_preflight.py": hashlib.sha256(test_source.encode()).hexdigest(),
+            "scripts/eaa_signature_preflight.py": hashlib.sha256(implementation_source.encode()).hexdigest(),
+            "tools/ai_forge/cto/core.py": hashlib.sha256(rule_source.encode()).hexdigest()})
+        self.assertEqual(first["test_source_status"], "PRESENT_UNVERIFIED")
+        self.assertRegex(first["check_identity_sha256"], r"^[0-9a-f]{64}$")
+        updated_test = selected("OpenCode seed", test_text=test_source+"\n# changed")
+        self.assertNotEqual(first["check_identity_sha256"], updated_test["check_identity_sha256"])
+        for source_kw, source_text in (("impl_text", implementation_source), ("rule_text", rule_source)):
+            changed_only = selected("OpenCode seed", **{source_kw: source_text+"\n# changed"})
+            self.assertNotEqual(first["check_identity_sha256"], changed_only["check_identity_sha256"])
+            self.assertIsNone(selected("OpenCode seed", **{source_kw: ""})["check_identity_sha256"])
+        absent_test = selected("OpenCode seed", test_text="")
+        self.assertEqual(absent_test["test_source_status"], "UNKNOWN")
+        self.assertIsNone(absent_test["check_identity_sha256"])
+        for bad_test in ("class Unrelated: pass", test_source+"\n"+test_source,
+                         "class SignaturePreflightTests: pass",
+                         test_source+"\n    def test_pure_check(self): pass",
+                         "class SignaturePreflightTests(:"):
+            invalid_test = selected("OpenCode seed", test_text=bad_test)
+            self.assertEqual(invalid_test["test_source_status"], "UNKNOWN")
+            self.assertIsNone(invalid_test["check_identity_sha256"])
+        changed = selected("OpenCode seed", ledger_text=ledger.replace("reviewed fix", "new fix"),
+                           lesson_text=json.dumps(dict(row, verified_fix="new source bytes")))
+        self.assertEqual(changed["source_status"], "HISTORICAL_MATCH")
+        self.assertNotEqual(first["source_sha256"], changed["source_sha256"])
+        self.assertNotEqual(first["check_identity_sha256"], changed["check_identity_sha256"])
+        # Changed history is still only history, not cached PASS or current receipt.
+        for bad_ledger, bad_lessons in (
+                ("", lessons), (ledger, ""), (ledger+"\n"+ledger, lessons),
+                (ledger, lessons+"\n"+lessons), (ledger, lessons+"\nnot-json"),
+                (ledger.replace("P2", "P1", 1), lessons),
+                (ledger, json.dumps(dict(row, signature="changed signature")))):
+            check = selected("CPU-pilot", bad_ledger, bad_lessons)
+            self.assertEqual(check["source_status"], "UNKNOWN")
+            self.assertEqual(check["citations"], [])
+            self.assertIsNone(check["check_identity_sha256"])
+        self.assertFalse(any(c["check_id"] == "host_signature_preflight" for c in
+                             _prevention_checks({"opencode"}, ledger, lessons)))
+        _, briefing = self.run_cli("brief", "OpenCode seed and CPU-pilot")
+        l145 = [c for c in briefing["onboarding"]["preventive_checks"] if c["lesson_id"] == "L145"]
+        self.assertEqual(len(l145), 1)
+        self.assertEqual(l145[0]["source_status"], "UNKNOWN")
+        self.assertFalse(l145[0]["dispatch_allowed"])
+        self.assertEqual(l145[0]["test_source_status"], "UNKNOWN")
+        self.assertIsNone(l145[0]["check_identity_sha256"])
+        # Real scoped briefing reads the fixed path, not arbitrary supplied code.
+        for rel, text in (("knowledge/lessons.jsonl", lessons), ("docs/ERROR_LEDGER.md", ledger),
+                          ("scripts/test_eaa_signature_preflight.py", test_source),
+                          ("scripts/eaa_signature_preflight.py", implementation_source),
+                          ("tools/ai_forge/cto/core.py", rule_source)):
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+        _, fresh = self.run_cli("brief", "OpenCode seed and CPU-pilot")
+        fresh_row = next(c for c in fresh["onboarding"]["preventive_checks"] if c["lesson_id"] == "L145")
+        self.assertEqual(fresh_row["check_identity_sha256"], first["check_identity_sha256"])
+        self.assertEqual(fresh_row["status"], "NOT_RUN")
+        for rel in ("scripts/eaa_signature_preflight.py", "tools/ai_forge/cto/core.py"):
+            path = self.root / rel
+            original = path.read_bytes()
+            path.write_bytes(original+b"\n# changed")
+            _, changed_brief = self.run_cli("brief", "OpenCode seed and CPU-pilot")
+            changed_row = next(c for c in changed_brief["onboarding"]["preventive_checks"]
+                               if c["lesson_id"] == "L145")
+            self.assertNotEqual(changed_row["check_identity_sha256"], first["check_identity_sha256"])
+            self.assertEqual(changed_row["status"], "NOT_RUN")
+            path.write_bytes(original)
+
     def test_prevention_rules_link_current_repository_history(self) -> None:
         from tools.ai_forge.cto.core import _prevention_checks
         repo = CTO(pathlib.Path(__file__).resolve().parents[3])
-        checks = _prevention_checks({"forge", "openrouter", "optimization", "local-worker", "nvml", "acp"},
+        checks = _prevention_checks({"forge", "openrouter", "optimization", "local-worker", "nvml", "acp", "gpgv"},
                                     repo._prevention_source("docs/ERROR_LEDGER.md"),
                                     repo._prevention_source("knowledge/lessons.jsonl"))
-        self.assertEqual({row["lesson_id"] for row in checks}, {"L116", "L123", "L130", "L135", "L137", "L140", "L141"})
+        self.assertEqual({row["lesson_id"] for row in checks}, {"L116", "L123", "L130", "L135", "L137", "L140", "L141", "L145"})
         self.assertTrue(all(row["source_status"] == "HISTORICAL_MATCH"
                             and row["status"] == "NOT_RUN"
                             and row["dispatch_allowed"] is False for row in checks))

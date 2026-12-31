@@ -40,6 +40,7 @@ Historical evidence is in `docs/operations/engineering-acceleration.md` BLD-03 a
 | L095-L098 ACP identity, process tree, session schema | `python -B -m unittest tools.ai_forge.tests.test_eaa_opencode_guest.NativeControllerTests tools.ai_forge.tests.test_eaa_opencode_native.AcpContractTests` |
 | L102/L123 loss of bounded malformed initialization diagnostics | `python -B -m unittest tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_actual_capture_rejection_retains_only_bounded_diagnostic tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_initialize_failure_diagnostic_is_bounded_and_never_licenses_retry tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_peak_diagnostic_is_bounded_and_unknown_is_not_zero` |
 | L116/L132 NVIDIA restricted environment | Existing controller pure harness checks OS-derived ProgramFiles and exact allowlist; not live NVML proof. |
+| L145 Windows/MSYS GPGv path semantics before Ubuntu seed and VM staging | CTO brief now suggests fixed pure `python -B -m unittest scripts.test_eaa_signature_preflight.SignaturePreflightTests -v` for signature, seed, mount, QEMU and CPU-pilot scopes. Verify tool ABI, pinned mapping, exact source and signer, bounded diagnostics and current receipt independently before staging; source-linked history is NOT_RUN, never a current native PASS. Shared source contract is not yet wired to actual staging controllers. |
 | L135 local model context mismatch | `python -B -m unittest scripts.test_local_worker.LocalWorkerContractTests.test_role_models_and_context_match_single_model_profiles scripts.test_local_worker.LocalWorkerContractTests.test_oversize_and_budget_rejections_send_no_request` |
 
 Source review candidate gaps (not verified fixes): enforce pinned per-attempt context budget including appended retry hints and system framing, check returned model identity instead of requested alias, reconcile runbook 12K startup claim with pinned GPU 8K role. For local models, no direct default LM Studio port bypass; one GPU model, exact CPU/GPU profile plus trusted admission; offline no-model control does not establish coding quality.
@@ -64,6 +65,58 @@ Treat agent-control skills as versioned, untrusted candidate guidance under ADR-
 | Multiple workers claim same work | One owner per scope, independent reviews and one integrator | Verified artifact/revision, not process count |
 
 Controls operate on observed events with task/attempt IDs, input revision, candidate hash, action/result, elapsed time, token usage (nullable), failure signature and evidence ID. Choose at most one applicable intervention per task state; no repeated treatment without changed evidence. A failed gate does not grant authorization or modify deployment, provider, or native admission policy. Scope the first pilot to one deterministic regression; compare matched held-out tasks with/without controls by verified tasks/hour, repeated error count, false positives/blocks, tokens and review overhead. Keep controls only if measured net benefit and no correctness or safety regression. No speculative multi-agent or runtime claims.
+
+## Continuous stage thinking
+
+Candidate method map aligned to the existing `STUDIO_PIPELINE` in
+[`eaa_context.py`](../../scripts/eaa_context.py). Run cheap deterministic
+predicates only when the corresponding stage or evidence changes; abstain
+on unchanged inputs. A method can recommend an intervention, not authorize
+work. Select the least expensive sufficient method; at most one bounded
+reasoning intervention at a state, only if existing data and deterministic
+checks cannot resolve a concrete ambiguity. A protected or unknown gate
+remains HOLD. Do not have a model continuously reflect or poll other models.
+
+| Stage | Method and observable trigger | Prerequisite, finite stop, existing hook |
+| --- | --- | --- |
+| 01 Discover | Exact retrieval, contradiction check: new task/source or conflicting claim | Pin revision, scope and source; stop at sufficient cited context or explicit unknown. [eaa_context](../../scripts/eaa_context.py), [CTO brief](../../tools/ai_forge/cto/core.py). |
+| 02 Plan | Goal lock, decomposition and critical path: changed objective, dependency or acceptance criteria | Exact task, constraints and DAG; stop at scoped acyclic plan, owner and test; reject unresolved conflict. [eaa_task_manifest](../../scripts/eaa_task_manifest.py), [policy](../../tools/ai_forge/policy.py). |
+| 03 Check | Constraint and predictive failure reasoning (FMEA): changed input, admission or environment evidence | Review likely failure modes before expensive staging; fixed checks, fresh source identity, actual policy/resource evidence; HOLD missing or stale prerequisite; no model override. [CTO prevention](../../tools/ai_forge/cto/core.py), [governor](../../tools/ai_forge/governor.py), [provider advice](../../tools/ai_forge/provider_advice.py). |
+| 04 Assign | Minimum sufficient intelligence: new admitted task requirements or route evidence | Capability, budget, risk and matched outcome evidence; stop at eligible recommendation or HOLD; no unproven fallback. [policy](../../tools/ai_forge/policy.py), [effort comparison](../../tools/ai_forge/r4_shadow.py). |
+| 05 Execute | Hypothesis and counterexample: observed failure or no progress | Bound attempt and failure identity; retrieve prior lesson, require new evidence before retry; stop at valid candidate, attempt cap or blocker. [engine](../../tools/ai_forge/engine.py), [local worker](../../scripts/local_worker.py). |
+| 06 Verify | Falsification and regression: new exact candidate bytes | Independent verifier, candidate identity and negative cases; stop at PASS scoped to exact bytes or explicit failure; unchanged baseline does not count. [validate](../../scripts/validate.py), [judge](../../tools/ai_forge/judge.py). |
+| 07 Review | Independent challenge, contradiction reconciliation: risky or conflicting findings | Pinned candidate and receipts; one concrete review per unresolved evidence gap, independent of author; stop at decision or recorded HOLD. [lane review](../../scripts/eaa_lane_review.py), [proposal receipts](../../scripts/eaa_studio_proposal.py). |
+| 08 Learn | Causal comparison and postmortem: verified outcome or new failure | Matched baseline, exact regression and reusable artifact evidence; stop at reviewed capture, rejection or named next verifier. [ledger](../../tools/ai_forge/ledger.py), [metacognitive evidence](../../knowledge/metacognitive-evidence.jsonl), [PIR](performance-registry.md). |
+
+Candidate metadata is the stage, trigger, prerequisites, method class
+(deterministic first or bounded model), time/token/attempt cap, stop
+condition, artifact reference and verifier. Reuse an existing verified
+artifact only within its pinned scope; changed input, rule, test or environment
+requires new evidence. For an optional reflective experiment, preserve baseline
+and all failures, use same independent grader on held-out tasks and count
+verification, waiting, rework and model overhead through existing PIR
+`task.plan`, `task.route`, `verify.command`, `agent.rework`, and
+`task.end_to_end`. Promotion requires measured verified throughput benefit
+without safety/correctness regressions; no extra RT-12 data is asserted by
+this table. Implement first as fixed advisory nominations in scoped CTO
+briefing, then validate the exact task-stage hooks in shadow before actual
+use. No active method router or model polling is implemented by this map.
+
+Research basis (candidate rationale, not evidence of Studio gains):
+[NASA software FMEA](https://swehb.nasa.gov/spaces/SWEHBVD/pages/140640400/8.5%2B-%2BSW%2BFailure%2BModes%2Band%2BEffects%2BAnalysis)
+supports identifying failure modes and effects before downstream work;
+[Google SRE postmortems](https://sre.google/workbook/postmortem-culture/)
+connect documented failures to corrective actions;
+[Snell et al.](https://arxiv.org/abs/2408.03314) find test-time compute
+effectiveness varies with task difficulty;
+[Zhou et al.](https://arxiv.org/abs/2604.10739) report diminishing utility
+and overthinking at extended budgets;
+[GEPA/DSPy](https://dspy.ai/learn/optimization/overview/) uses evaluation
+feedback and held-out data; [Huang et al., ICLR 2024](https://arxiv.org/abs/2310.01798)
+report intrinsic self-correction can degrade tested reasoning performance.
+Prioritize immediate Studio acceleration: predictable preflight failures,
+minimum sufficient intelligence and early deterministic verification before
+new reflective optimization experiments.
 
 ## Native startup diagnostic prerequisites (candidate only, 2026-12-31)
 

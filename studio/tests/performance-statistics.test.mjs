@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pairedLatency } from '../performance-statistics.js';
+import { pairedLatency, pairedTaskThroughput } from '../performance-statistics.js';
 
 const row = (id, ms, ok = true) => ({ id, ms, ok });
 const cases = [
@@ -43,3 +43,74 @@ for (const [name,b,c,expected] of cases) {
     assert.deepEqual([b,c], before);
   });
 }
+
+const pin = n => n.toString(16).padStart(64, '0');
+const batch = (id, wall, result, waste) => ({receipt_sha256:pin(id), context_sha256:pin(3),
+  wall_ms:wall, tasks:[1,2].map((n,i)=>({id:String(n), input_sha256:pin(10+n),
+    verifier_sha256:pin(20+n), terminal_receipt_sha256:pin(id*10+n),
+    outcome:result[i], verified:result[i]==='passed', lead_ms:wall,
+    verification_receipt_sha256:result[i]==='passed'?pin(id*100+n):null,
+    waste_ms:waste[i],waste_receipt_sha256:waste[i]===null?null:pin(id*1000+n)}))});
+
+test('whole batch throughput retains failures and overlapping task time',()=>{
+  const b=batch(1,1000,['passed','failed'],[0,100]);
+  const c=batch(2,500,['passed','failed'],[null,50]);
+  const before=structuredClone([b,c]),r=pairedTaskThroughput(b,c,0.1);
+  assert.equal(r.baseline.verified_tasks_per_hour,3600);
+  assert.equal(r.candidate.verified_tasks_per_hour,7200);
+  assert.equal(r.candidate.unverified,1);
+  assert.equal(r.baseline.measured_waste_task_ms,100);
+  assert.equal(r.candidate.measured_waste_task_ms,null);
+  assert.equal(r.acceptance,'TARGET_MET_SUPPLIED_ONLY');
+  assert.equal(r.evidence_maturity,'CALLER_ASSERTED_CONTRACT_ONLY');
+  assert.equal(r.qualified,false);assert.equal(r.dispatch_allowed,false);
+  assert.deepEqual([b,c],before);
+});
+
+test('paired regressions and missing verified baseline cannot claim gain',()=>{
+  const b=batch(1,1000,['passed','failed'],[0,null]);
+  const c=batch(2,500,['failed','passed'],[0,null]);
+  assert.equal(pairedTaskThroughput(b,c,0.1).acceptance,'TARGET_NOT_MET');
+  assert.equal(pairedTaskThroughput(b,c,0.1).paired_regressions,1);
+  b.tasks[0].outcome='blocked';b.tasks[0].verified=false;b.tasks[0].verification_receipt_sha256=null;
+  assert.equal(pairedTaskThroughput(b,c,0.1).acceptance,'NO_VERIFIED_BASELINE');
+});
+
+test('unmatched pins, reused receipts, invalid counters and unknown waste reject',()=>{
+  const b=batch(1,1000,['passed','cancelled'],[0,null]);
+  const c=batch(2,500,['passed','cancelled'],[0,null]);
+  for (const mutate of [
+    x=>x.context_sha256=pin(8), x=>x.wall_ms=0, x=>x.receipt_sha256=b.receipt_sha256,
+    x=>x.tasks[0].input_sha256=pin(8), x=>x.tasks[0].verifier_sha256=pin(8),
+    x=>x.tasks[0].terminal_receipt_sha256=b.tasks[0].terminal_receipt_sha256,
+    x=>x.tasks[0].verification_receipt_sha256=b.tasks[0].verification_receipt_sha256,
+    x=>x.tasks[0].lead_ms=501,x=>x.tasks[0].waste_ms=501,
+    x=>x.tasks[1].outcome='unknown',x=>x.tasks[1].verified=true,
+    x=>x.tasks[1].waste_receipt_sha256=pin(8),x=>x.tasks.pop()]) {
+    const different=structuredClone(c);mutate(different);
+    assert.equal(pairedTaskThroughput(b,different,0.1),null);
+  }
+  assert.equal(pairedTaskThroughput(b,c,NaN),null);
+});
+
+test('measured outside overhead affects time payback without fake default',()=>{
+  const b=batch(1,1000,['passed','cancelled'],[0,null]);
+  const c=batch(2,500,['passed','cancelled'],[0,null]);
+  const costs={implementation_ms:900,external_maintenance_ms:100,external_telemetry_ms:50,
+    cost_receipt_sha256:pin(999)};
+  assert.equal(pairedTaskThroughput(b,c,0.1).time_payback,null);
+  assert.equal(pairedTaskThroughput(b,c,0.1).optimization_assessment,'NET_BENEFIT_UNKNOWN');
+  const positive=pairedTaskThroughput(b,c,0.1,costs);
+  assert.equal(positive.optimization_assessment,'POSITIVE_NET_GAIN_SUPPLIED_ONLY');
+  const p=positive.time_payback;
+  assert.equal(p.gross_wall_savings_ms,500);
+  assert.equal(p.net_savings_ms_per_batch,350);
+  assert.equal(p.projected_break_even_batches,3);
+  assert.equal(p.single_batch_time_return_fraction,(350-900)/900);
+  assert.equal(pairedTaskThroughput(b,c,0.1,{...costs,external_telemetry_ms:null}).time_payback,null);
+  const negative=pairedTaskThroughput(b,c,0.1,{...costs,external_maintenance_ms:1000});
+  assert.equal(negative.time_payback.projected_break_even_batches,null);
+  assert.equal(negative.optimization_assessment,'NO_POSITIVE_NET_GAIN');
+  c.tasks[1].outcome='passed';c.tasks[1].verified=true;c.tasks[1].verification_receipt_sha256=pin(202);
+  assert.equal(pairedTaskThroughput(b,c,0.1,costs).time_payback,null);
+});

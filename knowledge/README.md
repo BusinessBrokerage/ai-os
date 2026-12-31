@@ -42,6 +42,19 @@ overwrite evidence or increase authority. Do not update status from model claims
 grant permission or self-promote.
 Validate the register with `python -B -m unittest scripts.test_audit_ledger.AuditLedgerTests.test_metacognitive_evidence_registry -v`.
 
+## Continuous stage thinking (Studio design candidate)
+
+Use the [stage-method map](../docs/operations/studio-opencode-map.md#continuous-stage-thinking)
+at each relevant state transition. It maps a cheap observable trigger to a
+finite intervention, prerequisite, stop condition and existing implementation
+hook; it does not prescribe repeated model polling. A verified outcome may
+update the existing metacognitive register only at its normal evidence gate.
+Unmeasured stage methods remain candidates in the map, not invented RT-12
+evidence records. Store reusable verified artifacts by reference, not repeated
+reasoning transcripts. A changed input, verifier, rule or environment invalidates
+reuse; preserve the previous evidence and revalidate the affected scope only.
+No new model invocation, authority, scheduler or registry is introduced here.
+
 ## Shared product portability and scaling
 
 [Device portability and scale](../docs/research/2026-12-30-device-portability-and-scale.md)

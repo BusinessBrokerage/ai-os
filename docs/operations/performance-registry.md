@@ -161,6 +161,80 @@ This adoption contract is advisory documentation until hooks and storage
 are implemented and verified. Do not use any metrics to relax hardware caps,
 security gates or release HOLD.
 
+### Mandatory Lean / Kaizen task card (Studio-wide)
+
+The existing CTO briefing exposes a compact, explicitly unmeasured card for
+every objective. A meaningful task's existing task/handoff/receipt/checkpoint
+record must complete it with actual evidence or an explicit missing reason:
+operation IDs and pinned task/input/verifier; baseline and source, target,
+independent acceptance, intake-to-terminal task elapsed time, verified
+outcomes per whole measured batch wall hour, wait/rework, and measured
+avoidable waste. Use the existing trace/receipt IDs; no duplicate record store.
+For planning-only, research, review, blocked, failed, cancelled or manual work,
+record the real terminal status and missing measurements, not fake successful
+execution. A source/test PASS is not a native/model/runtime PASS. Use maturity
+UNMEASURED, CALLER_ASSERTED_CONTRACT_ONLY, HISTORICAL_LOCAL_OBSERVATION,
+or independently verified source/fixture/native evidence at its actual scope.
+Do not collapse these into one readiness number.
+
+Lean principles: eliminate evidenced avoidable work, reduce unevenness through
+bounded pull/WIP and shorter feedback loops, prevent overburden by leaving
+resource headroom and required verification intact. Track flow time, task age,
+work in progress, first-pass acceptance, throughput and failure/rework
+separately. Never count a model token, attempted patch, child command, or
+required safety gate as a delivered task or avoidable waste. Compare the same
+workload, hardware/profile, input and verifier under a predeclared target;
+failed/cancelled/blocked tasks consume elapsed time but do not count as
+verified successes. Batch throughput uses the controller's actual elapsed
+window rather than the sum of overlapping task or span durations; summed
+task-local waste is task-time, not necessarily avoidable critical-path time.
+Do not claim improvement if paired correctness worsens or required security,
+admission or resource limits are unmet. A single measured sample is labeled
+as such, not statistically generalized. Record a small PDCA change, check the
+result, retain the lesson and next opportunity; don't repeat unchanged failures.
+
+Use one terminal record and existing instrumentation boundaries, not repetitive
+model prompts or polling; child spans only when useful. Add no new database,
+daemon, exporter, per-token writes or heavyweight inspection. Existing R4,
+ledger, CI, CTO and PIR sources retain their respective authority and
+measurement scope. The pure throughput comparison in
+`studio/performance-statistics.js` is advisory arithmetic over supplied receipt
+contracts, not actual instrumentation, evidence authentication or dispatch.
+
+**The accelerator itself must earn its maintenance cost.** For an optimization,
+record measured one-time implementation effort, recurring maintenance and
+instrumentation overhead, with separate evidence and units. For identical
+verified outcomes on the same matched batch and measured controller critical
+path: net time saved per batch = baseline wall - candidate wall - measured
+incremental maintenance/telemetry outside that wall window. Never subtract
+overhead already counted in candidate wall. Positive net gain permits
+break-even batches = ceil(one-time implementation time / net time saved);
+a single-batch time return is (net gain - implementation time) / implementation
+time when the denominator is positive. Report actual observed values separately
+from projected payback; if any cost, comparability or verified baseline is
+missing, payback stays null. Keep monetary cost separately sourced; don't
+convert time to money without evidence. Use the existing PIR off/on matched
+overhead experiment, no extra polling or exporter. Pause/revert an accelerator
+if independent correctness or resource gates regress or measured benefit is
+erased by its overhead. Prioritize observed frequency times measured avoidable
+critical-path savings, net of maintenance and measurement costs; don't count
+the sum of parallel work as critical-path gain. The repeated L140 scratch
+file inventory violation was caught by the cheap structural check before full
+CI; no duration or saved-time estimate has been measured. Keep executable
+scratch in unique external temp directories, review-only text in Forge state.
+Never trade a required security/verification gate for speed.
+
+References: [DORA throughput and instability](https://dora.dev/guides/dora-metrics/),
+[DORA value-stream visibility](https://dora.dev/capabilities/work-visibility-in-value-stream/),
+[Lean PDCA improvement](https://www.lean.org/lexicon-terms/value-stream-improvement/),
+[Kanban flow](https://kanbanguides.org/the-kanban-guide/),
+[SPACE productivity](https://www.microsoft.com/en-us/research/publication/the-space-of-developer-productivity-theres-more-to-it-than-you-think/),
+[OpenTelemetry CI/CD vocabulary](https://opentelemetry.io/docs/specs/semconv/cicd/),
+[METR matched-task measurement](https://metr.org/blog/2026-02-24-uplift-update/),
+[Google SRE toil measurement](https://cloud.google.com/blog/products/management-tools/identifying-and-tracking-toil-using-sre-principles),
+and [IBM serial bottleneck/Amdahl analysis](https://publib.boulder.ibm.com/httpserv/cookbook/Cookbook_General-Statistics.html).
+These guide the proposed practice, not claimed local gains.
+
 ## Atomic next steps
 
 1. PIR-01 (this patch): catalog, existing-receipt projection, coverage display,
@@ -178,6 +252,30 @@ security gates or release HOLD.
 7. PIR-07: compact MCP/CLI agent discovery, bounded scoped evidence and
    revision-keyed caching; measure bytes, tokens, latency and query count.
    Start the read-only discovery slice alongside PIR-02, before routing advice.
+
+### Execution order: continuous thinking and measurable acceleration
+
+Keep qualification of OpenCode/cloud/local workers on the critical path. The
+following source-only lanes run concurrently when independent; heavy host tests
+remain serialized under the existing admission policy. Each lane has one owner,
+exact inputs, a verifier, a budget and a terminal status. The integrator merges
+only reviewed changes; the CLI distinguishes reported work from proven results.
+
+| Order | Work and existing home | Exit evidence |
+| --- | --- | --- |
+| 0 | Finish L145 prevention linkage, independently re-pin the offline stage, qualify OpenCode/local execution under existing gates. | Exact source/test receipts, fresh scoped native evidence; no dispatch from advisory records. |
+| 1 | Apply the task card and [eight-stage thinking map](studio-opencode-map.md) to scoped CTO briefs; keep the existing error ledger and lessons authoritative. | All task types carry baseline/target/verifier or explicit unknown; regression/knowledge links invalidate when inputs change. |
+| 2 | PIR-02 to PIR-05: project existing terminal receipts and measure actual critical path, wait, review, retries, model/effort, tokens and resources; instrument only missing boundaries. | Matched telemetry off/on, bounded storage, no secrets, independent evidence of measurement overhead. |
+| 3 | PIR-06/PIR-07: freeze 20-30 sanitized matched historical tasks plus unseen counterexamples; use identical independent acceptance, cold/warm runs and complete failure accounting. | Verified tasks per whole wall hour, correctness, tokens, cost, RAM/VRAM, retrieval precision, false blocks and false passes; missing data remains unknown. |
+| 4 | Nominate one triggered method or script at the highest measured bottleneck; compare against the original on held-out work. | Positive net critical-path savings including coordination, verification, maintenance and instrumentation; measured payback and no required gate regressions. |
+| 5 | Review and promote only scoped proven improvements to existing rules, skills, tests and knowledge; otherwise reject/revert and retain the counterexample. | Versioned artifact and exact evidence, next brief receives applicable prevention; repeat measurement when model, input, environment or verifier changes. |
+
+Do not wait for live agents to capture local deterministic evidence; do not
+hold the qualification critical path for speculative optimizations. No fixed
+speed-up or learning effectiveness is presumed. Constant thinking means
+continuous availability of proven methods, triggered by relevant events rather
+than an always-running model. This plan extends PIR, not a second scheduler or
+knowledge system.
 
 References for the contract: [W3C Trace Context](https://www.w3.org/TR/trace-context/),
 [OpenTelemetry traces](https://opentelemetry.io/docs/concepts/signals/traces/),
@@ -702,3 +800,37 @@ receipts extend existing ledger and optional governor-style plan annotation.
 - `task.route`: `r4_shadow.py` compares direct versus bounded escalation using caller-asserted matched fixture/attempt records, exact revision/verifier/model-weight identities and local context caps. It cannot qualify or authorize a live route. No actual model calibration or measured productivity improvement exists.
 - `task.route`: `provider_advice.py` preserves catalog effort variants and builds bounded synthetic OpenAI Responses/Groq request fixtures. Reported fixture metadata is not verified effective reasoning; live provider, quota and OAuth evidence remain absent. No live requests or ledger migration.
 - `verify.command`: combined targeted regression plus structural inventory passed 80 tests. Independent adaptive review 16/16; corrected provider fixture review 63/63. Full CI required before commit. No native admission or release promotion implied.
+
+## L145: native signature-tool ABI preflight (source contract)
+
+The fixed Windows GPGv signature path is an MSYS2 PE executable, not a native
+Windows filename consumer. Before native signature-only or mount staging,
+inspect the exact retained executable's PE import table, verify the approved
+image/fstab digests, the exact cygdrive mapping and the independently observed
+absence of alternate mount configuration. Use the pure
+scripts/eaa_signature_preflight.py request contract to produce one exact
+MSYS keybox/manifest/signature command and closed environment; reject a caller
+that substitutes a drive-letter resource, unknown ABI or changed mount table.
+The caller must retain the actual files and verify original process exit,
+strict Canonical signer/hash, and before/after public key-home inventory.
+Bounded diagnostics are evidence, not proof of signature validity or dispatch.
+
+Full local CI's existing scripts unittest discovery runs
+scripts.test_eaa_signature_preflight.SignaturePreflightTests. These are pure
+PE/path/mapping/diagnostic/receipt tests; no GPGv, network or VM is launched.
+Track the exact preflight_sha256 in the native receipt; absent/mismatched
+contract/image/argv/fstab evidence is STALE for a future execution. L145's
+native V9 signature-only pass remains a valid historical observation, not an
+approval or automatic pass for this new tracked contract. The current native
+stage source still needs to call this tracked helper from pinned bytes and
+record its digest in fresh evidence. New HEAD/version requires re-verifying
+all archived source equivalence and exact stage pins; old activation cannot
+be reused. No claim of comparative speedup or release readiness.
+
+
+### L145 failure prevention linkage (Studio, source-only)
+
+- Existing pipeline: Discover retrieves the exact lesson and ledger citation through `cto brief`; Check suggests the fixed shared pure signature-preflight regression; Verify retains current exact source/tool/runtime/environment evidence; Learn records each failure, bounded diagnostics and the changed prerequisite before recovery. The correlation digest binds the fixed argv and exact lesson, ledger, test, implementation and CTO rule source hashes; any source change invalidates a prior digest match, missing fixed source or duplicate history/test class link yields no digest (fixed test target checked with Python AST, never imported), and a newly matching historical row remains NOT_RUN. Shared CPU/OpenCode staging controllers must independently enforce current receipt identity and stop before creating media or launching a VM on missing evidence. Actual controller wiring remains pending.
+- Reuse `verify.command` and `agent.rework` to capture measured preflight and repeated failure duration, and `verify.sandbox` / `task.end_to_end` for independently observed stage and end-to-end effects. The native signature-only receipt verifies its exact scope, not replayed safety, bypass or measured speedup. No new registry, lease, native execution or release authority.
+
+This L145 linkage is not prospective coverage for every lesson or automatic execution. Historical unmapped or manually verified lessons remain distinct; extend reviewed links and integrity checks prospectively without inferring generic commands from prose.
