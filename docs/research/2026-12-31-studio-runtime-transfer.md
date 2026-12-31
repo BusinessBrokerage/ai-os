@@ -19,6 +19,12 @@
 
 Each Studio discovery is inspected once for runtime applicability at its normal review/checkpoint; do not generate a second report for every routine change. Record `claim_id`, `studio_revision`, `task_or_failure_id`, `mechanism`, `evidence_ref`, `evidence_class`, `runtime_capability`, `applicability`, `affected_runtime_boundary`, `alternatives`, `hypothesis`, `expected_resource_impact`, `negative_evidence`, `target_verifier`, `rollback`, `status`. A missing value stays unknown. Preserve hashes or references, not private prompts/credentials. Classify `STUDIO_ONLY`, `TRANSFER_CANDIDATE`, `RUNTIME_LAB_VERIFIED`, `RUNTIME_ADOPTED` or `REJECTED`; a Studio pass never implies runtime adoption. Source-specific code and Windows assumptions are not portable by default. Update existing RT shelves and ADRs rather than create a separate memory database.
 
+The [metacognitive evidence register](../../knowledge/metacognitive-evidence.jsonl)
+links these claim IDs to Studio observations at the normal checkpoint. It stores
+evidence scope and unknown runtime metrics; it is not a native qualification,
+new scheduler or promotion mechanism. Follow the [knowledge index](../../knowledge/README.md)
+for the update and validation contract.
+
 ## Capability ladder (not an AGI score)
 
 1. Observe and answer accurately from verified sources; deterministic tasks need no LLM.
@@ -32,3 +38,19 @@ Measure success per task family and environment: correctness, completion rate, c
 ## Immediate application
 
 Studio remains the priority. Use its actual engineering findings as experiment seeds: false completion detection, representation/token efficiency, bounded delegation, resource prediction, structured learning. Keep final runtime code and its product gates separate; evaluate on the authorized disposable VM first, then hardware profiles. No new runtime dependency, image build, installation or deployment authorized here.
+
+
+## Primary-source research to convert into bounded experiments (2026-12-31)
+
+External findings are TAINTED_EXTERNAL until independently reproduced; no new model training, self-modifying deployment or network authority. Instead of leaving a research claim untested, assign a concrete experimental acceptance condition and retain the result. Run cheap source/pure checks first, then matched, reserved compute only when the actual route is qualified. Default experiment uses the current Studio baseline on i7-11800H / RTX 3060 Laptop 6 GiB / 16 GB RAM, with one resident GPU model and existing resource ceilings. Model identity, inputs, context, task set, seed where supported, verification, attempts, elapsed/cost/energy and negative results must be recorded. Candidate limits below are proposed targets, not observed gains.
+
+| Source / candidate | Gap to test | Small experiment and pass condition |
+| --- | --- | --- |
+| [Hyperagents, 2026](https://arxiv.org/abs/2603.19461) | Improvements to the improvement process itself can transfer across domains. | Compare fixed control rules vs a revised candidate control on at least 20 held-out mixed task pairs, including one unseen task class; improve verified tasks/hour by >=10% with no correctness/security regression, log false blocks. Meta-agent may only propose a reviewed change; independent verifier and authority remain immutable to candidate. |
+| [Darwin Godel Machine](https://arxiv.org/abs/2505.22954) | Preserve competing variants rather than overwrite a successful baseline. | Keep baseline and up to two candidate versions in isolated branches/artifacts; identical task/verification budget; retain failure. Promote candidate only with >=10% net verified throughput or a new verified capability, zero hard-gate regressions and reviewed rollback. |
+| [SIFT](https://arxiv.org/abs/2609.19526) | Candidate ranking can reduce expensive evaluation work. | On historical source proposals, blinded low-cost static/LLM review ranks candidates; compare against deterministic CI labels. Screen only for ordering, never suppress required verification; aim >=15% lower elapsed evaluation cost at equal verified correctness and disclose false ranking rate. |
+| [ExpeL](https://arxiv.org/abs/2308.10144), [Agent Workflow Memory](https://arxiv.org/abs/2409.07429) | Lessons must transfer to new tasks, not merely recall prior solutions. | Compare no lesson vs exact retrieved lesson on matched unseen tasks, with dissimilar negative cases; >=10% faster verified delivery or fewer repeat failures with no contamination or excess input-token cost. |
+| [LongMemEval](https://arxiv.org/abs/2410.10813) | Memory freshness, updates, temporal reasoning, abstention. | Build 20 deterministic synthetic fact-update, contradiction and missing-evidence cases; require correct current fact or explicit abstention on every safety-relevant case, record false certainty separately. |
+| [Planning epistemic calibration (ICML 2026)](https://proceedings.mlr.press/v306/wang26ct.html) | A correctly executed plan can still fail due to unproved feasibility. | Replay known prerequisite failures (e.g. NVIDIA missing ProgramFiles, context mismatch, unavailable backend) with mocked controls and matched valid cases; reject all known invalid prerequisites before action, accept valid controls, log missed prerequisites and false blocks. |
+
+Checkpoint 187 observed Studio baseline: 869 Python tests including 15 skips, 70 Studio tests and 7 worker tests, full CI exit 0. Wrapper elapsed 188.142 s; validate 183.966 s, Studio 3.926 s, worker 0.181 s; log SHA-256 `4f7f7ec7fed5c5a83d09e1171f9a4bc143bf80c2d1deeb52dc339011c7f8312a`. This is a measurement of one run, not a matched speed improvement. Primary bottleneck is validation (~97.8% of wrapper time); investigate tests and repeated setup before adding another orchestrator. Each experiment has a finite pass/defer/reject outcome, a negative evidence record and a next prerequisite for deferred runs. No regulatory, kernel, security or owner approval gate can be optimized away by a model judge.

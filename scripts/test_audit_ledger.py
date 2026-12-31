@@ -1,5 +1,7 @@
 """Regression tests for the advisory, hash-chained local evidence journal."""
-from pathlib import Path
+import json
+import re
+from pathlib import Path, PurePosixPath
 import tempfile
 import subprocess
 import unittest
@@ -57,3 +59,53 @@ class AuditLedgerTests(unittest.TestCase):
             self.skipTest("Full Git history required; run audit_ledger.py --verify-git in full checkout")
         for record in journal.read_records(journal.LEDGER):
             self.assertEqual(journal.artifact_digest(journal.ROOT, record["source_commit"], record["artifact_path"]), record["artifact_sha256"])
+
+    def test_metacognitive_evidence_registry(self):
+        root = Path(__file__).resolve().parents[1]
+        def unique(pairs):
+            value = {}
+            for k, v in pairs:
+                self.assertNotIn(k, value)
+                value[k] = v
+            return value
+        def load(path):
+            return [json.loads(line, object_pairs_hook=unique) for line in path.read_text(encoding="utf-8").splitlines()]
+        rows = load(root / "knowledge/metacognitive-evidence.jsonl")
+        lessons = {row["id"] for row in load(root / "knowledge/lessons.jsonl")}
+        claims = set(re.findall(r"RT-12-C[0-9]{2}", (root / "docs/research/2026-12-31-studio-runtime-transfer.md").read_text(encoding="utf-8")))
+        self.assertTrue(rows)
+        seen = set()
+        for row in rows:
+            self.assertEqual(set(row), {"schema_version", "id", "claim_ids", "control", "observable_condition", "intervention", "evidence_status", "checkpoint", "studio_revision", "source_base_revision", "lesson_ids", "evidence_refs", "verified_scope", "runtime_status", "applicability", "studio_metrics", "runtime_metrics", "next_verifier", "authorizes_dispatch", "release_evidence", "causal_baseline", "negative_knowledge", "prerequisites", "revalidation_trigger", "expires_at", "comparison_id", "intervention_effectiveness"})
+            self.assertEqual(row["schema_version"], 1)
+            self.assertRegex(row["id"], r"^RT-12-EMB-[0-9]{3}$")
+            self.assertNotIn(row["id"], seen); seen.add(row["id"])
+            self.assertTrue(row["claim_ids"] and set(row["claim_ids"]) <= claims)
+            self.assertTrue(set(row["lesson_ids"]) <= lessons)
+            self.assertIn(row["evidence_status"], {"TARGETED_PASS", "HISTORICAL_STUDIO_CI", "SOURCE_PURE_COMPILE_ONLY", "HISTORICAL_NATIVE_HOLD"})
+            self.assertRegex(row["source_base_revision"], r"^[0-9a-f]{40}$")
+            if row["studio_revision"] is not None:
+                self.assertRegex(row["studio_revision"], r"^[0-9a-f]{40}$")
+                self.assertIs(type(row["checkpoint"]), int)
+            if row["checkpoint"] is not None:
+                self.assertIs(type(row["checkpoint"]), int)
+                self.assertGreater(row["checkpoint"], 0)
+            self.assertIs(row["authorizes_dispatch"], False)
+            self.assertIs(row["release_evidence"], False)
+            self.assertEqual(row["applicability"], "TRANSFER_CANDIDATE")
+            self.assertEqual(row["runtime_status"], "UNMEASURED")
+            self.assertEqual(set(row["runtime_metrics"]), {"verified_tasks_per_hour", "latency_ms", "tokens", "energy_j", "false_block_rate"})
+            self.assertTrue(all(v is None for v in row["runtime_metrics"].values()))
+            self.assertTrue(row["evidence_refs"] and row["next_verifier"] and row["verified_scope"])
+            self.assertTrue(all(isinstance(row[k], str) and row[k] for k in ("causal_baseline", "negative_knowledge", "prerequisites", "revalidation_trigger")))
+            self.assertIsNone(row["expires_at"])
+            self.assertIsNone(row["comparison_id"])
+            self.assertEqual(set(row["intervention_effectiveness"]), {"trigger_precision", "false_block_rate", "intervention_overhead_ms", "verified_task_delta"})
+            self.assertTrue(all(v is None for v in row["intervention_effectiveness"].values()))
+            for ref in row["evidence_refs"]:
+                self.assertEqual(set(ref), {"path", "locator"})
+                rel = PurePosixPath(ref["path"])
+                self.assertFalse(rel.is_absolute() or ".." in rel.parts or "\\" in ref["path"] or ":" in ref["path"])
+                source = root / rel
+                self.assertTrue(source.is_file() and source.resolve().is_relative_to(root))
+                self.assertIn(ref["locator"], source.read_text(encoding="utf-8"))

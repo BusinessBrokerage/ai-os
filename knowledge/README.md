@@ -20,6 +20,28 @@ Use the [final AI-OS runtime research registry](../docs/research/AI-OS-RUNTIME-R
 for shipping OS architecture, separately from Studio build plans. It maps
 existing packets and records new findings as advisory, evidence-scoped research.
 
+## Evidence-Driven Metacognitive Bootstrapping (RT-12)
+
+[Metacognitive evidence register](metacognitive-evidence.jsonl) is a small
+append/update index of observable Studio controls and transfer candidates, not
+a new learning store or runtime authority. At the normal verified checkpoint,
+add one stable `RT-12-EMB-NNN` record or update the existing record in place with
+actual evidence, revision/checkpoint and the next verifier; preserve historical
+scope, Git history and links rather than copy raw prompts or receipts. Leave the
+fix revision/checkpoint null until established (the source base is separate).
+`TARGETED_PASS`, `HISTORICAL_STUDIO_CI`, `SOURCE_PURE_COMPILE_ONLY`, and
+`HISTORICAL_NATIVE_HOLD` describe evidence, not adoption. `TRANSFER_CANDIDATE`
+remains distinct from runtime qualification. Runtime metrics stay null and
+runtime status `UNMEASURED` until independently measured on the target runtime.
+Existing `claim_ids` are the only capability graph links; no inferred edges.
+Record causal baseline/comparison, negative knowledge, prerequisites, expiry or
+revalidation trigger and intervention effectiveness/false-block overhead. Null
+comparison/expiry/measurements mean unknown, not zero or forever current.
+Contradictory findings must remain linked and force revalidation; never silently
+overwrite evidence or increase authority. Do not update status from model claims,
+grant permission or self-promote.
+Validate the register with `python -B -m unittest scripts.test_audit_ledger.AuditLedgerTests.test_metacognitive_evidence_registry -v`.
+
 ## Shared product portability and scaling
 
 [Device portability and scale](../docs/research/2026-12-30-device-portability-and-scale.md)
