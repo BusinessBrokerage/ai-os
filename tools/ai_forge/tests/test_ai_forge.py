@@ -358,6 +358,55 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(engine.ledger.learning_summary(), learning_before)
             self.assertEqual(sup.get_supervision_state("T-PREVIEW")["held_locks"], [])
 
+    def test_supervision_cli_no_apply_skips_backend_construction(self) -> None:
+        import contextlib
+        import io
+        from ai_forge.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            target = root / "hello.txt"
+            target.write_bytes(b"baseline\n")
+            engine = self._make_engine(root)
+            engine.queue.add(TaskTicket(id="T-BUILDER", title="Review only", tier="tier2_builder",
+                target_files=["hello.txt"], goal="Change it", verify_cmd="echo verify"))
+            engine.queue.add(TaskTicket(id="T-AUDIT", title="Audit", tier="tier0_audit",
+                target_files=["hello.txt"], goal="Audit", verify_cmd="echo audit"))
+            before = engine.queue.get("T-BUILDER").to_dict()
+            with (patch("ai_forge.cli.ForgeEngine", return_value=engine),
+                  patch("ai_forge.cli._build_backend", side_effect=ValueError("unused configuration")) as local,
+                  patch("ai_forge.cli.DryRunBackend", side_effect=AssertionError("unused simulation")) as dry,
+                  patch.object(engine, "_run_verify", return_value=(True, "audit")) as qa,
+                  patch("ai_forge.engine.subprocess.run",
+                        return_value=subprocess.CompletedProcess("echo audit", 0, "audit", "")) as verify):
+                for mode in ("local", "dry-run"):
+                    for ticket, expected in (("T-BUILDER", "review_only_unverified"), ("T-MISSING", "not_found")):
+                        with self.subTest(mode=mode, ticket=ticket), contextlib.redirect_stdout(io.StringIO()) as out:
+                            rc = cli_main(["supervision", "run", ticket, "--backend", mode, "--no-apply"])
+                            self.assertEqual(rc, 1)
+                            result = json.loads(out.getvalue())
+                            self.assertEqual(result["status"], expected)
+                            if ticket == "T-BUILDER":
+                                self.assertFalse(result["dispatch_allowed"])
+                local.assert_not_called(); dry.assert_not_called()
+                qa.assert_not_called(); verify.assert_not_called()
+                self.assertEqual(engine.queue.get("T-BUILDER").to_dict(), before)
+                # Explicit tier0 remains deterministic rather than becoming a
+                # HOLD or requiring irrelevant model configuration.
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    rc = cli_main(["supervision", "run", "T-AUDIT", "--no-apply"])
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(json.loads(out.getvalue())["status"], "merged")
+                local.assert_not_called(); dry.assert_not_called()
+                self.assertGreaterEqual(verify.call_count, 1)
+                qa.assert_called_once()
+                # Applied CLI retains policy errors from backend construction.
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(cli_main(["supervision", "run", "T-BUILDER"]), 2)
+                    self.assertIn("unused configuration", err.getvalue())
+                local.assert_called_once()
+            self.assertEqual(target.read_bytes(), b"baseline\n")
+
     def test_no_apply_preserves_explicit_read_only_tier0_audit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

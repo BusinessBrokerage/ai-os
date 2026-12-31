@@ -90,10 +90,12 @@ def _check_anchor(snapshot, pin):
         return None
 
 
-def project_reviewed_links(snapshot):
+def project_reviewed_links(snapshot, *, target_path=None):
     """Report source and test-link presence separately from execution."""
     rows = []
     for edge_id, roles in _REVIEWED:
+        if target_path is not None and dict(roles)["target"][0] != target_path:
+            continue
         sources = {role: _check_anchor(snapshot, pin) for role, pin in roles}
         wired = sources["caller"] is not None and sources["target"] is not None
         rows.append({"edge_id": edge_id, "anchors": sources,

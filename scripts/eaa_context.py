@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections import Counter
 import hashlib
 import io
 import json
@@ -450,6 +451,126 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool, symbol: s
         key = lambda item: (item["first_line"], item["first_column_byte"], item["last_line"], item["last_column_byte"])
         row.update(definitions=sorted(definitions, key=key), unresolved_edges=sorted(calls, key=key))
     return row
+
+
+def _lexical_nodes(body):
+    """Yield the current lexical scope, not nested function/comprehension bodies."""
+    stack = list(reversed(body))
+    boundaries = (*SYMBOL_TYPES, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, boundaries):
+            stack.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _lexical_bindings(nodes):
+    """Conservative names bound/deleted in this scope (not a binding resolver)."""
+    names = []
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.append(node.id)
+        elif isinstance(node, SYMBOL_TYPES):
+            names.append(node.name)
+        elif isinstance(node, ast.Import):
+            names.extend(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.extend(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            names.append(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.append(node.rest)
+    return names
+
+
+def _lexical_test_methods(text, module, class_name, method_name):
+    """Nominate direct test methods; no import execution or resolved call graph."""
+    tree = ast.parse(text)
+    for count, _ in enumerate(ast.walk(tree), 1):
+        if count > MAX_MAP_AST_NODES:
+            raise ValueError("lexical test AST limit exceeded")
+    module_nodes = list(_lexical_nodes(tree.body))
+    imports = [alias.asname or alias.name for node in tree.body
+               if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == module
+               for alias in node.names if alias.name == class_name]
+    module_bindings = Counter(_lexical_bindings(module_nodes))
+    if len(imports) != 1 or module_bindings[imports[0]] != 1 or "*" in module_bindings:
+        return [], []
+    imported = imports[0]
+    functions = []
+    class_counts = {node.name: module_bindings[node.name] for node in tree.body
+                    if isinstance(node, ast.ClassDef)}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.append((node.name, node, module_bindings[node.name] != 1))
+        elif isinstance(node, ast.ClassDef):
+            class_bindings = Counter(_lexical_bindings(_lexical_nodes(node.body)))
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    functions.append((f"{node.name}.{child.name}", child,
+                                      class_counts[node.name] != 1 or class_bindings[child.name] != 1))
+    if len(functions) > MAX_MAP_DEFINITIONS:
+        raise ValueError("lexical test definition limit exceeded")
+    results, ambiguous = set(), set()
+    for qualified, function, ambiguous_owner in functions:
+        if not function.name.startswith("test_"):
+            continue
+        if len(qualified.encode("utf-8")) > 512:
+            raise ValueError("lexical test symbol limit exceeded")
+        nodes = list(_lexical_nodes(function.body))
+        bindings = Counter(_lexical_bindings(nodes))
+        bindings.update(node.arg for node in ast.walk(function.args) if isinstance(node, ast.arg))
+        if imported in bindings or "*" in bindings or any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in nodes):
+            continue
+        # Index later lexical method call lines once; avoid rescanning the
+        # remaining function for every candidate constructor assignment.
+        last_call_line = {}
+        overwritten = set()
+        for node in nodes:
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name) and node.func.attr == method_name):
+                receiver = node.func.value.id
+                last_call_line[receiver] = max(last_call_line.get(receiver, 0), node.lineno)
+            elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.attr == method_name and isinstance(node.ctx, (ast.Store, ast.Del))):
+                overwritten.add(node.value.id)
+        for stmt in function.body:
+            if (not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1
+                    or not isinstance(stmt.targets[0], ast.Name) or not isinstance(stmt.value, ast.Call)
+                    or not isinstance(stmt.value.func, ast.Name) or stmt.value.func.id != imported):
+                continue
+            receiver = stmt.targets[0].id
+            if bindings[receiver] != 1 or receiver in overwritten:
+                continue
+            if last_call_line.get(receiver, 0) > stmt.end_lineno:
+                (ambiguous if ambiguous_owner else results).add(qualified)
+    if len(results) + len(ambiguous) > 256:
+        raise ValueError("lexical test candidate limit exceeded")
+    return sorted(results), sorted(ambiguous)
+
+
+def nominate_lexical_tests(snapshot, path, symbol):
+    """One pinned conventional test path; candidate names, never reviewed links."""
+    catalog = {name for _, _, _, paths in STUDIO_PIPELINE for name in paths}
+    parts = symbol.split(".")
+    if path not in catalog or len(parts) != 2 or not all(p.isidentifier() for p in parts):
+        return [], []
+    match = re.fullmatch(r"(scripts|tools/ai_forge)/([A-Za-z_][A-Za-z0-9_]*)[.]py", path)
+    if match is None:
+        return [], []
+    directory, stem = match.groups()
+    test_dir = directory if directory == "scripts" else directory + "/tests"
+    test_path = f"{test_dir}/test_{stem}.py"
+    module = directory.replace("/", ".") + "." + stem
+    try:
+        source = snapshot.read(test_path)
+    except ValueError as exc:
+        # Fixed convention may be absent. Do not mask malformed/oversize blobs.
+        if str(exc) != "source is missing or ambiguous":
+            raise
+        return [], []
+    hits, ambiguous = _lexical_test_methods(source["text"], module, *parts)
+    return [(test_path, name) for name in hits], [(test_path, name) for name in ambiguous]
 
 
 def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool, symbol: str | None = None) -> dict:

@@ -394,7 +394,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res.get("status") == "rejected" else 1
         if args.sup_cmd == "run":
             try:
-                backend = _build_backend(args) if args.backend == "local" else DryRunBackend(args.dry_mode)
+                # The supervisor resolves not-found and unapplied review HOLD
+                # before touching a backend. Explicit tier0 audits also ignore
+                # backend selection and retain their deterministic verifier.
+                backend = None if args.no_apply else (
+                    _build_backend(args) if args.backend == "local" else DryRunBackend(args.dry_mode)
+                )
             except ValueError as exc:
                 print(f"[POLICY ERROR] {exc}", file=sys.stderr)
                 return 2

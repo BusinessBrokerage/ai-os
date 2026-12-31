@@ -99,7 +99,10 @@ class AuditLedgerTests(unittest.TestCase):
             self.assertTrue(row["evidence_refs"] and row["next_verifier"] and row["verified_scope"])
             self.assertTrue(all(isinstance(row[k], str) and row[k] for k in ("causal_baseline", "negative_knowledge", "prerequisites", "revalidation_trigger")))
             self.assertIsNone(row["expires_at"])
-            self.assertIsNone(row["comparison_id"])
+            if row["comparison_id"] is not None:
+                self.assertRegex(row["comparison_id"], rf"^{row['id']}-CMP-[0-9]{{2}}$")
+                self.assertTrue(row["studio_metrics"])
+                self.assertTrue(any(row["comparison_id"] in ref["locator"] for ref in row["evidence_refs"]))
             self.assertEqual(set(row["intervention_effectiveness"]), {"trigger_precision", "false_block_rate", "intervention_overhead_ms", "verified_task_delta"})
             self.assertTrue(all(v is None for v in row["intervention_effectiveness"].values()))
             for ref in row["evidence_refs"]:

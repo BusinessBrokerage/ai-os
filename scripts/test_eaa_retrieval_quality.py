@@ -3,6 +3,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts import eaa_retrieval_bench as bench
+from scripts import eaa_context as context
+from scripts import eaa_source_links as links
 
 
 class Snapshot:
@@ -62,3 +64,69 @@ class RetrievalQualityTests(TestCase):
             with self.assertRaisesRegex(ValueError, "exact reviewed revision"):
                 bench.heldout_quality_bench("HEAD")
             cto.assert_not_called()
+
+    def test_lexical_test_nomination_is_general_and_unambiguous(self):
+        text = """from sample.module import Gadget as G
+class Suite:
+    def test_real(self):
+        instance = G()
+        self.assertEqual(instance.work(), 1)
+    def test_reassigned(self):
+        instance = G()
+        instance = Other()
+        instance.work()
+    def test_other(self):
+        instance = Other()
+        instance.work()
+    def test_nested(self):
+        instance = G()
+        def inner():
+            instance.work()
+    def test_shadow(self, G):
+        instance = G()
+        instance.work()
+    def test_text(self):
+        instance = G()
+        return "instance.work()"
+    def test_overwritten(self):
+        instance = G()
+        instance.work = other
+        instance.work()
+    def test_duplicate(self):
+        instance = G()
+        instance.work()
+    def test_duplicate(self):
+        instance = G()
+        instance.work()
+"""
+        expected = (["Suite.test_real"], ["Suite.test_duplicate"])
+        self.assertEqual(context._lexical_test_methods(text, "sample.module", "Gadget", "work"), expected)
+        self.assertEqual(context._lexical_test_methods(text + "\nfrom other import Gadget as G",
+                                                       "sample.module", "Gadget", "work"), ([], []))
+        with patch.object(context, "MAX_MAP_AST_NODES", 1):
+            with self.assertRaisesRegex(ValueError, "AST limit"):
+                context._lexical_test_methods(text, "sample.module", "Gadget", "work")
+
+    def test_exact_conventional_path_no_scan_or_fallback(self):
+        from unittest.mock import Mock
+        snapshot = Mock()
+        snapshot.read.return_value = {"text": "from scripts.eaa_context import Widget\n"
+                                             "def test_fixture():\n    w = Widget()\n    w.check()\n"}
+        self.assertEqual(context.nominate_lexical_tests(snapshot, "scripts/eaa_context.py", "Widget.check"),
+                         ([("scripts/test_eaa_context.py", "test_fixture")], []))
+        snapshot.read.assert_called_once_with("scripts/test_eaa_context.py")
+        snapshot.reset_mock()
+        self.assertEqual(context.nominate_lexical_tests(snapshot, "../other.py", "Widget.check"), ([], []))
+        snapshot.read.assert_not_called()
+        snapshot.read.side_effect = ValueError("source is missing or ambiguous")
+        self.assertEqual(context.nominate_lexical_tests(snapshot, "scripts/eaa_context.py", "Widget.check"), ([], []))
+        snapshot.read.side_effect = ValueError("source size exceeds offline limit")
+        with self.assertRaisesRegex(ValueError, "size"):
+            context.nominate_lexical_tests(snapshot, "scripts/eaa_context.py", "Widget.check")
+
+    def test_reviewed_link_filter_does_not_read_unrelated_paths(self):
+        from unittest.mock import Mock
+        snapshot = Mock(revision=bench.HELDOUT_REVISION)
+        result = links.project_reviewed_links(snapshot, target_path="scripts/eaa_context.py")
+        self.assertEqual(result["edges"], [])
+        snapshot.read.assert_not_called()

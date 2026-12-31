@@ -344,3 +344,15 @@ class EaaContextTest(unittest.TestCase):
                 paths = [row[1] for row in rows]
                 self.assertLessEqual(len(paths), PinnedSnapshot.MAX_FILES)
                 self.assertEqual(len(set(p.casefold() for p in paths)), len(paths))
+
+    def test_lexical_test_nomination_uses_pinned_test_blob_not_worktree(self):
+        target = self.root / "scripts" / "test_eaa_context.py"
+        target.write_bytes(b"from scripts.eaa_context import OtherWidget\n"
+                           b"def test_fixture():\n    w = OtherWidget()\n    w.check()\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "test nomination fixture")
+        revision = self.git("rev-parse", "HEAD").strip()
+        target.write_text("not the pinned source", encoding="utf-8")
+        actual = eaa.nominate_lexical_tests(PinnedSnapshot(self.cto, revision),
+                                           "scripts/eaa_context.py", "OtherWidget.check")
+        self.assertEqual(actual, ([("scripts/test_eaa_context.py", "test_fixture")], []))

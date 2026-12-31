@@ -179,6 +179,7 @@ def select_optimal_model(
     if tier == "tier0_audit":
         return {
             "route": "tier0_local",
+            "available": True,  # deterministic checker route only, not dispatch authority
             "model_id": "deterministic",
             "endpoint": "",
             "vram_mb": 0,
@@ -427,6 +428,7 @@ def recommend_route_for_ticket(
     if tier == "tier0_audit":
         return {
             "route": "tier0_local",
+            "available": True,  # deterministic checker route only, not dispatch authority
             "model_id": "deterministic",
             "endpoint": "",
             "vram_mb": 0,

@@ -8,7 +8,7 @@ import statistics
 import time
 
 from scripts.eaa_context import (CTO, ROOT, STUDIO_PIPELINE, PinnedSnapshot,
-                                 TaskTicket, _map_file, compare_capsule, pinned_text,
+                                 TaskTicket, _map_file, compare_capsule, nominate_lexical_tests, pinned_text,
                                  symbol_span)
 from scripts.eaa_source_links import project_reviewed_links
 from tools.ai_forge.policy import estimate_tokens
@@ -190,7 +190,7 @@ def _heldout_candidates(snapshot, kind, query):
         return [(path, query["symbol"])], "UNEXPECTED_MATCH", sorted(ambiguous)
     if kind == "code_to_test":
         results = set()
-        for edge in project_reviewed_links(snapshot)["edges"]:
+        for edge in project_reviewed_links(snapshot, target_path=path)["edges"]:
             if edge["test_linkage"] != "TEST_LINK_PRESENT_NOT_RUN":
                 continue
             target, test = edge["anchors"]["target"], edge["anchors"]["test"]
@@ -204,7 +204,11 @@ def _heldout_candidates(snapshot, kind, query):
                     owner = enclosing(test["path"], span["first_line"])
                     if owner:
                         results.add((test["path"], owner))
-        return sorted(results), ("CANDIDATES" if results else "HOLD"), sorted(ambiguous)
+        if results:
+            return sorted(results), "REVIEWED_TEST_LINK_CANDIDATES", sorted(ambiguous)
+        lexical, uncertain = nominate_lexical_tests(snapshot, path, query["symbol"])
+        ambiguous.update(uncertain)
+        return lexical, ("LEXICAL_TEST_CANDIDATES" if lexical else "HOLD"), sorted(ambiguous)
     if kind != "edit_ripple":
         raise ValueError("unknown held-out query kind")
     # Inverse lexical name hints across the existing fixed catalog. No binding
