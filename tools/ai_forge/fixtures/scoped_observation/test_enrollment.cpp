@@ -220,7 +220,8 @@ void test_cbor_and_cose_and_auth_data() {
     check(parse_registration_auth_data(ad.data(), ad.size(), auth) &&
               auth.credential_id == cred_id && auth.public_xy == kNistP256G,
           "authData valid");
-    for (unsigned char bad_flag : {0x05u, 0x41u, 0x44u, 0x4du, 0x55u, 0xc5u}) {
+    constexpr unsigned char kBadFlags[] = {0x05u, 0x41u, 0x44u, 0x4du, 0x55u, 0xc5u};
+    for (unsigned char bad_flag : kBadFlags) {
         const auto bad_ad = make_auth_data(rp_hash, bad_flag, cred_id, good_cose);
         check(!parse_registration_auth_data(bad_ad.data(), bad_ad.size(), auth), "authData reject bad flag");
     }

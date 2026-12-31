@@ -12,7 +12,8 @@ from tools.ai_forge import governor_windows_store_lease as m
 class Empty(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.path=Path(self.tmp.name)/'managed.sqlite'; self.path.touch();info=self.path.lstat();self.ident=(info.st_dev,info.st_ino);self.phases=[]
+        self.root=Path(self.tmp.name).resolve()
+        self.path=self.root/'managed.sqlite'; self.path.touch();info=self.path.lstat();self.ident=(info.st_dev,info.st_ino);self.phases=[]
     def call(self,observer=None,ident=None):
         def observe(phase):self.phases.append(phase);return True
         return C._initialize_pinned_empty_rehearsal(self.path, expected_store_id='a'*32, expected_file_id=self.ident if ident is None else ident, observe_lease=observe if observer is None else observer)
@@ -33,7 +34,7 @@ class Empty(unittest.TestCase):
     def test_before_commit_rejection_and_postcommit_no_retry(self):
         with self.assertRaises(sqlite3.DatabaseError):self.call(lambda phase:phase!='dirty_precommit')
         # Separate fresh file for postcommit test; never auto-adopt failed run.
-        self.path=Path(self.tmp.name)/'second.sqlite';self.path.touch();i=self.path.stat();self.ident=(i.st_dev,i.st_ino)
+        self.path=self.root/'second.sqlite';self.path.touch();i=self.path.stat();self.ident=(i.st_dev,i.st_ino)
         with self.assertRaises(sqlite3.DatabaseError):self.call(lambda phase:phase!='committed_clean')
         self.assertGreater(self.path.stat().st_size,0)
         with self.assertRaises(sqlite3.DatabaseError):self.call()
@@ -43,7 +44,7 @@ class Empty(unittest.TestCase):
         original_lstat = Path.lstat
         for field in (None, "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_birthtime_ns", "st_file_attributes"):
             with self.subTest(field=field):
-                self.path = Path(self.tmp.name) / (str(field) + ".sqlite")
+                self.path = self.root / (str(field) + ".sqlite")
                 self.path.touch()
                 info = self.path.lstat()
                 self.ident = (info.st_dev, info.st_ino)
@@ -83,7 +84,7 @@ class Empty(unittest.TestCase):
 
     def test_existing_create_collision(self):
         with self.assertRaises(FileExistsError):C.create_rehearsal(self.path)
-        fresh=Path(self.tmp.name)/'ordinary.sqlite';self.assertEqual(C.create_rehearsal(fresh).inventory_rows_fixture(),[])
+        fresh=self.root/'ordinary.sqlite';self.assertEqual(C.create_rehearsal(fresh).inventory_rows_fixture(),[])
 class LeasePhases(unittest.TestCase):
     def lease(self):
         x=object.__new__(m.WindowsProtectedStoreLease)

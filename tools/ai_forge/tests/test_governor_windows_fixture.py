@@ -415,7 +415,7 @@ class WindowsPipeFixtureTests(unittest.TestCase):
         from tools.ai_forge.governor_managed import ShadowManagedStore
         from tools.ai_forge.tests.test_governor_managed import snapshot
         with tempfile.TemporaryDirectory() as root:
-            store = create_private_fixture_store(Path(root))
+            store = create_private_fixture_store(Path(root).resolve())
             pin = store.store_id
             name = fixture_name()
             script = """
@@ -469,6 +469,75 @@ os._exit(73)
         with self.assertRaises(ValueError):
             with fixture_server(r"\\.\pipe\production"):
                 self.fail("unexpected production pipe")
+
+    def test_fixture_private_sddl_canonicalization(self):
+        from tools.ai_forge import governor_windows_fixture as fixture
+
+        def run_case(sid, actual_dacl, flags_val, roundtrip):
+            strings = {}
+            counter = [1]
+
+            def alloc(text):
+                token = counter[0]
+                counter[0] += 1
+                strings[token] = text
+                return token
+
+            class FakeApi:
+                def user_sid(self):
+                    return sid
+
+                def check(self, ok):
+                    if not ok:
+                        raise RuntimeError("fake Win32 error")
+
+                def GetHandleInformation(self, handle, out_flags):
+                    ctypes.cast(out_flags, ctypes.POINTER(w.DWORD))[0] = flags_val
+                    return True
+
+                def GetSecurityInfo(self, handle, obj_type, info, owner, group, dacl, sacl, out_sd):
+                    ctypes.cast(out_sd, ctypes.POINTER(ctypes.c_void_p))[0] = alloc(actual_dacl)
+                    return 0
+
+                def ConvertStringSecurityDescriptorToSecurityDescriptorW(self, sddl, rev, out_sd, out_len):
+                    mapped = roundtrip(sddl)
+                    ctypes.cast(out_sd, ctypes.POINTER(ctypes.c_void_p))[0] = alloc(mapped)
+                    return True
+
+                def ConvertSecurityDescriptorToStringSecurityDescriptorW(self, sd, rev, info, out_str, out_len):
+                    val = strings[ctypes.cast(sd, ctypes.c_void_p).value]
+                    ctypes.cast(out_str, ctypes.POINTER(ctypes.c_void_p))[0] = alloc(val)
+                    return True
+
+                def LocalFree(self, ptr):
+                    val = ptr.value if hasattr(ptr, "value") else ptr
+                    strings.pop(val, None)
+                    return None
+
+            def fake_wstring_at(ptr):
+                val = ptr.value if hasattr(ptr, "value") else ptr
+                return strings[val]
+
+            with patch.object(fixture, "_Api", return_value=FakeApi()), \
+                    patch.object(fixture.ctypes, "wstring_at", fake_wstring_at):
+                return fixture.fixture_private(ctypes.c_void_p(42))
+
+        admin_sid = "S-1-5-21-1-2-3-500"
+        admin_rt = lambda s: s.replace(admin_sid, "LA").replace("GA", "FA")
+        self.assertTrue(run_case(admin_sid, "D:P(A;;FA;;;LA)", 0, admin_rt))
+        self.assertFalse(run_case(admin_sid, "D:P(A;;FA;;;LA)", 1, admin_rt))
+
+        user_sid = "S-1-5-21-1-2-3-1001"
+        user_rt = lambda s: s.replace("GA", "FA")
+        self.assertTrue(run_case(user_sid, f"D:P(A;;FA;;;{user_sid})", 0, user_rt))
+        for bad_dacl in (
+            "D:P(A;;FA;;;LA)",
+            "D:P(A;;FA;;;BA)",
+            f"D:P(A;;FA;;;{user_sid})(A;;FR;;;WD)",
+            f"D:(A;;FA;;;{user_sid})",
+        ):
+            with self.subTest(bad_dacl=bad_dacl):
+                self.assertFalse(run_case(user_sid, bad_dacl, 0, user_rt))
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows")
     def test_first_instance_and_reopen(self):

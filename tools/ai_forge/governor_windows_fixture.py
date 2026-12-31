@@ -137,6 +137,23 @@ class _Api:
 
 
 
+def _canonical_dacl(api, sddl: str) -> str:
+    """Round-trip an exact DACL SDDL through Windows for canonical SID encoding."""
+    descriptor = ctypes.c_void_p()
+    api.check(api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, 1, ctypes.byref(descriptor), None))
+    try:
+        text = ctypes.c_void_p()
+        api.check(api.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, 4, ctypes.byref(text), None))
+        try:
+            return ctypes.wstring_at(text)
+        finally:
+            api.LocalFree(text)
+    finally:
+        api.LocalFree(descriptor)
+
+
 def fixture_private(handle) -> bool:
     """Read back kernel DACL and inheritance flag; do not expose the SID."""
     api = _Api()
@@ -153,10 +170,11 @@ def fixture_private(handle) -> bool:
         try:
             actual = ctypes.wstring_at(text)
             sid = api.user_sid()
-            return not flags.value & 1 and actual in (
-                "D:P(A;;" + rights + ";;;" + sid + ")"
+            allowed = {
+                _canonical_dacl(api, "D:P(A;;" + rights + ";;;" + sid + ")")
                 for rights in ("GA", "FA", "0x1f01ff")
-            )
+            }
+            return not flags.value & 1 and actual in allowed
         finally:
             api.LocalFree(text)
     finally:

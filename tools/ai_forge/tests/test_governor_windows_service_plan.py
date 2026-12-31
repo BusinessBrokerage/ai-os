@@ -344,7 +344,7 @@ class ManagedMetadataPure {
                     "positive_observer", "exchange", "stage_host", "host_guard", "host_watchdog",
                     "recovery_root", "evidence_archive", "outer", "main")]
         with tempfile.TemporaryDirectory(prefix="aios-controller-pins-") as temp:
-            tmp = Path(temp)
+            tmp = Path(temp).resolve()
             fixture = tmp / "fixture.exe"
             args = [str(compiler), "/nologo", "/target:exe", "/platform:x64", "/warnaserror+"]
             built = subprocess.run([*args, f"/out:{fixture}", "/reference:System.ServiceProcess.dll",
@@ -371,6 +371,7 @@ class ManagedMetadataPure {
             self.assertIn("phase=manifest", rejected.stderr)
             self.assertNotIn("invalid-private-message", rejected.stderr)
             self.assertNotIn(temp, rejected.stderr)
+            self.assertNotIn(str(tmp), rejected.stderr)
             pure = tmp / "ManifestCheck.cs"
             pure.write_text(r'''using System; using System.Text;
 class ManifestCheck {
@@ -660,7 +661,7 @@ class W2Checks {
         source = Path(__file__).resolve().parents[1] / "fixtures" / "windows_service_boundary.cs"
         self.assertTrue(source.is_file())
         with tempfile.TemporaryDirectory(prefix="aios-service-compile-") as temp:
-            output = Path(temp) / "fixture.exe"
+            output = Path(temp).resolve() / "fixture.exe"
             result = subprocess.run([
                 str(compiler), "/nologo", "/target:exe", "/platform:x64",
                 "/warnaserror+", f"/out:{output}", "/reference:System.dll",

@@ -148,7 +148,7 @@ class Fresh(unittest.TestCase):
         inventory = p.ProtectedClaimRehearsal.inventory_rows_fixture
         for fault in (None,'dirty_precommit','committed_clean','clean-1','clean-2','poison-before-read','pin-after-read','state-reset-1','state-reset-2'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as td:
-                path=Path(td)/'managed.sqlite';path.touch();identity=p._stat_pin(path.lstat(),empty=True)
+                path=Path(td).resolve()/'managed.sqlite';path.touch();identity=p._stat_pin(path.lstat(),empty=True)
                 lease=Lease();lease.fail=fault
                 readback_calls=[]
                 def readback(store):
