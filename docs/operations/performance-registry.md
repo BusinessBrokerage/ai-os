@@ -458,3 +458,85 @@ This is a convenience projection of one manually supplied attribution record,
 not a second ledger, writer, or scheduler. Preserve attempts in the existing
 change-attribution register rather than replacing that history. No receipt is
 created by this implementation. Existing registry coverage counts are unchanged.
+
+## Model effort intelligence (Studio; candidate policy, 2026-12-31)
+
+Owner requirement: qualify the exact provider / model / revision / protocol /
+harness / effort variant / processing tier before use. A model's name alone
+does not determine its budget or suitability. Attach these dimensions to
+existing model and task records, PIR traces, provider-wire and provider-advice
+evidence. Do not introduce a competing routing service or activate a worker.
+
+| Work type | Initial candidate effort | Escalation trigger |
+|---|---|---|
+| Inventory, formatting, hashes, tests | Deterministic script, no model | None; report concrete failure |
+| Classification, retrieval, task decomposition | Cheapest qualified low/no-thinking profile | Ambiguous structured result or failed validator |
+| Small bounded code/test task | Qualified low/medium profile, measured on matched tasks | Evidence of failed test that warrants deeper analysis |
+| Multi-file design, complex bugs, integration | Medium/high in capable model | Unresolved causal hypothesis or cross-component constraints |
+| Independent security/architecture review | High/xhigh on supported strong model | Material unresolved findings only; time/token budget remains bounded |
+| Extensive migration or research with clear completion tests | Separate persistent mode candidate, only if supported and scoped | Explicit progress, resource and stop conditions; no unattended indefinite work |
+
+Actual choices are proposals, not measured rankings. Start with the least
+costly qualified profile that meets task acceptance and risk constraints;
+escalate only with an evidence-backed reason. Do not retry endlessly, request
+raw reasoning transcripts, carry hidden reasoning across incompatible
+providers, or assume extra effort establishes truth. Use deterministic
+verification, report actual end-to-end correct tasks/hour, not token rate.
+
+Public API research (external, not account evidence):
+- [OpenAI GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+  fixed Responses effort low/medium/high/xhigh/max; protocol-specific
+  restrictions apply. [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+  is a distinct beta Responses mode with a supported deadline and clock tool;
+  omit fixed effort. Standard/Fast processing tier is a separate dimension;
+  actual OpenCode ChatGPT OAuth exposure, allowance and cost are unknown.
+  Never equate public API pricing with subscription allowance.
+- [OpenCode variants](https://opencode.ai/docs/models/) expose named
+  per-model capabilities/defaults and variant settings. Unknown variant
+  fails model resolution; root default model does not preserve a variant.
+  [Catalog API](https://opencode.ai/docs/console/api/models/) offers declared
+  capabilities, limits and pricing. Reconcile catalog with installed adapter
+  version and account access; do not assume advertised capability is wired.
+- [Groq reasoning](https://console.groq.com/docs/reasoning): GPT-OSS 20B/120B
+  low/medium/high; Qwen 3.8 27B exposes none/default/low/medium/high. Treat
+  exact route availability and account limits separately.
+- [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+  distinguishes toggling thinking and levels low/high/max for supported
+  models; [model inventory](https://api-docs.deepseek.com/api/list-models/)
+  carries per-protocol capability declarations. Some syntactically accepted
+  fields may be ignored; verify actual adapter semantics.
+- [Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking): levels
+  or legacy token budgets depending on model and protocol; total generated
+  token limits may also constrain the visible answer.
+- [OpenRouter translation](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+  and [provider-specific mapping](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens-providers):
+  unified effort/budget can map to a different supported provider setting;
+  require effective value, reject incompatible parameters and unapproved
+  fallbacks. Excluding reasoning content is not necessarily disabling
+  reasoning or its billing. Other provider routes remain unknown until their
+  exact model-specific contracts are reconciled.
+
+Per-variant model profile: provider/model/revision, actual harness/API
+protocol/version, exact variant ID, allowed native values and field, default,
+reasoning disabled vs unsupported, fixed level vs token budget vs persistent,
+processing tier, maximum input/output/reasoning and actual usage semantics,
+capability constraints (tools, streaming, structured output, caching,
+state/signatures), explicit timeout, total token/cost caps, error and
+saturation behavior, account/pool/privacy/egress evidence, source URL/date,
+admission and measured benchmark reference. Reject unknown or contradictory
+fields; unknown effective effort is not an implicit default. Never send
+unrecognized options, silently map an unsupported level, or launch a paid
+fallback. Do not send secrets/private source to unapproved routes.
+
+Benchmarks: compare at least low/medium/high where actually supported on the
+same held-out task families and verifier. Record requested/effective setting,
+input/cache/output/reasoning tokens (unknown if unreported), actual quota
+change/cost, time to first useful output, wall time including verification,
+first-pass correctness, rework, failures and sample size. Keep time caps and
+acceptance fixed, balance run order, distinguish cached/uncached runs; choose
+the quality-constrained Pareto frontier, not a single universal best model.
+Persistent is tested separately as a bounded long-running objective, never
+treated as another interchangeable level. No model calls were performed to
+establish these recommendations; current local catalog metadata endpoint
+required authentication, no bypass attempted. Existing trusted admission,
+release and owner approval policy remain unchanged.
