@@ -1,0 +1,25 @@
+{
+  "aios-command-safety": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B hooks/aios_guard.py || python3 -B hooks/aios_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "aios-stop-preflight": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python -B hooks/aios_guard.py || python3 -B hooks/aios_guard.py",
+        "timeout": 15
+      }
+    ]
+  }
+}
