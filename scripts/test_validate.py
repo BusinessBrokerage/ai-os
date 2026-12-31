@@ -41,6 +41,7 @@ class ContainerfileChecks(unittest.TestCase):
             "COPY --unsupported example.service /etc/",
             "COPY --from=0 /src /dst\nCOPY missing /dst",
             'COPY ["example.service", "missing", "/etc/"]', "COPY ../outside /dst",
+            "COPY studio/server.js /usr/bin/", "COPY tools/ai_forge/cli.py /usr/bin/",
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 validate.validate_copies(line, self.root)

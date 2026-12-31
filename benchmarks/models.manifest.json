@@ -11,6 +11,7 @@
   "scenarios": [
     {
       "id": "scenario-1-daily-flow",
+      "n_layers": 32, "n_kv_heads": 4, "head_dim": 256, "attn_ratio": 0.25,
       "name": "Daily Flow & Reflex",
       "device": "gpu",
       "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
@@ -26,6 +27,7 @@
     },
     {
       "id": "scenario-2-deep-architect",
+      "n_layers": 32, "n_kv_heads": 4, "head_dim": 256, "attn_ratio": 0.25,
       "name": "Deep Architect & Coding (Internal Display)",
       "device": "gpu",
       "model_file": "Qwen3.5-9B-UD-IQ3_XXS.gguf",
@@ -37,10 +39,19 @@
       "max_rss_mb": 3500,
       "target_tok_s": 45.0,
       "sha256": "40d0f32cd3030b04f0784139a589fb63e876cfbf8667d56311b79783c74fd149",
+      "external_variant": {
+        "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+        "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+        "n_layers": 32,
+        "n_kv_heads": 4,
+        "head_dim": 256,
+        "attn_ratio": 0.25
+      },
       "notes": "Replaces IQ4_XS (~6.1+ GB real) and avoids 14B IQ2_XS 2-bit syntax collapse. Uses unsloth UD-IQ3_XXS weights pinned to upstream LFS SHA256. Includes 32K q4_0 [long-context] preset and dynamic LoRA bank (<=256 MB)."
     },
     {
       "id": "scenario-3-vision-copilot",
+      "n_layers": 32, "n_kv_heads": 4, "head_dim": 256, "attn_ratio": 0.25,
       "name": "Vision Screen Copilot",
       "device": "gpu",
       "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
@@ -56,6 +67,7 @@
     },
     {
       "id": "scenario-4-moe-research",
+      "n_layers": 48, "n_kv_heads": 4, "head_dim": 128, "attn_ratio": 1.0,
       "name": "30B MoE Research (Gated >=24 GB RAM)",
       "device": "hybrid",
       "model_file": "Qwen3-Coder-30B-A3B-Instruct-UD-IQ3_XXS.gguf",
@@ -71,6 +83,7 @@
     },
     {
       "id": "scenario-5-battery-cpu",
+      "n_layers": 24, "n_kv_heads": 4, "head_dim": 128, "attn_ratio": 0.4583333333333333,
       "name": "Gaming / Battery CPU Fallback",
       "device": "cpu",
       "model_file": "LFM3-1.7B-Q4_K_M.gguf",
@@ -88,6 +101,7 @@
   "auxiliary_models": [
     {
       "id": "cpu-watcher",
+      "n_layers": 24, "n_kv_heads": 2, "head_dim": 256, "attn_ratio": 0.25,
       "model_file": "Qwen3.5-0.8B-Q8_0.gguf",
       "device": "cpu",
       "max_rss_mb": 1100,

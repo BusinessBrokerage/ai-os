@@ -56,3 +56,11 @@ When escalating to Tier 3, **never paste whole files or raw build logs**. Send a
 - Build errors must be fixed from actual CI logs; do not hide missing Greenboot/QSB or manufacture a successful live receipt.
 - A prompt or JSON schema is not an implemented goal scheduler. A model must neither approve its own promotion nor represent an unverified peer gesture as approval.
 - Linux rollback, BPF/LSM, Landlock, and renderer attestation require independent release review and an isolated test environment; no automatic stable deployment.
+
+---
+
+## v3.0 Self-Healing & Monorepo Guardrails (Mandatory for All Agents & `/swarm`)
+1. **Read `docs/ERROR_LEDGER.md` first** before editing `kernel-ai/`, `os/`, `tools/ai_forge/layers.py`, `hud/`, `benchmarks/`, or `.github/workflows/`.
+2. **Never repeat a failed fix:** Max **2 local attempts** per ticket; on failure #1, query `knowledge/lessons.jsonl`; on failure #2, halt and write a `<= 1,500`-token escalation capsule (`scripts/local_worker.py`).
+3. **Every bug fix requires a regression test** + a new row in `docs/ERROR_LEDGER.md` + `knowledge/lessons.jsonl`.
+4. **Never push directly to `master`/`main`**, never edit `os/Containerfile` without updating `tools/ai_forge/layers.py` and rendering LF output via `python scripts/validate.py --render`, never put `studio/` or `tools/` inside `os/Containerfile`, never break pure-`std` Windows `cargo test --workspace --locked`, and never load >1 resident GPU model on the 6 GB RTX 3060.

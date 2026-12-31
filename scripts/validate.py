@@ -56,6 +56,18 @@ def copy_arguments(args: str) -> tuple[bool, list[str]]:
     return from_stage, paths[:-1]
 
 
+def validate_copy_source(source: str, root: Path) -> None:
+    """Validate one Containerfile COPY source and reject Product B paths."""
+    # Docker resolves a leading slash relative to the build context.
+    path = PurePosixPath(source.lstrip("/"))
+    if ".." in path.parts or "\\" in source or ":" in source:
+        raise ValueError(f"invalid COPY source: {source}")
+    if path.parts and path.parts[0] in ("studio", "tools"):
+        raise ValueError(f"Product B path forbidden in OS Containerfile: {source}")
+    if path.parts and not any(root.glob(path.as_posix(), case_sensitive=True)):
+        raise ValueError(f"COPY source not found: {source}")
+
+
 def validate_copies(text: str, root: Path) -> tuple[int, int]:
     local = stages = 0
     # Join continuations before looking for instructions; never expand globs in a shell.
@@ -69,12 +81,7 @@ def validate_copies(text: str, root: Path) -> tuple[int, int]:
             continue
         local += 1
         for source in sources:
-            # Docker resolves a leading slash relative to the build context.
-            path = PurePosixPath(source.lstrip("/"))
-            if ".." in path.parts or "\\" in source or ":" in source:
-                raise ValueError(f"invalid COPY source: {source}")
-            if path.parts and not any(root.glob(path.as_posix(), case_sensitive=True)):
-                raise ValueError(f"COPY source not found: {source}")
+            validate_copy_source(source, root)
     if not local and not stages:
         raise ValueError("no COPY instructions found")
     return local, stages

@@ -1,0 +1,246 @@
+{
+  "schema_version": "1.0",
+  "pack_id": "enterprise-os-bazzite",
+  "reviewed_at": "2026-12-27",
+  "source_sha256": "2d1143e5ea62d5be481a521af3332476f6d7101125258cd63f0ffc8532644400",
+  "trust": "TAINTED_EXTERNAL",
+  "status_legend": {
+    "compatible": "Aligns with the current repository architecture/invariants without requiring a production change.",
+    "compatible_with_conditions": "Usable only with explicit conditions, tests, or gating described in the row.",
+    "requires_adapter": "Conceptual overlap exists, but protocol/interface work and compatibility tests are required before use.",
+    "incompatible": "Conflicts with a current production invariant or frozen repository contract; do not adopt in production in this build pass.",
+    "not_applicable": "Targets hardware or surfaces outside the current RTX 3060 Laptop target.",
+    "unverified": "Upstream claim or target behavior is not demonstrated by measurements or runtime evidence in this repository."
+  },
+  "baseline": {
+    "repository_branch": "feat/unify-ai-os-v3",
+    "repository_commit": "7f7446af9b8a7d2464d51f31411c956763a7b8cc",
+    "production_base_image": "ghcr.io/ublue-os/bazzite-nvidia-open:stable",
+    "production_kernel_policy": "Stock Bazzite NVIDIA Open kernel only; no cache_ext or gpu_ext out-of-tree patches.",
+    "hardware": {
+      "cpu": "Intel Core i7-11800H (8C/16T, AVX-512 VNNI)",
+      "gpu": "NVIDIA RTX 3060 Laptop (6144 MB GDDR6, sm_86, nvidia-open)",
+      "ram_mb": 16384,
+      "vram_cap_internal_display_mb": 5300,
+      "vram_cap_external_display_mb": 4800,
+      "ram_ceiling_host_mb": 13500,
+      "resident_gpu_models_max": 1,
+      "gaming_ai_vram_target_mb": 0
+    },
+    "product_surfaces": {
+      "studio_dashboard": "studio/server.js on port 3000 (sole dashboard)",
+      "legacy_forge_api": "tools/ai_forge/webapp.py on port 8795 (headless API porcelain; never packaged in OS image)",
+      "os_daemon_rpc": "newline-delimited JSON-RPC over /run/ai-os/ai-osd.sock (not Varlink NUL-terminated framing)"
+    }
+  },
+  "matrix": [
+    {
+      "id": "C-001",
+      "area": "base_image",
+      "finding_ids": ["F-002"],
+      "report_proposal": "Derive the image from Bazzite-DX (ghcr.io/ublue-os/bazzite-dx-nvidia-open:stable) instead of standard Bazzite.",
+      "repo_implementation": "os/Containerfile:36 and tools/ai_forge/layers.py:177 use ghcr.io/ublue-os/bazzite-nvidia-open:stable; docs/adr/001-kernel-and-os-base.md fixes the production base.",
+      "compatibility": "incompatible",
+      "decision": "REJECT_PRODUCTION_LAB_ONLY",
+      "affected_paths": ["os/Containerfile", "tools/ai_forge/layers.py"],
+      "notes": "ublue-os/bazzite-dx is archived (last push 2026-11-21); DX variants now build in ublue-os/bazzite. A lab comparison requires measured budgets, SELinux check, and rollback."
+    },
+    {
+      "id": "C-002",
+      "area": "dev_loop_sysext",
+      "finding_ids": ["F-003"],
+      "report_proposal": "Do not rely on systemd-sysext/confext on bootc; bake everything into OCI images and Quadlets.",
+      "repo_implementation": "Justfile:57-66 provides sysext-stage/vm-sync hot-reload; docs/adr/001-kernel-and-os-base.md item 5 preserves systemd-sysext + virtiofs.",
+      "compatibility": "compatible_with_conditions",
+      "decision": "IMPROVE_VERIFY_ON_VM",
+      "affected_paths": ["Justfile", "docs/adr/001-kernel-and-os-base.md"],
+      "notes": "bootc commit 6d03a2310a188c16e63e2057522ec14cacfb7fd8 (2026-11-12) changed docs to distribution-dependent. Verify on the deployed Bazzite VM and measure reload time before deciding."
+    },
+    {
+      "id": "C-003",
+      "area": "build_system",
+      "finding_ids": ["F-011"],
+      "report_proposal": "Use the ublue-os/image-template layout: raw multi-stage Containerfile, build_files/build.sh, system_files/ overlay.",
+      "repo_implementation": "Declarative generator tools/ai_forge/layers.py renders os/Containerfile; scripts/validate.py enforces equality and COPY source rules.",
+      "compatibility": "compatible_with_conditions",
+      "decision": "ALREADY_IMPLEMENTED",
+      "affected_paths": ["os/Containerfile", "tools/ai_forge/layers.py", "scripts/validate.py"],
+      "notes": "Same multi-stage pattern is embodied in the generator. Keep one source of truth: edit layers.py and render LF output; do not add a parallel overlay tree or hand-edit Containerfile."
+    },
+    {
+      "id": "C-004",
+      "area": "signing_and_rebase",
+      "finding_ids": ["F-012"],
+      "report_proposal": "Generate an unencrypted Cosign keypair for CI and perform an unsigned initial rebase to install the signing policy.",
+      "repo_implementation": ".github/workflows/ci-bootc.yml:143,178-180 uses keyless OIDC Cosign (id-token: write; cosign sign --yes image@digest).",
+      "compatibility": "incompatible",
+      "decision": "REJECT_KEEP_KEYLESS",
+      "affected_paths": [".github/workflows/ci-bootc.yml"],
+      "notes": "Never introduce long-lived unencrypted signing keys or unsigned initial production rebases. Pin known-good deployments and require named human approval for promotion/rollback."
+    },
+    {
+      "id": "C-005",
+      "area": "filesystem_invariants",
+      "finding_ids": ["F-009"],
+      "report_proposal": "Immutable / and /usr, merged /etc, /var with Docker VOLUME semantics; no /usr/etc writes; runtime state via tmpfiles.d or StateDirectory; purge /var/cache.",
+      "repo_implementation": "bootc container lint, os/Containerfile:49 cache cleanup, /usr/lib/tmpfiles.d/ai-os.conf at os/Containerfile:109-110 and layers.py:258-259.",
+      "compatibility": "compatible",
+      "decision": "ALREADY_IMPLEMENTED",
+      "affected_paths": ["os/Containerfile", "tools/ai_forge/layers.py"],
+      "notes": "Keep the invariants. Do not introduce /usr/etc writes or populate /var/cache during build."
+    },
+    {
+      "id": "C-006",
+      "area": "state_paths",
+      "finding_ids": ["F-009"],
+      "report_proposal": "Use /var/lib/ai-models, /var/lib/qdrant, /var/lib/aios-agent, and /usr/lib/tmpfiles.d/ai-os-state.conf.",
+      "repo_implementation": "Canonical state root is /var/lib/ai-os/{models,loras,skills,memory,kv-cache,snapshots} declared in /usr/lib/tmpfiles.d/ai-os.conf; services use ReadOnlyPaths/ReadWritePaths under /var/lib/ai-os.",
+      "compatibility": "incompatible",
+      "decision": "REJECT_ADOPT_INVARIANT_ONLY",
+      "affected_paths": ["os/Containerfile", "os/systemd/", "tools/ai_forge/layers.py"],
+      "notes": "Adopt only the underlying filesystem invariant. Canonical mutable state remains /var/lib/ai-os (never /opt/ai-os); reconcile crates/ai-osd-core/src/intent.rs /var/lib/aios scope as tracked in F-016."
+    },
+    {
+      "id": "C-007",
+      "area": "service_deployment",
+      "finding_ids": ["F-005", "F-015"],
+      "report_proposal": "Run inference, vector DB, and MCP services as rootless Podman Quadlets (RamaLama, Ollama, vLLM, Qdrant) instead of native systemd services.",
+      "repo_implementation": "Native systemd ai-gpu-router.service (llama-server :8080, --models-max 1) and ai-cpu-router.service (:8081); freeze rules in docs/ARCHITECTURE.md disallow a standalone vector DB server and require one resident GPU model.",
+      "compatibility": "incompatible",
+      "decision": "LAB_ONLY",
+      "affected_paths": ["os/systemd/", "os/Containerfile"],
+      "notes": "No target-hardware RSS/VRAM/disk/latency budget exists for adding a container runtime and resident services. Evaluate one candidate only after Phase 2 with measured physics budget and rollback."
+    },
+    {
+      "id": "C-008",
+      "area": "container_network_isolation",
+      "finding_ids": ["F-004"],
+      "report_proposal": "Attach ai-inference.container to ai-internal.network (Subnet=10.89.10.0/24) to isolate local inference traffic.",
+      "repo_implementation": "No Quadlet network exists in the production repo. Podman Quadlet [Network] Internal defaults to false per podman-network.unit(5).",
+      "compatibility": "incompatible",
+      "decision": "REJECT_EXAMPLE_AS_WRITTEN",
+      "affected_paths": ["docs/operations/enterprise-os-build-handoff.md"],
+      "notes": "If any lab experiment uses this pattern, set Internal=true explicitly and prove egress denial from inside the container network; do not call the report's YAML isolated."
+    },
+    {
+      "id": "C-009",
+      "area": "ipc_protocol",
+      "finding_ids": ["F-008"],
+      "report_proposal": "Use systemd Varlink for AI control daemon service IPC.",
+      "repo_implementation": "crates/ai-osd-core/src/protocol.rs, crates/ai-osd/src/main.rs, crates/libaios, and sdk/ use newline-delimited JSON-RPC over /run/ai-os/ai-osd.sock. Varlink uses NUL-terminated JSON frames.",
+      "compatibility": "requires_adapter",
+      "decision": "REJECT_SILENT_SWITCH",
+      "affected_paths": ["crates/ai-osd-core/src/protocol.rs", "crates/ai-osd/src/main.rs", "sdk/"],
+      "notes": "Preserve newline-delimited framing and SDK compatibility. An optional versioned Varlink adapter can be considered later after contract and round-trip tests."
+    },
+    {
+      "id": "C-010",
+      "area": "mcp_protocol",
+      "finding_ids": ["F-007", "F-020"],
+      "report_proposal": "Target MCP 2026-07-28 stateless protocol (server/discover, _meta version/capabilities, Mcp-Method/Mcp-Name headers; Roots/Sampling/Logging/HTTP+SSE deprecated).",
+      "repo_implementation": "tools/studio_mcp.py uses MCP Python SDK 2.x over stdio with five read-only tools and no listener; it hardcodes STUDIO=http://127.0.0.1:8795 while Studio UI is on :3000.",
+      "compatibility": "requires_adapter",
+      "decision": "LAB_ONLY_UPGRADE_PATH",
+      "affected_paths": ["tools/studio_mcp.py", "docs/research/2026-12-24-mcp-studio.md"],
+      "notes": "Resolve the 8795/3000 ownership mismatch and add version/interoperability tests before changing protocol behavior. Do not break existing stdio clients or add listeners/credentials/mutations."
+    },
+    {
+      "id": "C-011",
+      "area": "agent_isolation",
+      "finding_ids": ["F-015", "F-016"],
+      "report_proposal": "Five stacked confinement layers: rootless Podman, SELinux + Udica CIL, Landlock + seccomp-bpf, BPF LSM, Polkit approval.",
+      "repo_implementation": "IntentGate taint/verb/circuit-breaker policy, systemd hardening, nftables airgap, and the split enforcement design in docs/adr/003-taint-security-and-sandbox.md; sandbox.rs helper exists with no production caller.",
+      "compatibility": "compatible_with_conditions",
+      "decision": "IMPROVE",
+      "affected_paths": ["crates/ai-osd-core/src/intent.rs", "crates/ai-osd-core/src/sandbox.rs", "os/systemd/", "os/nftables/"],
+      "notes": "Prioritize P0 gaps in F-016 (peer identity, server-derived taint, production sandbox invocation, state path mismatch) before stacking additional frameworks."
+    },
+    {
+      "id": "C-012",
+      "area": "wayland_automation",
+      "finding_ids": ["F-014"],
+      "report_proposal": "Dual-mode GUI automation: xdg-desktop-portal ScreenCast/RemoteDesktop + AT-SPI2 + OCR; autonomous headless kwin_wayland --virtual with private dbus-run-session and EIS.",
+      "repo_implementation": "Target desktop is Hyprland + Quickshell HUD (hud/MorphogenicShell.qml, hud/hyprland-ai-os.conf) plus separate Studio web UI; no GUI automation runtime exists.",
+      "compatibility": "compatible_with_conditions",
+      "decision": "LAB_ONLY",
+      "affected_paths": ["hud/", "docs/adr/"],
+      "notes": "Treat captured content as TAINTED_EXTERNAL; require explicit user consent, lock-screen fail-closed behavior, and an isolated session design. KDE kwin_wayland path is not directly applicable."
+    },
+    {
+      "id": "C-013",
+      "area": "semantic_memory",
+      "finding_ids": ["F-005", "F-017", "F-019"],
+      "report_proposal": "Use Qdrant/LanceDB/sqlite-vec/pgvector for local semantic memory, including a system-wide Qdrant daemon option.",
+      "repo_implementation": "docs/ARCHITECTURE.md specifies embedded SQLite FTS5 + sqlite-vec inside ai-osd (Stage 1) and excludes a standalone vector DB server on 16 GB RAM; crates/ai-osd-core/src/memory.rs holds pure-std hybrid scoring.",
+      "compatibility": "incompatible",
+      "decision": "REJECT_PRODUCTION_LAB_ONLY",
+      "affected_paths": ["docs/ARCHITECTURE.md", "crates/ai-osd-core/src/memory.rs"],
+      "notes": "Keep embedded memory design; any external vector daemon requires a new ADR, measured RSS budget, and rollback. Knowledge pack retrieval must preserve trust/provenance (F-017)."
+    },
+    {
+      "id": "C-014",
+      "area": "inference_runtime",
+      "finding_ids": ["F-005", "F-019"],
+      "report_proposal": "RamaLama as primary runtime orchestrator on Bazzite; vLLM for parallel agents; Ollama, ONNX Runtime, Foundry Local, Burn/Candle as alternatives.",
+      "repo_implementation": "Pinned llama.cpp (commit 1d113fe07aaf9ab8cd2348b386df10c6df711374) compiled for CUDA sm_86 and AVX-512 VNNI; calibrated scenario matrix in benchmarks/models.manifest.json; native llama-server routers.",
+      "compatibility": "unverified",
+      "decision": "LAB_ONLY_BENCHMARK_FIRST",
+      "affected_paths": ["benchmarks/models.manifest.json", "benchmarks/bench_matrix.py", "os/Containerfile"],
+      "notes": "vLLM H200 64-user throughput does not transfer to a 6 GB single-user laptop. Measure any alternative with benchmarks/bench_matrix.py --live and real VRAM/RSS telemetry before changing production."
+    },
+    {
+      "id": "C-015",
+      "area": "npu_and_multi_vendor",
+      "finding_ids": ["F-018"],
+      "report_proposal": "Support AMD Ryzen AI NPUs, Intel NPUs, CDI specs, and SELinux/Udica policies across vendors.",
+      "repo_implementation": "Primary hardware is i7-11800H + RTX 3060 Laptop 6 GB; no NPU nodes or packages are present in the production Containerfile.",
+      "compatibility": "not_applicable",
+      "decision": "REJECT_FOR_CURRENT_TARGET",
+      "affected_paths": ["os/Containerfile", "tools/ai_forge/layers.py", "docs/adr/002-hardware-and-model-matrix.md"],
+      "notes": "Do not add NPU packages, /dev/accel rules, memlock limits, or policy modules for absent hardware; future targets need separate profiles and ADRs."
+    },
+    {
+      "id": "C-016",
+      "area": "product_surfaces",
+      "finding_ids": ["F-020"],
+      "report_proposal": "Single consolidated AI OS control/UI surface.",
+      "repo_implementation": "studio/server.js on :3000 is the sole dashboard; tools/ai_forge/webapp.py on :8795 remains legacy headless API porcelain and is excluded from the OS image; tools/studio_mcp.py still points to :8795.",
+      "compatibility": "compatible_with_conditions",
+      "decision": "IMPROVE",
+      "affected_paths": ["studio/server.js", "tools/ai_forge/webapp.py", "tools/studio_mcp.py", "docs/ARCHITECTURE_SEPARATION.md"],
+      "notes": "Documented in docs/operations/enterprise-os-build-handoff.md and docs/ARCHITECTURE.md overlay; resolve MCP endpoint target with tests before protocol migration."
+    },
+    {
+      "id": "C-017",
+      "area": "ujust",
+      "finding_ids": ["F-010"],
+      "report_proposal": "Add setup-ai-stack and verify-ai-accelerators ujust recipes under /usr/share/ublue-os/just/60-custom.just.",
+      "repo_implementation": "No ujust recipes are tracked in the repository; root Justfile is a developer task runner, not a ujust extension.",
+      "compatibility": "compatible_with_conditions",
+      "decision": "ADOPT_FUTURE_ONLY",
+      "affected_paths": ["tools/ai_forge/layers.py"],
+      "notes": "If recipes are added, use only the 60-custom.just path and verify with ujust --list on a Bazzite VM. Do not copy the report's shell recipe blindly."
+    },
+    {
+      "id": "C-018",
+      "area": "research_provenance",
+      "finding_ids": ["F-017"],
+      "report_proposal": "Ingest external research and documents into local semantic memory.",
+      "repo_implementation": "Archive under knowledge/packs/pack-custom-drop/enterprise-os-bazzite/ with TAINTED_EXTERNAL trust; knowledge/packs.manifest.json declares the pack path; Studio bridge-contract only reads manifest metadata today.",
+      "compatibility": "compatible_with_conditions",
+      "decision": "ADOPT",
+      "affected_paths": ["knowledge/packs/pack-custom-drop/enterprise-os-bazzite/", "knowledge/packs.manifest.json", "studio/bridge-contract.js"],
+      "notes": "Never execute imported YAML, Quadlets, or shell. Any future retrieval must carry source, line/section, trust label, and review verdict; verify with a regression test before runtime indexing."
+    }
+  ],
+  "unverified_runtime_evidence": [
+    "No real GTX/RTX GPU eviction measurement or 0 MB gaming VRAM yield on the RTX 3060 target.",
+    "No live benchmarks/bench_matrix.py --live run or verified GGUF SHA256 pins on target hardware.",
+    "No OCI boot, disposable VM boot, Greenboot bad-boot rollback, or /var/lib/ai-os state-preservation receipt.",
+    "No Linux kernel enforcement proof for BPF LSM, seccomp_unotify/ADDFD, Landlock, nftables airgap, or systemd-analyze verify.",
+    "No measurement of Bazzite systemd-sysext support, hot-reload timing, DMEM cgroup behavior, or Bazzite-DX base differences.",
+    "No target-hardware benchmarks for RamaLama, Ollama, vLLM, Qdrant, LanceDB, or rootless Quadlet isolation.",
+    "All 272 bibliography references and four embedded diagrams have not been individually audited.",
+    "gate-2-passed is not created; DeepSource checks on PR #5 remain red with one major (PYL-R0201 scripts/test_phase2.py:24) and 264 minor findings."
+  ]
+}

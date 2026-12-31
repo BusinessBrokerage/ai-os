@@ -1,6 +1,8 @@
 [Unit]
 Description=AI-OS Air-Gap Network Firewall Loader
-Before=ai-osd.service
+Wants=ai-core.slice
+After=ai-core.slice
+Before=ai-osd.service ai-cpu-router.service ai-gpu-router.service ai-os-thermal-guard.service ai-os-ghostpill.service
 ConditionPathExists=/etc/nftables/ai-os-airgap.nft
 FailureAction=none
 

@@ -1,0 +1,5 @@
+docker:
+  ghcr.io/businessbrokerage/ai-os:
+    use-sigstore-attachments: true
+  ghcr.io/businessbrokerage/ai-os-llama:
+    use-sigstore-attachments: true

@@ -3,11 +3,15 @@ version = 1
 test_patterns = [
   "**/tests/**",
   "**/*_test.py",
-  "**/test_*.py"
+  "**/test_*.py",
+  "benchmarks/test_*.py"
 ]
 
 exclude_patterns = [
   "target/**",
+  "output/**",
+  "iso-evidence/**",
+  "studio/node_modules/**",
   "**/__pycache__/**",
   "**/*.qsb"
 ]
@@ -21,6 +25,8 @@ name = "python"
 enabled = true
   [analyzers.meta]
   runtime_version = "3.x.x"
+  max_line_length = 120
+  skip_doc_coverage = ["module", "magic", "class", "nonpublic"]
 
 [[analyzers]]
 name = "shell"
@@ -31,6 +37,7 @@ name = "docker"
 enabled = true
   [analyzers.meta]
   dockerfile_paths = ["os/Containerfile"]
+  trusted_registries = ["ghcr.io", "docker.io", "quay.io"]
 
 [[analyzers]]
 name = "javascript"

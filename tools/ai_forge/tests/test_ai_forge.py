@@ -2,16 +2,19 @@
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from ai_forge.backends import (  # noqa: E402
+from ai_forge.backends import (
     DryRunBackend,
     LocalGatewayBackend,
     WorkerResult,
@@ -19,16 +22,16 @@ from ai_forge.backends import (  # noqa: E402
     is_gpu_lease_active,
     probe_gateway_pair,
 )
-from ai_forge.engine import ForgeEngine  # noqa: E402
-from ai_forge.ledger import Ledger  # noqa: E402
-from ai_forge.policy import (  # noqa: E402
+from ai_forge.engine import ForgeEngine
+from ai_forge.ledger import Ledger
+from ai_forge.policy import (
     ESCALATION_MAX_CHARS,
     recommend_route_for_ticket,
     validate_endpoint,
     validate_ticket_for_local,
 )
-from ai_forge.queue import TaskTicket  # noqa: E402
-from ai_forge.webapp import create_server  # noqa: E402
+from ai_forge.queue import TaskTicket
+from ai_forge.webapp import create_server
 
 _TEST_STATE_DIR: tempfile.TemporaryDirectory | None = None
 _OLD_STATE_DIR: str | None = None
@@ -43,7 +46,7 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    global _TEST_STATE_DIR, _OLD_STATE_DIR
+    global _TEST_STATE_DIR
     if _OLD_STATE_DIR is None:
         os.environ.pop("AIOS_STATE_DIR", None)
     else:
@@ -54,6 +57,121 @@ def tearDownModule() -> None:
 
 
 class TestAiForge(unittest.TestCase):
+    def test_api_dispatch_keeps_servers_isolated_and_validates_requests(self) -> None:
+        def listen(directory):
+            directory.mkdir()
+            server = create_server(
+                directory, port=0, endpoint="http://127.0.0.1:8080", cpu_endpoint="http://127.0.0.1:8081",
+            )
+            self.addCleanup(server.server_close)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            return server.server_port
+
+        work = self.enterContext(tempfile.TemporaryDirectory())
+        root = pathlib.Path(work)
+        first = listen(root / "first")
+        second = listen(root / "second")
+
+        def request(port, method, path, status, body=None, origin="http://localhost:3000"):
+            conn = HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request(method, path, body=body, headers={"Origin": origin})
+                response = conn.getresponse()
+                self.assertEqual(response.status, status)
+                return json.loads(response.read())
+            finally:
+                conn.close()
+
+        route = "/api/sprint/create"
+        body = json.dumps({"file": "hud/test.qml", "title": "Sample", "goal": "Test"})
+        request(first, "POST", route, 403, body, origin="https://example.com")
+        request(first, "POST", route, 400, "{")
+        request(first, "GET", route, 404)
+        request(first, "POST", "/api/ticket-stats", 404, "{}")
+        request(first, "GET", "/api/task-summary/missing", 404)
+        ticket = request(first, "POST", route, 200, body)["created"][0]
+        summary = request(first, "GET", f"/api/task-summary/{ticket['id']}", 200)
+        self.assertEqual(summary["project"], "ai-studio")
+        filtered = request(first, "GET", "/api/tasks-by-project?project=ai-studio&status=pending", 200)
+        self.assertEqual([t["target_file"] for t in filtered["tickets"]], ["hud/test.qml"])
+        self.assertEqual(request(first, "GET", "/api/tasks-by-project?project=other", 200)["count"], 0)
+        self.assertEqual(request(first, "GET", "/api/tasks-by-project?status=passed", 200)["count"], 0)
+        self.assertEqual(request(first, "GET", "/api/ticket-stats", 200)["pending"], 1)
+        self.assertEqual(request(second, "GET", "/api/ticket-stats", 200)["total"], 0)
+
+    def test_gateway_cache_is_per_listener(self) -> None:
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first = self.enterContext(create_server(root, port=0, endpoint="http://127.0.0.1:12349"))
+        second = self.enterContext(create_server(root, port=0, endpoint="http://127.0.0.1:8080"))
+        online = {"gpu": {"healthy": True}, "cpu": {"healthy": False}}
+        offline = {"gpu": {"healthy": False}, "cpu": {"healthy": False}}
+        with patch("ai_forge.webapp.probe_gateway_pair", side_effect=[online, offline, offline]) as probe:
+            self.assertTrue(first.get_gateway_pair()["gpu"]["healthy"])
+            self.assertFalse(second.get_gateway_pair()["gpu"]["healthy"])
+            self.assertTrue(first.get_gateway_pair()["gpu"]["healthy"])
+            first.invalidate_health_cache()
+            self.assertFalse(first.get_gateway_pair()["gpu"]["healthy"])
+            self.assertEqual(probe.call_count, 3)
+
+    def _passed_sprint(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = self.enterContext(create_server(root, port=0, endpoint="http://127.0.0.1:8080"))
+        engine = self.enterContext(patch("ai_forge.webapp._get_engine"))
+        engine.return_value.queue.next_local_pending.return_value = [TaskTicket(
+            id="L-01", title="Test", tier="tier2_builder", target_files=["a.txt"],
+            goal="Test", verify_cmd="python -V",
+        )]
+        self.enterContext(patch.object(server, "generate_auto_sprint", return_value={}))
+        batch = ([{"status": "passed", "ticket_id": "L-01"}], {})
+        self.enterContext(patch.object(server, "execute_sprint_batch", return_value=batch))
+        return server
+
+    def test_failed_ci_blocks_draft_and_ends_sprint(self) -> None:
+        server = self._passed_sprint()
+        failed = subprocess.CompletedProcess(["local-ci"], 1, stdout="", stderr="fixture failure")
+        with patch("ai_forge.webapp._run_local_ci_cmd", return_value=failed), \
+                patch("ai_forge.webapp.subprocess.run") as run:
+            result = server.run_sprint_autopilot("dry-run", "pass", 1, auto_pr=True, skip_ci=False)
+            run.assert_not_called()
+        self.assertFalse(result["ok"])
+        self.assertIs(result["ci_ok"], False)
+        self.assertEqual(result["ci_detail"], "fixture failure")
+        self.assertIsNone(result["pr_preview"])
+        self.assertFalse(result["live"]["running"])
+        self.assertEqual(result["live"]["stage"], "escalation")
+
+    def test_publication_stops_at_failed_commit(self) -> None:
+        server = self._passed_sprint()
+        passed = subprocess.CompletedProcess(["local-ci"], 0, stdout="", stderr="")
+        with patch("ai_forge.webapp._run_local_ci_cmd", return_value=passed), \
+                patch("ai_forge.webapp._read_git_status", return_value={"branch": "sprint/test"}), \
+                patch("ai_forge.webapp._find_gh_bin", return_value="gh"), \
+                patch("ai_forge.webapp.subprocess.run") as run:
+            run.side_effect = [
+                subprocess.CompletedProcess(["git", "add"], 0),
+                subprocess.CompletedProcess(["git", "commit"], 1, stderr="commit failed"),
+            ]
+            result = server.run_sprint_autopilot("dry-run", "pass", 1, auto_pr=True, skip_ci=False)
+            self.assertEqual(result["pr_url"], "")
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ["add", "commit"])
+            self.assertEqual(run.call_args_list[0].args[0][2:], ["--", "a.txt"])
+
+    def test_publication_from_protected_branch_requires_new_branch(self) -> None:
+        server = self._passed_sprint()
+        passed = subprocess.CompletedProcess(["local-ci"], 0, stdout="", stderr="")
+        with patch("ai_forge.webapp._run_local_ci_cmd", return_value=passed), \
+                patch("ai_forge.webapp._read_git_status", return_value={"branch": "master"}), \
+                patch("ai_forge.webapp._find_gh_bin", return_value="gh"), \
+                patch("ai_forge.webapp.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(["git", "checkout"], 1, stderr="branch exists")
+            result = server.run_sprint_autopilot("dry-run", "pass", 1, auto_pr=True, skip_ci=False)
+            branch = result["pr_preview"]["branch"]
+            self.assertTrue(branch.startswith("sprint/"))
+            self.assertEqual(result["pr_url"], "")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][1:], ["checkout", "-b", branch])
+
     def _make_engine(self, tmpdir: pathlib.Path) -> ForgeEngine:
         (tmpdir / "llms.txt").write_text("# test invariants\nVRAM_CAP=5300\n", encoding="utf-8")
         return ForgeEngine(
@@ -176,10 +294,10 @@ class TestAiForge(unittest.TestCase):
     def test_gateway_health_and_http_409_error_decoding(self) -> None:
         def make_server(health_ok: bool, models_ok: bool):
             class Handler(BaseHTTPRequestHandler):
-                def log_message(self, *args):  # noqa: A002
+                def log_message(self, *args):
                     pass
 
-                def do_GET(self):  # noqa: N802
+                def do_GET(self):
                     if self.path == "/health" and health_ok:
                         body = json.dumps({"service": "GameDevAI", "version": 3}).encode()
                         self.send_response(200)
@@ -198,7 +316,7 @@ class TestAiForge(unittest.TestCase):
                         return
                     self.send_error(404)
 
-                def do_POST(self):  # noqa: N802
+                def do_POST(self):
                     n = int(self.headers.get("Content-Length", 0))
                     self.rfile.read(n)
                     body = json.dumps(
@@ -446,51 +564,21 @@ class TestAiForge(unittest.TestCase):
         )
 
     def test_offline_ui_elements_and_neural_telemetry_transitions(self) -> None:
-        for oid in ("059", "065", "066", "067", "072"):
-            self.assertEqual(
-                voice_dims[oid],
-                "planned",
-                f"Voice ticket {oid} must have dimension 'planned', got {voice_dims[oid]!r}",
-            )
-
-    def test_offline_ui_elements_and_neural_telemetry_transitions(self) -> None:
         import urllib.error
         import urllib.request
 
         repo_root = pathlib.Path(__file__).resolve().parents[3]
-        ui_dir = repo_root / "tools" / "ai_forge" / "ui"
+        ui_dir = repo_root / "studio" / "public"
         for fname in ("index.html", "styles.css", "app.js"):
             content = (ui_dir / fname).read_text(encoding="utf-8")
             self.assertNotIn("http://", content, f"{fname} must not contain http://")
             self.assertNotIn("https://", content, f"{fname} must not contain https://")
-
-        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        for marker in (
-            'id="neural-dashboard-card"',
-            'id="learning-engine-card"',
-            'id="learning-efficiency"',
-            'id="models-runtime-card"',
-            'id="upgrade-recs-card"',
-            'id="run-backend-select"',
-        ):
-            self.assertIn(marker, index_html)
-        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
-        for marker in (
-            "function shaMeta(",
-            "Computed at download",
-            "function friendlyStepStatus(",
-            "Recent GPU Gateway",
-            "wasted_local_tokens",
-            "Blocked External",
-        ):
-            self.assertIn(marker, app_js)
-        self.assertNotIn("SHA256: <code>${esc(r.sha256_status", app_js)
-        self.assertNotIn("esc(st.status)", app_js)
-        self.assertLess(
-            index_html.index('id="neural-dashboard-card"'),
-            index_html.index('<nav class="stepper"'),
-            "#neural-dashboard-card must sit above <nav class=\"stepper\">",
+        self.assertFalse(
+            (repo_root / "tools" / "ai_forge" / "ui").exists(),
+            "retired tools/ai_forge/ui must not exist after Studio convergence",
         )
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn("AI-OS Studio", index_html)
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -771,10 +859,10 @@ class TestAiForge(unittest.TestCase):
 
         def make_mock(tag: str, hold_gpu: bool = False):
             class MockLLM(BaseHTTPRequestHandler):
-                def log_message(self, *args):  # noqa: A002
+                def log_message(self, *args):
                     pass
 
-                def do_GET(self):  # noqa: N802
+                def do_GET(self):
                     if self.path == "/health":
                         body = json.dumps({"status": "ok", "tag": tag}).encode("utf-8")
                         self.send_response(200)
@@ -785,7 +873,7 @@ class TestAiForge(unittest.TestCase):
                         return
                     self.send_error(404)
 
-                def do_POST(self):  # noqa: N802
+                def do_POST(self):
                     n = int(self.headers.get("Content-Length", 0))
                     self.rfile.read(n)
                     if hold_gpu:
@@ -1007,6 +1095,7 @@ class TestAiForge(unittest.TestCase):
                 "tests/test_research.py",
                 "tests/test_research_radar.py",
                 "tests/test_r4_shadow.py",
+                "tests/test_studio_mcp.py",
             ]
         )
         self.assertEqual(actual_py, expected_py)
@@ -1036,6 +1125,7 @@ class TestAiForge(unittest.TestCase):
     def test_sprint_pr_supervision_and_math_formulas(self) -> None:
         import math
         import urllib.request
+
         from ai_forge.ledger import compute_efficiency_metrics, compute_ucb1_score
 
         expected_ucb = 0.8 + 0.6 * math.sqrt(math.log(10.0 + 1.0) / (2.0 + 1.0))
@@ -1095,30 +1185,15 @@ class TestAiForge(unittest.TestCase):
                     with opener.open(req, timeout=5) as resp:
                         return json.loads(resp.read().decode("utf-8"))
 
-                # UI exposes 1-click Sprint, Local Agent strip, Math Formulas & Draft PR controls
+                # Headless API banner & zero external URLs (UI converged to studio/)
                 with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as resp:
                     html = resp.read().decode("utf-8")
-                for needle in (
-                    "learning-formulas",
-                    "agent-pipeline-strip",
-                    "btn-sprint-os",
-                    "btn-sprint-safety",
-                    "btn-sprint-phase3",
-                    "chk-sprint-autorun",
-                    "btn-toggle-quick-task",
-                    "btn-run-sprint",
-                    "btn-retry-failed",
-                    "btn-preview-pr",
-                    "btn-create-pr",
-                    "git-status-pill",
-                    "sprint-live-panel",
-                    "sprint-progress-fill",
-                    "sprint-event-feed",
-                    "tech-drawer",
-                ):
-                    self.assertIn(needle, html)
+                self.assertIn("AI-OS Studio", html)
                 self.assertNotIn("http://", html)
                 self.assertNotIn("https://", html)
+
+                with opener.open(f"http://127.0.0.1:{port}/api/performance", timeout=3) as resp:
+                    self.assertEqual(json.load(resp)["static_asset_cache_entries"], 0)
 
                 # /api/learning includes math formulas, UCB1 scores, route_health, and efficiency
                 with opener.open(f"http://127.0.0.1:{port}/api/learning", timeout=3) as resp:
@@ -1170,7 +1245,6 @@ class TestAiForge(unittest.TestCase):
                 self.assertEqual(c_res["created"][0]["id"], "L-07")
 
                 # tier0_audit permits read-only policy checks on protected paths (intent.rs)
-                from ai_forge.policy import recommend_route_for_ticket, validate_ticket_for_local
                 audit_ticket = {
                     "tier": "tier0_audit",
                     "target_files": ["crates/ai-osd-core/src/intent.rs"],
@@ -1203,7 +1277,6 @@ class TestAiForge(unittest.TestCase):
                 )
                 self.assertTrue(async_res["ok"])
                 self.assertTrue(async_res["started"])
-                import time
                 deadline = time.monotonic() + 10.0
                 live_end: dict = {}
                 while time.monotonic() < deadline:
@@ -1234,7 +1307,6 @@ class TestAiForge(unittest.TestCase):
                 srv.server_close()
 
     def test_probe_hardware_frames_for_missing_and_saved_profile(self) -> None:
-        import subprocess
 
         root = pathlib.Path(__file__).resolve().parents[3]
         binary = root / "target" / "debug" / ("ai-osd.exe" if os.name == "nt" else "ai-osd")
@@ -1304,20 +1376,33 @@ class TestAiForge(unittest.TestCase):
         self.assertTrue(exfil["ok"])
         self.assertEqual(exfil["result"]["decision"], "DENY_SECRET_EXFILTRATION")
 
-        yld = mod.AiosClient.call_stdio(bin_path, mod.METHOD_YIELD_VRAM, {}, priority=3)
-        # Honest yield: on dev hosts without /usr/bin/ai-os-gaming-yield, yielded must be False.
-        # On Linux CI where the script is installed, it must verify 0 MB VRAM and return ok=True.
-        result = yld["result"]
-        self.assertIn("yielded", result)
-        self.assertIn("elapsed_ms", result)
-        self.assertIn("ai_vram_mb", result)
-        if pathlib.Path("/usr/bin/ai-os-gaming-yield").exists():
-            self.assertTrue(yld["ok"], f"yield should succeed when script exists: {yld}")
-            self.assertTrue(result["yielded"], f"yielded must be true: {yld}")
-            self.assertEqual(result["ai_vram_mb"], 0)
-        else:
-            self.assertFalse(yld["ok"], f"yield should fail honestly when script missing: {yld}")
+        with tempfile.TemporaryDirectory() as rt_dir:
+            yld = mod.AiosClient.call_stdio(
+                bin_path,
+                mod.METHOD_YIELD_VRAM,
+                {},
+                priority=3,
+                runtime_dir=rt_dir,
+                no_host_yield=True,
+            )
+            # Fixture-only stdio mode must never invoke /usr/bin/ai-os-gaming-yield.
+            result = yld["result"]
+            self.assertFalse(yld["ok"], f"fixture-only yield must fail closed: {yld}")
             self.assertFalse(result["yielded"])
+            self.assertIn("elapsed_ms", result)
+            self.assertIsNone(result["ai_vram_mb"])
+
+            missing_rt = pathlib.Path(rt_dir) / "does-not-exist"
+            missing_yld = mod.AiosClient.call_stdio(
+                bin_path,
+                mod.METHOD_YIELD_VRAM,
+                {},
+                priority=3,
+                runtime_dir=missing_rt,
+                no_host_yield=True,
+            )
+            self.assertFalse(missing_yld["ok"], f"missing runtime_dir must fail closed: {missing_yld}")
+            self.assertEqual(missing_yld["result"].get("error"), "breaker_persistence_failed")
 
         plan = mod.AiosClient.call_stdio(
             bin_path,
@@ -1334,8 +1419,29 @@ class TestAiForge(unittest.TestCase):
         self.assertEqual(plan["result"]["lora_name"], "rust-systems")
         self.assertEqual(plan["result"]["offload_advisory"], "VRAM_RESIDENT")
 
+        with tempfile.TemporaryDirectory() as tainted_dir:
+            (pathlib.Path(tainted_dir) / "taint.state").write_text(
+                "TAINT_EXTERNAL\n", encoding="utf-8"
+            )
+            forced = mod.AiosClient.call_stdio(
+                bin_path,
+                mod.METHOD_SCOPED_WRITE_FILE,
+                {"path": "/var/lib/ai-os/test.txt", "content": "x", "tainted": False},
+                runtime_dir=tainted_dir,
+            )
+            self.assertFalse(forced["ok"])
+            self.assertEqual(forced["result"]["error"], "require_human_approval")
+
+            legacy = mod.AiosClient.call_stdio(
+                bin_path,
+                mod.METHOD_SCOPED_WRITE_FILE,
+                {"path": "/var/lib/aios/test.txt", "content": "x"},
+                runtime_dir=tainted_dir,
+            )
+            self.assertFalse(legacy["ok"])
+            self.assertEqual(legacy["result"]["error"], "invalid_path")
+
     def test_compiler_oracle_best_of_n_recovers_on_later_candidate(self) -> None:
-        from ai_forge.backends import WorkerResult
         from ai_forge.engine import ORACLE_RETRY_TEMPS
 
         class SequenceOracleBackend:
@@ -1436,17 +1542,10 @@ class TestAiForge(unittest.TestCase):
                     with opener.open(req, timeout=5) as resp:
                         return json.loads(resp.read().decode("utf-8"))
 
-                # UI elements & zero external URLs
+                # Headless API banner & zero external URLs (UI converged to studio/)
                 with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as resp:
                     html = resp.read().decode("utf-8")
-                for needle in (
-                    "btn-sprint-autopilot",
-                    "chk-autopilot-pr",
-                    "chk-sprint-schedule",
-                    "sel-schedule-interval",
-                    'data-stage="pr"',
-                ):
-                    self.assertIn(needle, html)
+                self.assertIn("AI-OS Studio", html)
                 self.assertNotIn("http://", html)
                 self.assertNotIn("https://", html)
 
@@ -1458,18 +1557,22 @@ class TestAiForge(unittest.TestCase):
                 self.assertNotIn("os/systemd/ai-os-thermal-guard.service", gen_files)
 
                 # /api/sprint/autopilot runs L-01 -> LF check -> pr_preview -> stage=done
-                ap = post_json(
-                    "/api/sprint/autopilot",
-                    {
-                        "backend": "dry-run",
-                        "limit": 1,
-                        "auto_pr": False,
-                        "skip_ci": True,
-                        "async": False,
-                    },
-                )
+                with patch.object(srv, "_publish_draft") as publish:
+                    ap = post_json(
+                        "/api/sprint/autopilot",
+                        {
+                            "backend": "dry-run",
+                            "limit": 1,
+                            "auto_pr": True,
+                            "skip_ci": True,
+                            "async": False,
+                        },
+                    )
+                    publish.assert_not_called()
                 self.assertTrue(ap["ok"])
-                self.assertTrue(ap["ci_ok"])
+                self.assertIsNone(ap["ci_ok"])
+                self.assertTrue(ap["ci_skipped"])
+                self.assertIn("**SKIPPED**", ap["pr_preview"]["body"])
                 self.assertEqual(len(ap["results"]), 1)
                 self.assertEqual(ap["results"][0]["status"], "passed")
                 self.assertIsNotNone(ap["pr_preview"])
@@ -1489,6 +1592,11 @@ class TestAiForge(unittest.TestCase):
                 s_high = post_json("/api/sprint/schedule", {"enabled": False, "interval_min": 9999})
                 self.assertFalse(s_high["enabled"])
                 self.assertEqual(s_high["interval_min"], 1440)
+                updated = post_json("/api/sprint/schedule", {"interval_min": "bad", "backend": "CPU", "last_run_at": 1})
+                self.assertEqual(updated["interval_min"], 1440)
+                self.assertEqual(updated["backend"], "cpu")
+                self.assertEqual(updated["last_run_at"], s_high["last_run_at"])
+                self.assertEqual(srv.schedule_snapshot()["backend"], "cpu")
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -1498,10 +1606,10 @@ class TestAiForge(unittest.TestCase):
         reject = {"enabled": True}
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(n).decode("utf-8"))
                 captured.append(payload)
@@ -1598,10 +1706,12 @@ class TestAiForge(unittest.TestCase):
             name = "local-gateway"
             model = "should-not-be-called"
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 raise AssertionError("tier0_audit must not probe or call an LLM backend")
 
-            def generate(self, *args, **kwargs):
+            @staticmethod
+            def generate(*args, **kwargs):
                 raise AssertionError("tier0_audit must not generate AI tokens")
 
         with tempfile.TemporaryDirectory() as td:
@@ -1655,7 +1765,8 @@ class TestAiForge(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls = 0
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
@@ -1691,10 +1802,10 @@ class TestAiForge(unittest.TestCase):
         health_hits = {"n": 0}
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 health_hits["n"] += 1
                 body = b'{"status":"ok"}'
                 self.send_response(200)
@@ -1703,7 +1814,7 @@ class TestAiForge(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body)
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(n).decode("utf-8"))
                 captured.append(payload)
@@ -1773,7 +1884,8 @@ class TestAiForge(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls = 0
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
@@ -1787,7 +1899,8 @@ class TestAiForge(unittest.TestCase):
             def __init__(self) -> None:
                 self.calls = 0
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(self, prompt: str, current_file_content: str | None = None) -> WorkerResult:
@@ -1841,7 +1954,10 @@ class TestAiForge(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL\n")
 
     def test_retry_budget_stops_expensive_oracle_sweep_and_caps_output(self) -> None:
-        from ai_forge.engine import max_output_tokens_for_target, validate_output_content
+        from ai_forge.engine import (
+            max_output_tokens_for_target,
+            validate_output_content,
+        )
 
         self.assertEqual(max_output_tokens_for_target("", False), 2048)
         self.assertEqual(max_output_tokens_for_target("x" * 400, True), 512)
@@ -1857,7 +1973,8 @@ class TestAiForge(unittest.TestCase):
                 self.calls = 0
                 self.max_tokens_seen: list[int] = []
 
-            def health_check(self) -> tuple[bool, str]:
+            @staticmethod
+            def health_check() -> tuple[bool, str]:
                 return True, "ok"
 
             def generate(
@@ -2105,10 +2222,10 @@ class TestAiForge(unittest.TestCase):
         from ai_forge.backends import gateway_benchmark, gateway_log_path
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 if self.path in ("/health", "/v1/models"):
                     body = b'{"ok":true}'
                     self.send_response(200)
@@ -2119,7 +2236,7 @@ class TestAiForge(unittest.TestCase):
                     return
                 self.send_error(404)
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 self.rfile.read(n)
                 body = json.dumps(
@@ -2325,10 +2442,10 @@ class TestAiForge(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             status = 200
 
-            def log_message(self, *args):  # noqa: A002
+            def log_message(self, *args):
                 pass
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 self.rfile.read(n)
                 calls.append(self.path)
@@ -2408,8 +2525,8 @@ class TestAiForge(unittest.TestCase):
         from unittest import mock
 
         from ai_forge.cli import main as cli_main
-        from ai_forge.escalation import _dedup_lines, build_escalation_pack
         from ai_forge.engine import SupervisionEngine
+        from ai_forge.escalation import _dedup_lines, build_escalation_pack
 
         self.assertEqual(_dedup_lines([]), [])
         self.assertEqual(_dedup_lines(["a", "a", "a", "b", "a"]), ["a  [x3]", "b", "a"])
@@ -2473,8 +2590,6 @@ class TestAiForge(unittest.TestCase):
 
 def test_supervisor_efficiency_and_routing(self):
     """Verify supervisor routes tickets efficiently and respects VRAM caps."""
-    import json
-    import tempfile
     from pathlib import Path
 
     with tempfile.TemporaryDirectory() as td:
@@ -2508,7 +2623,7 @@ def test_supervisor_efficiency_and_routing(self):
         )
         root = Path(td)
         engine = ForgeEngine(root)
-        pair = _get_gateway_pair(timeout_s=0.3)
+        pair = probe_gateway_pair(timeout_s=0.3)
         route_stats = engine.ledger.learning_summary().get("route_stats")
         for ticket in engine.queue.next_local_pending(2):
             rec = recommend_route_for_ticket(

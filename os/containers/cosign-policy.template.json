@@ -1,0 +1,40 @@
+{
+  "_comment": "AI-OS Cosign keyless OIDC policy template. Verify installed Fulcio CA and Rekor public key PEM paths on the Phase B Bazzite VM before activating in /etc/containers/policy.json. Default remains insecureAcceptAnything so Distrobox and Podman desktop images continue functioning.",
+  "default": [
+    {
+      "type": "insecureAcceptAnything"
+    }
+  ],
+  "transports": {
+    "docker": {
+      "ghcr.io/businessbrokerage/ai-os": [
+        {
+          "type": "sigstoreSigned",
+          "fulcio": {
+            "caPath": "/etc/pki/containers/fulcio-root.pem",
+            "oidcIssuer": "https://token.actions.githubusercontent.com",
+            "subjectRegexp": "^https://github\\.com/BusinessBrokerage/ai-os/\\.github/workflows/ci-bootc\\.yml@refs/(heads/(main|master)|tags/v)"
+          },
+          "rekorPublicKeyPath": "/etc/pki/containers/rekor-pubkey.pub",
+          "signedIdentity": {
+            "type": "matchRepository"
+          }
+        }
+      ],
+      "ghcr.io/businessbrokerage/ai-os-llama": [
+        {
+          "type": "sigstoreSigned",
+          "fulcio": {
+            "caPath": "/etc/pki/containers/fulcio-root.pem",
+            "oidcIssuer": "https://token.actions.githubusercontent.com",
+            "subjectRegexp": "^https://github\\.com/BusinessBrokerage/ai-os/\\.github/workflows/build-llama-artifact\\.yml@refs/(heads/(main|master)|tags/v)"
+          },
+          "rekorPublicKeyPath": "/etc/pki/containers/rekor-pubkey.pub",
+          "signedIdentity": {
+            "type": "matchRepository"
+          }
+        }
+      ]
+    }
+  }
+}

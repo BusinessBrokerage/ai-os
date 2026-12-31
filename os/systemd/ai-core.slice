@@ -3,11 +3,10 @@ Description=AI-OS v2.5 Inference & Control Plane Slice
 Before=slices.target
 
 [Slice]
-CPUAccounting=yes
 MemoryAccounting=yes
 # Dynamic soft ceiling for 16 GB hosts (fixes v2.3 Figure 1 contradictory 4 GB cap).
 MemoryHigh=12800M
 MemoryMax=13500M
-# Pin AI routers to physical cores 1-6, reserving (0,8) for IRQs and compositor.
-AllowedCPUs=1-6,9-15
+# AllowedCPUs is dynamically provisioned into /run/systemd/system/ai-core.slice.d/10-topology.conf
+# by ai-hw-probe.service (reserving physical core 0 + SMT siblings for IRQs and compositor).
 TasksMax=4096

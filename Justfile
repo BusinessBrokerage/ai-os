@@ -55,9 +55,9 @@ probe-sim:
 
 # Stage compiled Linux binaries into a systemd-sysext tree for ~20-30s hot-reload
 sysext-stage:
-	cargo build --release --workspace
+	cargo build --release --workspace --locked --features ai-osd/linux-baremetal
 	mkdir -p target/sysext/ai-os/usr/bin target/sysext/ai-os/usr/lib/extension-release.d
-	cp target/release/ai-osd target/release/ai-hw-probe target/release/ai-ctl target/sysext/ai-os/usr/bin/
+	cp target/release/ai-osd target/release/ai-osd-pilot target/release/ai-hw-probe target/release/ai-ctl target/sysext/ai-os/usr/bin/
 	printf "ID=_any\nEXTENSION_RELOAD_MANAGER=1\n" > target/sysext/ai-os/usr/lib/extension-release.d/extension-release.ai-os
 
 # Sync staged sysext to a running dev VM via virtiofs (override VM_HOST as needed)
@@ -70,7 +70,7 @@ pre-build:
 
 # Build immutable bootc OCI image locally
 bootc-build TAG="localhost/ai-os:dev":
-	podman build -f os/Containerfile -t {{TAG}} .
+	podman build --target os-final -f os/Containerfile -t {{TAG}} .
 
 # Generate bootable ISO via bootc-image-builder (Linux host with privileged podman)
 iso-build TAG="localhost/ai-os:dev":

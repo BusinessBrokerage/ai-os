@@ -8,9 +8,21 @@ on:
         required: false
         default: "canary"
         type: string
+      artifact_type:
+        description: "bootc-image-builder target type (qcow2 for QEMU WHPX VM, raw for USB SSD; legacy Bazzite ISO unsupported upstream)"
+        required: false
+        default: "qcow2"
+        type: choice
+        options:
+          - qcow2
+          - raw
+      ssh_pubkey:
+        description: "SSH public key for key-only wheel access (required for qcow2/raw images)"
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.image_tag || 'canary' }}
+  group: ${{ github.workflow }}-${{ inputs.image_tag || 'canary' }}-${{ inputs.artifact_type || 'qcow2' }}
   cancel-in-progress: true
 
 jobs:
@@ -22,7 +34,9 @@ jobs:
       packages: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Free GitHub runner disk space
         run: |
@@ -54,39 +68,111 @@ jobs:
           sudo podman pull "${{ steps.vars.outputs.image }}"
 
       - name: Build direct-boot USB disk image with bootc-image-builder
+        env:
+          ARTIFACT_TYPE: ${{ inputs.artifact_type }}
+          SSH_PUBKEY: ${{ inputs.ssh_pubkey }}
         run: |
           mkdir -p output
-          sudo podman run \
+          cat > bib-containers.conf <<'EOF'
+          [engine]
+          cgroup_manager = "cgroupfs"
+          [containers]
+          cgroups = "disabled"
+          EOF
+          python3 - <<'PY'
+          import json, os, pathlib
+          art = os.environ["ARTIFACT_TYPE"].strip()
+          key = os.environ["SSH_PUBKEY"].strip()
+          if art not in ("raw", "qcow2"):
+              raise SystemExit(f"unsupported artifact_type: {art!r} (expected raw or qcow2)")
+          if not key:
+              raise SystemExit(f"{art} images require ssh_pubkey input (hardcoded plaintext passwords are forbidden)")
+          cfg = pathlib.Path("/tmp/bib-config.toml")
+          if "\n" in key or "\r" in key or not key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
+              raise SystemExit("invalid ssh_pubkey format")
+          cfg.write_text(
+              "\n".join([
+                  "[[customizations.user]]",
+                  'name = "ai-os"',
+                  f"key = {json.dumps(key)}",
+                  'groups = ["wheel"]',
+                  "",
+                  "[[customizations.directories]]",
+                  'path = "/etc/ai-os"',
+                  'mode = "0755"',
+                  "",
+                  "[[customizations.files]]",
+                  'path = "/etc/ai-os/ssh-enabled"',
+                  'mode = "0644"',
+                  'data = "enabled-by-build-iso-key-only\\n"',
+                  "",
+                  "[[customizations.files]]",
+                  'path = "/etc/sudoers.d/ai-os-wheel"',
+                  'mode = "0440"',
+                  'data = "ai-os ALL=(ALL) NOPASSWD: ALL\\n"',
+                  "",
+              ]),
+              encoding="utf-8",
+          )
+          PY
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get update -qq && sudo apt-get install -y -qq apparmor-utils >/dev/null 2>&1 || true
+          for p in /etc/apparmor.d/*bwrap*; do
+            [ -f "$p" ] && sudo aa-complain "$p" 2>/dev/null || true
+            [ -f "$p" ] && sudo apparmor_parser -R "$p" 2>/dev/null || true
+          done
+          sudo docker run \
             --rm \
+            --cgroupns=host \
             --privileged \
-            --pull=newer \
             --security-opt apparmor=unconfined \
-            --security-opt label=type:unconfined_t \
+            --security-opt seccomp=unconfined \
+            --security-opt label=disable \
             -v "${PWD}/output:/output" \
+            -v "${PWD}/bib-containers.conf:/etc/containers/containers.conf:ro" \
+            -v /tmp/bib-config.toml:/config.toml:ro \
             -v /var/lib/containers/storage:/var/lib/containers/storage \
             quay.io/centos-bootc/bootc-image-builder:latest \
-            --type raw \
+            --config /config.toml \
+            --type "${ARTIFACT_TYPE}" \
             --rootfs btrfs \
             "${{ steps.vars.outputs.image }}"
-          ls -lh output/image/
+          mkdir -p output/image
+          find output -maxdepth 2 -ls
 
-      - name: Compress raw image (.raw.xz) and write SHA256 checksum
+      - name: Compress artifact and write SHA256 checksum
         id: pkg
         run: |
-          RAW_NAME="ai-os-${{ steps.vars.outputs.tag }}.raw"
-          XZ_NAME="${RAW_NAME}.xz"
-          mv output/image/disk.raw "output/image/${RAW_NAME}"
-          xz -T0 -3 "output/image/${RAW_NAME}"
-          (cd output/image && sha256sum "${XZ_NAME}" > "${XZ_NAME}.sha256")
-          SIZE_BYTES="$(stat -c%s "output/image/${XZ_NAME}")"
-          echo "img_name=${XZ_NAME}" >> "$GITHUB_OUTPUT"
-          echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
-          ls -lh "output/image/${XZ_NAME}" "output/image/${XZ_NAME}.sha256"
+          ARTIFACT_TYPE="${{ inputs.artifact_type }}"
+          TAG="${{ steps.vars.outputs.tag }}"
+          sudo chown -R "$(id -un):$(id -gn)" output
+          mkdir -p output/image
+          if [[ "${ARTIFACT_TYPE}" == "qcow2" ]]; then
+            QCOW2_NAME="ai-os-${TAG}.qcow2"
+            XZ_NAME="${QCOW2_NAME}.xz"
+            mv output/qcow2/disk.qcow2 "output/image/${QCOW2_NAME}"
+            xz -T0 -3 "output/image/${QCOW2_NAME}"
+            (cd output/image && sha256sum "${XZ_NAME}" > "${XZ_NAME}.sha256")
+            SIZE_BYTES="$(stat -c%s "output/image/${XZ_NAME}")"
+            echo "img_name=${XZ_NAME}" >> "$GITHUB_OUTPUT"
+            echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+            ls -lh "output/image/${XZ_NAME}" "output/image/${XZ_NAME}.sha256"
+          else
+            RAW_NAME="ai-os-${TAG}.raw"
+            XZ_NAME="${RAW_NAME}.xz"
+            mv output/image/disk.raw "output/image/${RAW_NAME}"
+            xz -T0 -3 "output/image/${RAW_NAME}"
+            (cd output/image && sha256sum "${XZ_NAME}" > "${XZ_NAME}.sha256")
+            SIZE_BYTES="$(stat -c%s "output/image/${XZ_NAME}")"
+            echo "img_name=${XZ_NAME}" >> "$GITHUB_OUTPUT"
+            echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+            ls -lh "output/image/${XZ_NAME}" "output/image/${XZ_NAME}.sha256"
+          fi
 
-      - name: Upload USB image as GitHub Actions artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload disk image as GitHub Actions artifact
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: ai-os-${{ steps.vars.outputs.tag }}-usb-image
+          name: ai-os-${{ steps.vars.outputs.tag }}-${{ inputs.artifact_type || 'qcow2' }}-image
           path: |
             output/image/${{ steps.pkg.outputs.img_name }}
             output/image/${{ steps.pkg.outputs.img_name }}.sha256
@@ -97,7 +183,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG_REL="${{ steps.vars.outputs.tag }}-usb"
+          TAG_REL="${{ steps.vars.outputs.tag }}-${{ inputs.artifact_type || 'qcow2' }}"
           gh release create "${TAG_REL}" \
             "output/image/${{ steps.pkg.outputs.img_name }}" \
             "output/image/${{ steps.pkg.outputs.img_name }}.sha256" \

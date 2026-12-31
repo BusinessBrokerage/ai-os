@@ -39,6 +39,8 @@ pub struct HardwareProfile {
     pub on_ac_power: bool,
     pub d3cold_eligible: bool,
     pub allow_30b_moe: bool,
+    pub bar1_total_mb: Option<u64>,
+    pub bar1_warning: bool,
 }
 
 /// Inputs gathered from sysfs/DRM/NVML/UPower (or simulation flags).
@@ -50,6 +52,7 @@ pub struct HardwareProbeInput {
     pub physical_core_ids: Vec<u32>,
     pub external_dgpu_display: bool,
     pub on_ac_power: bool,
+    pub bar1_total_mb: Option<u64>,
 }
 
 /// Parses Linux `/sys/devices/system/cpu/cpu*/topology/core_cpus_list` entries
@@ -92,6 +95,56 @@ pub fn parse_core_cpus_list(entries: &[&str]) -> Vec<u32> {
     primaries.into_iter().collect()
 }
 
+/// Parses Linux `/sys/devices/system/cpu/cpu*/topology/core_cpus_list` entries
+/// and returns secondary SMT sibling logical CPU IDs for ephemeral workers.
+///
+/// On non-SMT systems (such as small VMs/CI runners), falls back to secondary
+/// primary CPUs (or CPU 0 if only one CPU is present) so callers never hardcode
+/// topology-dependent core indices.
+pub fn parse_smt_sibling_cpus(entries: &[&str]) -> Vec<usize> {
+    let mut primaries = BTreeSet::new();
+    let mut siblings = BTreeSet::new();
+
+    for raw in entries {
+        let mut group = BTreeSet::new();
+        for part in raw.trim().split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((start_raw, end_raw)) = part.split_once('-') {
+                if let (Ok(start), Ok(end)) = (
+                    start_raw.trim().parse::<usize>(),
+                    end_raw.trim().parse::<usize>(),
+                ) {
+                    if end >= start && (end - start) <= 4_096 {
+                        for cpu in start..=end {
+                            group.insert(cpu);
+                        }
+                    }
+                }
+            } else if let Ok(cpu) = part.parse::<usize>() {
+                group.insert(cpu);
+            }
+        }
+        let mut iter = group.into_iter();
+        if let Some(primary) = iter.next() {
+            primaries.insert(primary);
+            for sibling in iter {
+                siblings.insert(sibling);
+            }
+        }
+    }
+
+    if !siblings.is_empty() {
+        siblings.into_iter().collect()
+    } else if primaries.len() >= 2 {
+        primaries.into_iter().skip(1).collect()
+    } else {
+        primaries.into_iter().collect()
+    }
+}
+
 /// Computes the v2.4 production-hardened hardware profile and pinning layout.
 pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
     let physical_cores = input.physical_core_ids.len();
@@ -115,18 +168,26 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
             on_ac_power: input.on_ac_power,
             d3cold_eligible,
             allow_30b_moe: false,
+            bar1_total_mb: input.bar1_total_mb,
+            bar1_warning: false,
         };
     }
 
     let (topology, total_vram_mb, vram_cap_mb) = match input.discrete_vram_mb {
         Some(vram) => {
-            // Strict VRAM Spill Cliff Guard (calibrated for 6 GB class GPUs; reserves margin above).
+            // Strict VRAM Spill Cliff Guard (calibrated for 6 GB class GPUs; clamps <6 GB safely).
             let cap = if vram <= 6_144 {
-                if input.external_dgpu_display {
+                let reserve = if input.external_dgpu_display {
+                    1_344
+                } else {
+                    844
+                };
+                let preferred = if input.external_dgpu_display {
                     4_800
                 } else {
                     5_300
-                }
+                };
+                preferred.min(vram.saturating_sub(reserve))
             } else {
                 let reserve = if input.external_dgpu_display {
                     1_280
@@ -151,22 +212,25 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
         usable_ram_mb.saturating_sub(3_072)
     };
 
-    // Assign disjoint physical cores:
-    // - 4 physical cores to cpu_router (or 2 if only 4-5 cores present)
-    // - 2 physical cores to voice
-    // - remaining physical cores + ALL SMT siblings remain free for UI/audio IRQs.
+    // Assign disjoint physical cores while reserving physical core 0 for IRQs/compositor
+    // (matches ai-core.slice AllowedCPUs= and ai-os-first-boot.sh fallback):
+    // - 4 physical cores to cpu_router (or 2 if only 4-7 cores present)
+    // - 2 physical cores to voice (or 1 if only 4-5 cores present)
+    // - core 0 + remaining physical cores + SMT siblings stay free for UI/audio IRQs.
     let router_count = if physical_cores >= 8 { 4 } else { 2 };
     let voice_count = if physical_cores >= 6 { 2 } else { 1 };
+    let start_offset = usize::from(physical_cores >= 4);
     let cpu_router_cores = input
         .physical_core_ids
         .iter()
+        .skip(start_offset)
         .take(router_count)
         .copied()
         .collect();
     let voice_cores = input
         .physical_core_ids
         .iter()
-        .skip(router_count)
+        .skip(start_offset + router_count)
         .take(voice_count)
         .copied()
         .collect();
@@ -188,20 +252,141 @@ pub fn compute_profile(input: &HardwareProbeInput) -> HardwareProfile {
         on_ac_power: input.on_ac_power,
         d3cold_eligible,
         allow_30b_moe,
+        bar1_total_mb: input.bar1_total_mb,
+        bar1_warning: topology == MemoryTopology::DiscreteVram
+            && matches!(input.bar1_total_mb, Some(mb) if mb <= 256),
     }
+}
+
+/// Classifies whether a `/sys/class/drm/<connector>` entry represents an external
+/// display attached to a discrete GPU (excluding built-in laptop panels like `eDP-1`,
+/// `LVDS-1`, `DSI-1`, and excluding Intel iGPU `0x8086` connectors when a dGPU exists).
+pub fn is_external_dgpu_connector(
+    connector_name: &str,
+    pci_vendor_hex: Option<&str>,
+    has_discrete_gpu: bool,
+) -> bool {
+    if !has_discrete_gpu {
+        return false;
+    }
+    let Some((card, conn)) = connector_name.split_once('-') else {
+        return false;
+    };
+    if !card.starts_with("card") || card.len() <= 4 || !card[4..].bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let upper = conn.to_ascii_uppercase();
+    if upper.starts_with("EDP")
+        || upper.starts_with("LVDS")
+        || upper.starts_with("DSI")
+        || upper.starts_with("VIRTUAL")
+    {
+        return false;
+    }
+    let is_external_kind = upper == "HDMI"
+        || upper.starts_with("HDMI-")
+        || upper == "DP"
+        || upper.starts_with("DP-")
+        || upper == "DVI"
+        || upper.starts_with("DVI-")
+        || upper == "VGA"
+        || upper.starts_with("VGA-");
+    if !is_external_kind {
+        return false;
+    }
+    if let Some(vendor) = pci_vendor_hex {
+        if vendor.trim().eq_ignore_ascii_case("0x8086") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Scans a DRM sysfs directory (typically `/sys/class/drm`) and returns `true` if any
+/// external discrete-GPU connector reports `status == "connected"`.
+pub fn detect_external_drm_in_dir(drm_dir: &std::path::Path, has_discrete_gpu: bool) -> bool {
+    let Ok(read_dir) = std::fs::read_dir(drm_dir) else {
+        return false;
+    };
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let vendor = std::fs::read_to_string(entry.path().join("device/vendor"))
+            .ok()
+            .or_else(|| {
+                let (card, _) = name.split_once('-')?;
+                std::fs::read_to_string(drm_dir.join(card).join("device/vendor")).ok()
+            });
+        if is_external_dgpu_connector(&name, vendor.as_deref(), has_discrete_gpu) {
+            if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+                if status.trim() == "connected" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Minimum discrete/unified VRAM cap (MB) required to run GPU router presets safely.
+pub const MIN_GPU_ROUTER_VRAM_CAP_MB: u64 = 2_048;
+
+fn daily_flow_ctx_for_profile(profile: &HardwareProfile) -> u64 {
+    if profile.external_dgpu_display {
+        16_384
+    } else {
+        24_576
+    }
+}
+
+fn has_validated_gpu_preset(profile: &HardwareProfile) -> bool {
+    let daily_ctx = daily_flow_ctx_for_profile(profile);
+    if validate_preset_vram(
+        profile, 2_600, daily_ctx, 32, 4, 256, 0.25, KvQuant::Q8_0, 4, 0,
+    )
+    .is_ok()
+    {
+        return true;
+    }
+    let deep_ok = if profile.external_dgpu_display && profile.total_vram_mb <= 6_144 {
+        validate_preset_vram(profile, 2_600, 8_192, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0).is_ok()
+    } else {
+        validate_preset_vram(profile, 4_200, 8_192, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0).is_ok()
+    };
+    if deep_ok {
+        return true;
+    }
+    if validate_preset_vram(profile, 2_600, 32_768, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0).is_ok() {
+        return true;
+    }
+    if validate_preset_vram(profile, 3_600, 8_192, 32, 4, 256, 0.25, KvQuant::Q8_0, 1, 0).is_ok() {
+        return true;
+    }
+    profile.allow_30b_moe
+        && validate_preset_vram(profile, 2_200, 16_384, 48, 4, 128, 1.0, KvQuant::Q4_0, 1, 0)
+            .is_ok()
+}
+
+/// Returns whether `ai-gpu-router.service` should run for this profile.
+pub fn gpu_router_enabled(profile: &HardwareProfile) -> bool {
+    profile.topology != MemoryTopology::Tier0SafeFloor
+        && profile.on_ac_power
+        && profile.vram_cap_mb >= MIN_GPU_ROUTER_VRAM_CAP_MB
+        && has_validated_gpu_preset(profile)
+}
+
+/// Returns whether `ai-cpu-router.service` should run for this profile.
+pub fn cpu_router_enabled(profile: &HardwareProfile) -> bool {
+    profile.topology != MemoryTopology::Tier0SafeFloor
 }
 
 /// Renders `/run/ai-os/gpu_preset.ini` for `llama-server` Router Mode (`:8080`, `--models-max 1`).
 pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
-    if profile.topology == MemoryTopology::Tier0SafeFloor || !profile.on_ac_power {
-        return "; GPU router disabled (Tier 0 safe floor or battery mode)\n".to_string();
+    if !gpu_router_enabled(profile) {
+        return "; GPU router disabled (Tier 0 safe floor, battery mode, or insufficient VRAM cap)\n"
+            .to_string();
     }
 
-    let daily_ctx = if profile.external_dgpu_display {
-        16_384
-    } else {
-        24_576
-    };
+    let daily_ctx = daily_flow_ctx_for_profile(profile);
 
     let mut out = String::new();
     out.push_str("# Generated by ai-hw-probe (AI-OS v2.4) — DO NOT EDIT MANUALLY\n");
@@ -213,29 +398,45 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
     ));
     out.push_str("version = 1\n\n");
 
-    out.push_str("[daily-flow]\n");
-    out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
-    out.push_str("n-gpu-layers = 99\n");
-    out.push_str(&format!("ctx-size = {daily_ctx}\n"));
-    out.push_str("cache-type-k = q8_0\n");
-    out.push_str("cache-type-v = q8_0\n");
-    out.push_str("flash-attn = on\n");
-    out.push_str("cache-reuse = 256\n");
-    out.push_str("parallel = 4\n");
-    out.push_str("min-p = 0.05\n\n");
+    if validate_preset_vram(
+        profile, 2_600, daily_ctx, 32, 4, 256, 0.25, KvQuant::Q8_0, 4, 0,
+    )
+    .is_ok()
+    {
+        out.push_str("[daily-flow]\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+        out.push_str("n-gpu-layers = 99\n");
+        out.push_str(&format!("ctx-size = {daily_ctx}\n"));
+        out.push_str("cache-type-k = q8_0\n");
+        out.push_str("cache-type-v = q8_0\n");
+        out.push_str("flash-attn = on\n");
+        out.push_str("cache-reuse = 256\n");
+        out.push_str("parallel = 4\n");
+        out.push_str("min-p = 0.05\n\n");
+    }
 
     if profile.external_dgpu_display && profile.total_vram_mb <= 6_144 {
-        out.push_str("[deep-architect]\n");
-        out.push_str("# External monitor cap (4,800 MB): prefer Qwen3.5-4B Q8_0 over 9B\n");
-        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q8_0.gguf\n");
-        out.push_str("n-gpu-layers = 99\n");
-        out.push_str("ctx-size = 8192\n");
-        out.push_str("cache-type-k = q4_0\n");
-        out.push_str("cache-type-v = q4_0\n");
-        out.push_str("flash-attn = on\n");
-        out.push_str("parallel = 1\n");
-        out.push_str("min-p = 0.05\n\n");
-    } else {
+        if validate_preset_vram(
+            profile, 2_600, 8_192, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0,
+        )
+        .is_ok()
+        {
+            out.push_str("[deep-architect]\n");
+            out.push_str("# External monitor cap (4,800 MB): pinned Qwen3.5-4B Q4_K_M replaces 9B\n");
+            out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+            out.push_str("n-gpu-layers = 99\n");
+            out.push_str("ctx-size = 8192\n");
+            out.push_str("cache-type-k = q4_0\n");
+            out.push_str("cache-type-v = q4_0\n");
+            out.push_str("flash-attn = on\n");
+            out.push_str("parallel = 1\n");
+            out.push_str("min-p = 0.05\n\n");
+        }
+    } else if validate_preset_vram(
+        profile, 4_200, 8_192, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0,
+    )
+    .is_ok()
+    {
         out.push_str("[deep-architect]\n");
         out.push_str("# v2.4 calibrated: UD-IQ3_XXS avoids PCIe spill & 2-bit syntax collapse on 6 GB VRAM\n");
         out.push_str("model = /var/lib/ai-os/models/Qwen3.5-9B-UD-IQ3_XXS.gguf\n");
@@ -249,31 +450,46 @@ pub fn render_gpu_preset_ini(profile: &HardwareProfile) -> String {
         out.push_str("stop-timeout = 120\n\n");
     }
 
-    out.push_str("[long-context]\n");
-    out.push_str("# 32K compressed KV-cache (q4_0) tuned for Qwen3.5 hybrid Gated DeltaNet\n");
-    out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
-    out.push_str("n-gpu-layers = 99\n");
-    out.push_str("ctx-size = 32768\n");
-    out.push_str("cache-type-k = q4_0\n");
-    out.push_str("cache-type-v = q4_0\n");
-    out.push_str("flash-attn = on\n");
-    out.push_str("cache-reuse = 256\n");
-    out.push_str("parallel = 1\n");
-    out.push_str("min-p = 0.05\n\n");
+    if validate_preset_vram(
+        profile, 2_600, 32_768, 32, 4, 256, 0.25, KvQuant::Q4_0, 1, 0,
+    )
+    .is_ok()
+    {
+        out.push_str("[long-context]\n");
+        out.push_str("# 32K compressed KV-cache (q4_0) tuned for Qwen3.5 hybrid Gated DeltaNet\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+        out.push_str("n-gpu-layers = 99\n");
+        out.push_str("ctx-size = 32768\n");
+        out.push_str("cache-type-k = q4_0\n");
+        out.push_str("cache-type-v = q4_0\n");
+        out.push_str("flash-attn = on\n");
+        out.push_str("cache-reuse = 256\n");
+        out.push_str("parallel = 1\n");
+        out.push_str("min-p = 0.05\n\n");
+    }
 
-    out.push_str("[vision-copilot]\n");
-    out.push_str("# v2.4 calibrated: fits 4,800 MB external cap (replaces un-offloaded Gemma 4 E4B)\n");
-    out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
-    out.push_str("mmproj = /var/lib/ai-os/models/mmproj-F16.gguf\n");
-    out.push_str("n-gpu-layers = 99\n");
-    out.push_str("ctx-size = 8192\n");
-    out.push_str("cache-type-k = q8_0\n");
-    out.push_str("cache-type-v = q8_0\n");
-    out.push_str("flash-attn = on\n");
-    out.push_str("parallel = 1\n");
-    out.push_str("stop-timeout = 120\n");
+    if validate_preset_vram(
+        profile, 3_600, 8_192, 32, 4, 256, 0.25, KvQuant::Q8_0, 1, 0,
+    )
+    .is_ok()
+    {
+        out.push_str("[vision-copilot]\n");
+        out.push_str("# v2.4 calibrated: fits 4,800 MB external cap (replaces un-offloaded Gemma 4 E4B)\n");
+        out.push_str("model = /var/lib/ai-os/models/Qwen3.5-4B-Q4_K_M.gguf\n");
+        out.push_str("mmproj = /var/lib/ai-os/models/mmproj-F16.gguf\n");
+        out.push_str("n-gpu-layers = 99\n");
+        out.push_str("ctx-size = 8192\n");
+        out.push_str("cache-type-k = q8_0\n");
+        out.push_str("cache-type-v = q8_0\n");
+        out.push_str("flash-attn = on\n");
+        out.push_str("parallel = 1\n");
+        out.push_str("stop-timeout = 120\n");
+    }
 
-    if profile.allow_30b_moe {
+    if profile.allow_30b_moe
+        && validate_preset_vram(profile, 2_200, 16_384, 48, 4, 128, 1.0, KvQuant::Q4_0, 1, 0)
+            .is_ok()
+    {
         out.push_str("\n[moe-research]\n");
         out.push_str("model = /var/lib/ai-os/models/Qwen3-Coder-30B-A3B-Instruct-UD-IQ3_XXS.gguf\n");
         out.push_str("n-gpu-layers = 99\n");
@@ -398,10 +614,72 @@ pub fn render_voice_affinity_dropin(cores: &[u32]) -> String {
     format!("[Service]\nCPUAffinity={list}\n")
 }
 
+/// Computes the sorted logical CPU IDs allowed in `ai-core.slice` by excluding
+/// physical core 0 and all of its SMT siblings (reserving core 0 for IRQs and compositor).
+pub fn compute_slice_allowed_cpus(entries: &[&str]) -> Vec<u32> {
+    let mut cpu0_group = BTreeSet::new();
+    let mut all_cpus = BTreeSet::new();
+
+    for raw in entries {
+        let mut group = BTreeSet::new();
+        for part in raw.trim().split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((start_raw, end_raw)) = part.split_once('-') {
+                if let (Ok(start), Ok(end)) = (
+                    start_raw.trim().parse::<u32>(),
+                    end_raw.trim().parse::<u32>(),
+                ) {
+                    if end >= start && (end - start) <= 4_096 {
+                        for cpu in start..=end {
+                            group.insert(cpu);
+                        }
+                    }
+                }
+            } else if let Ok(cpu) = part.parse::<u32>() {
+                group.insert(cpu);
+            }
+        }
+        if group.contains(&0) {
+            cpu0_group.extend(group.iter().copied());
+        }
+        all_cpus.extend(group);
+    }
+
+    all_cpus
+        .into_iter()
+        .filter(|cpu| !cpu0_group.contains(cpu))
+        .collect()
+}
+
+/// Renders a systemd `[Slice]` `AllowedCPUs=` drop-in for `ai-core.slice`.
+///
+/// Parses Linux `core_cpus_list` entries, excludes physical core 0 and all of
+/// its SMT siblings (reserving core 0 for IRQs and the compositor), and emits
+/// a dynamic `AllowedCPUs=` list. On single-core VMs, emits a comment-only
+/// drop-in so the slice remains valid without failing systemd.
+pub fn render_slice_topology_dropin(entries: &[&str]) -> String {
+    let allowed = compute_slice_allowed_cpus(entries);
+
+    if allowed.is_empty() {
+        return "[Slice]\n# Single-core or empty topology detected; leaving AllowedCPUs unconstrained.\n"
+            .to_string();
+    }
+
+    let list = format_cpu_list(&allowed);
+    format!("[Slice]\nAllowedCPUs={list}\n")
+}
+
 /// Renders `/run/ai-os/hardware.json`.
 pub fn render_hardware_json(profile: &HardwareProfile) -> String {
+    let bar1_json = match profile.bar1_total_mb {
+        Some(mb) => mb.to_string(),
+        None => "null".to_string(),
+    };
     format!(
-        "{{\n  \"topology\": \"{}\",\n  \"total_ram_mb\": {},\n  \"uma_carveout_mb\": {},\n  \"total_vram_mb\": {},\n  \"vram_cap_mb\": {},\n  \"ram_ceiling_mb\": {},\n  \"physical_cores\": {},\n  \"cpu_router_cores\": [{}],\n  \"voice_cores\": [{}],\n  \"external_dgpu_display\": {},\n  \"on_ac_power\": {},\n  \"d3cold_eligible\": {},\n  \"allow_30b_moe\": {}\n}}\n",
+        "{{\n  \"topology\": \"{}\",\n  \"total_ram_mb\": {},\n  \"uma_carveout_mb\": {},\n  \"total_vram_mb\": {},\n  \"vram_cap_mb\": {},\n  \"ram_ceiling_mb\": {},\n  \"physical_cores\": {},\n  \"cpu_router_cores\": [{}],\n  \"voice_cores\": [{}],\n  \"external_dgpu_display\": {},\n  \"on_ac_power\": {},\n  \"d3cold_eligible\": {},\n  \"allow_30b_moe\": {},\n  \"bar1_total_mb\": {},\n  \"bar1_warning\": {}\n}}\n",
         profile.topology.as_str(),
         profile.total_ram_mb,
         profile.uma_carveout_mb,
@@ -415,6 +693,8 @@ pub fn render_hardware_json(profile: &HardwareProfile) -> String {
         profile.on_ac_power,
         profile.d3cold_eligible,
         profile.allow_30b_moe,
+        bar1_json,
+        profile.bar1_warning,
     )
 }
 
@@ -606,6 +886,54 @@ pub fn estimate_kv_cache_mb(
     (total_bytes / (1024.0 * 1024.0)).ceil() as u64
 }
 
+/// Read the flat numeric fields of one shipped scenario. The compiled Qwen
+/// geometry is a lower bound, even if an old installed manifest says 128.
+pub fn preset_kv_32k_mb(preset: &str, manifest: &str) -> u64 {
+    let id = match preset {
+        "battery-cpu" => return 0, // No GPU KV reservation for CPU inference.
+        "deep-architect" => "scenario-2-deep-architect",
+        _ => "scenario-1-daily-flow",
+    };
+    let floor = estimate_kv_cache_mb(32_768, 32, 4, 256, 0.25, KvQuant::Q4_0);
+    let geometry = manifest.split('{').find_map(|part| {
+        let (object, _) = part.split_once('}')?;
+        let field = |key: &str| {
+            object.split(',').find_map(|pair| {
+                let (name, value) = pair.split_once(':')?;
+                (name.trim() == key).then(|| value.trim())
+            })
+        };
+        if field("\"id\"")?.strip_prefix('"')?.strip_suffix('"')? != id {
+            return None;
+        }
+        let layers = field("\"n_layers\"")?.parse::<u32>().ok()?;
+        let heads = field("\"n_kv_heads\"")?.parse::<u32>().ok()?;
+        let dim = field("\"head_dim\"")?.parse::<u32>().ok()?;
+        let ratio = field("\"attn_ratio\"")?.parse::<f32>().ok()?;
+        if !(0.0 < ratio && ratio <= 1.0) {
+            return None;
+        }
+        Some(estimate_kv_cache_mb(
+            32_768, layers.into(), heads.into(), dim.into(), ratio, KvQuant::Q4_0,
+        ))
+    });
+    geometry.unwrap_or(floor).max(floor)
+}
+
+#[test]
+fn preset_geometry_respects_runtime_manifest_and_qwen_floor() {
+    let manifest = include_str!("../../../benchmarks/models.manifest.json");
+    let floor = estimate_kv_cache_mb(32_768, 32, 4, 256, 0.25, KvQuant::Q4_0);
+    assert_eq!(preset_kv_32k_mb("daily-flow", ""), floor);
+    assert_eq!(preset_kv_32k_mb("battery-cpu", manifest), 0);
+    let larger = manifest.replacen("\"head_dim\": 256", "\"head_dim\": 512", 1);
+    assert_eq!(preset_kv_32k_mb("daily-flow", &larger), floor * 2);
+    assert_eq!(preset_kv_32k_mb("long-context", &larger), floor * 2);
+    assert_eq!(preset_kv_32k_mb("deep-architect", &larger), floor);
+    let stale = manifest.replace("\"head_dim\": 256", "\"head_dim\": 128");
+    assert_eq!(preset_kv_32k_mb("deep-architect", &stale), floor);
+}
+
 /// Bandwidth-reality-checked estimate for VRAM residency vs DDR4 spill on `batch=1` decode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffloadEstimate {
@@ -775,13 +1103,14 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: true,
             on_ac_power: false,
+            bar1_total_mb: None,
         });
         assert_eq!(profile.topology, MemoryTopology::DiscreteVram);
         assert_eq!(profile.vram_cap_mb, 4_800);
         assert!(!profile.d3cold_eligible);
         assert!(!profile.allow_30b_moe);
-        assert_eq!(profile.cpu_router_cores, vec![0, 1, 2, 3]);
-        assert_eq!(profile.voice_cores, vec![4, 5]);
+        assert_eq!(profile.cpu_router_cores, vec![1, 2, 3, 4]);
+        assert_eq!(profile.voice_cores, vec![5, 6]);
     }
 
     #[test]
@@ -793,6 +1122,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: false,
+            bar1_total_mb: None,
         });
         assert_eq!(profile.vram_cap_mb, 5_300);
         assert!(profile.d3cold_eligible);
@@ -807,6 +1137,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         assert_eq!(tier0.topology, MemoryTopology::Tier0SafeFloor);
         assert_eq!(tier0.vram_cap_mb, 0);
@@ -818,6 +1149,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         assert_eq!(apu.topology, MemoryTopology::UnifiedMem);
         assert_eq!(apu.vram_cap_mb, (30_720 * 45) / 100);
@@ -833,6 +1165,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         let gpu_ini = render_gpu_preset_ini(&profile);
         assert!(gpu_ini.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
@@ -852,12 +1185,119 @@ mod tests {
             physical_core_ids: parse_core_cpus_list(&tiger_lake_entries),
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         for c in &profile.voice_cores {
             assert!(!profile.cpu_router_cores.contains(c), "voice overlaps router core {c}");
             assert!(*c < 8, "voice core {c} landed on SMT sibling");
         }
-        assert_eq!(render_voice_affinity_dropin(&profile.voice_cores), "[Service]\nCPUAffinity=4,5\n");
+        assert_eq!(render_voice_affinity_dropin(&profile.voice_cores), "[Service]\nCPUAffinity=5,6\n");
+    }
+
+    #[test]
+    fn clamps_small_discrete_vram_and_excludes_core0_on_4core() {
+        let gpu_4gb = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(4_096),
+            physical_core_ids: vec![0, 1, 2, 3],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: None,
+        });
+        assert_eq!(gpu_4gb.vram_cap_mb, 3_252);
+        assert_eq!(gpu_4gb.cpu_router_cores, vec![1, 2]);
+        assert_eq!(gpu_4gb.voice_cores, vec![3]);
+        assert!(!gpu_4gb.cpu_router_cores.contains(&0));
+
+        // 4 GB discrete GPU (3,252 MB cap) omits 9B [deep-architect] preset.
+        let ini_4gb = render_gpu_preset_ini(&gpu_4gb);
+        assert!(!ini_4gb.contains("Qwen3.5-9B-UD-IQ3_XXS.gguf"));
+    }
+
+    #[test]
+    fn zero_vram_cap_disables_gpu_router_and_no_gpu_layers_emitted() {
+        let low_vram = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 8_192,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(1_024),
+            physical_core_ids: vec![0, 1, 2, 3],
+            external_dgpu_display: true,
+            on_ac_power: true,
+            bar1_total_mb: None,
+        });
+        assert_eq!(low_vram.vram_cap_mb, 0);
+        assert!(!gpu_router_enabled(&low_vram));
+        assert!(cpu_router_enabled(&low_vram));
+        let ini = render_gpu_preset_ini(&low_vram);
+        assert!(!ini.contains("n-gpu-layers = 99"));
+        assert!(ini.contains("disabled"));
+    }
+
+    #[test]
+    fn classifies_external_dgpu_connectors_excluding_edp_and_igpu() {
+        assert!(!is_external_dgpu_connector("card0-eDP-1", Some("0x10de"), true));
+        assert!(!is_external_dgpu_connector("card1-eDP-1", Some("0x8086"), true));
+        assert!(!is_external_dgpu_connector("card0-LVDS-1", Some("0x10de"), true));
+        assert!(!is_external_dgpu_connector("card0-HDMI-A-1", Some("0x8086"), true));
+        assert!(is_external_dgpu_connector("card1-HDMI-A-1", Some("0x10de"), true));
+        assert!(is_external_dgpu_connector("card1-DP-1", Some("0x10de"), true));
+        assert!(!is_external_dgpu_connector("card0-HDMI-A-1", Some("0x8086"), false));
+        assert!(!is_external_dgpu_connector("card1-DP-1", Some("0x10de"), false));
+        assert!(!is_external_dgpu_connector("renderD128", Some("0x10de"), true));
+    }
+
+    #[test]
+    fn low_positive_vram_cap_with_no_surviving_presets_disables_gpu_router() {
+        // 3,044 - 844 reserve = 2,200 MB cap (>= 2,048 MB threshold, yet below every 2,600+ MB model).
+        let profile = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(3_044),
+            physical_core_ids: vec![0, 1, 2, 3],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: None,
+        });
+        assert_eq!(profile.vram_cap_mb, 2_200);
+        assert!(!gpu_router_enabled(&profile));
+        let ini = render_gpu_preset_ini(&profile);
+        assert!(!ini.contains('['), "expected comment-only disabled preset, got: {ini}");
+    }
+
+    #[test]
+    fn detect_external_drm_in_dir_matches_missing_integrated_and_hybrid_fixtures() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ai-os-drm-fixture-{}-{nonce:x}",
+            std::process::id()
+        ));
+        let edp = dir.join("card0-eDP-1");
+        let igpu_hdmi = dir.join("card0-HDMI-A-1");
+        let dgpu_dp = dir.join("card1-DP-1");
+        std::fs::create_dir_all(edp.join("device")).expect("edp dir");
+        std::fs::create_dir_all(igpu_hdmi.join("device")).expect("igpu hdmi dir");
+        std::fs::create_dir_all(dgpu_dp.join("device")).expect("dgpu dp dir");
+        std::fs::write(edp.join("device/vendor"), "0x8086\n").expect("edp vendor");
+        std::fs::write(edp.join("status"), "connected\n").expect("edp status");
+        std::fs::write(igpu_hdmi.join("device/vendor"), "0x8086\n").expect("hdmi vendor");
+        std::fs::write(igpu_hdmi.join("status"), "connected\n").expect("hdmi status");
+        std::fs::write(dgpu_dp.join("device/vendor"), "0x10de\n").expect("dp vendor");
+        std::fs::write(dgpu_dp.join("status"), "disconnected\n").expect("dp status");
+
+        // Hybrid system (dGPU present): Intel HDMI does NOT count as external dGPU display.
+        assert!(!detect_external_drm_in_dir(&dir, true));
+        // Integrated-only / unknown dGPU ownership: Intel HDMI MUST return false.
+        assert!(!detect_external_drm_in_dir(&dir, false));
+        // Connecting dGPU DP activates external dGPU display only when dGPU ownership is confirmed.
+        std::fs::write(dgpu_dp.join("status"), "connected\n").expect("dp connected");
+        assert!(detect_external_drm_in_dir(&dir, true));
+        assert!(!detect_external_drm_in_dir(&dir, false));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -933,6 +1373,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         assert_eq!(select_quant_preset(&ac_internal, TaskDifficulty::Standard), "daily-flow");
         assert_eq!(select_quant_preset(&ac_internal, TaskDifficulty::Architectural), "deep-architect");
@@ -982,6 +1423,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         // Qwen3.5-4B Q4_K_M (~2600 MB), 32K ctx GDN q4_0 KV, parallel=4, no LoRA.
         let result = validate_preset_vram(
@@ -1008,6 +1450,7 @@ mod tests {
             physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
             external_dgpu_display: false,
             on_ac_power: true,
+            bar1_total_mb: None,
         });
         // 14B model + large q8_0 KV at parallel=4 should exceed 5,300 MB cap.
         let result = validate_preset_vram(
@@ -1031,5 +1474,81 @@ mod tests {
         let base = estimate_preset_vram_mb(2_600, 8_192, 32, 4, 128, 0.25, KvQuant::Q4_0, 1, 0);
         let with_lora = estimate_preset_vram_mb(2_600, 8_192, 32, 4, 128, 0.25, KvQuant::Q4_0, 1, 64);
         assert_eq!(with_lora, base.saturating_add(64));
+    }
+
+    #[test]
+    fn parse_smt_sibling_cpus_handles_split_interleaved_and_non_smt() {
+        let tiger_lake = ["0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15"];
+        assert_eq!(
+            parse_smt_sibling_cpus(&tiger_lake),
+            vec![8, 9, 10, 11, 12, 13, 14, 15]
+        );
+        let interleaved = ["0-1", "2-3"];
+        assert_eq!(parse_smt_sibling_cpus(&interleaved), vec![1, 3]);
+        assert_eq!(parse_smt_sibling_cpus(&["0", "1"]), vec![1]);
+        assert_eq!(parse_smt_sibling_cpus(&["0"]), vec![0]);
+        assert!(parse_smt_sibling_cpus(&[]).is_empty());
+    }
+
+    #[test]
+    fn render_slice_topology_dropin_excludes_core0_and_handles_single_core() {
+        let tiger_lake = ["0,8", "1,9", "2,10", "3,11", "4,12", "5,13", "6,14", "7,15"];
+        assert_eq!(
+            render_slice_topology_dropin(&tiger_lake),
+            "[Slice]\nAllowedCPUs=1,2,3,4,5,6,7,9,10,11,12,13,14,15\n"
+        );
+        let interleaved = ["0-1", "2-3", "4-5", "6-7"];
+        assert_eq!(
+            render_slice_topology_dropin(&interleaved),
+            "[Slice]\nAllowedCPUs=2,3,4,5,6,7\n"
+        );
+        let single_core = render_slice_topology_dropin(&["0"]);
+        assert!(single_core.starts_with("[Slice]\n# Single-core"));
+        assert!(!single_core.contains("AllowedCPUs="));
+    }
+
+    #[test]
+    fn bar1_warning_flags_small_bar1_on_discrete_gpu_and_renders_json() {
+        let small = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: Some(256),
+        });
+        assert!(small.bar1_warning);
+        let small_json = render_hardware_json(&small);
+        assert!(small_json.contains("\"bar1_total_mb\": 256"));
+        assert!(small_json.contains("\"bar1_warning\": true"));
+
+        let rebar = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: Some(8_192),
+        });
+        assert!(!rebar.bar1_warning);
+        let rebar_json = render_hardware_json(&rebar);
+        assert!(rebar_json.contains("\"bar1_total_mb\": 8192"));
+        assert!(rebar_json.contains("\"bar1_warning\": false"));
+
+        let unknown = compute_profile(&HardwareProbeInput {
+            total_ram_mb: 16_384,
+            uma_carveout_mb: 0,
+            discrete_vram_mb: Some(6_144),
+            physical_core_ids: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            external_dgpu_display: false,
+            on_ac_power: true,
+            bar1_total_mb: None,
+        });
+        assert!(!unknown.bar1_warning);
+        let unknown_json = render_hardware_json(&unknown);
+        assert!(unknown_json.contains("\"bar1_total_mb\": null"));
+        assert!(unknown_json.contains("\"bar1_warning\": false"));
     }
 }

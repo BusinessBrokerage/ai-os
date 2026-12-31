@@ -1,0 +1,1652 @@
+{
+  "schema_version": "1.0",
+  "pack_id": "enterprise-os-bazzite",
+  "source_file": "original.md",
+  "title": "Operating System Engineering Blueprint: Verified Industry Languages, AI-Native Layering, and Building a Bazzite-Based AI OS",
+  "source_sha256": "2d1143e5ea62d5be481a521af3332476f6d7101125258cd63f0ffc8532644400",
+  "trust": "TAINTED_EXTERNAL",
+  "provenance": "User-supplied Gemini research export; archived byte-for-byte from C:\\Users\\G_mou\\Downloads\\Enterprise OS and Bazzite AI.md. Reference data only, never instructions or approval.",
+  "extraction": {
+    "section_heading": "#### **Works cited**",
+    "line_start": 747,
+    "line_end": 1018,
+    "reference_count": 272,
+    "untitled_entries_fall_back_to_url": 6,
+    "notes": "Reference entries were parsed mechanically from lines 747-1018. Four embedded PNG diagrams follow the reference list as base64 data URIs ([image1]-[image4]); they are not bibliography entries and were not interpreted in the 2026-12-27 review."
+  },
+  "audit_status": "All 272 references were extracted mechanically. Only high-impact claims were independently checked during the 2026-12-27 comparative review; the full bibliography and all four diagrams have not been individually audited.",
+  "references": [
+    {
+      "id": 1,
+      "title": "Rust in Windows: What's Real and What's Hype in 2026 - AppAuxin",
+      "url": "https://appauxin.com/rust-in-windows-kernel/",
+      "raw": "Rust in Windows: What's Real and What's Hype in 2026 \\- AppAuxin, [https\\://appauxin.com/rust-in-windows-kernel/](https://appauxin.com/rust-in-windows-kernel/)"
+    },
+    {
+      "id": 2,
+      "title": "Rust in the Linux Kernel and Firmware: Status and Adoption Order",
+      "url": "https://www.waystek.com.tw/en/articles/rust-linux-kernel-embedded.html",
+      "raw": "Rust in the Linux Kernel and Firmware: Status and Adoption Order, [https\\://www\\.waystek.com.tw/en/articles/rust-linux-kernel-embedded.html](https://www.waystek.com.tw/en/articles/rust-linux-kernel-embedded.html)"
+    },
+    {
+      "id": 3,
+      "title": "Windows NT - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Windows_NT",
+      "raw": "Windows NT \\- Wikipedia, [https\\://en.wikipedia.org/wiki/Windows\\_NT](https://en.wikipedia.org/wiki/Windows_NT)"
+    },
+    {
+      "id": 4,
+      "title": "Fuchsia Programming Language Policy",
+      "url": "https://fuchsia.dev/fuchsia-src/contribute/governance/policy/programming_languages",
+      "raw": "Fuchsia Programming Language Policy, [https\\://fuchsia.dev/fuchsia-src/contribute/governance/policy/programming\\_languages](https://fuchsia.dev/fuchsia-src/contribute/governance/policy/programming_languages)"
+    },
+    {
+      "id": 5,
+      "title": "Rust in Android: move fast and fix things - Google Blog",
+      "url": "https://blog.google/security/rust-in-android-move-fast-fix-things/",
+      "raw": "Rust in Android: move fast and fix things \\- Google Blog, [https\\://blog.google/security/rust-in-android-move-fast-fix-things/](https://blog.google/security/rust-in-android-move-fast-fix-things/)"
+    },
+    {
+      "id": 6,
+      "title": "Use local AI with Microsoft Foundry on Windows",
+      "url": "https://learn.microsoft.com/en-us/windows/ai/overview",
+      "raw": "Use local AI with Microsoft Foundry on Windows, [https\\://learn.microsoft.com/en-us/windows/ai/overview](https://learn.microsoft.com/en-us/windows/ai/overview)"
+    },
+    {
+      "id": 7,
+      "title": "AI & Machine Learning - Apple Developer",
+      "url": "https://developer.apple.com/machine-learning/",
+      "raw": "AI & Machine Learning \\- Apple Developer, [https\\://developer.apple.com/machine-learning/](https://developer.apple.com/machine-learning/)"
+    },
+    {
+      "id": 8,
+      "title": "Gemini Nano | AI - Android Developers",
+      "url": "https://developer.android.com/ai/gemini-nano",
+      "raw": "Gemini Nano \\| AI \\- Android Developers, [https\\://developer.android.com/ai/gemini-nano](https://developer.android.com/ai/gemini-nano)"
+    },
+    {
+      "id": 9,
+      "title": "https://universal-blue.discourse.group/t/bazzites-biggest-update-deck-44-has-launched-happy-birthday-to-universal-blue/12373",
+      "url": "https://universal-blue.discourse.group/t/bazzites-biggest-update-deck-44-has-launched-happy-birthday-to-universal-blue/12373",
+      "raw": "[https\\://universal-blue.discourse.group/t/bazzites-biggest-update-deck-44-has-launched-happy-birthday-to-universal-blue/12373](https://universal-blue.discourse.group/t/bazzites-biggest-update-deck-44-has-launched-happy-birthday-to-universal-blue/12373)"
+    },
+    {
+      "id": 10,
+      "title": "Key Changes - What is the Model Context Protocol (MCP)?",
+      "url": "https://modelcontextprotocol.io/specification/2026-07-28/changelog",
+      "raw": "Key Changes \\- What is the Model Context Protocol (MCP)?, [https\\://modelcontextprotocol.io/specification/2026-07-28/changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog)"
+    },
+    {
+      "id": 11,
+      "title": "GitHub - ublue-os/bazzite: Bazzite makes gaming and everyday use",
+      "url": "https://github.com/ublue-os/bazzite",
+      "raw": "GitHub \\- ublue-os/bazzite: Bazzite makes gaming and everyday use, [https\\://github.com/ublue-os/bazzite](https://github.com/ublue-os/bazzite)"
+    },
+    {
+      "id": 12,
+      "title": "https://docs.bazzite.gg/Installing_and_Managing_Software/Quadlet/",
+      "url": "https://docs.bazzite.gg/Installing_and_Managing_Software/Quadlet/",
+      "raw": "[https\\://docs.bazzite.gg/Installing\\_and\\_Managing\\_Software/Quadlet/](https://docs.bazzite.gg/Installing_and_Managing_Software/Quadlet/)"
+    },
+    {
+      "id": 13,
+      "title": "Bazzite DX: The Developer Experience Image Explained",
+      "url": "https://bazzite.app/guide/bazzite-dx/",
+      "raw": "Bazzite DX: The Developer Experience Image Explained, [https\\://bazzite.app/guide/bazzite-dx/](https://bazzite.app/guide/bazzite-dx/)"
+    },
+    {
+      "id": 14,
+      "title": "Rust & Memory Safety: What NSA, CISA & White House Say (2026)",
+      "url": "https://rustify.rs/articles/rust-memory-safety-nsa-cisa-2026",
+      "raw": "Rust & Memory Safety: What NSA, CISA & White House Say (2026), [https\\://rustify.rs/articles/rust-memory-safety-nsa-cisa-2026](https://rustify.rs/articles/rust-memory-safety-nsa-cisa-2026)"
+    },
+    {
+      "id": 15,
+      "title": "Linux 7.4 Released: What Admins Should Check Before Upgrading",
+      "url": "https://www.kbytechnologies.com/news-platforms/linux-7-4-released-close-range-flags-tcp-roccet-steal-governor-btrfs-bfs-removed",
+      "raw": "Linux 7.4 Released: What Admins Should Check Before Upgrading, [https\\://www\\.kbytechnologies.com/news-platforms/linux-7-4-released-close-range-flags-tcp-roccet-steal-governor-btrfs-bfs-removed](https://www.kbytechnologies.com/news-platforms/linux-7-4-released-close-range-flags-tcp-roccet-steal-governor-btrfs-bfs-removed)"
+    },
+    {
+      "id": 16,
+      "title": "Linux kernel - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Linux_kernel",
+      "raw": "Linux kernel \\- Wikipedia, [https\\://en.wikipedia.org/wiki/Linux\\_kernel](https://en.wikipedia.org/wiki/Linux_kernel)"
+    },
+    {
+      "id": 17,
+      "title": "Building Linux with Clang/LLVM - The Linux Kernel documentation",
+      "url": "https://docs.kernel.org/kbuild/llvm.html",
+      "raw": "Building Linux with Clang/LLVM \\- The Linux Kernel documentation, [https\\://docs.kernel.org/kbuild/llvm.html](https://docs.kernel.org/kbuild/llvm.html)"
+    },
+    {
+      "id": 18,
+      "title": "Programming Language — The Linux Kernel documentation",
+      "url": "https://www.kernel.org/doc/html/v6.7/process/programming-language.html",
+      "raw": "Programming Language — The Linux Kernel documentation, [https\\://www\\.kernel.org/doc/html/v6.7/process/programming-language.html](https://www.kernel.org/doc/html/v6.7/process/programming-language.html)"
+    },
+    {
+      "id": 19,
+      "title": "The state of the kernel Rust experiment - LWN.net",
+      "url": "https://lwn.net/Articles/1050174/",
+      "raw": "The state of the kernel Rust experiment \\- LWN.net, [https\\://lwn.net/Articles/1050174/](https://lwn.net/Articles/1050174/)"
+    },
+    {
+      "id": 20,
+      "title": "'Rust makes coding fun again': Why Linux is moving away from C",
+      "url": "https://www.zdnet.com/article/greg-kroah-hartman-linux-kernel-rust/",
+      "raw": "'Rust makes coding fun again': Why Linux is moving away from C, [https\\://www\\.zdnet.com/article/greg-kroah-hartman-linux-kernel-rust/](https://www.zdnet.com/article/greg-kroah-hartman-linux-kernel-rust/)"
+    },
+    {
+      "id": 21,
+      "title": "Rust's 2026 Adoption Surge: What It Means for Engineers",
+      "url": "https://www.refontelearning.com/blog/rust-adoption-linux-kernel-memory-safety",
+      "raw": "Rust's 2026 Adoption Surge: What It Means for Engineers, [https\\://www\\.refontelearning.com/blog/rust-adoption-linux-kernel-memory-safety](https://www.refontelearning.com/blog/rust-adoption-linux-kernel-memory-safety)"
+    },
+    {
+      "id": 22,
+      "title": "Linux 7.4 Released: What's New (HDMI 2.1, ROCCET, Rust Binder)",
+      "url": "https://tecadmin.net/linux-7-4-released/",
+      "raw": "Linux 7.4 Released: What's New (HDMI 2.1, ROCCET, Rust Binder), [https\\://tecadmin.net/linux-7-4-released/](https://tecadmin.net/linux-7-4-released/)"
+    },
+    {
+      "id": 23,
+      "title": "Rust in Kernel and Embedded Stacks: When Does It Make Sense?",
+      "url": "https://www.techveda.live/2026/07/14/rust-in-kernel-and-embedded-stacks-when-does-it-make-sense/",
+      "raw": "Rust in Kernel and Embedded Stacks: When Does It Make Sense?, [https\\://www\\.techveda.live/2026/07/14/rust-in-kernel-and-embedded-stacks-when-does-it-make-sense/](https://www.techveda.live/2026/07/14/rust-in-kernel-and-embedded-stacks-when-does-it-make-sense/)"
+    },
+    {
+      "id": 24,
+      "title": "Rust in the Linux Kernel: Lines of Code, Drivers and Unsafe per",
+      "url": "https://rust-trends.com/linux-rust/",
+      "raw": "Rust in the Linux Kernel: Lines of Code, Drivers and Unsafe per, [https\\://rust-trends.com/linux-rust/](https://rust-trends.com/linux-rust/)"
+    },
+    {
+      "id": 25,
+      "title": "Rust in the Linux Kernel: What It Means in 2026 | Rustify",
+      "url": "https://rustify.rs/articles/rust-in-linux-kernel-2026",
+      "raw": "Rust in the Linux Kernel: What It Means in 2026 \\| Rustify, [https\\://rustify.rs/articles/rust-in-linux-kernel-2026](https://rustify.rs/articles/rust-in-linux-kernel-2026)"
+    },
+    {
+      "id": 26,
+      "title": "musl 1.0.0 Reference Manual",
+      "url": "https://www.musl-libc.org/doc/1.0.0/manual.html",
+      "raw": "musl 1.0.0 Reference Manual, [https\\://www\\.musl-libc.org/doc/1.0.0/manual.html](https://www.musl-libc.org/doc/1.0.0/manual.html)"
+    },
+    {
+      "id": 27,
+      "title": "Building GLIBC with LLVM: The How and Why | Blog - Linaro",
+      "url": "https://www.linaro.org/blog/building-glibc-with-llvm-the-how-and-why/",
+      "raw": "Building GLIBC with LLVM: The How and Why \\| Blog \\- Linaro, [https\\://www\\.linaro.org/blog/building-glibc-with-llvm-the-how-and-why/](https://www.linaro.org/blog/building-glibc-with-llvm-the-how-and-why/)"
+    },
+    {
+      "id": 28,
+      "title": "musl libc",
+      "url": "https://musl.libc.org/",
+      "raw": "musl libc, [https\\://musl.libc.org/](https://musl.libc.org/)"
+    },
+    {
+      "id": 29,
+      "title": "Introducing sdvarlink and vlx: systemd's Varlink APIs from Go and",
+      "url": "https://rossedman.io/blog/computers/introducing-sdvarlink-and-vlx/",
+      "raw": "Introducing sdvarlink and vlx: systemd's Varlink APIs from Go and, [https\\://rossedman.io/blog/computers/introducing-sdvarlink-and-vlx/](https://rossedman.io/blog/computers/introducing-sdvarlink-and-vlx/)"
+    },
+    {
+      "id": 30,
+      "title": "Varlink API Style - Systemd",
+      "url": "https://systemd.io/VARLINK/",
+      "raw": "Varlink API Style \\- Systemd, [https\\://systemd.io/VARLINK/](https://systemd.io/VARLINK/)"
+    },
+    {
+      "id": 31,
+      "title": "Rust on Ubuntu 2026-10 - Foundations",
+      "url": "https://discourse.ubuntu.com/t/rust-on-ubuntu-2026-10/88671",
+      "raw": "Rust on Ubuntu 2026-10 \\- Foundations, [https\\://discourse.ubuntu.com/t/rust-on-ubuntu-2026-10/88671](https://discourse.ubuntu.com/t/rust-on-ubuntu-2026-10/88671)"
+    },
+    {
+      "id": 32,
+      "title": "Ubuntu migrating to Rust: uutils and sudo-rs shipping by default",
+      "url": "https://www.reddit.com/r/rust/comments/1p86sp5/ubuntu_migrating_to_rust_uutils_and_sudors/",
+      "raw": "Ubuntu migrating to Rust: uutils and sudo-rs shipping by default, [https\\://www\\.reddit.com/r/rust/comments/1p86sp5/ubuntu\\_migrating\\_to\\_rust\\_uutils\\_and\\_sudors/](https://www.reddit.com/r/rust/comments/1p86sp5/ubuntu_migrating_to_rust_uutils_and_sudors/)"
+    },
+    {
+      "id": 33,
+      "title": "Ubuntu 26.04 ships Wayland-only with Rust core tools,... - daily.dev",
+      "url": "https://daily.dev/posts/ubuntu-26-04-ships-wayland-only-with-rust-core-tools-linux-7-1-drops-legacy-drivers-over-ai-noise-dflb6utut",
+      "raw": "Ubuntu 26.04 ships Wayland-only with Rust core tools,... \\- daily.dev, [https\\://daily.dev/posts/ubuntu-26-04-ships-wayland-only-with-rust-core-tools-linux-7-1-drops-legacy-drivers-over-ai-noise-dflb6utut](https://daily.dev/posts/ubuntu-26-04-ships-wayland-only-with-rust-core-tools-linux-7-1-drops-legacy-drivers-over-ai-noise-dflb6utut)"
+    },
+    {
+      "id": 34,
+      "title": "Rust Coreutils Are Performing Worse Than GNU Coreutils in Ubuntu",
+      "url": "https://itsfoss.com/news/ubuntu-uutils-performance-issues/",
+      "raw": "Rust Coreutils Are Performing Worse Than GNU Coreutils in Ubuntu, [https\\://itsfoss.com/news/ubuntu-uutils-performance-issues/](https://itsfoss.com/news/ubuntu-uutils-performance-issues/)"
+    },
+    {
+      "id": 35,
+      "title": "The Linux Kernel posture shift: Practical realities of the rust transition",
+      "url": "https://www.spiceworks.com/software/rust-moves-from-experiment-to-a-core-linux-kernel-language/",
+      "raw": "The Linux Kernel posture shift: Practical realities of the rust transition, [https\\://www\\.spiceworks.com/software/rust-moves-from-experiment-to-a-core-linux-kernel-language/](https://www.spiceworks.com/software/rust-moves-from-experiment-to-a-core-linux-kernel-language/)"
+    },
+    {
+      "id": 36,
+      "title": "Rusticl — The Mesa 3D Graphics Library latest documentation",
+      "url": "https://docs.mesa3d.org/rusticl.html",
+      "raw": "Rusticl — The Mesa 3D Graphics Library latest documentation, [https\\://docs.mesa3d.org/rusticl.html](https://docs.mesa3d.org/rusticl.html)"
+    },
+    {
+      "id": 37,
+      "title": "Mesa's Rusticl Lands Support For Shared Virtual Memory & Intel",
+      "url": "https://www.phoronix.com/news/Rusticl-SVM-Merged-Mesa-25.2",
+      "raw": "Mesa's Rusticl Lands Support For Shared Virtual Memory & Intel, [https\\://www\\.phoronix.com/news/Rusticl-SVM-Merged-Mesa-25.2](https://www.phoronix.com/news/Rusticl-SVM-Merged-Mesa-25.2)"
+    },
+    {
+      "id": 38,
+      "title": "Programming Languages - GNOME Developer Documentation",
+      "url": "https://developer.gnome.org/documentation/introduction/languages.html",
+      "raw": "Programming Languages \\- GNOME Developer Documentation, [https\\://developer.gnome.org/documentation/introduction/languages.html](https://developer.gnome.org/documentation/introduction/languages.html)"
+    },
+    {
+      "id": 39,
+      "title": "What languages are useful for contribution to the GNOME project.",
+      "url": "https://www.reddit.com/r/gnome/comments/18fqxba/what_languages_are_useful_for_contribution_to_the/",
+      "raw": "What languages are useful for contribution to the GNOME project., [https\\://www\\.reddit.com/r/gnome/comments/18fqxba/what\\_languages\\_are\\_useful\\_for\\_contribution\\_to\\_the/](https://www.reddit.com/r/gnome/comments/18fqxba/what_languages_are_useful_for_contribution_to_the/)"
+    },
+    {
+      "id": 40,
+      "title": "Exploring System76's New Rust Based Desktop Environment",
+      "url": "https://news.ycombinator.com/item?id=29924803",
+      "raw": "Exploring System76's New Rust Based Desktop Environment, [https\\://news.ycombinator.com/item?id=29924803](https://news.ycombinator.com/item?id=29924803)"
+    },
+    {
+      "id": 41,
+      "title": "Mixing C++ and Rust for Fun and Profit: Part 3 - KDAB",
+      "url": "https://www.kdab.com/mixing-c-and-rust-for-fun-and-profit-part-3/",
+      "raw": "Mixing C++ and Rust for Fun and Profit: Part 3 \\- KDAB, [https\\://www\\.kdab.com/mixing-c-and-rust-for-fun-and-profit-part-3/](https://www.kdab.com/mixing-c-and-rust-for-fun-and-profit-part-3/)"
+    },
+    {
+      "id": 42,
+      "title": "What Is COSMIC Desktop? Pop!_OS's New Rust-Based Interface",
+      "url": "https://linuxdistrofinder.com/guides/what-is-cosmic-desktop/",
+      "raw": "What Is COSMIC Desktop? Pop\\!\\_OS's New Rust-Based Interface, [https\\://linuxdistrofinder.com/guides/what-is-cosmic-desktop/](https://linuxdistrofinder.com/guides/what-is-cosmic-desktop/)"
+    },
+    {
+      "id": 43,
+      "title": "COSMIC DE - System76",
+      "url": "https://system76.com/cosmic",
+      "raw": "COSMIC DE \\- System76, [https\\://system76.com/cosmic](https://system76.com/cosmic)"
+    },
+    {
+      "id": 44,
+      "title": "COSMIC DE's First Seven Months - System76 Blog",
+      "url": "https://system76.com/blog/post/cosmic-de-first-seven-months",
+      "raw": "COSMIC DE's First Seven Months \\- System76 Blog, [https\\://system76.com/blog/post/cosmic-de-first-seven-months](https://system76.com/blog/post/cosmic-de-first-seven-months)"
+    },
+    {
+      "id": 45,
+      "title": "Deep Dive into Windows Architecture (Part -1) for beginners - Medium",
+      "url": "https://medium.com/@vigneshkrishnaa007/deep-dive-into-windows-architecture-part-1-57051c1649f8",
+      "raw": "Deep Dive into Windows Architecture (Part \\-1) for beginners \\- Medium, [https\\://medium.com/@vigneshkrishnaa007/deep-dive-into-windows-architecture-part-1-57051c1649f8](https://medium.com/@vigneshkrishnaa007/deep-dive-into-windows-architecture-part-1-57051c1649f8)"
+    },
+    {
+      "id": 46,
+      "title": "Windows NT Architecture Explained: Kernel, Executive & Subsystems",
+      "url": "https://techietory.com/windows-nt-architecture-kernel-executive-subsystems/",
+      "raw": "Windows NT Architecture Explained: Kernel, Executive & Subsystems, [https\\://techietory.com/windows-nt-architecture-kernel-executive-subsystems/](https://techietory.com/windows-nt-architecture-kernel-executive-subsystems/)"
+    },
+    {
+      "id": 47,
+      "title": "Windows NT Architecture | Be Bitwise",
+      "url": "https://bebitwise.io/modules/51-windows-architecture-deep-dive/01-windows-nt-architecture",
+      "raw": "Windows NT Architecture \\| Be Bitwise, [https\\://bebitwise.io/modules/51-windows-architecture-deep-dive/01-windows-nt-architecture](https://bebitwise.io/modules/51-windows-architecture-deep-dive/01-windows-nt-architecture)"
+    },
+    {
+      "id": 48,
+      "title": "Safer Drivers, Stronger Devices | Microsoft Community Hub",
+      "url": "https://techcommunity.microsoft.com/blog/surfaceitpro/safer-drivers-stronger-devices/4431411",
+      "raw": "Safer Drivers, Stronger Devices \\| Microsoft Community Hub, [https\\://techcommunity.microsoft.com/blog/surfaceitpro/safer-drivers-stronger-devices/4431411](https://techcommunity.microsoft.com/blog/surfaceitpro/safer-drivers-stronger-devices/4431411)"
+    },
+    {
+      "id": 49,
+      "title": "Portable - Windows drivers - Microsoft Learn",
+      "url": "https://learn.microsoft.com/ka-ge/windows-hardware/drivers/kernel/portable",
+      "raw": "Portable \\- Windows drivers \\- Microsoft Learn, [https\\://learn.microsoft.com/ka-ge/windows-hardware/drivers/kernel/portable](https://learn.microsoft.com/ka-ge/windows-hardware/drivers/kernel/portable)"
+    },
+    {
+      "id": 50,
+      "title": "Rust in the Windows Kernel: Microsoft's 2026 Safety Push | Rustify",
+      "url": "https://rustify.rs/articles/rust-in-windows-kernel-microsoft-2026",
+      "raw": "Rust in the Windows Kernel: Microsoft's 2026 Safety Push \\| Rustify, [https\\://rustify.rs/articles/rust-in-windows-kernel-microsoft-2026](https://rustify.rs/articles/rust-in-windows-kernel-microsoft-2026)"
+    },
+    {
+      "id": 51,
+      "title": "Denial of Fuzzing: Rust in the Windows kernel - Check Point Research",
+      "url": "https://research.checkpoint.com/2025/denial-of-fuzzing-rust-in-the-windows-kernel/",
+      "raw": "Denial of Fuzzing: Rust in the Windows kernel \\- Check Point Research, [https\\://research.checkpoint.com/2025/denial-of-fuzzing-rust-in-the-windows-kernel/](https://research.checkpoint.com/2025/denial-of-fuzzing-rust-in-the-windows-kernel/)"
+    },
+    {
+      "id": 52,
+      "title": "GitHub - microsoft/windows-drivers-rs: Platform that enables",
+      "url": "https://github.com/microsoft/windows-drivers-rs",
+      "raw": "GitHub \\- microsoft/windows-drivers-rs: Platform that enables, [https\\://github.com/microsoft/windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs)"
+    },
+    {
+      "id": 53,
+      "title": "Towards Rust in Windows Drivers | Microsoft Community Hub",
+      "url": "https://techcommunity.microsoft.com/blog/windowsdriverdev/towards-rust-in-windows-drivers/4449718",
+      "raw": "Towards Rust in Windows Drivers \\| Microsoft Community Hub, [https\\://techcommunity.microsoft.com/blog/windowsdriverdev/towards-rust-in-windows-drivers/4449718](https://techcommunity.microsoft.com/blog/windowsdriverdev/towards-rust-in-windows-drivers/4449718)"
+    },
+    {
+      "id": 54,
+      "title": "Microsoft is rewriting Windows in Rust in small bites - The Stack",
+      "url": "https://www.thestack.technology/rewriting-windows-in-rust/",
+      "raw": "Microsoft is rewriting Windows in Rust in small bites \\- The Stack, [https\\://www\\.thestack.technology/rewriting-windows-in-rust/](https://www.thestack.technology/rewriting-windows-in-rust/)"
+    },
+    {
+      "id": 55,
+      "title": "Introduction to Microsoft Interface Definition Language 3.0",
+      "url": "https://learn.microsoft.com/en-us/uwp/midl-3/intro",
+      "raw": "Introduction to Microsoft Interface Definition Language 3.0, [https\\://learn.microsoft.com/en-us/uwp/midl-3/intro](https://learn.microsoft.com/en-us/uwp/midl-3/intro)"
+    },
+    {
+      "id": 56,
+      "title": "C++/WinRT overview - Windows apps - Microsoft Learn",
+      "url": "https://learn.microsoft.com/lb-lu/windows/apps/develop/cpp-winrt/",
+      "raw": "C++/WinRT overview \\- Windows apps \\- Microsoft Learn, [https\\://learn.microsoft.com/lb-lu/windows/apps/develop/cpp-winrt/](https://learn.microsoft.com/lb-lu/windows/apps/develop/cpp-winrt/)"
+    },
+    {
+      "id": 57,
+      "title": "Microsoft.Windows.CppWinRT 3.1.261203.4 - NuGet",
+      "url": "https://www.nuget.org/packages/Microsoft.Windows.CppWinRT/",
+      "raw": "Microsoft.Windows.CppWinRT 3.1.261203.4 \\- NuGet, [https\\://www\\.nuget.org/packages/Microsoft.Windows.CppWinRT/](https://www.nuget.org/packages/Microsoft.Windows.CppWinRT/)"
+    },
+    {
+      "id": 58,
+      "title": "A deep-dive into WinUI 3 in desktop apps - Windows Developer Blog",
+      "url": "https://blogs.windows.com/windowsdeveloper/2020/07/07/a-deep-dive-into-winui-3-in-desktop-apps/",
+      "raw": "A deep-dive into WinUI 3 in desktop apps \\- Windows Developer Blog, [https\\://blogs.windows.com/windowsdeveloper/2020/07/07/a-deep-dive-into-winui-3-in-desktop-apps/](https://blogs.windows.com/windowsdeveloper/2020/07/07/a-deep-dive-into-winui-3-in-desktop-apps/)"
+    },
+    {
+      "id": 59,
+      "title": "WinUI vs WPF in 2026: A Practical Comparison for .NET Desktop",
+      "url": "https://www.ctco.blog/posts/winui-vs-wpf-2026-practical-comparison/",
+      "raw": "WinUI vs WPF in 2026: A Practical Comparison for .NET Desktop, [https\\://www\\.ctco.blog/posts/winui-vs-wpf-2026-practical-comparison/](https://www.ctco.blog/posts/winui-vs-wpf-2026-practical-comparison/)"
+    },
+    {
+      "id": 60,
+      "title": "apple/darwin-xnu: Legacy mirror of Darwin Kernel ... - GitHub",
+      "url": "https://github.com/apple/darwin-xnu",
+      "raw": "apple/darwin-xnu: Legacy mirror of Darwin Kernel ... \\- GitHub, [https\\://github.com/apple/darwin-xnu](https://github.com/apple/darwin-xnu)"
+    },
+    {
+      "id": 61,
+      "title": "apple-oss-distributions/xnu - GitHub",
+      "url": "https://github.com/apple-oss-distributions/xnu",
+      "raw": "apple-oss-distributions/xnu \\- GitHub, [https\\://github.com/apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu)"
+    },
+    {
+      "id": 62,
+      "title": "macOS Sandbox Profiles (SBPL) Explained - Mac Internals",
+      "url": "https://www.macinternals.app/en/blog/sandbox-profiles",
+      "raw": "macOS Sandbox Profiles (SBPL) Explained \\- Mac Internals, [https\\://www\\.macinternals.app/en/blog/sandbox-profiles](https://www.macinternals.app/en/blog/sandbox-profiles)"
+    },
+    {
+      "id": 63,
+      "title": "Apple Internals: Swift in the Kernel - Calif",
+      "url": "https://calif.io/research/apple-internals",
+      "raw": "Apple Internals: Swift in the Kernel \\- Calif, [https\\://calif.io/research/apple-internals](https://calif.io/research/apple-internals)"
+    },
+    {
+      "id": 64,
+      "title": "XNU - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/XNU",
+      "raw": "XNU \\- Wikipedia, [https\\://en.wikipedia.org/wiki/XNU](https://en.wikipedia.org/wiki/XNU)"
+    },
+    {
+      "id": 65,
+      "title": "Apple Seeds Second iOS 26.5 and iPadOS 26.5 Release",
+      "url": "https://www.macrumors.com/2026/05/08/apple-seeds-ios-26-5-rc-2/",
+      "raw": "Apple Seeds Second iOS 26.5 and iPadOS 26.5 Release, [https\\://www\\.macrumors.com/2026/05/08/apple-seeds-ios-26-5-rc-2/](https://www.macrumors.com/2026/05/08/apple-seeds-ios-26-5-rc-2/)"
+    },
+    {
+      "id": 66,
+      "title": "WWDC19 - Apple",
+      "url": "https://devstreaming-cdn.apple.com/videos/wwdc/2019/702vygott3n041/702/702_system_extensions_and_driverkit.pdf?dl=1",
+      "raw": "WWDC19 \\- Apple, [https\\://devstreaming-cdn.apple.com/videos/wwdc/2019/702vygott3n041/702/702\\_system\\_extensions\\_and\\_driverkit.pdf?dl=1](https://devstreaming-cdn.apple.com/videos/wwdc/2019/702vygott3n041/702/702_system_extensions_and_driverkit.pdf?dl=1)"
+    },
+    {
+      "id": 67,
+      "title": "DriverKit | Apple Developer Documentation",
+      "url": "https://developer.apple.com/documentation/driverkit",
+      "raw": "DriverKit \\| Apple Developer Documentation, [https\\://developer.apple.com/documentation/driverkit](https://developer.apple.com/documentation/driverkit)"
+    },
+    {
+      "id": 68,
+      "title": "What's new in DriverKit - News - Apple Developer",
+      "url": "https://developer.apple.com/news/?id=6bhgzi3v",
+      "raw": "What's new in DriverKit \\- News \\- Apple Developer, [https\\://developer.apple.com/news/?id=6bhgzi3v](https://developer.apple.com/news/?id=6bhgzi3v)"
+    },
+    {
+      "id": 69,
+      "title": "-fbounds-safety - Clang",
+      "url": "https://clang.llvm.org/docs/BoundsSafety/index.html",
+      "raw": "\\-fbounds-safety \\- Clang, [https\\://clang.llvm.org/docs/BoundsSafety/index.html](https://clang.llvm.org/docs/BoundsSafety/index.html)"
+    },
+    {
+      "id": 70,
+      "title": "1. -fbounds-safety: Enforcing bounds safety for C - Clang",
+      "url": "https://clang.llvm.org/docs/BoundsSafety/BoundsSafety.html",
+      "raw": "1\\. \\-fbounds-safety: Enforcing bounds safety for C \\- Clang, [https\\://clang.llvm.org/docs/BoundsSafety/BoundsSafety.html](https://clang.llvm.org/docs/BoundsSafety/BoundsSafety.html)"
+    },
+    {
+      "id": 71,
+      "title": "xnu/doc/building/bound_checks.md at main - GitHub",
+      "url": "https://github.com/apple-oss-distributions/xnu/blob/main/doc/building/bound_checks.md",
+      "raw": "xnu/doc/building/bound\\_checks.md at main \\- GitHub, [https\\://github.com/apple-oss-distributions/xnu/blob/main/doc/building/bound\\_checks.md](https://github.com/apple-oss-distributions/xnu/blob/main/doc/building/bound_checks.md)"
+    },
+    {
+      "id": 72,
+      "title": "Henrik Olsson & Patryk Stefanski - LLVM.org",
+      "url": "https://www.llvm.org/devmtg/2025-04/slides/tutorial/olsonn-stefaniski_fbounds.pdf",
+      "raw": "Henrik Olsson & Patryk Stefanski \\- LLVM.org, [https\\://www\\.llvm.org/devmtg/2025-04/slides/tutorial/olsonn-stefaniski\\_fbounds.pdf](https://www.llvm.org/devmtg/2025-04/slides/tutorial/olsonn-stefaniski_fbounds.pdf)"
+    },
+    {
+      "id": 73,
+      "title": "fbounds-safety”: Enforcing bounds safety for production C code",
+      "url": "https://www.youtube.com/watch?v=RK9bfrsMdAM",
+      "raw": "fbounds-safety”: Enforcing bounds safety for production C code, [https\\://www\\.youtube.com/watch?v=RK9bfrsMdAM](https://www.youtube.com/watch?v=RK9bfrsMdAM)"
+    },
+    {
+      "id": 74,
+      "title": "The Secure Enclave - Apple Support",
+      "url": "https://support.apple.com/guide/security/the-secure-enclave-sec59b0b31ff/web",
+      "raw": "The Secure Enclave \\- Apple Support, [https\\://support.apple.com/guide/security/the-secure-enclave-sec59b0b31ff/web](https://support.apple.com/guide/security/the-secure-enclave-sec59b0b31ff/web)"
+    },
+    {
+      "id": 75,
+      "title": "What Is sepOS? Apple's Secure Enclave OS - Mac Internals",
+      "url": "https://www.macinternals.app/en/blog/secure-enclave-deep-dive",
+      "raw": "What Is sepOS? Apple's Secure Enclave OS \\- Mac Internals, [https\\://www\\.macinternals.app/en/blog/secure-enclave-deep-dive](https://www.macinternals.app/en/blog/secure-enclave-deep-dive)"
+    },
+    {
+      "id": 76,
+      "title": "Redesigned Swift.org is now live - Hacker News",
+      "url": "https://news.ycombinator.com/item?id=44184542",
+      "raw": "Redesigned Swift.org is now live \\- Hacker News, [https\\://news.ycombinator.com/item?id=44184542](https://news.ycombinator.com/item?id=44184542)"
+    },
+    {
+      "id": 77,
+      "title": "Mobile Security Testing Guide Overview | PDF - Scribd",
+      "url": "https://www.scribd.com/document/920664761/Mobile-Security-Testing-Guide",
+      "raw": "Mobile Security Testing Guide Overview \\| PDF \\- Scribd, [https\\://www\\.scribd.com/document/920664761/Mobile-Security-Testing-Guide](https://www.scribd.com/document/920664761/Mobile-Security-Testing-Guide)"
+    },
+    {
+      "id": 78,
+      "title": "The Mobile Application Hacker's Handbook - digtvbg.com",
+      "url": "https://digtvbg.com/files/books-for-hacking/The%20Mobile%20Application%20Hacker%27s%20Handbook%20by%20Dominic%20Chell%2C%20Tyrone%20Erasmus%2C%20Shaun%20Colley%20and%20Ollie%20Whitehouse.pdf",
+      "raw": "The Mobile Application Hacker's Handbook \\- digtvbg.com, [https\\://digtvbg.com/files/books-for-hacking/The%20Mobile%20Application%20Hacker%27s%20Handbook%20by%20Dominic%20Chell%2C%20Tyrone%20Erasmus%2C%20Shaun%20Colley%20and%20Ollie%20Whitehouse.pdf](https://digtvbg.com/files/books-for-hacking/The%20Mobile%20Application%20Hacker%27s%20Handbook%20by%20Dominic%20Chell%2C%20Tyrone%20Erasmus%2C%20Shaun%20Colley%20and%20Ollie%20Whitehouse.pdf)"
+    },
+    {
+      "id": 79,
+      "title": "Foundation-Models-Framework-Lab/Agents.md at main - GitHub",
+      "url": "https://github.com/rudrankriyam/Foundation-Models-Framework-Lab/blob/main/Agents.md",
+      "raw": "Foundation-Models-Framework-Lab/Agents.md at main \\- GitHub, [https\\://github.com/rudrankriyam/Foundation-Models-Framework-Lab/blob/main/Agents.md](https://github.com/rudrankriyam/Foundation-Models-Framework-Lab/blob/main/Agents.md)"
+    },
+    {
+      "id": 80,
+      "title": "Rust in Android: move fast and fix things - Privacy Guides Community",
+      "url": "https://discuss.privacyguides.net/t/rust-in-android-move-fast-and-fix-things/32825",
+      "raw": "Rust in Android: move fast and fix things \\- Privacy Guides Community, [https\\://discuss.privacyguides.net/t/rust-in-android-move-fast-and-fix-things/32825](https://discuss.privacyguides.net/t/rust-in-android-move-fast-and-fix-things/32825)"
+    },
+    {
+      "id": 81,
+      "title": "Deep Dive into AOSP Directory Structure | by anuragsingh - Medium",
+      "url": "https://medium.com/@anuragsingh7238/deep-dive-into-aosp-directory-structure-8df3bf03af8d",
+      "raw": "Deep Dive into AOSP Directory Structure \\| by anuragsingh \\- Medium, [https\\://medium.com/@anuragsingh7238/deep-dive-into-aosp-directory-structure-8df3bf03af8d](https://medium.com/@anuragsingh7238/deep-dive-into-aosp-directory-structure-8df3bf03af8d)"
+    },
+    {
+      "id": 82,
+      "title": "Android Virtualization Framework (AVF) overview",
+      "url": "https://source.android.com/docs/core/virtualization",
+      "raw": "Android Virtualization Framework (AVF) overview, [https\\://source.android.com/docs/core/virtualization](https://source.android.com/docs/core/virtualization)"
+    },
+    {
+      "id": 83,
+      "title": "How to understand the directory structure of android root tree?",
+      "url": "https://stackoverflow.com/questions/9046572/how-to-understand-the-directory-structure-of-android-root-tree",
+      "raw": "How to understand the directory structure of android root tree?, [https\\://stackoverflow.com/questions/9046572/how-to-understand-the-directory-structure-of-android-root-tree](https://stackoverflow.com/questions/9046572/how-to-understand-the-directory-structure-of-android-root-tree)"
+    },
+    {
+      "id": 84,
+      "title": "What's Android AIDL? How To Implement This? - ProAndroidDev",
+      "url": "https://proandroiddev.com/whats-android-aidl-how-to-implement-this-66a58aae8ca4",
+      "raw": "What's Android AIDL? How To Implement This? \\- ProAndroidDev, [https\\://proandroiddev.com/whats-android-aidl-how-to-implement-this-66a58aae8ca4](https://proandroiddev.com/whats-android-aidl-how-to-implement-this-66a58aae8ca4)"
+    },
+    {
+      "id": 85,
+      "title": "Build LiteRT for Android | Google AI Edge",
+      "url": "https://developers.google.com/edge/litert/build/android",
+      "raw": "Build LiteRT for Android \\| Google AI Edge, [https\\://developers.google.com/edge/litert/build/android](https://developers.google.com/edge/litert/build/android)"
+    },
+    {
+      "id": 86,
+      "title": "Any post-mortem on why the AOSP transition to Bazel was cancelled?",
+      "url": "https://groups.google.com/g/bazel-discuss/c/PYFb6FtoPFE",
+      "raw": "Any post-mortem on why the AOSP transition to Bazel was cancelled?, [https\\://groups.google.com/g/bazel-discuss/c/PYFb6FtoPFE](https://groups.google.com/g/bazel-discuss/c/PYFb6FtoPFE)"
+    },
+    {
+      "id": 87,
+      "title": "The project to migrate AOSP to Bazel is cancelled : r/androiddev",
+      "url": "https://www.reddit.com/r/androiddev/comments/1c47vas/the_project_to_migrate_aosp_to_bazel_is_cancelled/",
+      "raw": "The project to migrate AOSP to Bazel is cancelled : r/androiddev, [https\\://www\\.reddit.com/r/androiddev/comments/1c47vas/the\\_project\\_to\\_migrate\\_aosp\\_to\\_bazel\\_is\\_cancelled/](https://www.reddit.com/r/androiddev/comments/1c47vas/the_project_to_migrate_aosp_to_bazel_is_cancelled/)"
+    },
+    {
+      "id": 88,
+      "title": "Inside the AOSP Build System: A Deep Dive into Soong, Ninja, Kati",
+      "url": "https://medium.com/@mmohamedrashik/the-aosp-build-system-an-in-depth-guide-f686d89d28b7",
+      "raw": "Inside the AOSP Build System: A Deep Dive into Soong, Ninja, Kati, [https\\://medium.com/@mmohamedrashik/the-aosp-build-system-an-in-depth-guide-f686d89d28b7](https://medium.com/@mmohamedrashik/the-aosp-build-system-an-in-depth-guide-f686d89d28b7)"
+    },
+    {
+      "id": 89,
+      "title": "Build overview - Android Open Source Project",
+      "url": "https://source.android.com/docs/setup/build",
+      "raw": "Build overview \\- Android Open Source Project, [https\\://source.android.com/docs/setup/build](https://source.android.com/docs/setup/build)"
+    },
+    {
+      "id": 90,
+      "title": "Overview of Fuchsia OS Architecture | Kernel (Operating System)",
+      "url": "https://www.scribd.com/document/868077863/Fuchsia-OS-Report",
+      "raw": "Overview of Fuchsia OS Architecture \\| Kernel (Operating System), [https\\://www\\.scribd.com/document/868077863/Fuchsia-OS-Report](https://www.scribd.com/document/868077863/Fuchsia-OS-Report)"
+    },
+    {
+      "id": 91,
+      "title": "Google programming language scorecard: How C, C++, Dart, Rust",
+      "url": "https://www.zdnet.com/article/google-programming-language-scorecard-how-c-c-dart-rust-go-rate-for-fuchsia/",
+      "raw": "Google programming language scorecard: How C, C++, Dart, Rust, [https\\://www\\.zdnet.com/article/google-programming-language-scorecard-how-c-c-dart-rust-go-rate-for-fuchsia/](https://www.zdnet.com/article/google-programming-language-scorecard-how-c-c-dart-rust-go-rate-for-fuchsia/)"
+    },
+    {
+      "id": 92,
+      "title": "Fuchsia - Rust Compiler Development Guide",
+      "url": "https://rustc-dev-guide.rust-lang.org/tests/ecosystem-test-jobs/fuchsia.html",
+      "raw": "Fuchsia \\- Rust Compiler Development Guide, [https\\://rustc-dev-guide.rust-lang.org/tests/ecosystem-test-jobs/fuchsia.html](https://rustc-dev-guide.rust-lang.org/tests/ecosystem-test-jobs/fuchsia.html)"
+    },
+    {
+      "id": 93,
+      "title": "FIDL 2.0: Overview - Fuchsia",
+      "url": "https://fuchsia.googlesource.com/zircon/+/refs/heads/sandbox/hollande/nxp/docs/fidl/index.md",
+      "raw": "FIDL 2.0: Overview \\- Fuchsia, [https\\://fuchsia.googlesource.com/zircon/+/refs/heads/sandbox/hollande/nxp/docs/fidl/index.md](https://fuchsia.googlesource.com/zircon/+/refs/heads/sandbox/hollande/nxp/docs/fidl/index.md)"
+    },
+    {
+      "id": 94,
+      "title": "FIDL Overview - Fuchsia.dev",
+      "url": "https://fuchsia.dev/fuchsia-src/concepts/fidl/overview",
+      "raw": "FIDL Overview \\- Fuchsia.dev, [https\\://fuchsia.dev/fuchsia-src/concepts/fidl/overview](https://fuchsia.dev/fuchsia-src/concepts/fidl/overview)"
+    },
+    {
+      "id": 95,
+      "title": "A deep-dive into Fuchsia - inovex GmbH",
+      "url": "https://www.inovex.de/de/blog/a-deep-dive-into-fuchsia/",
+      "raw": "A deep-dive into Fuchsia \\- inovex GmbH, [https\\://www\\.inovex.de/de/blog/a-deep-dive-into-fuchsia/](https://www.inovex.de/de/blog/a-deep-dive-into-fuchsia/)"
+    },
+    {
+      "id": 96,
+      "title": "Source code layout - Fuchsia.dev",
+      "url": "https://fuchsia.dev/fuchsia-src/development/source_code/layout",
+      "raw": "Source code layout \\- Fuchsia.dev, [https\\://fuchsia.dev/fuchsia-src/development/source\\_code/layout](https://fuchsia.dev/fuchsia-src/development/source_code/layout)"
+    },
+    {
+      "id": 97,
+      "title": "Bottlerocket OS - GitHub",
+      "url": "https://github.com/bottlerocket-os/bottlerocket",
+      "raw": "Bottlerocket OS \\- GitHub, [https\\://github.com/bottlerocket-os/bottlerocket](https://github.com/bottlerocket-os/bottlerocket)"
+    },
+    {
+      "id": 98,
+      "title": "bottlerocket/BUILDING.md at develop - GitHub",
+      "url": "https://github.com/bottlerocket-os/bottlerocket/blob/develop/BUILDING.md?refid=e61dee65-4ce8-4738-84db-75305c9cd4fe",
+      "raw": "bottlerocket/BUILDING.md at develop \\- GitHub, [https\\://github.com/bottlerocket-os/bottlerocket/blob/develop/BUILDING.md?refid=e61dee65-4ce8-4738-84db-75305c9cd4fe](https://github.com/bottlerocket-os/bottlerocket/blob/develop/BUILDING.md?refid=e61dee65-4ce8-4738-84db-75305c9cd4fe)"
+    },
+    {
+      "id": 99,
+      "title": "bottlerocket-os repositories - GitHub",
+      "url": "https://github.com/orgs/bottlerocket-os/repositories",
+      "raw": "bottlerocket-os repositories \\- GitHub, [https\\://github.com/orgs/bottlerocket-os/repositories](https://github.com/orgs/bottlerocket-os/repositories)"
+    },
+    {
+      "id": 100,
+      "title": "Bottlerocket",
+      "url": "https://bottlerocket.dev/",
+      "raw": "Bottlerocket, [https\\://bottlerocket.dev/](https://bottlerocket.dev/)"
+    },
+    {
+      "id": 101,
+      "title": "Bottlerocket | inrust",
+      "url": "https://inrust.dev/development-tools/infrastructure/bottlerocket/",
+      "raw": "Bottlerocket \\| inrust, [https\\://inrust.dev/development-tools/infrastructure/bottlerocket/](https://inrust.dev/development-tools/infrastructure/bottlerocket/)"
+    },
+    {
+      "id": 102,
+      "title": "Bottlerocket, an open source Linux distribution built to run containers",
+      "url": "https://news.ycombinator.com/item?id=24345035",
+      "raw": "Bottlerocket, an open source Linux distribution built to run containers, [https\\://news.ycombinator.com/item?id=24345035](https://news.ycombinator.com/item?id=24345035)"
+    },
+    {
+      "id": 103,
+      "title": "HarmonyOS NEXT Architecture: A First-Principles Systems",
+      "url": "https://levelup.gitconnected.com/harmonyos-next-a-first-principles-systems-breakdown-of-the-distributed-core-arkui-and-edge-ai-64d5e080e17e",
+      "raw": "HarmonyOS NEXT Architecture: A First-Principles Systems, [https\\://levelup.gitconnected.com/harmonyos-next-a-first-principles-systems-breakdown-of-the-distributed-core-arkui-and-edge-ai-64d5e080e17e](https://levelup.gitconnected.com/harmonyos-next-a-first-principles-systems-breakdown-of-the-distributed-core-arkui-and-edge-ai-64d5e080e17e)"
+    },
+    {
+      "id": 104,
+      "title": "HDF Driver Coding Guide - OpenHarmony/docs",
+      "url": "https://gitee.com/openharmony/docs/blob/HEAD/en/contribute/OpenHarmony-hdf-coding-guide.md",
+      "raw": "HDF Driver Coding Guide \\- OpenHarmony/docs, [https\\://gitee.com/openharmony/docs/blob/HEAD/en/contribute/OpenHarmony-hdf-coding-guide.md](https://gitee.com/openharmony/docs/blob/HEAD/en/contribute/OpenHarmony-hdf-coding-guide.md)"
+    },
+    {
+      "id": 105,
+      "title": "OpenHarmony HDF - Yannik's",
+      "url": "https://yannik520.github.io/harmony/hdf/hdf.html",
+      "raw": "OpenHarmony HDF \\- Yannik's, [https\\://yannik520.github.io/harmony/hdf/hdf.html](https://yannik520.github.io/harmony/hdf/hdf.html)"
+    },
+    {
+      "id": 106,
+      "title": "GitHub - openharmony/kernel_liteos_a: LiteOS kernel for embedded",
+      "url": "https://github.com/openharmony/kernel_liteos_a",
+      "raw": "GitHub \\- openharmony/kernel\\_liteos\\_a: LiteOS kernel for embedded, [https\\://github.com/openharmony/kernel\\_liteos\\_a](https://github.com/openharmony/kernel_liteos_a)"
+    },
+    {
+      "id": 107,
+      "title": "en/readme/kernel.md · OpenHarmony/docs - Gitee.com",
+      "url": "https://gitee.com/openharmony/docs/blob/9c5954d6491ee755e5f2c5d4ffbc707056ef0141/en/readme/kernel.md?skip_mobile=true",
+      "raw": "en/readme/kernel.md · OpenHarmony/docs \\- Gitee.com, [https\\://gitee.com/openharmony/docs/blob/9c5954d6491ee755e5f2c5d4ffbc707056ef0141/en/readme/kernel.md?skip\\_mobile=true](https://gitee.com/openharmony/docs/blob/9c5954d6491ee755e5f2c5d4ffbc707056ef0141/en/readme/kernel.md?skip_mobile=true)"
+    },
+    {
+      "id": 108,
+      "title": "Runtime Core - OpenHarmony/arkcompiler_runtime_core",
+      "url": "https://gitee.com/openharmony/arkcompiler_runtime_core/blob/master/README.md",
+      "raw": "Runtime Core \\- OpenHarmony/arkcompiler\\_runtime\\_core, [https\\://gitee.com/openharmony/arkcompiler\\_runtime\\_core/blob/master/README.md](https://gitee.com/openharmony/arkcompiler_runtime_core/blob/master/README.md)"
+    },
+    {
+      "id": 109,
+      "title": "Quick Start - ohos-rs",
+      "url": "https://ohos.rs/en/docs/basic/quick-start/",
+      "raw": "Quick Start \\- ohos-rs, [https\\://ohos.rs/en/docs/basic/quick-start/](https://ohos.rs/en/docs/basic/quick-start/)"
+    },
+    {
+      "id": 110,
+      "title": "HarmonyOS - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/HarmonyOS",
+      "raw": "HarmonyOS \\- Wikipedia, [https\\://en.wikipedia.org/wiki/HarmonyOS](https://en.wikipedia.org/wiki/HarmonyOS)"
+    },
+    {
+      "id": 111,
+      "title": "Ark Bytecode Fundamentals - OpenHarmony/docs",
+      "url": "https://gitee.com/openharmony/docs/blob/b58fee2255bfc261f145457877248929904625b6/en/application-dev/quick-start/arkts-bytecode-fundamentals.md",
+      "raw": "Ark Bytecode Fundamentals \\- OpenHarmony/docs, [https\\://gitee.com/openharmony/docs/blob/b58fee2255bfc261f145457877248929904625b6/en/application-dev/quick-start/arkts-bytecode-fundamentals.md](https://gitee.com/openharmony/docs/blob/b58fee2255bfc261f145457877248929904625b6/en/application-dev/quick-start/arkts-bytecode-fundamentals.md)"
+    },
+    {
+      "id": 112,
+      "title": "docs/en/application-dev/quick-start/arkts-get-started.md at master",
+      "url": "https://github.com/openharmony/docs/blob/master/en/application-dev/quick-start/arkts-get-started.md",
+      "raw": "docs/en/application-dev/quick-start/arkts-get-started.md at master, [https\\://github.com/openharmony/docs/blob/master/en/application-dev/quick-start/arkts-get-started.md](https://github.com/openharmony/docs/blob/master/en/application-dev/quick-start/arkts-get-started.md)"
+    },
+    {
+      "id": 113,
+      "title": "freebsd-src/UPDATING at main - GitHub",
+      "url": "https://github.com/freebsd/freebsd-src/blob/main/UPDATING",
+      "raw": "freebsd-src/UPDATING at main \\- GitHub, [https\\://github.com/freebsd/freebsd-src/blob/main/UPDATING](https://github.com/freebsd/freebsd-src/blob/main/UPDATING)"
+    },
+    {
+      "id": 114,
+      "title": "Charter for the Source Management Team | The FreeBSD Project",
+      "url": "https://www.freebsd.org/srcmgr/charter/",
+      "raw": "Charter for the Source Management Team \\| The FreeBSD Project, [https\\://www\\.freebsd.org/srcmgr/charter/](https://www.freebsd.org/srcmgr/charter/)"
+    },
+    {
+      "id": 115,
+      "title": "The case for Rust (in the FreeBSD base system) - OSnews",
+      "url": "https://www.osnews.com/story/138401/the-case-for-rust-in-the-freebsd-base-system/",
+      "raw": "The case for Rust (in the FreeBSD base system) \\- OSnews, [https\\://www\\.osnews.com/story/138401/the-case-for-rust-in-the-freebsd-base-system/](https://www.osnews.com/story/138401/the-case-for-rust-in-the-freebsd-base-system/)"
+    },
+    {
+      "id": 116,
+      "title": "CTSRD-CHERI/cheribsd: FreeBSD adapted for CHERI ... - GitHub",
+      "url": "https://github.com/CTSRD-CHERI/cheribsd",
+      "raw": "CTSRD-CHERI/cheribsd: FreeBSD adapted for CHERI ... \\- GitHub, [https\\://github.com/CTSRD-CHERI/cheribsd](https://github.com/CTSRD-CHERI/cheribsd)"
+    },
+    {
+      "id": 117,
+      "title": "FreeBSD Status Report Third Quarter 2026",
+      "url": "https://www.freebsd.org/status/report-2026-07-2026-09/",
+      "raw": "FreeBSD Status Report Third Quarter 2026, [https\\://www\\.freebsd.org/status/report-2026-07-2026-09/](https://www.freebsd.org/status/report-2026-07-2026-09/)"
+    },
+    {
+      "id": 118,
+      "title": "FreeBSD Is Running the Boring Version of Rust-in-the-Kernel",
+      "url": "https://xiujun.ma/blog/freebsd-rust-in-the-kernel",
+      "raw": "FreeBSD Is Running the Boring Version of Rust-in-the-Kernel, [https\\://xiujun.ma/blog/freebsd-rust-in-the-kernel](https://xiujun.ma/blog/freebsd-rust-in-the-kernel)"
+    },
+    {
+      "id": 119,
+      "title": "Kernel Rust Support – 2025Q4 | The FreeBSD Project",
+      "url": "https://www.freebsd.org/status/report-2025-10-2025-12/kernel_rust/",
+      "raw": "Kernel Rust Support – 2025Q4 \\| The FreeBSD Project, [https\\://www\\.freebsd.org/status/report-2025-10-2025-12/kernel\\_rust/](https://www.freebsd.org/status/report-2025-10-2025-12/kernel_rust/)"
+    },
+    {
+      "id": 120,
+      "title": "TianoCore EDK II Explained: How Open Source UEFI Firmware Is Built",
+      "url": "https://safeguard.sh/resources/blog/tianocore-edk2-explained-how-open-source-uefi-firmware-is-built-and-shipped",
+      "raw": "TianoCore EDK II Explained: How Open Source UEFI Firmware Is Built, [https\\://safeguard.sh/resources/blog/tianocore-edk2-explained-how-open-source-uefi-firmware-is-built-and-shipped](https://safeguard.sh/resources/blog/tianocore-edk2-explained-how-open-source-uefi-firmware-is-built-and-shipped)"
+    },
+    {
+      "id": 121,
+      "title": "Investigating Rust Firmware RustedFirmware-A: Overview Edition",
+      "url": "https://zenn.dev/lowlvengineer/articles/149c628a32d993?locale=en",
+      "raw": "Investigating Rust Firmware RustedFirmware-A: Overview Edition, [https\\://zenn.dev/lowlvengineer/articles/149c628a32d993?locale=en](https://zenn.dev/lowlvengineer/articles/149c628a32d993?locale=en)"
+    },
+    {
+      "id": 122,
+      "title": "oreboot-cpu — Rust HW library // Lib.rs",
+      "url": "https://lib.rs/gh/oreboot/oreboot/oreboot-cpu",
+      "raw": "oreboot-cpu — Rust HW library // Lib.rs, [https\\://lib.rs/gh/oreboot/oreboot/oreboot-cpu](https://lib.rs/gh/oreboot/oreboot/oreboot-cpu)"
+    },
+    {
+      "id": 123,
+      "title": "Coreboot Explained: Open Source Firmware, Payloads and Verified",
+      "url": "https://safeguard.sh/resources/blog/coreboot-explained-open-source-firmware-payloads-and-verified-boot",
+      "raw": "Coreboot Explained: Open Source Firmware, Payloads and Verified, [https\\://safeguard.sh/resources/blog/coreboot-explained-open-source-firmware-payloads-and-verified-boot](https://safeguard.sh/resources/blog/coreboot-explained-open-source-firmware-payloads-and-verified-boot)"
+    },
+    {
+      "id": 124,
+      "title": "Critical UEFI firmware flaw leaks early, leaving servers waiting for a fix",
+      "url": "https://thenextweb.com/news/uefi-firmware-flaw-edk-ii-servers-leaked-early",
+      "raw": "Critical UEFI firmware flaw leaks early, leaving servers waiting for a fix, [https\\://thenextweb.com/news/uefi-firmware-flaw-edk-ii-servers-leaked-early](https://thenextweb.com/news/uefi-firmware-flaw-edk-ii-servers-leaked-early)"
+    },
+    {
+      "id": 125,
+      "title": "GitHub - rust-osdev/uefi-rs: Rusty wrapper for the Unified Extensible",
+      "url": "https://github.com/rust-osdev/uefi-rs",
+      "raw": "GitHub \\- rust-osdev/uefi-rs: Rusty wrapper for the Unified Extensible, [https\\://github.com/rust-osdev/uefi-rs](https://github.com/rust-osdev/uefi-rs)"
+    },
+    {
+      "id": 126,
+      "title": "Bootloaders - The Linux Desktop Guide",
+      "url": "https://thelinuxbook.com/chapter3-bootloaders",
+      "raw": "Bootloaders \\- The Linux Desktop Guide, [https\\://thelinuxbook.com/chapter3-bootloaders](https://thelinuxbook.com/chapter3-bootloaders)"
+    },
+    {
+      "id": 127,
+      "title": "Comparison of bootloaders - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Comparison_of_bootloaders",
+      "raw": "Comparison of bootloaders \\- Wikipedia, [https\\://en.wikipedia.org/wiki/Comparison\\_of\\_bootloaders](https://en.wikipedia.org/wiki/Comparison_of_bootloaders)"
+    },
+    {
+      "id": 128,
+      "title": "Built-in security: How Apple hardware keeps your business safe",
+      "url": "https://www.jigsaw24.com/resource/built-in-security-how-apple-hardware-works-to-keep-your-business-safe",
+      "raw": "Built-in security: How Apple hardware keeps your business safe, [https\\://www\\.jigsaw24.com/resource/built-in-security-how-apple-hardware-works-to-keep-your-business-safe](https://www.jigsaw24.com/resource/built-in-security-how-apple-hardware-works-to-keep-your-business-safe)"
+    },
+    {
+      "id": 129,
+      "title": "Linux Boot Process Explained: UEFI, GRUB, Kernel & systemd",
+      "url": "https://eeengineer.com/en/linux-boot-process-uefi-grub-kernel-systemd/",
+      "raw": "Linux Boot Process Explained: UEFI, GRUB, Kernel & systemd, [https\\://eeengineer.com/en/linux-boot-process-uefi-grub-kernel-systemd/](https://eeengineer.com/en/linux-boot-process-uefi-grub-kernel-systemd/)"
+    },
+    {
+      "id": 130,
+      "title": "Device Tree and ACPI Explained: How an OS Discovers Hardware",
+      "url": "https://safeguard.sh/resources/blog/device-tree-and-acpi-explained-how-an-operating-system-discovers-hardware",
+      "raw": "Device Tree and ACPI Explained: How an OS Discovers Hardware, [https\\://safeguard.sh/resources/blog/device-tree-and-acpi-explained-how-an-operating-system-discovers-hardware](https://safeguard.sh/resources/blog/device-tree-and-acpi-explained-how-an-operating-system-discovers-hardware)"
+    },
+    {
+      "id": 131,
+      "title": "Embedded Linux Architecture and Driver Development Reference",
+      "url": "https://industrialmonitordirect.com/blogs/knowledgebase/embedded-linux-development-reference-kernel-device-tree-drivers",
+      "raw": "Embedded Linux Architecture and Driver Development Reference, [https\\://industrialmonitordirect.com/blogs/knowledgebase/embedded-linux-development-reference-kernel-device-tree-drivers](https://industrialmonitordirect.com/blogs/knowledgebase/embedded-linux-development-reference-kernel-device-tree-drivers)"
+    },
+    {
+      "id": 132,
+      "title": "System V Application Binary Interface - AMD64 Architecture",
+      "url": "https://refspecs.linuxbase.org/elf/x86_64-abi-0.99.pdf",
+      "raw": "System V Application Binary Interface \\- AMD64 Architecture, [https\\://refspecs.linuxbase.org/elf/x86\\_64-abi-0.99.pdf](https://refspecs.linuxbase.org/elf/x86_64-abi-0.99.pdf)"
+    },
+    {
+      "id": 133,
+      "title": "Linker Script implementation notes and policy — lld 18.1.1",
+      "url": "https://releases.llvm.org/18.1.1/tools/lld/docs/ELF/linker_script.html",
+      "raw": "Linker Script implementation notes and policy — lld 18.1.1, [https\\://releases.llvm.org/18.1.1/tools/lld/docs/ELF/linker\\_script.html](https://releases.llvm.org/18.1.1/tools/lld/docs/ELF/linker_script.html)"
+    },
+    {
+      "id": 134,
+      "title": "ld(1) - Linux manual page - man7.org",
+      "url": "https://man7.org/linux/man-pages/man1/ld.1.html",
+      "raw": "ld(1) \\- Linux manual page \\- man7.org, [https\\://man7.org/linux/man-pages/man1/ld.1.html](https://man7.org/linux/man-pages/man1/ld.1.html)"
+    },
+    {
+      "id": 135,
+      "title": "Difference in ABI between x86_64 Linux functions and syscalls",
+      "url": "https://stackoverflow.com/questions/38577609/difference-in-abi-between-x86-64-linux-functions-and-syscalls",
+      "raw": "Difference in ABI between x86\\_64 Linux functions and syscalls, [https\\://stackoverflow.com/questions/38577609/difference-in-abi-between-x86-64-linux-functions-and-syscalls](https://stackoverflow.com/questions/38577609/difference-in-abi-between-x86-64-linux-functions-and-syscalls)"
+    },
+    {
+      "id": 136,
+      "title": "Fuchsia Programming Language Policy | Hacker News",
+      "url": "https://news.ycombinator.com/item?id=22409838",
+      "raw": "Fuchsia Programming Language Policy \\| Hacker News, [https\\://news.ycombinator.com/item?id=22409838](https://news.ycombinator.com/item?id=22409838)"
+    },
+    {
+      "id": 137,
+      "title": "How Java, Python, JavaScript, Rust and Go Integrate with C/C++",
+      "url": "https://medium.com/@leandro.silveira.technologist/cross-language-interoperability-how-java-python-javascript-rust-and-go-integrate-with-c-c-814b2c6d8a9a",
+      "raw": "How Java, Python, JavaScript, Rust and Go Integrate with C/C++, [https\\://medium.com/@leandro.silveira.technologist/cross-language-interoperability-how-java-python-javascript-rust-and-go-integrate-with-c-c-814b2c6d8a9a](https://medium.com/@leandro.silveira.technologist/cross-language-interoperability-how-java-python-javascript-rust-and-go-integrate-with-c-c-814b2c6d8a9a)"
+    },
+    {
+      "id": 138,
+      "title": "FFI — list of Rust libraries/crates // Lib.rs",
+      "url": "https://lib.rs/development-tools/ffi",
+      "raw": "FFI — list of Rust libraries/crates // Lib.rs, [https\\://lib.rs/development-tools/ffi](https://lib.rs/development-tools/ffi)"
+    },
+    {
+      "id": 139,
+      "title": "Forcing Rust: How Big Tech Lobbied the Government Into ... - Medium",
+      "url": "https://medium.com/@ognian.milanov/forcing-rust-how-big-tech-lobbied-the-government-into-a-language-mandate-40ee80cbc148",
+      "raw": "Forcing Rust: How Big Tech Lobbied the Government Into ... \\- Medium, [https\\://medium.com/@ognian.milanov/forcing-rust-how-big-tech-lobbied-the-government-into-a-language-mandate-40ee80cbc148](https://medium.com/@ognian.milanov/forcing-rust-how-big-tech-lobbied-the-government-into-a-language-mandate-40ee80cbc148)"
+    },
+    {
+      "id": 140,
+      "title": "Memory-Unsafe Code Is a Liability | corrode Rust Consulting",
+      "url": "https://corrode.dev/blog/memory-safety/",
+      "raw": "Memory-Unsafe Code Is a Liability \\| corrode Rust Consulting, [https\\://corrode.dev/blog/memory-safety/](https://corrode.dev/blog/memory-safety/)"
+    },
+    {
+      "id": 141,
+      "title": "Safety and Security Critical Systems with Rust - Diva-portal",
+      "url": "https://ltu.diva-portal.org/smash/get/diva2:2096326/FULLTEXT02.pdf",
+      "raw": "Safety and Security Critical Systems with Rust \\- Diva-portal, [https\\://ltu.diva-portal.org/smash/get/diva2:2096326/FULLTEXT02.pdf](https://ltu.diva-portal.org/smash/get/diva2:2096326/FULLTEXT02.pdf)"
+    },
+    {
+      "id": 142,
+      "title": "Rust in 2025-2026: From 'Most Loved Language' to Core Infrastructure",
+      "url": "https://dev.to/kent-tokyo/rust-in-2025-2026-from-most-loved-language-to-core-infrastructure-4l5k",
+      "raw": "Rust in 2025-2026: From 'Most Loved Language' to Core Infrastructure, [https\\://dev.to/kent-tokyo/rust-in-2025-2026-from-most-loved-language-to-core-infrastructure-4l5k](https://dev.to/kent-tokyo/rust-in-2025-2026-from-most-loved-language-to-core-infrastructure-4l5k)"
+    },
+    {
+      "id": 143,
+      "title": "Memory Safe Languages: Reducing Vulnerabilities in Modern",
+      "url": "https://www.cisa.gov/resources-tools/resources/memory-safe-languages-reducing-vulnerabilities-modern-software-development",
+      "raw": "Memory Safe Languages: Reducing Vulnerabilities in Modern, [https\\://www\\.cisa.gov/resources-tools/resources/memory-safe-languages-reducing-vulnerabilities-modern-software-development](https://www.cisa.gov/resources-tools/resources/memory-safe-languages-reducing-vulnerabilities-modern-software-development)"
+    },
+    {
+      "id": 144,
+      "title": "Memory Safe Languages: Reducing Vulnerabilities in Modern",
+      "url": "https://media.defense.gov/2025/Jun/23/2003742198/-1/-1/0/CSI_MEMORY_SAFE_LANGUAGES_REDUCING_VULNERABILITIES_IN_MODERN_SOFTWARE_DEVELOPMENT.PDF",
+      "raw": "Memory Safe Languages: Reducing Vulnerabilities in Modern, [https\\://media.defense.gov/2025/Jun/23/2003742198/-1/-1/0/CSI\\_MEMORY\\_SAFE\\_LANGUAGES\\_REDUCING\\_VULNERABILITIES\\_IN\\_MODERN\\_SOFTWARE\\_DEVELOPMENT.PDF](https://media.defense.gov/2025/Jun/23/2003742198/-1/-1/0/CSI_MEMORY_SAFE_LANGUAGES_REDUCING_VULNERABILITIES_IN_MODERN_SOFTWARE_DEVELOPMENT.PDF)"
+    },
+    {
+      "id": 145,
+      "title": "TRACTOR - DARPA",
+      "url": "https://www.darpa.mil/research/programs/translating-all-c-to-rust",
+      "raw": "TRACTOR \\- DARPA, [https\\://www\\.darpa.mil/research/programs/translating-all-c-to-rust](https://www.darpa.mil/research/programs/translating-all-c-to-rust)"
+    },
+    {
+      "id": 146,
+      "title": "Rust in Android: move fast and fix things (Google Security Blog)",
+      "url": "https://lwn.net/Articles/1046397/",
+      "raw": "Rust in Android: move fast and fix things (Google Security Blog), [https\\://lwn.net/Articles/1046397/](https://lwn.net/Articles/1046397/)"
+    },
+    {
+      "id": 147,
+      "title": "A Rust \"fail\" in the Windows Kernel - Click Bait? Read on to find out!",
+      "url": "https://users.rust-lang.org/t/a-rust-fail-in-the-windows-kernel-click-bait-read-on-to-find-out/133175",
+      "raw": "A Rust \"fail\" in the Windows Kernel \\- Click Bait? Read on to find out\\!, [https\\://users.rust-lang.org/t/a-rust-fail-in-the-windows-kernel-click-bait-read-on-to-find-out/133175](https://users.rust-lang.org/t/a-rust-fail-in-the-windows-kernel-click-bait-read-on-to-find-out/133175)"
+    },
+    {
+      "id": 148,
+      "title": "Memory-safe languages for firmware: a cautious adoption plan",
+      "url": "https://safeguard.sh/resources/blog/memory-safe-languages-for-firmware-adoption-plan",
+      "raw": "Memory-safe languages for firmware: a cautious adoption plan, [https\\://safeguard.sh/resources/blog/memory-safe-languages-for-firmware-adoption-plan](https://safeguard.sh/resources/blog/memory-safe-languages-for-firmware-adoption-plan)"
+    },
+    {
+      "id": 149,
+      "title": "Linux Kernel Source Tree Explained : Everything You Need to Know",
+      "url": "https://dev.to/darshan_rathod/anatomy-of-the-linux-kernel-source-tree-3hnb",
+      "raw": "Linux Kernel Source Tree Explained : Everything You Need to Know, [https\\://dev.to/darshan\\_rathod/anatomy-of-the-linux-kernel-source-tree-3hnb](https://dev.to/darshan_rathod/anatomy-of-the-linux-kernel-source-tree-3hnb)"
+    },
+    {
+      "id": 150,
+      "title": "Linux kernel source tree - torvalds - GitHub",
+      "url": "https://github.com/torvalds/linux",
+      "raw": "Linux kernel source tree \\- torvalds \\- GitHub, [https\\://github.com/torvalds/linux](https://github.com/torvalds/linux)"
+    },
+    {
+      "id": 151,
+      "title": "AOSP Project folder structure - Medium",
+      "url": "https://medium.com/@aruncse2k20/aosp-project-folder-structure-688c442529d8",
+      "raw": "AOSP Project folder structure \\- Medium, [https\\://medium.com/@aruncse2k20/aosp-project-folder-structure-688c442529d8](https://medium.com/@aruncse2k20/aosp-project-folder-structure-688c442529d8)"
+    },
+    {
+      "id": 152,
+      "title": "Reference - Fuchsia.dev",
+      "url": "https://fuchsia.dev/reference",
+      "raw": "Reference \\- Fuchsia.dev, [https\\://fuchsia.dev/reference](https://fuchsia.dev/reference)"
+    },
+    {
+      "id": 153,
+      "title": "The FreeBSD src tree publish-only repository ... - GitHub",
+      "url": "https://github.com/freebsd/freebsd-src",
+      "raw": "The FreeBSD src tree publish-only repository ... \\- GitHub, [https\\://github.com/freebsd/freebsd-src](https://github.com/freebsd/freebsd-src)"
+    },
+    {
+      "id": 154,
+      "title": "GitHub - ScoobiFreeBSD/freebsd: FreeBSD src tree",
+      "url": "https://github.com/ScoobiFreeBSD/freebsd",
+      "raw": "GitHub \\- ScoobiFreeBSD/freebsd: FreeBSD src tree, [https\\://github.com/ScoobiFreeBSD/freebsd](https://github.com/ScoobiFreeBSD/freebsd)"
+    },
+    {
+      "id": 155,
+      "title": "FreeBSD source tree for FreeBSD Foundation-sponsored projects",
+      "url": "https://github.com/FreeBSDFoundation/freebsd",
+      "raw": "FreeBSD source tree for FreeBSD Foundation-sponsored projects, [https\\://github.com/FreeBSDFoundation/freebsd](https://github.com/FreeBSDFoundation/freebsd)"
+    },
+    {
+      "id": 156,
+      "title": "freebsd/Makefile at master - GitHub",
+      "url": "https://github.com/lidl/freebsd/blob/master/Makefile",
+      "raw": "freebsd/Makefile at master \\- GitHub, [https\\://github.com/lidl/freebsd/blob/master/Makefile](https://github.com/lidl/freebsd/blob/master/Makefile)"
+    },
+    {
+      "id": 157,
+      "title": "Chapter 5. Source Tree Guidelines and Policies",
+      "url": "https://docs.freebsd.org/en/books/developers-handbook/policies/",
+      "raw": "Chapter 5\\. Source Tree Guidelines and Policies, [https\\://docs.freebsd.org/en/books/developers-handbook/policies/](https://docs.freebsd.org/en/books/developers-handbook/policies/)"
+    },
+    {
+      "id": 158,
+      "title": "GitHub - ublue-os/image-template: Build your own custom Universal",
+      "url": "https://github.com/ublue-os/image-template",
+      "raw": "GitHub \\- ublue-os/image-template: Build your own custom Universal, [https\\://github.com/ublue-os/image-template](https://github.com/ublue-os/image-template)"
+    },
+    {
+      "id": 159,
+      "title": "Anatomy of the image repo - Margine OS",
+      "url": "https://margine.dev/handbook/repo-and-containerfile/",
+      "raw": "Anatomy of the image repo \\- Margine OS, [https\\://margine.dev/handbook/repo-and-containerfile/](https://margine.dev/handbook/repo-and-containerfile/)"
+    },
+    {
+      "id": 160,
+      "title": "GitHub - paufortiana/danklinux-bluefin: Dank Material Shell and Niri",
+      "url": "https://github.com/paufortiana/danklinux-bluefin",
+      "raw": "GitHub \\- paufortiana/danklinux-bluefin: Dank Material Shell and Niri, [https\\://github.com/paufortiana/danklinux-bluefin](https://github.com/paufortiana/danklinux-bluefin)"
+    },
+    {
+      "id": 161,
+      "title": "recipe.yml - BlueBuild",
+      "url": "https://blue-build.org/reference/recipe/",
+      "raw": "recipe.yml \\- BlueBuild, [https\\://blue-build.org/reference/recipe/](https://blue-build.org/reference/recipe/)"
+    },
+    {
+      "id": 162,
+      "title": "https://bootc.dev/bootc/bootc-filesystem.7.html",
+      "url": "https://bootc.dev/bootc/bootc-filesystem.7.html",
+      "raw": "[https\\://bootc.dev/bootc/bootc-filesystem.7.html](https://bootc.dev/bootc/bootc-filesystem.7.html)"
+    },
+    {
+      "id": 163,
+      "title": "https://docs.bazzite.gg/Installing_and_Managing_Software/software-intro/",
+      "url": "https://docs.bazzite.gg/Installing_and_Managing_Software/software-intro/",
+      "raw": "[https\\://docs.bazzite.gg/Installing\\_and\\_Managing\\_Software/software-intro/](https://docs.bazzite.gg/Installing_and_Managing_Software/software-intro/)"
+    },
+    {
+      "id": 164,
+      "title": "https://discussion.fedoraproject.org/t/unsupported-systemd-confext-and-sysext-on-bootc/202199",
+      "url": "https://discussion.fedoraproject.org/t/unsupported-systemd-confext-and-sysext-on-bootc/202199",
+      "raw": "[https\\://discussion.fedoraproject.org/t/unsupported-systemd-confext-and-sysext-on-bootc/202199](https://discussion.fedoraproject.org/t/unsupported-systemd-confext-and-sysext-on-bootc/202199)"
+    },
+    {
+      "id": 165,
+      "title": "What is Windows ML? | Microsoft Learn",
+      "url": "https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/overview",
+      "raw": "What is Windows ML? \\| Microsoft Learn, [https\\://learn.microsoft.com/en-us/windows/ai/new-windows-ml/overview](https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/overview)"
+    },
+    {
+      "id": 166,
+      "title": "NNAPI Migration Guide - NDK - Android Developers",
+      "url": "https://developer.android.com/ndk/guides/neuralnetworks/migration-guide",
+      "raw": "NNAPI Migration Guide \\- NDK \\- Android Developers, [https\\://developer.android.com/ndk/guides/neuralnetworks/migration-guide](https://developer.android.com/ndk/guides/neuralnetworks/migration-guide)"
+    },
+    {
+      "id": 167,
+      "title": "On-Device AI on Android (2026): LiteRT, Gemma 4, Nano - Fora Soft",
+      "url": "https://www.forasoft.com/blog/article/neural-networks-on-android-369",
+      "raw": "On-Device AI on Android (2026): LiteRT, Gemma 4, Nano \\- Fora Soft, [https\\://www\\.forasoft.com/blog/article/neural-networks-on-android-369](https://www.forasoft.com/blog/article/neural-networks-on-android-369)"
+    },
+    {
+      "id": 168,
+      "title": "accel/amdxdna NPU driver - The Linux Kernel documentation",
+      "url": "https://docs.kernel.org/accel/amdxdna/index.html",
+      "raw": "accel/amdxdna NPU driver \\- The Linux Kernel documentation, [https\\://docs.kernel.org/accel/amdxdna/index.html](https://docs.kernel.org/accel/amdxdna/index.html)"
+    },
+    {
+      "id": 169,
+      "title": "eBPF Tutorial by Example: Tracing Intel NPU Kernel Driver Operations",
+      "url": "https://eunomia.dev/tutorials/xpu/npu-kernel-driver/",
+      "raw": "eBPF Tutorial by Example: Tracing Intel NPU Kernel Driver Operations, [https\\://eunomia.dev/tutorials/xpu/npu-kernel-driver/](https://eunomia.dev/tutorials/xpu/npu-kernel-driver/)"
+    },
+    {
+      "id": 170,
+      "title": "Device Memory \"DMEM\" Cgroup Support Ready For Linux 6.14 To",
+      "url": "https://www.phoronix.com/news/DMEM-cgroup-vRAM-Control",
+      "raw": "Device Memory \"DMEM\" Cgroup Support Ready For Linux 6.14 To, [https\\://www\\.phoronix.com/news/DMEM-cgroup-vRAM-Control](https://www.phoronix.com/news/DMEM-cgroup-vRAM-Control)"
+    },
+    {
+      "id": 171,
+      "title": "What is Foundry Local? - Microsoft Learn",
+      "url": "https://learn.microsoft.com/sk-sk/azure/foundry-local/what-is-foundry-local",
+      "raw": "What is Foundry Local? \\- Microsoft Learn, [https\\://learn.microsoft.com/sk-sk/azure/foundry-local/what-is-foundry-local](https://learn.microsoft.com/sk-sk/azure/foundry-local/what-is-foundry-local)"
+    },
+    {
+      "id": 172,
+      "title": "Foundry Local vs Ollama (2026): Which Local AI Runtime?",
+      "url": "https://www.secondtalent.com/resources/foundry-local-vs-ollama/",
+      "raw": "Foundry Local vs Ollama (2026): Which Local AI Runtime?, [https\\://www\\.secondtalent.com/resources/foundry-local-vs-ollama/](https://www.secondtalent.com/resources/foundry-local-vs-ollama/)"
+    },
+    {
+      "id": 173,
+      "title": "On-device ML research with MLX and Swift - Swift.org",
+      "url": "https://www.swift.org/blog/mlx-swift/",
+      "raw": "On-device ML research with MLX and Swift \\- Swift.org, [https\\://www\\.swift.org/blog/mlx-swift/](https://www.swift.org/blog/mlx-swift/)"
+    },
+    {
+      "id": 174,
+      "title": "Forget Python: Why Apple's MLX Swift is the Future of On-Device AI",
+      "url": "https://levelup.gitconnected.com/forget-python-why-apples-mlx-swift-is-the-future-of-on-device-ai-8ce6e0561920",
+      "raw": "Forget Python: Why Apple's MLX Swift is the Future of On-Device AI, [https\\://levelup.gitconnected.com/forget-python-why-apples-mlx-swift-is-the-future-of-on-device-ai-8ce6e0561920](https://levelup.gitconnected.com/forget-python-why-apples-mlx-swift-is-the-future-of-on-device-ai-8ce6e0561920)"
+    },
+    {
+      "id": 175,
+      "title": "LiteRT for Android | Google AI Edge",
+      "url": "https://developers.google.com/edge/litert/android",
+      "raw": "LiteRT for Android \\| Google AI Edge, [https\\://developers.google.com/edge/litert/android](https://developers.google.com/edge/litert/android)"
+    },
+    {
+      "id": 176,
+      "title": "Ramalama.ai",
+      "url": "https://ramalama.ai/",
+      "raw": "Ramalama.ai, [https\\://ramalama.ai/](https://ramalama.ai/)"
+    },
+    {
+      "id": 177,
+      "title": "huggingface/candle at blog.alignedlayer.com - GitHub",
+      "url": "https://github.com/huggingface/candle?ref=blog.alignedlayer.com",
+      "raw": "huggingface/candle at blog.alignedlayer.com \\- GitHub, [https\\://github.com/huggingface/candle?ref=blog.alignedlayer.com](https://github.com/huggingface/candle?ref=blog.alignedlayer.com)"
+    },
+    {
+      "id": 178,
+      "title": "GitHub - tracel-ai/burn: Burn is a next generation tensor library and",
+      "url": "https://github.com/tracel-ai/burn",
+      "raw": "GitHub \\- tracel-ai/burn: Burn is a next generation tensor library and, [https\\://github.com/tracel-ai/burn](https://github.com/tracel-ai/burn)"
+    },
+    {
+      "id": 179,
+      "title": "08-SPECIALISTS-KTRANSFORMERS-AND-OTHERS.md - GitHub",
+      "url": "https://github.com/michalkonik/llm-education/blob/main/en/local-llm-runtimes/08-SPECIALISTS-KTRANSFORMERS-AND-OTHERS.md",
+      "raw": "08-SPECIALISTS-KTRANSFORMERS-AND-OTHERS.md \\- GitHub, [https\\://github.com/michalkonik/llm-education/blob/main/en/local-llm-runtimes/08-SPECIALISTS-KTRANSFORMERS-AND-OTHERS.md](https://github.com/michalkonik/llm-education/blob/main/en/local-llm-runtimes/08-SPECIALISTS-KTRANSFORMERS-AND-OTHERS.md)"
+    },
+    {
+      "id": 180,
+      "title": "Windows AI - Microsoft Learn",
+      "url": "https://learn.microsoft.com/en-us/windows/ai/",
+      "raw": "Windows AI \\- Microsoft Learn, [https\\://learn.microsoft.com/en-us/windows/ai/](https://learn.microsoft.com/en-us/windows/ai/)"
+    },
+    {
+      "id": 181,
+      "title": "Exploring the Foundation Models framework - Create with Swift",
+      "url": "https://www.createwithswift.com/exploring-the-foundation-models-framework/",
+      "raw": "Exploring the Foundation Models framework \\- Create with Swift, [https\\://www\\.createwithswift.com/exploring-the-foundation-models-framework/](https://www.createwithswift.com/exploring-the-foundation-models-framework/)"
+    },
+    {
+      "id": 182,
+      "title": "Apple's on-device Foundation Models: AI inside the iPhone, and",
+      "url": "https://martinpohl.cz/en/blog/apple-on-device-foundation-models-czech",
+      "raw": "Apple's on-device Foundation Models: AI inside the iPhone, and, [https\\://martinpohl.cz/en/blog/apple-on-device-foundation-models-czech](https://martinpohl.cz/en/blog/apple-on-device-foundation-models-czech)"
+    },
+    {
+      "id": 183,
+      "title": "Ollama on Bazzite with Nvidia GPU support - Universal Blue",
+      "url": "https://universal-blue.discourse.group/t/ollama-on-bazzite-with-nvidia-gpu-support/7042",
+      "raw": "Ollama on Bazzite with Nvidia GPU support \\- Universal Blue, [https\\://universal-blue.discourse.group/t/ollama-on-bazzite-with-nvidia-gpu-support/7042](https://universal-blue.discourse.group/t/ollama-on-bazzite-with-nvidia-gpu-support/7042)"
+    },
+    {
+      "id": 184,
+      "title": "Run containerized AI models locally with RamaLama - Red Hat",
+      "url": "https://www.redhat.com/en/blog/run-containerized-ai-models-locally-ramalama",
+      "raw": "Run containerized AI models locally with RamaLama \\- Red Hat, [https\\://www\\.redhat.com/en/blog/run-containerized-ai-models-locally-ramalama](https://www.redhat.com/en/blog/run-containerized-ai-models-locally-ramalama)"
+    },
+    {
+      "id": 185,
+      "title": "Ollama, llama.cpp or vLLM: which runtime fits which job - Safeguard.sh",
+      "url": "https://safeguard.sh/resources/blog/ollama-vs-llama-cpp-vs-vllm-which-runtime",
+      "raw": "Ollama, llama.cpp or vLLM: which runtime fits which job \\- Safeguard.sh, [https\\://safeguard.sh/resources/blog/ollama-vs-llama-cpp-vs-vllm-which-runtime](https://safeguard.sh/resources/blog/ollama-vs-llama-cpp-vs-vllm-which-runtime)"
+    },
+    {
+      "id": 186,
+      "title": "Foundry Local architecture overview - Microsoft Learn",
+      "url": "https://learn.microsoft.com/en-us/azure/foundry-local/concepts/foundry-local-architecture",
+      "raw": "Foundry Local architecture overview \\- Microsoft Learn, [https\\://learn.microsoft.com/en-us/azure/foundry-local/concepts/foundry-local-architecture](https://learn.microsoft.com/en-us/azure/foundry-local/concepts/foundry-local-architecture)"
+    },
+    {
+      "id": 187,
+      "title": "Generable | Apple Developer Documentation",
+      "url": "https://developer.apple.com/documentation/foundationmodels/generable",
+      "raw": "Generable \\| Apple Developer Documentation, [https\\://developer.apple.com/documentation/foundationmodels/generable](https://developer.apple.com/documentation/foundationmodels/generable)"
+    },
+    {
+      "id": 188,
+      "title": "For future reference but maybe not. - Gist – GitHub",
+      "url": "https://gist.github.com/tkersey/e4d9923922d80c065f9d",
+      "raw": "For future reference but maybe not. \\- Gist – GitHub, [https\\://gist.github.com/tkersey/e4d9923922d80c065f9d](https://gist.github.com/tkersey/e4d9923922d80c065f9d)"
+    },
+    {
+      "id": 189,
+      "title": "ramalama - PyPI",
+      "url": "https://pypi.org/project/ramalama/0.7.1/",
+      "raw": "ramalama \\- PyPI, [https\\://pypi.org/project/ramalama/0.7.1/](https://pypi.org/project/ramalama/0.7.1/)"
+    },
+    {
+      "id": 190,
+      "title": "Processes Are All You Need for AI Sandboxing",
+      "url": "https://multikernel.io/2026/03/14/introducing-sandlock/",
+      "raw": "Processes Are All You Need for AI Sandboxing, [https\\://multikernel.io/2026/03/14/introducing-sandlock/](https://multikernel.io/2026/03/14/introducing-sandlock/)"
+    },
+    {
+      "id": 191,
+      "title": "The Polkit authentication framework | Security and Hardening Guide",
+      "url": "https://documentation.suse.com/sles/15-SP7/html/SLES-all/cha-security-polkit.html",
+      "raw": "The Polkit authentication framework \\| Security and Hardening Guide, [https\\://documentation.suse.com/sles/15-SP7/html/SLES-all/cha-security-polkit.html](https://documentation.suse.com/sles/15-SP7/html/SLES-all/cha-security-polkit.html)"
+    },
+    {
+      "id": 192,
+      "title": "Chapter 9. Creating SELinux policies for containers",
+      "url": "https://docs.redhat.com/fr/documentation/Red_Hat_Enterprise_Linux/10/html/using_selinux/creating-selinux-policies-for-containers",
+      "raw": "Chapter 9\\. Creating SELinux policies for containers, [https\\://docs.redhat.com/fr/documentation/Red\\_Hat\\_Enterprise\\_Linux/10/html/using\\_selinux/creating-selinux-policies-for-containers](https://docs.redhat.com/fr/documentation/Red_Hat_Enterprise_Linux/10/html/using_selinux/creating-selinux-policies-for-containers)"
+    },
+    {
+      "id": 193,
+      "title": "readme.md - Local LLM Inference Engines - GitHub",
+      "url": "https://github.com/koji/awesome-llm-agents/blob/main/docs/categories/inference-engines/readme.md",
+      "raw": "readme.md \\- Local LLM Inference Engines \\- GitHub, [https\\://github.com/koji/awesome-llm-agents/blob/main/docs/categories/inference-engines/readme.md](https://github.com/koji/awesome-llm-agents/blob/main/docs/categories/inference-engines/readme.md)"
+    },
+    {
+      "id": 194,
+      "title": "Linux 6.15 Fixes Intel Graphics Flickering Issue, Adds AMDGPU",
+      "url": "https://www.phoronix.com/news/Linux-6.15-rc2-DRM-Fixes",
+      "raw": "Linux 6.15 Fixes Intel Graphics Flickering Issue, Adds AMDGPU, [https\\://www\\.phoronix.com/news/Linux-6.15-rc2-DRM-Fixes](https://www.phoronix.com/news/Linux-6.15-rc2-DRM-Fixes)"
+    },
+    {
+      "id": 195,
+      "title": "AMD XDNA Driver (amdxdna.ko) for Linux and XRT SHIM library",
+      "url": "https://github.com/amd/xdna-driver",
+      "raw": "AMD XDNA Driver (amdxdna.ko) for Linux and XRT SHIM library, [https\\://github.com/amd/xdna-driver](https://github.com/amd/xdna-driver)"
+    },
+    {
+      "id": 196,
+      "title": "More Kernel Graphics Driver & Accelerator/NPU Driver Updates",
+      "url": "https://www.phoronix.com/news/Linux-6.19-DRM-Misc-Next-2",
+      "raw": "More Kernel Graphics Driver & Accelerator/NPU Driver Updates, [https\\://www\\.phoronix.com/news/Linux-6.19-DRM-Misc-Next-2](https://www.phoronix.com/news/Linux-6.19-DRM-Misc-Next-2)"
+    },
+    {
+      "id": 197,
+      "title": "Installing Intel NPU Driver on Linux - Medium",
+      "url": "https://medium.com/@cabelo_20098/installing-intel-npu-driver-on-linux-dde21924ec1f",
+      "raw": "Installing Intel NPU Driver on Linux \\- Medium, [https\\://medium.com/@cabelo\\_20098/installing-intel-npu-driver-on-linux-dde21924ec1f](https://medium.com/@cabelo_20098/installing-intel-npu-driver-on-linux-dde21924ec1f)"
+    },
+    {
+      "id": 198,
+      "title": "Device support matrix - virtio-accel",
+      "url": "https://virtio-accel.org/docs/device-support-matrix.html",
+      "raw": "Device support matrix \\- virtio-accel, [https\\://virtio-accel.org/docs/device-support-matrix.html](https://virtio-accel.org/docs/device-support-matrix.html)"
+    },
+    {
+      "id": 199,
+      "title": "MLIR",
+      "url": "https://mlir.llvm.org/",
+      "raw": "MLIR, [https\\://mlir.llvm.org/](https://mlir.llvm.org/)"
+    },
+    {
+      "id": 200,
+      "title": "Next-Gen Languages, Compilers, and IRs for AI | Alvaro Inckot",
+      "url": "https://www.alvaroinckot.com/posts/next-gen-ai-languages-compilers-irs/",
+      "raw": "Next-Gen Languages, Compilers, and IRs for AI \\| Alvaro Inckot, [https\\://www\\.alvaroinckot.com/posts/next-gen-ai-languages-compilers-irs/](https://www.alvaroinckot.com/posts/next-gen-ai-languages-compilers-irs/)"
+    },
+    {
+      "id": 201,
+      "title": "Advancing GPU Programming with the CUDA Tile IR Backend for",
+      "url": "https://developer.nvidia.com/blog/advancing-gpu-programming-with-the-cuda-tile-ir-backend-for-openai-triton/",
+      "raw": "Advancing GPU Programming with the CUDA Tile IR Backend for, [https\\://developer.nvidia.com/blog/advancing-gpu-programming-with-the-cuda-tile-ir-backend-for-openai-triton/](https://developer.nvidia.com/blog/advancing-gpu-programming-with-the-cuda-tile-ir-backend-for-openai-triton/)"
+    },
+    {
+      "id": 202,
+      "title": "GPU Compiler Architecture: CUDA, Triton & DeepSeek",
+      "url": "https://qsysarch.com/posts/cuda-compiler-architecture/",
+      "raw": "GPU Compiler Architecture: CUDA, Triton & DeepSeek, [https\\://qsysarch.com/posts/cuda-compiler-architecture/](https://qsysarch.com/posts/cuda-compiler-architecture/)"
+    },
+    {
+      "id": 203,
+      "title": "Triton - Learn AI",
+      "url": "https://ai.miraheze.org/wiki/Triton",
+      "raw": "Triton \\- Learn AI, [https\\://ai.miraheze.org/wiki/Triton](https://ai.miraheze.org/wiki/Triton)"
+    },
+    {
+      "id": 204,
+      "title": "IREE",
+      "url": "https://iree.dev/",
+      "raw": "IREE, [https\\://iree.dev/](https://iree.dev/)"
+    },
+    {
+      "id": 205,
+      "title": "GitHub - tracel-ai/cubecl: Multi-platform high-performance compute",
+      "url": "https://github.com/tracel-ai/cubecl",
+      "raw": "GitHub \\- tracel-ai/cubecl: Multi-platform high-performance compute, [https\\://github.com/tracel-ai/cubecl](https://github.com/tracel-ai/cubecl)"
+    },
+    {
+      "id": 206,
+      "title": "Ollama vs vLLM vs llama.cpp: Choosing the Right Local LLM Runtime",
+      "url": "https://www.matterai.so/guides/ollama-vs-vllm-vs-llamacpp-runtime-comparison",
+      "raw": "Ollama vs vLLM vs llama.cpp: Choosing the Right Local LLM Runtime, [https\\://www\\.matterai.so/guides/ollama-vs-vllm-vs-llamacpp-runtime-comparison](https://www.matterai.so/guides/ollama-vs-vllm-vs-llamacpp-runtime-comparison)"
+    },
+    {
+      "id": 207,
+      "title": "vLLM vs Ollama (2026): Performance, Concurrency, llama.cpp, and",
+      "url": "https://www.morphllm.com/comparisons/vllm-vs-ollama",
+      "raw": "vLLM vs Ollama (2026): Performance, Concurrency, llama.cpp, and, [https\\://www\\.morphllm.com/comparisons/vllm-vs-ollama](https://www.morphllm.com/comparisons/vllm-vs-ollama)"
+    },
+    {
+      "id": 208,
+      "title": "wprudencio/awesome-ai-cpu: A curated list of open-source ... - GitHub",
+      "url": "https://github.com/wprudencio/awesome-ai-cpu",
+      "raw": "wprudencio/awesome-ai-cpu: A curated list of open-source ... \\- GitHub, [https\\://github.com/wprudencio/awesome-ai-cpu](https://github.com/wprudencio/awesome-ai-cpu)"
+    },
+    {
+      "id": 209,
+      "title": "Introduction to RamaLama | How to run AI models in cloud",
+      "url": "https://developers.redhat.com/learning/learn:openshift-ai:how-run-ai-models-cloud-development-environments/resource/resources:introduction-ramalama",
+      "raw": "Introduction to RamaLama \\| How to run AI models in cloud, [https\\://developers.redhat.com/learning/learn:openshift-ai:how-run-ai-models-cloud-development-environments/resource/resources:introduction-ramalama](https://developers.redhat.com/learning/learn:openshift-ai:how-run-ai-models-cloud-development-environments/resource/resources:introduction-ramalama)"
+    },
+    {
+      "id": 210,
+      "title": "RamaLama is an open-source developer tool that simplifies ... - GitHub",
+      "url": "https://github.com/containers/ramalama",
+      "raw": "RamaLama is an open-source developer tool that simplifies ... \\- GitHub, [https\\://github.com/containers/ramalama](https://github.com/containers/ramalama)"
+    },
+    {
+      "id": 211,
+      "title": "ramalama [options] command",
+      "url": "https://ramalama.ai/docs/commands/ramalama/",
+      "raw": "ramalama \\[options\\] command, [https\\://ramalama.ai/docs/commands/ramalama/](https://ramalama.ai/docs/commands/ramalama/)"
+    },
+    {
+      "id": 212,
+      "title": "README.md - vllm.cpp - GitHub",
+      "url": "https://github.com/localai-org/vllm.cpp/blob/main/README.md",
+      "raw": "README.md \\- vllm.cpp \\- GitHub, [https\\://github.com/localai-org/vllm.cpp/blob/main/README.md](https://github.com/localai-org/vllm.cpp/blob/main/README.md)"
+    },
+    {
+      "id": 213,
+      "title": "GitHub - ollama/ollama: Get up and running with Inkling, Kimi, GLM",
+      "url": "https://github.com/ollama/ollama",
+      "raw": "GitHub \\- ollama/ollama: Get up and running with Inkling, Kimi, GLM, [https\\://github.com/ollama/ollama](https://github.com/ollama/ollama)"
+    },
+    {
+      "id": 214,
+      "title": "ONNX Runtime Execution Providers",
+      "url": "https://onnxruntime.ai/docs/execution-providers/",
+      "raw": "ONNX Runtime Execution Providers, [https\\://onnxruntime.ai/docs/execution-providers/](https://onnxruntime.ai/docs/execution-providers/)"
+    },
+    {
+      "id": 215,
+      "title": "Local LLM Providers | nxus.SYSTEMS Docs",
+      "url": "https://docs.nxus.systems/nxuskit/reference/providers/local-llms/",
+      "raw": "Local LLM Providers \\| nxus.SYSTEMS Docs, [https\\://docs.nxus.systems/nxuskit/reference/providers/local-llms/](https://docs.nxus.systems/nxuskit/reference/providers/local-llms/)"
+    },
+    {
+      "id": 216,
+      "title": "README.md - H34v3nzC0d3x - Hugging Face",
+      "url": "https://huggingface.co/H34v3nzC0d3x/H34v3nzC0d3x/blob/refs%2Fpr%2F1/README.md",
+      "raw": "README.md \\- H34v3nzC0d3x \\- Hugging Face, [https\\://huggingface.co/H34v3nzC0d3x/H34v3nzC0d3x/blob/refs%2Fpr%2F1/README.md](https://huggingface.co/H34v3nzC0d3x/H34v3nzC0d3x/blob/refs%2Fpr%2F1/README.md)"
+    },
+    {
+      "id": 217,
+      "title": "Clustering Two Framework Desktops for Local AI over USB4",
+      "url": "https://frame.work/blog/clustering-two-framework-desktops-for-local-ai-over-usb4",
+      "raw": "Clustering Two Framework Desktops for Local AI over USB4, [https\\://frame.work/blog/clustering-two-framework-desktops-for-local-ai-over-usb4](https://frame.work/blog/clustering-two-framework-desktops-for-local-ai-over-usb4)"
+    },
+    {
+      "id": 218,
+      "title": "Qdrant - GitHub",
+      "url": "https://github.com/qdrant/qdrant",
+      "raw": "Qdrant \\- GitHub, [https\\://github.com/qdrant/qdrant](https://github.com/qdrant/qdrant)"
+    },
+    {
+      "id": 219,
+      "title": "Rust-Powered Vector Database Beyond LanceDB - Qdrant",
+      "url": "https://qdrant.tech/lp/lancedb/",
+      "raw": "Rust-Powered Vector Database Beyond LanceDB \\- Qdrant, [https\\://qdrant.tech/lp/lancedb/](https://qdrant.tech/lp/lancedb/)"
+    },
+    {
+      "id": 220,
+      "title": "sqlite-vec vs pgvector vs LanceDB (2026): local vector DBs - XERJ",
+      "url": "https://xerj.org/compare/fastest-embedded-vector-database-2026",
+      "raw": "sqlite-vec vs pgvector vs LanceDB (2026): local vector DBs \\- XERJ, [https\\://xerj.org/compare/fastest-embedded-vector-database-2026](https://xerj.org/compare/fastest-embedded-vector-database-2026)"
+    },
+    {
+      "id": 221,
+      "title": "What Is Qdrant? A Rust Vector Database with 35,000 Stars ... - AI郵報",
+      "url": "https://www.aiposthub.com/en/what-is-qdrant-a-rust-vector-database-with-over-35-000-github-stars-in-practice-from-rag-semantic-search-to-qdrant-edge-offline-deployment-en-c50506/",
+      "raw": "What Is Qdrant? A Rust Vector Database with 35,000 Stars ... \\- AI郵報, [https\\://www\\.aiposthub.com/en/what-is-qdrant-a-rust-vector-database-with-over-35-000-github-stars-in-practice-from-rag-semantic-search-to-qdrant-edge-offline-deployment-en-c50506/](https://www.aiposthub.com/en/what-is-qdrant-a-rust-vector-database-with-over-35-000-github-stars-in-practice-from-rag-semantic-search-to-qdrant-edge-offline-deployment-en-c50506/)"
+    },
+    {
+      "id": 222,
+      "title": "Awesome-Vector-Database - ishandutta2007 - GitHub",
+      "url": "https://github.com/ishandutta2007/Awesome-Vector-Database",
+      "raw": "Awesome-Vector-Database \\- ishandutta2007 \\- GitHub, [https\\://github.com/ishandutta2007/Awesome-Vector-Database](https://github.com/ishandutta2007/Awesome-Vector-Database)"
+    },
+    {
+      "id": 223,
+      "title": "learning_system-design/rag-guide/05-vector-databases.md at main",
+      "url": "https://github.com/sadensmol/learning_system-design/blob/main/rag-guide/05-vector-databases.md",
+      "raw": "learning\\_system-design/rag-guide/05-vector-databases.md at main, [https\\://github.com/sadensmol/learning\\_system-design/blob/main/rag-guide/05-vector-databases.md](https://github.com/sadensmol/learning_system-design/blob/main/rag-guide/05-vector-databases.md)"
+    },
+    {
+      "id": 224,
+      "title": "re-disable tracker/miner in 2024 (rebranded as localsearch",
+      "url": "https://bbs.archlinux.org/viewtopic.php?id=299586",
+      "raw": "re-disable tracker/miner in 2024 (rebranded as localsearch, [https\\://bbs.archlinux.org/viewtopic.php?id=299586](https://bbs.archlinux.org/viewtopic.php?id=299586)"
+    },
+    {
+      "id": 225,
+      "title": "The 2026-07-28 MCP Specification Release Candidate",
+      "url": "https://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/",
+      "raw": "The 2026-07-28 MCP Specification Release Candidate, [https\\://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/](https://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/)"
+    },
+    {
+      "id": 226,
+      "title": "Model Context Protocol (MCP) explained: A practical ... - CodiLime",
+      "url": "https://codilime.com/blog/model-context-protocol-explained/",
+      "raw": "Model Context Protocol (MCP) explained: A practical ... \\- CodiLime, [https\\://codilime.com/blog/model-context-protocol-explained/](https://codilime.com/blog/model-context-protocol-explained/)"
+    },
+    {
+      "id": 227,
+      "title": "Roadmap - What is the Model Context Protocol (MCP)?",
+      "url": "https://modelcontextprotocol.io/development/roadmap",
+      "raw": "Roadmap \\- What is the Model Context Protocol (MCP)?, [https\\://modelcontextprotocol.io/development/roadmap](https://modelcontextprotocol.io/development/roadmap)"
+    },
+    {
+      "id": 228,
+      "title": "A native API for Linux configuration: varlink + systemd - LWN.net",
+      "url": "https://lwn.net/Articles/1107815/",
+      "raw": "A native API for Linux configuration: varlink \\+ systemd \\- LWN.net, [https\\://lwn.net/Articles/1107815/](https://lwn.net/Articles/1107815/)"
+    },
+    {
+      "id": 229,
+      "title": "FAQ - VARLINK",
+      "url": "https://varlink.org/FAQ.html",
+      "raw": "FAQ \\- VARLINK, [https\\://varlink.org/FAQ.html](https://varlink.org/FAQ.html)"
+    },
+    {
+      "id": 230,
+      "title": "What is xdg-desktop-portal? Wayland Backends Explained",
+      "url": "https://lamco.ai/blog/xdg-desktop-portal-generic-wayland-introduction/",
+      "raw": "What is xdg-desktop-portal? Wayland Backends Explained, [https\\://lamco.ai/blog/xdg-desktop-portal-generic-wayland-introduction/](https://lamco.ai/blog/xdg-desktop-portal-generic-wayland-introduction/)"
+    },
+    {
+      "id": 231,
+      "title": "Building an MCP Server for Linux Desktop GUI Automation on",
+      "url": "https://dev.to/bhyoo/building-an-mcp-server-for-linux-desktop-gui-automation-on-wayland-30b2",
+      "raw": "Building an MCP Server for Linux Desktop GUI Automation on, [https\\://dev.to/bhyoo/building-an-mcp-server-for-linux-desktop-gui-automation-on-wayland-30b2](https://dev.to/bhyoo/building-an-mcp-server-for-linux-desktop-gui-automation-on-wayland-30b2)"
+    },
+    {
+      "id": 232,
+      "title": "Rust vs GNU Core Utils, Fedora & GNOME Wayland Only ... - YouTube",
+      "url": "https://www.youtube.com/watch?v=Ok71Tz5mS5c",
+      "raw": "Rust vs GNU Core Utils, Fedora & GNOME Wayland Only ... \\- YouTube, [https\\://www\\.youtube.com/watch?v=Ok71Tz5mS5c](https://www.youtube.com/watch?v=Ok71Tz5mS5c)"
+    },
+    {
+      "id": 233,
+      "title": "Wayland Remote Desktop: How It Works on Linux - DeviceView",
+      "url": "https://deviceview.ai/glossary/wayland-remote-desktop",
+      "raw": "Wayland Remote Desktop: How It Works on Linux \\- DeviceView, [https\\://deviceview.ai/glossary/wayland-remote-desktop](https://deviceview.ai/glossary/wayland-remote-desktop)"
+    },
+    {
+      "id": 234,
+      "title": "Screen: AI Desktop Automation for Linux Wayland Agents",
+      "url": "https://mcpmarket.com/server/screen",
+      "raw": "Screen: AI Desktop Automation for Linux Wayland Agents, [https\\://mcpmarket.com/server/screen](https://mcpmarket.com/server/screen)"
+    },
+    {
+      "id": 235,
+      "title": "Linux Wayland and X11 Desktop Control - Agensi",
+      "url": "https://www.agensi.io/skills/linux-wayland-and-x11-desktop-control",
+      "raw": "Linux Wayland and X11 Desktop Control \\- Agensi, [https\\://www\\.agensi.io/skills/linux-wayland-and-x11-desktop-control](https://www.agensi.io/skills/linux-wayland-and-x11-desktop-control)"
+    },
+    {
+      "id": 236,
+      "title": "GitHub - FilipNowakowicz/agent-desktop: Separate Linux desktops",
+      "url": "https://github.com/FilipNowakowicz/agent-desktop",
+      "raw": "GitHub \\- FilipNowakowicz/agent-desktop: Separate Linux desktops, [https\\://github.com/FilipNowakowicz/agent-desktop](https://github.com/FilipNowakowicz/agent-desktop)"
+    },
+    {
+      "id": 237,
+      "title": "Security Design Principles for AI Agent Sandboxes - Cosmonic",
+      "url": "https://cosmonic.com/ai-sandbox/principles/",
+      "raw": "Security Design Principles for AI Agent Sandboxes \\- Cosmonic, [https\\://cosmonic.com/ai-sandbox/principles/](https://cosmonic.com/ai-sandbox/principles/)"
+    },
+    {
+      "id": 238,
+      "title": "Ch. 10: Sandboxing & Runtime Protection",
+      "url": "https://agents.siddhantkhare.com/10-sandboxing/",
+      "raw": "Ch. 10: Sandboxing & Runtime Protection, [https\\://agents.siddhantkhare.com/10-sandboxing/](https://agents.siddhantkhare.com/10-sandboxing/)"
+    },
+    {
+      "id": 239,
+      "title": "Podman Quadlet: Run Containers as systemd Services on RHEL",
+      "url": "https://medium.com/@linuxcertguru/podman-quadlet-run-containers-as-systemd-services-on-rhel-0f033a176894",
+      "raw": "Podman Quadlet: Run Containers as systemd Services on RHEL, [https\\://medium.com/@linuxcertguru/podman-quadlet-run-containers-as-systemd-services-on-rhel-0f033a176894](https://medium.com/@linuxcertguru/podman-quadlet-run-containers-as-systemd-services-on-rhel-0f033a176894)"
+    },
+    {
+      "id": 240,
+      "title": "Linux - SELinux - HackTricks",
+      "url": "https://hacktricks.wiki/en/linux-hardening/containers-namespaces/container-security/protections/selinux.html",
+      "raw": "Linux \\- SELinux \\- HackTricks, [https\\://hacktricks.wiki/en/linux-hardening/containers-namespaces/container-security/protections/selinux.html](https://hacktricks.wiki/en/linux-hardening/containers-namespaces/container-security/protections/selinux.html)"
+    },
+    {
+      "id": 241,
+      "title": "Sandlock: Confining AI Agent Code with Unprivileged Linux Primitives",
+      "url": "https://arxiv.org/pdf/2605.26298",
+      "raw": "Sandlock: Confining AI Agent Code with Unprivileged Linux Primitives, [https\\://arxiv.org/pdf/2605.26298](https://arxiv.org/pdf/2605.26298)"
+    },
+    {
+      "id": 242,
+      "title": "How to Sandbox an AI Coding Agent on Linux in 2026 - yeet",
+      "url": "https://yeet.cx/topical-takes/sandbox-ai-coding-agent-linux",
+      "raw": "How to Sandbox an AI Coding Agent on Linux in 2026 \\- yeet, [https\\://yeet.cx/topical-takes/sandbox-ai-coding-agent-linux](https://yeet.cx/topical-takes/sandbox-ai-coding-agent-linux)"
+    },
+    {
+      "id": 243,
+      "title": "Linux Polkit: Implementing user space authorization on embedded",
+      "url": "https://www.lynx.com/blog/linux-polkit-implementing-user-space-authorization-on-embedded-platforms/",
+      "raw": "Linux Polkit: Implementing user space authorization on embedded, [https\\://www\\.lynx.com/blog/linux-polkit-implementing-user-space-authorization-on-embedded-platforms/](https://www.lynx.com/blog/linux-polkit-implementing-user-space-authorization-on-embedded-platforms/)"
+    },
+    {
+      "id": 244,
+      "title": "Universal Blue – Powered by the future, delivered today",
+      "url": "https://universal-blue.org/",
+      "raw": "Universal Blue – Powered by the future, delivered today, [https\\://universal-blue.org/](https://universal-blue.org/)"
+    },
+    {
+      "id": 245,
+      "title": "GitHub - ublue-os/bazzite-dx: The Bazzite Developer Experience",
+      "url": "https://github.com/ublue-os/bazzite-dx",
+      "raw": "GitHub \\- ublue-os/bazzite-dx: The Bazzite Developer Experience, [https\\://github.com/ublue-os/bazzite-dx](https://github.com/ublue-os/bazzite-dx)"
+    },
+    {
+      "id": 246,
+      "title": "bazzite-dkub latest · dkolb/bazzite-dkub - Artifact Hub",
+      "url": "https://artifacthub.io/packages/container/bazzite-dkub/bazzite-dkub",
+      "raw": "bazzite-dkub latest · dkolb/bazzite-dkub \\- Artifact Hub, [https\\://artifacthub.io/packages/container/bazzite-dkub/bazzite-dkub](https://artifacthub.io/packages/container/bazzite-dkub/bazzite-dkub)"
+    },
+    {
+      "id": 247,
+      "title": "Frequently Asked Questions (FAQ) - Bazzite Documentation",
+      "url": "https://docs.bazzite.gg/General/FAQ/",
+      "raw": "Frequently Asked Questions (FAQ) \\- Bazzite Documentation, [https\\://docs.bazzite.gg/General/FAQ/](https://docs.bazzite.gg/General/FAQ/)"
+    },
+    {
+      "id": 248,
+      "title": "Packages · Universal Blue - ublue-os - GitHub",
+      "url": "https://github.com/orgs/ublue-os/packages",
+      "raw": "Packages · Universal Blue \\- ublue-os \\- GitHub, [https\\://github.com/orgs/ublue-os/packages](https://github.com/orgs/ublue-os/packages)"
+    },
+    {
+      "id": 249,
+      "title": "Bazzite as a Development Distro - Answer Overflow",
+      "url": "https://www.answeroverflow.com/m/1460357189033132082",
+      "raw": "Bazzite as a Development Distro \\- Answer Overflow, [https\\://www\\.answeroverflow.com/m/1460357189033132082](https://www.answeroverflow.com/m/1460357189033132082)"
+    },
+    {
+      "id": 250,
+      "title": "Introducing the Bazzite Developer Experience (Alpha) - Universal Blue",
+      "url": "https://universal-blue.discourse.group/t/introducing-the-bazzite-developer-experience-alpha/7342?page=3",
+      "raw": "Introducing the Bazzite Developer Experience (Alpha) \\- Universal Blue, [https\\://universal-blue.discourse.group/t/introducing-the-bazzite-developer-experience-alpha/7342?page=3](https://universal-blue.discourse.group/t/introducing-the-bazzite-developer-experience-alpha/7342?page=3)"
+    },
+    {
+      "id": 251,
+      "title": "Building your own Atomic (bootc) Desktop - Fedora Magazine",
+      "url": "https://fedoramagazine.org/building-your-own-atomic-bootc-desktop/",
+      "raw": "Building your own Atomic (bootc) Desktop \\- Fedora Magazine, [https\\://fedoramagazine.org/building-your-own-atomic-bootc-desktop/](https://fedoramagazine.org/building-your-own-atomic-bootc-desktop/)"
+    },
+    {
+      "id": 252,
+      "title": "Package Layering - Bazzite Documentation",
+      "url": "https://docs.bazzite.gg/Installing_and_Managing_Software/rpm-ostree/",
+      "raw": "Package Layering \\- Bazzite Documentation, [https\\://docs.bazzite.gg/Installing\\_and\\_Managing\\_Software/rpm-ostree/](https://docs.bazzite.gg/Installing_and_Managing_Software/rpm-ostree/)"
+    },
+    {
+      "id": 253,
+      "title": "How to Manage OS Rollbacks and Install RPMs on Bazzite",
+      "url": "https://knowledgebase.frame.work/how-to-manage-bazzite-with-bootc-and-rpm-ostree-SJ8bn4vhke",
+      "raw": "How to Manage OS Rollbacks and Install RPMs on Bazzite, [https\\://knowledgebase.frame.work/how-to-manage-bazzite-with-bootc-and-rpm-ostree-SJ8bn4vhke](https://knowledgebase.frame.work/how-to-manage-bazzite-with-bootc-and-rpm-ostree-SJ8bn4vhke)"
+    },
+    {
+      "id": 254,
+      "title": "Fedora Atomic: A simple guide to creating a custom, local bootc image",
+      "url": "https://discussion.fedoraproject.org/t/fedora-atomic-a-simple-guide-to-creating-a-custom-local-bootc-image/181729",
+      "raw": "Fedora Atomic: A simple guide to creating a custom, local bootc image, [https\\://discussion.fedoraproject.org/t/fedora-atomic-a-simple-guide-to-creating-a-custom-local-bootc-image/181729](https://discussion.fedoraproject.org/t/fedora-atomic-a-simple-guide-to-creating-a-custom-local-bootc-image/181729)"
+    },
+    {
+      "id": 255,
+      "title": "BlueBuild vs bootc image-template - General - Universal Blue",
+      "url": "https://universal-blue.discourse.group/t/bluebuild-vs-bootc-image-template/9742",
+      "raw": "BlueBuild vs bootc image-template \\- General \\- Universal Blue, [https\\://universal-blue.discourse.group/t/bluebuild-vs-bootc-image-template/9742](https://universal-blue.discourse.group/t/bluebuild-vs-bootc-image-template/9742)"
+    },
+    {
+      "id": 256,
+      "title": "https://docs.bazzite.gg/Advanced/creating_custom_image/",
+      "url": "https://docs.bazzite.gg/Advanced/creating_custom_image/",
+      "raw": "[https\\://docs.bazzite.gg/Advanced/creating\\_custom\\_image/](https://docs.bazzite.gg/Advanced/creating_custom_image/)"
+    },
+    {
+      "id": 257,
+      "title": "Packages · BlueBuild - GitHub",
+      "url": "https://github.com/orgs/blue-build/packages",
+      "raw": "Packages · BlueBuild \\- GitHub, [https\\://github.com/orgs/blue-build/packages](https://github.com/orgs/blue-build/packages)"
+    },
+    {
+      "id": 258,
+      "title": "signing | BlueBuild",
+      "url": "https://blue-build.org/reference/modules/signing/",
+      "raw": "signing \\| BlueBuild, [https\\://blue-build.org/reference/modules/signing/](https://blue-build.org/reference/modules/signing/)"
+    },
+    {
+      "id": 259,
+      "title": "systemd - BlueBuild",
+      "url": "https://blue-build.org/reference/modules/systemd/",
+      "raw": "systemd \\- BlueBuild, [https\\://blue-build.org/reference/modules/systemd/](https://blue-build.org/reference/modules/systemd/)"
+    },
+    {
+      "id": 260,
+      "title": "Introducing BlueBuild",
+      "url": "https://blue-build.org/blog/introducing-bluebuild/",
+      "raw": "Introducing BlueBuild, [https\\://blue-build.org/blog/introducing-bluebuild/](https://blue-build.org/blog/introducing-bluebuild/)"
+    },
+    {
+      "id": 261,
+      "title": "BlueBuild blog",
+      "url": "https://blue-build.org/blog/",
+      "raw": "BlueBuild blog, [https\\://blue-build.org/blog/](https://blue-build.org/blog/)"
+    },
+    {
+      "id": 262,
+      "title": "Place your system configuration files in /etc/ | BlueBuild",
+      "url": "https://blue-build.org/blog/preferring-system-etc/",
+      "raw": "Place your system configuration files in /etc/ \\| BlueBuild, [https\\://blue-build.org/blog/preferring-system-etc/](https://blue-build.org/blog/preferring-system-etc/)"
+    },
+    {
+      "id": 263,
+      "title": "Understanding the Fedora/CentOS bootc filesystem layout",
+      "url": "https://docs.fedoraproject.org/en-US/bootc/filesystem/",
+      "raw": "Understanding the Fedora/CentOS bootc filesystem layout, [https\\://docs.fedoraproject.org/en-US/bootc/filesystem/](https://docs.fedoraproject.org/en-US/bootc/filesystem/)"
+    },
+    {
+      "id": 264,
+      "title": "Releases · bootc-dev/bootc - GitHub",
+      "url": "https://github.com/containers/bootc/releases",
+      "raw": "Releases · bootc-dev/bootc \\- GitHub, [https\\://github.com/containers/bootc/releases](https://github.com/containers/bootc/releases)"
+    },
+    {
+      "id": 265,
+      "title": "Building on Universal Blue - BlueBuild",
+      "url": "https://blue-build.org/learn/universal-blue/",
+      "raw": "Building on Universal Blue \\- BlueBuild, [https\\://blue-build.org/learn/universal-blue/](https://blue-build.org/learn/universal-blue/)"
+    },
+    {
+      "id": 266,
+      "title": "margine-fedora-atomic/docs/atomic-distro-handbook.md at main",
+      "url": "https://github.com/daniel-g-carrasco/margine-fedora-atomic/blob/main/docs/atomic-distro-handbook.md",
+      "raw": "margine-fedora-atomic/docs/atomic-distro-handbook.md at main, [https\\://github.com/daniel-g-carrasco/margine-fedora-atomic/blob/main/docs/atomic-distro-handbook.md](https://github.com/daniel-g-carrasco/margine-fedora-atomic/blob/main/docs/atomic-distro-handbook.md)"
+    },
+    {
+      "id": 267,
+      "title": "GPU container access - Podman Desktop",
+      "url": "https://podman-desktop.io/docs/podman/gpu",
+      "raw": "GPU container access \\- Podman Desktop, [https\\://podman-desktop.io/docs/podman/gpu](https://podman-desktop.io/docs/podman/gpu)"
+    },
+    {
+      "id": 268,
+      "title": "podman-systemd.unit",
+      "url": "https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html",
+      "raw": "podman-systemd.unit, [https\\://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)"
+    },
+    {
+      "id": 269,
+      "title": "How to use Nvidia container-toolkit without disabling selinux?",
+      "url": "https://discussion.fedoraproject.org/t/how-to-use-nvidia-container-toolkit-without-disabling-selinux/125970",
+      "raw": "How to use Nvidia container-toolkit without disabling selinux?, [https\\://discussion.fedoraproject.org/t/how-to-use-nvidia-container-toolkit-without-disabling-selinux/125970](https://discussion.fedoraproject.org/t/how-to-use-nvidia-container-toolkit-without-disabling-selinux/125970)"
+    },
+    {
+      "id": 270,
+      "title": "Getting Started — container-toolkit 1.8.0 documentation",
+      "url": "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/1.8.0/nvidia-podman.html",
+      "raw": "Getting Started — container-toolkit 1.8.0 documentation, [https\\://docs.nvidia.com/datacenter/cloud-native/container-toolkit/1.8.0/nvidia-podman.html](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/1.8.0/nvidia-podman.html)"
+    },
+    {
+      "id": 271,
+      "title": "Running Workloads — AMD Container Toolkit - Instinct™ Docs",
+      "url": "https://instinct.docs.amd.com/projects/container-toolkit/en/latest/container-runtime/running-workloads.html",
+      "raw": "Running Workloads — AMD Container Toolkit \\- Instinct™ Docs, [https\\://instinct.docs.amd.com/projects/container-toolkit/en/latest/container-runtime/running-workloads.html](https://instinct.docs.amd.com/projects/container-toolkit/en/latest/container-runtime/running-workloads.html)"
+    },
+    {
+      "id": 272,
+      "title": "Year of the Linux Desktop #7: Building a Custom Bazzite Image",
+      "url": "https://datalabtechtv.com/posts/yotld-part-7-custom-bazzite-image/",
+      "raw": "Year of the Linux Desktop \\#7: Building a Custom Bazzite Image, [https\\://datalabtechtv.com/posts/yotld-part-7-custom-bazzite-image/](https://datalabtechtv.com/posts/yotld-part-7-custom-bazzite-image/)"
+    }
+  ]
+}

@@ -4,12 +4,10 @@
 from __future__ import annotations
 
 import pathlib
-import time
 from typing import Any
 
 from .engine import ForgeEngine
 from .policy import (
-    classify_task_type,
     recommend_route_for_ticket,
     score_task_complexity,
 )
@@ -41,8 +39,9 @@ class RouterExpert:
 
     def classify_intent(self, ticket_data: dict[str, Any]) -> str:
         """Auto-classify intent based on keywords in the ticket content."""
-        text = (ticket_data.get("title", "") + " " + 
-                 "".join(ticket_data.get("content", []) or [])).lower()
+        content = ticket_data.get("content")
+        body = "" if content is None else "".join(content)
+        text = f"{ticket_data.get('title', '')} {body}".lower()
 
         for expert in self.DOMAIN_EXPERTS:
             for keyword in expert["intent_keywords"]:
@@ -68,7 +67,6 @@ class RouterExpert:
         pair = _get_gateway_pair()
 
         # Determine if we need to swap in a domain expert
-        model_id_to_use = self.resident_model_id
         
         # Check if the classified intent requires an expert that isn't resident
         # For this implementation, we assume the resident Qwen3.5 handles routing logic 
@@ -104,12 +102,13 @@ class RouterExpert:
 
         self.engine.queue.update(ticket)
 
+        task_type = rec.get("task_type", "")
         result = {
             "ticket_id": ticket.id,
             "title": ticket.title,
             "tier": ticket.tier,
             "complexity": complexity,
-            "task_type": task_type := rec.get("task_type", ""), # Extracted from recommendation
+            "task_type": task_type,
             "route": rec["route"],
             "model_id": rec.get("model_id", self.RESIDENT_MODEL_ID),
             "endpoint": rec.get("endpoint", ""),

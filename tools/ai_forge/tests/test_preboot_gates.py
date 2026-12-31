@@ -118,12 +118,172 @@ class PrebootGateTests(unittest.TestCase):
             self.assertIn("--features ai-osd/linux-baremetal",content)
             self.assertIn("-DGGML_STATIC=ON",content)
             self.assertIn("-DGGML_CUDA_NCCL=OFF",content)
+            self.assertIn(
+                '-DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;q8_0-q4_0;q8_0-q5_0;f16-f16;bf16-bf16"',
+                content,
+            )
+            self.assertIn("FROM os-final AS verify",content)
             self.assertIn("for bin in llama-server llama-bench",content)
             self.assertIn("not found|libnccl",content)
             self.assertRegex(content,r"ARG LLAMA_CPP_REF=[0-9a-f]{40}")
-            for token in ("dnf5 install -y greenboot", "systemctl enable greenboot-healthcheck.service", "os/greenboot/20-ai-os-health.sh", "/etc/greenboot/check/required.d/20-ai-os-health.sh", "os/prompts/boot-system-prompt.txt", "os/presets/goals.schema.json", "/var/lib/ai-os/skills/candidates 0750 root root"):
+            self.assertIn("rm -f /tmp/ai-os-llama-ldd", content)
+            self.assertIn("sshd.service.d/10-ai-os-keyonly.conf", content)
+            self.assertIn("/etc/ssh/sshd_config.d/99-ai-os-keyonly.conf", content)
+            self.assertIn("ai-hw-probe-refresh.service", content)
+            self.assertIn("ai-hw-probe-refresh.path", content)
+            self.assertNotIn("/etc/greenboot/check/required.d/20-ai-os-health.sh", content)
+            for token in ("dnf5 install -y greenboot", "systemctl enable greenboot-healthcheck.service", "os/greenboot/20-ai-os-health.sh", "os/prompts/boot-system-prompt.txt", "os/presets/goals.schema.json", "/var/lib/ai-os/skills/candidates 0750 root root", "d /run/ai-os 0755 root root"):
                 self.assertIn(token,content)
+        llama_cf = (ROOT / "os/Containerfile.llama").read_text(encoding="utf-8")
+        self.assertIn(
+            '-DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;q8_0-q4_0;q8_0-q5_0;f16-f16;bf16-bf16"',
+            llama_cf,
+        )
+        self.assertIn("-DGGML_STATIC=ON", llama_cf)
+        kargs = (ROOT / "os/bootc/20-ai-os-kargs.toml").read_text(encoding="utf-8")
+        self.assertIn("lsm=lockdown,yama,landlock,integrity,selinux,bpf", kargs)
+        airgap_svc = (ROOT / "os/systemd/ai-os-airgap.service").read_text(encoding="utf-8")
+        self.assertIn("Wants=ai-core.slice", airgap_svc)
+        self.assertIn("After=ai-core.slice", airgap_svc)
+        self.assertIn("ai-cpu-router.service", airgap_svc)
+        self.assertIn("ai-gpu-router.service", airgap_svc)
+        hw_svc = (ROOT / "os/systemd/ai-hw-probe.service").read_text(encoding="utf-8")
+        self.assertNotIn("DefaultDependencies=no", hw_svc)
+        self.assertIn("systemd-udev-settle.service", hw_svc)
+        self.assertIn("RuntimeDirectoryPreserve=yes", hw_svc)
+        slice_unit = (ROOT / "os/systemd/ai-core.slice").read_text(encoding="utf-8")
+        self.assertNotIn("AllowedCPUs=", slice_unit)
+        self.assertNotIn("CPUAccounting=", slice_unit)
+        llama_wf = (ROOT / ".github/workflows/build-llama-artifact.yml").read_text(encoding="utf-8")
+        self.assertIn("github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'", llama_wf)
         ci=(ROOT/".github/workflows/ci-bootc.yml").read_text()
+        self.assertIn("target: verify", ci)
+        self.assertIn("target: os-final", ci)
+        self.assertIn("candidate-$GITHUB_REF_NAME", ci)
+        self.assertIn("promote-stable:", ci)
+        self.assertIn("environment: production", ci)
+        self.assertIn("scripts/verify_production_approval.py", ci)
+        self.assertIn("group: promote-stable", ci)
+        self.assertIn("Prior :stable digest", ci)
+        self.assertIn("Promotion Recovery Record", ci)
+        self.assertIn("MANIFEST_UNKNOWN", ci)
+        self.assertIn("/manifests/stable", ci)
+        self.assertIn("--prefer-index=false", ci)
+        self.assertIn('--certificate-identity "$cert_identity"', ci)
+        self.assertNotIn("type=gha,mode=max", ci)
+        # Verify production approval parser against positive and negative GitHub API fixtures.
+        from scripts.verify_production_approval import (
+            PRODUCTION_ENVIRONMENT,
+            _github_api_get,
+            verify_approval_records,
+        )
+
+        self.assertEqual(PRODUCTION_ENVIRONMENT, "production")
+        verifier_src = (ROOT / "scripts/verify_production_approval.py").read_text(encoding="utf-8")
+        self.assertNotIn("APPROVAL_ENVIRONMENT", verifier_src)
+
+        with self.assertRaises(SystemExit):
+            _github_api_get("https://evil.example/x", "tok")
+
+        env_ok = {
+            "id": 42,
+            "name": "production",
+            "protection_rules": [
+                {
+                    "type": "required_reviewers",
+                    "prevent_self_review": True,
+                    "reviewers": [{"type": "User", "reviewer": {"login": "alice"}}],
+                }
+            ],
+        }
+        approvals_ok = [
+            {
+                "environments": [{"id": 42, "name": "production"}],
+                "state": "approved",
+                "user": {"login": "alice", "type": "User"},
+            }
+        ]
+        self.assertEqual(verify_approval_records(env_ok, approvals_ok, "bob"), ["alice"])
+        # Wrong env id, singular environment, self-review, bot approver, missing prevent_self_review,
+        # contradictory approved+rejected history, malformed login, and bool/float env ID must fail closed.
+        bad_cases = [
+            (env_ok, [{"environments": [{"id": 99, "name": "production"}], "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, [{"environment": {"id": 42, "name": "production"}, "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, approvals_ok, "alice"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "alice-bot", "type": "Bot"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "auto", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": 123, "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "bad login!", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": " alice ", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "alice-", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42, "name": "production"}], "state": "approved", "user": {"login": "a--b", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": 42.0, "name": "production"}], "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, [{"environments": [{"id": True, "name": "production"}], "state": "approved", "user": {"login": "alice", "type": "User"}}], "bob"),
+            (env_ok, approvals_ok + [{"environments": [{"id": 42, "name": "production"}], "state": "rejected", "user": {"login": "carol", "type": "User"}}], "bob"),
+            ({**env_ok, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False, "reviewers": [{"login": "alice"}]}]}, approvals_ok, "bob"),
+            (env_ok, [], "bob"),
+        ]
+        for env_fixture, app_fixture, actor in bad_cases:
+            with self.assertRaises(ValueError):
+                verify_approval_records(env_fixture, app_fixture, actor)
+        # Prior or missing run_attempt provenance must fail closed.
+        with self.assertRaises(ValueError):
+            verify_approval_records(
+                env_ok,
+                [{**approvals_ok[0], "run_attempt": 1}],
+                "bob",
+                expected_run_attempt=2,
+            )
+        with self.assertRaises(ValueError):
+            verify_approval_records(
+                env_ok,
+                approvals_ok,
+                "bob",
+                expected_run_attempt=2,
+                run_info={"run_attempt": 2},
+            )
+        with self.assertRaises(ValueError):
+            verify_approval_records(
+                env_ok,
+                approvals_ok,
+                "bob",
+                expected_run_attempt=1,
+            )
+        self.assertEqual(
+            verify_approval_records(
+                env_ok,
+                approvals_ok,
+                "bob",
+                expected_run_attempt=1,
+                run_info={"run_attempt": 1},
+            ),
+            ["alice"],
+        )
+        self.assertEqual(
+            verify_approval_records(
+                env_ok,
+                [{**approvals_ok[0], "run_attempt": 2}],
+                "bob",
+                expected_run_attempt=2,
+                run_info={"run_attempt": 2},
+            ),
+            ["alice"],
+        )
+        gpu_svc = (ROOT / "os/systemd/ai-gpu-router.service").read_text(encoding="utf-8")
+        self.assertIn("ExecCondition=/usr/bin/test -f /run/ai-os/gpu_router.enabled", gpu_svc)
+        cpu_svc = (ROOT / "os/systemd/ai-cpu-router.service").read_text(encoding="utf-8")
+        self.assertIn("ExecCondition=/usr/bin/test -f /run/ai-os/cpu_router.enabled", cpu_svc)
+        path_unit = (ROOT / "os/systemd/ai-hw-probe-refresh.path").read_text(encoding="utf-8")
+        self.assertIn("PathExists=/run/ai-os/hw_probe.pending", path_unit)
+        self.assertIn("PathExists=/run/ai-os/hw_probe.inflight", path_unit)
+        first_boot = (ROOT / "os/scripts/ai-os-first-boot.sh").read_text(encoding="utf-8")
+        self.assertNotIn('> "$RUN_DIR/gpu_router.enabled"', first_boot)
+        self.assertNotIn('> "$RUN_DIR/cpu_router.enabled"', first_boot)
+        udev_rules = (ROOT / "os/udev/99-ai-os-hardware.rules").read_text(encoding="utf-8")
+        self.assertIn("/usr/bin/ai-hw-probe --trigger-refresh", udev_rules)
+        iso_wf = (ROOT / ".github/workflows/build-iso.yml").read_text(encoding="utf-8")
+        self.assertNotIn('password = "ai-os"', iso_wf)
+        self.assertFalse((ROOT / ".github/workflows/ci-candidate.yml").exists())
         smoke = (ROOT / "scripts/smoke-linux.sh").read_text(encoding="utf-8")
         self.assertIn("scripts/smoke-linux.sh",ci)
         self.assertIn("systemctl is-enabled greenboot-healthcheck.service",smoke)

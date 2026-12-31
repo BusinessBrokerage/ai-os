@@ -1,4 +1,4 @@
-# AI-OS v2.4 — Frozen Architecture Baseline
+# AI-OS v3.0 — Frozen Architecture Baseline
 
 > Status: **FROZEN** (Baseline before Stage 0 live Linux hardware validation)
 > Reference Target: Intel Core i7-11800H / NVIDIA RTX 3060 Laptop (6,144 MB GDDR6, `sm_86`) / 16 GB DDR4-3200 / NVMe
@@ -6,6 +6,8 @@
 This document locks the architectural boundaries, data structures, and IPC/security contracts of AI-OS. No Stage 1 runtime code or new Studio modules are added until Stage 0 completes on real Bazzite (`nvidia-open`) hardware.
 
 > **v2.5.0-rc Local Implementation Note:** Deterministic local work landed on `v2.5.0-rc-implementation` without changing these frozen contracts: `crates/ai-osd-core` remains pure-`std`/serde-free, no Stage 1 runtime dependencies were enabled, and no new Python modules were added to `tools/ai_forge/` (supervision, gateway logging/benchmark, and heal watchdog logging extend existing `engine.py`, `backends.py`, `heal.py`, `cli.py`). Linux runtime/VM gates in §4 remain unverified and block stable/security release claims.
+
+> **v3.0 Build-Preparation Pointer (2026-12-27, non-normative):** This baseline stays frozen; [ADR-005](adr/005-enterprise-os-reference-architecture.md) (Proposed) adds an organizational L0-L7 reference map and capability gates only, with no runtime change. For product surfaces, `studio/` (`:3000`) is the sole dashboard; `tools/ai_forge/webapp.py` (`:8795`) is legacy headless API porcelain and is never packaged into `os/Containerfile`. Historical mentions of `tools/ai_forge` at `:8795` in this frozen baseline describe that legacy API, not the current Studio UI. For IPC, "Varlink-style" below refers only to the repository's newline-delimited JSON-RPC over `/run/ai-os/ai-osd.sock`; it is not systemd Varlink's NUL-terminated JSON framing, and existing framing/SDK compatibility must be preserved. Imported research under `knowledge/packs/pack-custom-drop/enterprise-os-bazzite/` is `TAINTED_EXTERNAL` reference data only.
 
 ---
 
@@ -78,9 +80,9 @@ This document locks the architectural boundaries, data structures, and IPC/secur
 
 ## 3. Freeze Rules & Explicit Exclusions
 
-- **`tools/ai_forge/` module inventory is frozen (25 modules + `__init__.py`, plus tests):** No new Python modules may be added (enforced by `test_repo_structural_constraints`). It strictly acts as replaceable porcelain over the declarative manifests above. Existing modules cover the dev task runner (`queue.py`, `engine.py`, `escalation.py`, `ledger.py`, `backends.py`, `policy.py`, `heal.py`, `cli.py`, `router.py`, `judge.py`, `research.py`, `upgrade.py`, `guide.py`, `r4_shadow.py`), OS Builder Studio (`layers.py`, `research_radar.py`, `model_manager.py`, `build_runner.py`, `discovery.py`, `self_upgrade.py`, `webapp.py`), and benchmark telemetry (`bench_db.py`, `bench_gatekeeper.py`, `bench_combinations.py`, `bench_telemetry.py`). v2.5.0-rc features extend existing modules only.
+- **`tools/ai_forge/` is frozen (25 modules + `__init__.py`):** No new Python modules added. The test-enforced runtime module list is `backends.py`, `bench_db.py`, `bench_gatekeeper.py`, `bench_combinations.py`, `bench_telemetry.py`, `build_runner.py`, `cli.py`, `discovery.py`, `engine.py`, `escalation.py`, `guide.py`, `heal.py`, `judge.py`, `layers.py`, `ledger.py`, `model_manager.py`, `policy.py`, `queue.py`, `research.py`, `r4_shadow.py`, `research_radar.py`, `router.py`, `self_upgrade.py`, `upgrade.py`, and `webapp.py`. It strictly acts as replaceable porcelain over the declarative manifests above. Its two internal concerns (dev task runner: `queue.py`, `engine.py`, `escalation.py`, `ledger.py`, `policy.py`, `backends.py`, `router.py`, `heal.py`; OS Builder Studio: `layers.py`, `research_radar.py`, `model_manager.py`, `build_runner.py`, `discovery.py`, `self_upgrade.py`, `webapp.py`, `bench_db.py`, `bench_gatekeeper.py`, `bench_combinations.py`, `bench_telemetry.py`, `cli.py`, `guide.py`, `judge.py`, `research.py`, `r4_shadow.py`, `upgrade.py`) are not expanded further.
 - **Offline Studio UI:** `tools/ai_forge/ui/*` must contain zero external URLs (enforced by tests).
-- **No out-of-tree kernel forks:** `cache_ext` and `gpu_ext` are excluded from v2.4 production. Use stock mainline `bazzite-nvidia-open` (`sched_ext` `scx_lavd`, `MGLRU`, `SELinux`, `Landlock`, `composefs`).
+- **No out-of-tree kernel forks:** `cache_ext` and `gpu_ext` are excluded from v3.0 production. Use stock mainline `bazzite-nvidia-open` (`sched_ext` `scx_lavd`, `MGLRU`, `SELinux`, `Landlock`, `composefs`).
 - **No standalone vector DB server:** Memory uses embedded SQLite (`FTS5` + `sqlite-vec`) inside `ai-osd` (Stage 1) — zero extra resident daemons on 16 GB RAM.
 - **Single resident GPU model:** Strictly 1 resident model on the 6 GB RTX 3060 at any time.
 - **No AWF/GameDevAI coupling:** Studio runs independently on port `8795` with `/api/studio-id`.
@@ -99,3 +101,4 @@ Related ADRs:
 - [001-kernel-and-os-base.md](adr/001-kernel-and-os-base.md)
 - [002-hardware-and-model-matrix.md](adr/002-hardware-and-model-matrix.md)
 - [003-taint-security-and-sandbox.md](adr/003-taint-security-and-sandbox.md)
+- [005-enterprise-os-reference-architecture.md](adr/005-enterprise-os-reference-architecture.md) (Proposed; documentation-only map and capability gates)

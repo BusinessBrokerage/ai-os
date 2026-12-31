@@ -6,6 +6,7 @@ on:
     tags: ["v*"]
     paths:
       - "os/**"
+      - "Dockerfile.builder"
       - "crates/**"
       - "Cargo.*"
       - "benchmarks/**"
@@ -61,6 +62,17 @@ jobs:
             ${{ runner.os }}-cargo-
       - name: Pre-build validation, Rust, Python and pre-boot fixtures
         run: ./scripts/pre-build.sh
+      - name: Check Linux feature build and shell entrypoints
+        run: |
+          cargo check --locked --features ai-osd/linux-baremetal
+          shellcheck scripts/qemu-preflight.sh os/scripts/gaming-vram-yield.sh
+      - name: Verify the base builder toolchain
+        run: docker build --target builder-base - < Dockerfile.builder
+      - name: Check QEMU accelerator startup (no guest OS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          bash scripts/qemu-preflight.sh
       - name: Test Linux feature paths without host enforcement
         run: cargo test --workspace --locked --features ai-osd/linux-baremetal
 
@@ -88,6 +100,9 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,21 +112,41 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build for this runner only
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Compute image metadata & resolve prebuilt llama.cpp artifact
+        id: meta
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          llama_sha="$(python3 -c 'import json,pathlib; m=json.loads(pathlib.Path("projects/default/layers.manifest.json").read_text()); print(next(l["ref"] for l in m["layers"] if l["id"]=="inference-llamacpp"))')"
+          llama_tag="${repo}-llama:${llama_sha:0:12}-sm86"
+          if digest="$(docker buildx imagetools inspect "$llama_tag" --format '{{.Manifest.Digest}}' 2>/dev/null)" && [[ "$digest" == sha256:* ]]; then
+            pinned="${repo}-llama@${digest}"
+            cosign verify \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$" \
+              "$pinned" >/dev/null
+            echo "Verified signed prebuilt llama.cpp artifact: $pinned"
+            echo "llama_context=llama-builder=docker-image://${pinned}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Prebuilt llama.cpp artifact not yet published at $llama_tag; falling back to inline stage"
+            echo "llama_context=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and verify offline (cacheonly, no PR cache write)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./os/Containerfile
+          target: verify
           push: false
-          load: true
-          tags: ai-os:validation
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Run live Linux container checks
-        run: |
-          docker run --rm -i --network none --entrypoint /bin/bash \
-            -v "$GITHUB_WORKSPACE/sdk/python/libaios.py:/tmp/libaios.py:ro" \
-            ai-os:validation -s < scripts/smoke-linux.sh
+          outputs: type=cacheonly
+          build-contexts: ${{ steps.meta.outputs.llama_context }}
+          cache-from: type=registry,ref=${{ steps.meta.outputs.repo }}:buildcache
 
   build-bootc:
     name: Build & Sign Immutable bootc OCI Image
@@ -121,6 +156,8 @@ jobs:
     timeout-minutes: 60
     outputs:
       image_ref: ${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}
+      image_name: ${{ steps.tags.outputs.image }}
+      image_digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -139,29 +176,56 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Compute image tags
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Compute image tags & resolve prebuilt llama.cpp artifact
         id: tags
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "list=$image:stable,$image:$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "list=$image:candidate-$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           else
             echo "list=$image:canary" >> "$GITHUB_OUTPUT"
           fi
-      - name: Build and push bootc OCI image with GHA layer cache
+          llama_sha="$(python3 -c 'import json,pathlib; m=json.loads(pathlib.Path("projects/default/layers.manifest.json").read_text()); print(next(l["ref"] for l in m["layers"] if l["id"]=="inference-llamacpp"))')"
+          llama_tag="${image}-llama:${llama_sha:0:12}-sm86"
+          if digest="$(docker buildx imagetools inspect "$llama_tag" --format '{{.Manifest.Digest}}' 2>/dev/null)" && [[ "$digest" == sha256:* ]]; then
+            pinned="${image}-llama@${digest}"
+            cosign verify \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/build-llama-artifact\\.yml@(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$" \
+              "$pinned" >/dev/null
+            echo "Verified signed prebuilt llama.cpp artifact: $pinned"
+            echo "llama_context=llama-builder=docker-image://${pinned}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Prebuilt llama.cpp artifact not yet published at $llama_tag; falling back to inline stage"
+            echo "llama_context=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and push bootc OCI image with GHCR registry cache
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./os/Containerfile
+          target: os-final
           push: true
           tags: ${{ steps.tags.outputs.list }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign pushed image digest (keyless OIDC)
-        run: cosign sign --yes "${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+          build-contexts: ${{ steps.tags.outputs.llama_context }}
+          cache-from: type=registry,ref=${{ steps.tags.outputs.image }}:buildcache
+          cache-to: type=registry,ref=${{ steps.tags.outputs.image }}:buildcache,mode=max
+      - name: Sign and verify pushed candidate digest (keyless OIDC)
+        run: |
+          if [[ ! "$GITHUB_REF" =~ ^(refs/heads/(main|master)|refs/tags/v[0-9A-Za-z._-]+)$ ]]; then
+            echo "Refusing to verify unexpected workflow ref: $GITHUB_REF" >&2
+            exit 1
+          fi
+          pinned="${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+          cert_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci-bootc.yml@${GITHUB_REF}"
+          cosign sign --yes "$pinned"
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity "$cert_identity" \
+            "$pinned" >/dev/null
 
   smoke-test-linux:
     name: Live Pre-Boot Linux Container Smoke Test
@@ -191,3 +255,119 @@ jobs:
           docker run --rm -i --network none --entrypoint /bin/bash \
             -v "$GITHUB_WORKSPACE/sdk/python/libaios.py:/tmp/libaios.py:ro" \
             "$IMAGE_REF" -s < scripts/smoke-linux.sh
+
+  promote-stable:
+    name: Promote Signed & Smoke-Tested Digest to Stable
+    needs: [build-bootc, smoke-test-linux]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: promote-stable
+      cancel-in-progress: false
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify production environment reviewers and named approval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: python3 scripts/verify_production_approval.py
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify signature, stage release tag, and promote stable last
+        env:
+          IMAGE_NAME: ${{ needs.build-bootc.outputs.image_name }}
+          IMAGE_DIGEST: ${{ needs.build-bootc.outputs.image_digest }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "Refusing to promote invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          pinned="${IMAGE_NAME}@${IMAGE_DIGEST}"
+          cert_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci-bootc.yml@refs/tags/${RELEASE_TAG}"
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity "$cert_identity" \
+            "$pinned" >/dev/null
+          # Stage and verify the release tag first before touching :stable.
+          docker buildx imagetools create --prefer-index=false \
+            -t "${IMAGE_NAME}:${RELEASE_TAG}" \
+            "$pinned"
+          rel_resolved="$(docker buildx imagetools inspect "${IMAGE_NAME}:${RELEASE_TAG}" --format '{{.Manifest.Digest}}')"
+          if [[ "$rel_resolved" != "$IMAGE_DIGEST" ]]; then
+            echo "FAIL: staged tag ${IMAGE_NAME}:${RELEASE_TAG} resolved to ${rel_resolved}, expected ${IMAGE_DIGEST}" >&2
+            exit 1
+          fi
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity "$cert_identity" \
+            "${IMAGE_NAME}@${rel_resolved}" >/dev/null
+          prior_err_file="$(mktemp)"
+          oci_body_file="$(mktemp)"
+          trap 'rm -f "$prior_err_file" "$oci_body_file"' EXIT
+          if prior_stable="$(docker buildx imagetools inspect "${IMAGE_NAME}:stable" --format '{{.Manifest.Digest}}' 2>"$prior_err_file")"; then
+            if [[ ! "$prior_stable" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "FAIL: indeterminate digest for existing ${IMAGE_NAME}:stable: ${prior_stable}" >&2
+              exit 1
+            fi
+          else
+            # Require structured OCI v2 404 + MANIFEST_UNKNOWN for the exact :stable tag.
+            repo_lower="${IMAGE_NAME#ghcr.io/}"
+            oci_token="$(curl -fsSL -u "${GITHUB_ACTOR}:${GH_TOKEN}" \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo_lower}:pull" | jq -r '.token // empty')"
+            if [[ -z "$oci_token" ]]; then
+              echo "FAIL: cannot verify prior ${IMAGE_NAME}:stable absence (token unavailable)" >&2
+              exit 1
+            fi
+            oci_status="$(curl -sS -o "$oci_body_file" -w '%{http_code}' \
+              -H "Authorization: Bearer ${oci_token}" \
+              -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${repo_lower}/manifests/stable")"
+            if [[ "$oci_status" == "404" ]] && jq -e '.errors | arrays | any(.code == "MANIFEST_UNKNOWN")' "$oci_body_file" >/dev/null 2>&1; then
+              prior_stable="none"
+            else
+              echo "FAIL: cannot prove prior ${IMAGE_NAME}:stable absence (HTTP ${oci_status}, inspect=$(cat "$prior_err_file"))" >&2
+              exit 1
+            fi
+          fi
+          echo "Prior :stable digest (for authorized recovery): ${prior_stable}"
+          {
+            echo "### Promotion Recovery Record"
+            echo "- Release tag: \`${RELEASE_TAG}\`"
+            echo "- Target digest: \`${IMAGE_DIGEST}\`"
+            echo "- Prior :stable digest: \`${prior_stable}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Publish :stable last and verify its digest and signature.
+          docker buildx imagetools create --prefer-index=false \
+            -t "${IMAGE_NAME}:stable" \
+            "$pinned"
+          stable_resolved="$(docker buildx imagetools inspect "${IMAGE_NAME}:stable" --format '{{.Manifest.Digest}}')"
+          if [[ "$stable_resolved" != "$IMAGE_DIGEST" ]]; then
+            echo "FAIL: promoted tag ${IMAGE_NAME}:stable resolved to ${stable_resolved}, expected ${IMAGE_DIGEST} (prior=${prior_stable}; recovery requires named human approval)" >&2
+            exit 1
+          fi
+          if ! cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity "$cert_identity" \
+            "${IMAGE_NAME}@${stable_resolved}" >/dev/null; then
+            echo "FAIL: cosign verification failed after promoting ${IMAGE_NAME}:stable (prior=${prior_stable}; recovery requires named human approval)" >&2
+            exit 1
+          fi
