@@ -374,6 +374,8 @@ MAX_MAP_CALLS = 10_000
 MAX_MAP_SCOPE_DEPTH = 64
 MAX_MAP_SUMMARY_BYTES = 64 * 1024
 MAX_MAP_DETAIL_BYTES = 512 * 1024
+MAX_MAP_CENSUS_BYTES = 512 * 1024
+MAX_MAP_CENSUS_PATHS = 2048
 
 
 def _call_hint(node: ast.AST) -> tuple[str, str | None]:
@@ -399,7 +401,14 @@ def _map_location(node: ast.AST) -> dict:
             "last_line": node.end_lineno, "last_column_byte": node.end_col_offset}
 
 
-def _map_file(source: dict, stage: str, budget: dict, *, detail: bool, symbol: str | None = None) -> dict:
+def _map_identity(domain: str, *parts) -> str:
+    """Versioned lexical identity, not a resolved runtime symbol."""
+    return hashlib.sha256(json.dumps([domain, *parts], ensure_ascii=True,
+                                     separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _map_file(source: dict, stage: str, budget: dict, *, detail: bool,
+              symbol: str | None = None, functions_only: bool = False) -> dict:
     """Inventory every syntax call once, under a nearest lexical declaration.
 
     This is not a bound Python call graph. Decorators/defaults/class bodies
@@ -409,6 +418,7 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool, symbol: s
     tree = ast.parse(source["text"], filename=source["path"])
     lines = source["text"].split("\n")
     definitions, calls = [], []
+    symbol_counts = Counter()
     functions = classes = expressions = 0
     selected_names = tuple(symbol.split(".")) if symbol is not None else None
     stack = [(tree, (), None)]
@@ -423,6 +433,7 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool, symbol: s
                 raise ValueError("system-map definition or lexical depth limit exceeded")
             names = (*names, node.name)
             qualified = ".".join(names)
+            symbol_counts[names] += 1
             if len(qualified.encode("utf-8")) > 512:
                 raise ValueError("system-map qualified symbol limit exceeded")
             owner = f"{node.lineno}:{node.col_offset}"
@@ -432,23 +443,29 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool, symbol: s
             else:
                 functions += 1
                 kind = "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function"
-            if detail and (selected_names is None or names == selected_names):
+            if (detail and (selected_names is None or names == selected_names)
+                    and (not functions_only or kind != "class")):
                 location = _map_location(node)
                 first, last = node.lineno, node.end_lineno
                 text = "\n".join(lines[first - 1:last]) + ("\n" if last < len(lines) else "")
+                statement_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 definitions.append({"location_id": owner, "symbol": qualified, "kind": kind,
-                                    **location, "statement_line_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                                    **location, "statement_line_sha256": statement_sha,
+                                    "definition_instance_id": _map_identity("python-declaration-instance-v1",
+                                        source["path"], source["commit"], source["blob"], source["sha256"],
+                                        qualified, kind, owner, node.end_lineno, node.end_col_offset, statement_sha),
+                                    "relationship": "DECLARED_IN_PINNED_FILE",
                                     "wiring": "UNVERIFIED", "test_linkage": "UNVERIFIED", "runtime": "UNVERIFIED"})
         if isinstance(node, ast.Call):
             budget["calls"] += 1
             if budget["calls"] > MAX_MAP_CALLS:
                 raise ValueError("system-map call expression limit exceeded")
             expressions += 1
-            if detail and (selected_names is None or names == selected_names):
+            if detail and not functions_only and (selected_names is None or names == selected_names):
                 kind, hint = _call_hint(node.func)
-                calls.append({"lexical_owner_location_id": owner, **_map_location(node),
-                              "callee_kind": kind, "callee_hint": hint, "target": None,
-                              "resolution": "UNRESOLVED"})
+                calls.append({"edge_kind": "LEXICAL_CALL_HINT", "lexical_owner_location_id": owner,
+                              **_map_location(node), "callee_kind": kind, "callee_hint": hint,
+                              "target": None, "resolution": "UNRESOLVED"})
         children = list(ast.iter_child_nodes(node))
         if budget["nodes"] + len(stack) + len(children) > MAX_MAP_AST_NODES:
             raise ValueError("system-map AST node limit exceeded")
@@ -457,10 +474,20 @@ def _map_file(source: dict, stage: str, budget: dict, *, detail: bool, symbol: s
            "stage": stage, "function_count": functions, "class_count": classes,
            "unresolved_call_count": expressions, "evidence": "SOURCE_PRESENT_NOT_WIRING_PROOF"}
     if detail:
-        if symbol is not None and len(definitions) != 1:
+        for definition in definitions:
+            names = tuple(definition["symbol"].split("."))
+            # A unique method declaration in duplicated class scopes is still
+            # ambiguous. Do not select or reuse a logical identity for it.
+            unique = all(symbol_counts[names[:i]] == 1 for i in range(1, len(names)+1))
+            definition["symbol_id"] = (_map_identity("python-lexical-symbol-v1", source["path"],
+                                                        definition["symbol"], definition["kind"]) if unique else None)
+            definition["identity_status"] = "UNIQUE_LEXICAL_DECLARATION" if unique else "AMBIGUOUS_LEXICAL_DECLARATION"
+        if symbol is not None and (len(definitions) != 1 or definitions[0]["symbol_id"] is None):
             raise ValueError("missing or ambiguous exact map symbol")
         key = lambda item: (item["first_line"], item["first_column_byte"], item["last_line"], item["last_column_byte"])
-        row.update(definitions=sorted(definitions, key=key), unresolved_edges=sorted(calls, key=key))
+        row["definitions"] = sorted(definitions, key=key)
+        if not functions_only:
+            row["unresolved_edges"] = sorted(calls, key=key)
     return row
 
 
@@ -584,10 +611,13 @@ def nominate_lexical_tests(snapshot, path, symbol):
     return [(test_path, name) for name in hits], [(test_path, name) for name in ambiguous]
 
 
-def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool, symbol: str | None = None) -> dict:
+def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool,
+                symbol: str | None = None, functions_only: bool = False) -> dict:
     """Private fixed-scope helper; no user-controlled filesystem scan."""
     known = {stage: (title, purpose) for stage, title, purpose, _ in STUDIO_PIPELINE}
-    if type(detail) is not bool or not 1 <= len(stage_paths) <= PinnedSnapshot.MAX_FILES:
+    if (type(detail) is not bool or type(functions_only) is not bool
+            or (functions_only and (not detail or symbol is not None))
+            or not 1 <= len(stage_paths) <= PinnedSnapshot.MAX_FILES):
         raise ValueError("system-map scope limit")
     if symbol is not None and (not detail or len(stage_paths) != 1 or type(symbol) is not str
             or len(symbol) > 512 or len(symbol.encode("utf-8")) > 512 or not all(part.isidentifier() for part in symbol.split("."))):
@@ -600,7 +630,8 @@ def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool, sy
         raise ValueError("unsupported system-map source")
     snapshot = PinnedSnapshot(cto, revision)
     budget = {"nodes": 0, "definitions": 0, "calls": 0}
-    files = [_map_file(snapshot.read(path), stage, budget, detail=detail, symbol=symbol) for stage, path in stage_paths]
+    files = [_map_file(snapshot.read(path), stage, budget, detail=detail, symbol=symbol,
+                       functions_only=functions_only) for stage, path in stage_paths]
     stages = []
     for id_, (title, purpose) in known.items():
         rows = [row for row in files if row["stage"] == id_]
@@ -616,6 +647,25 @@ def _system_map(cto: CTO, revision: str, stage_paths: tuple, *, detail: bool, sy
                          "classes": sum(row["class_count"] for row in files), "unresolved_call_expressions": budget["calls"]},
               "dependency_completeness": "UNKNOWN", "wiring_verified": False, "test_linkage_verified": False,
               "runtime_verified": False, "authorizes_dispatch": False, "release_evidence": False}
+    named_count = sum(d["kind"] != "class" for row in files for d in row.get("definitions", ()))
+    expected_paths = {path for _, _, _, paths in STUDIO_PIPELINE for path in paths}
+    result["function_registry"] = {
+        "scope": "NAMED_PYTHON_AST_FUNCTION_DECLARATIONS_ONLY",
+        "catalog_paths": len(expected_paths), "selected_paths": len(files),
+        "catalog_selection": "ALL_FIXED_CATALOG" if set(paths) == expected_paths else "PARTIAL_SELECTION",
+        "declarations": ("EXACT_SYMBOL_ONLY" if symbol is not None else
+                         "ALL_SELECTED_NAMED_FUNCTIONS" if detail else "COUNTS_ONLY"),
+        "function_records_emitted": named_count,
+        "repository_pipeline_completeness": "UNKNOWN_FIXED_CATALOG_ONLY",
+        "dynamic_generated_functions": "UNKNOWN",
+        "identity_scheme": "PATH_QUALIFIED_KIND_LEXICAL_V1; INSTANCE_REVISION_BLOB_SPAN_V1",
+        "typed_edges": "OMITTED_FUNCTION_ONLY" if functions_only else
+                       "LEXICAL_CALL_HINTS_UNRESOLVED" if detail else "COUNTS_ONLY",
+    }
+    if detail and symbol is None and named_count != result["counts"]["functions"]:
+        raise ValueError("incomplete function registration for selected pinned sources")
+    if functions_only:
+        result["scope"] = "PINNED_PYTHON_FUNCTION_REGISTRY_ONLY"
     if symbol is not None:
         result.update(scope="PINNED_PYTHON_EXACT_SYMBOL_ONLY", symbol=symbol,
                       counts_scope="FILE_TOTALS", edges_scope="NEAREST_LEXICAL_DECLARATION_ONLY")
@@ -744,6 +794,10 @@ def _cross_system_map(cto: CTO, revision: str, family: str, *, stage: str | None
                          "matched_records": sum(row["matched_record_count"] for row in files), "functions": None,
                          "classes": None, "unresolved_call_expressions": None},
               "typescript_coverage": "NOT_IN_REVIEWED_CATALOG" if family == "studio-js" else None,
+              "function_registry": {"scope": "MANIFEST_AND_TEXT_ANCHORS_ONLY",
+                                    "catalog_paths": len(CROSS_MAP_CATALOG[family]), "selected_paths": len(files),
+                                    "declarations": "UNKNOWN_LANGUAGE_UNPARSED", "function_records_emitted": None,
+                                    "repository_pipeline_completeness": "UNKNOWN_FIXED_CATALOG_ONLY"},
               "dependency_completeness": "UNKNOWN", "syntax_verified": False, "wiring_verified": False,
               "test_linkage_verified": False, "runtime_verified": False, "authorizes_dispatch": False, "release_evidence": False}
     if len(_encode(result).encode("utf-8")) + 1 > (MAX_MAP_DETAIL_BYTES if detail else MAX_MAP_SUMMARY_BYTES):
@@ -751,12 +805,64 @@ def _cross_system_map(cto: CTO, revision: str, family: str, *, stage: str | None
     return result
 
 
+def studio_map_coverage(cto: CTO, revision: str) -> dict:
+    """One fixed Git tree metadata census; unknown files never auto-classify."""
+    snapshot = PinnedSnapshot(cto, revision)
+    raw = cto._git("--no-replace-objects", "ls-tree", "-r", "-z", snapshot.revision,
+                   "--", "scripts", "tools/ai_forge")
+    if len(raw) > MAX_MAP_CENSUS_BYTES or (raw and not raw.endswith(b"\0")):
+        raise ValueError("map coverage tree limit or invalid terminator")
+    entries = raw[:-1].split(b"\0") if raw else []
+    if len(entries) > MAX_MAP_CENSUS_PATHS:
+        raise ValueError("map coverage tree path limit")
+    catalog = {path: stage for stage, _, _, paths in STUDIO_PIPELINE for path in paths}
+    seen, seen_catalog, rows = set(), set(), []
+    for entry in entries:
+        try:
+            meta, name = entry.split(b"\t", 1)
+            mode, kind, oid = meta.decode("ascii").split()
+            path = name.decode("utf-8")
+        except (ValueError, UnicodeError):
+            raise ValueError("invalid map coverage tree entry") from None
+        if (not SAFE_PATH.fullmatch(path) or not path.startswith(("scripts/", "tools/ai_forge/"))
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or not EXACT_REVISION.fullmatch(oid) or path.casefold() in seen):
+            raise ValueError("invalid or duplicate map coverage path")
+        seen.add(path.casefold())
+        if not path.casefold().endswith(".py"):
+            continue
+        regular = mode in ("100644", "100755") and kind == "blob" and path.endswith(".py")
+        stage = catalog.get(path) if regular else None
+        if stage is not None:
+            seen_catalog.add(path)
+        rows.append({"path": path, "blob": oid, "stage": stage,
+                     "status": ("REVIEWED_CATALOG_PATH" if stage is not None else
+                                "UNCLASSIFIED_TRACKED_PYTHON" if regular else "UNSUPPORTED_TRACKED_PYTHON")})
+    counts = dict(catalog_paths=len(catalog), reviewed_catalog_present=len(seen_catalog),
+                  tracked_python_paths=len(rows),
+                  unclassified_paths=sum(r["status"] == "UNCLASSIFIED_TRACKED_PYTHON" for r in rows),
+                  unsupported_paths=sum(r["status"] == "UNSUPPORTED_TRACKED_PYTHON" for r in rows))
+    result = {"schema_version": 1, "scope": "PINNED_TRACKED_PYTHON_PATH_CENSUS_ONLY",
+              "revision": revision, "roots": ["scripts", "tools/ai_forge"], "counts": counts,
+              "missing_catalog_paths": sorted(set(catalog) - seen_catalog),
+              "paths": sorted(rows, key=lambda row: row["path"]),
+              "pipeline_membership": "UNKNOWN_FOR_UNCLASSIFIED_PATHS", "function_completeness": "UNKNOWN",
+              "dependency_completeness": "UNKNOWN", "runtime_verified": False,
+              "authorizes_dispatch": False, "release_evidence": False}
+    if len(_encode(result).encode("utf-8")) + 1 > MAX_MAP_CENSUS_BYTES:
+        raise ValueError("map coverage output limit")
+    return result
+
+
 def studio_system_map(cto: CTO, revision: str, *, stage: str | None = None,
                       path: str | None = None, detail: bool = False, family: str = "python",
-                      symbol: str | None = None) -> dict:
+                      symbol: str | None = None, functions_only: bool = False) -> dict:
     """Bounded summary; exact stage or fixed path detail on request."""
-    if type(detail) is not bool or (stage is not None and stage not in {row[0] for row in STUDIO_PIPELINE}):
+    if (type(detail) is not bool or type(functions_only) is not bool
+            or (stage is not None and stage not in {row[0] for row in STUDIO_PIPELINE})):
         raise ValueError("unknown system-map stage")
+    if functions_only and (family != "python" or detail or symbol is not None):
+        raise ValueError("function registry requires Python without detail or symbol selector")
     if family not in MAP_FAMILIES:
         raise ValueError("unknown system-map family")
     if symbol is not None and (family != "python" or path is None or detail):
@@ -774,6 +880,8 @@ def studio_system_map(cto: CTO, revision: str, *, stage: str | None = None,
         raise ValueError("system-map detail requires one exact stage or path")
     if symbol is not None:
         return _system_map(cto, revision, selected, detail=True, symbol=symbol)
+    if functions_only:
+        return _system_map(cto, revision, selected, detail=True, functions_only=True)
     return _system_map(cto, revision, selected, detail=detail)
 
 
@@ -787,6 +895,8 @@ def main(argv=None) -> int:
     parser.add_argument("--map-stage", choices=[row[0] for row in STUDIO_PIPELINE])
     parser.add_argument("--map-path", help="One exact path from the fixed source catalog")
     parser.add_argument("--map-detail", action="store_true", help="One exact stage or path, definition/unknown-call details")
+    parser.add_argument("--map-functions", action="store_true", help="Bounded Python named-function registry; no call or runtime claims")
+    parser.add_argument("--map-coverage", action="store_true", help="Fixed pinned Python path census; report unclassified files")
     parser.add_argument("--map-symbol", help="One exact qualified Python definition with --map-path; nearest lexical call hints only")
     parser.add_argument("--emit-capsule", action="store_true", help="Print source in local output only")
     parser.add_argument("--expand-candidates", action="store_true",
@@ -796,12 +906,20 @@ def main(argv=None) -> int:
         if args.ticket_id is not None or args.symbol or args.emit_capsule or args.expand_candidates:
             parser.error("--system-map is separate from task retrieval")
         try:
-            result = studio_system_map(CTO(ROOT), args.revision, stage=args.map_stage, path=args.map_path, detail=args.map_detail, family=args.map_family or "python", symbol=args.map_symbol)
+            if args.map_coverage:
+                if (args.map_family is not None or args.map_stage is not None or args.map_path is not None
+                        or args.map_detail or args.map_functions or args.map_symbol is not None):
+                    parser.error("--map-coverage is a standalone fixed Python path census")
+                result = studio_map_coverage(CTO(ROOT), args.revision)
+            else:
+                result = studio_system_map(CTO(ROOT), args.revision, stage=args.map_stage, path=args.map_path,
+                                           detail=args.map_detail, family=args.map_family or "python",
+                                           symbol=args.map_symbol, functions_only=args.map_functions)
         except (OSError, ValueError, SyntaxError, RecursionError, CTOError) as error:
             parser.error(str(error))
         sys.stdout.buffer.write((_encode(result) + "\n").encode("utf-8"))
         return 0  # Successful source inventory only, never dispatch or release.
-    if args.map_family is not None or args.map_stage is not None or args.map_path is not None or args.map_detail or args.map_symbol is not None or args.ticket_id is None or not args.symbol:
+    if args.map_family is not None or args.map_stage is not None or args.map_path is not None or args.map_detail or args.map_functions or args.map_coverage or args.map_symbol is not None or args.ticket_id is None or not args.symbol:
         parser.error("require --ticket-id and --symbol for task retrieval, or --system-map")
     cto = CTO(ROOT)
     snapshot = PinnedSnapshot(cto, args.revision)

@@ -156,6 +156,42 @@ _PREVENTION_RULES = (
      "V8 offline mount diagnostic stopped at Ubuntu signature verifier (L145)",
      ("python", "-B", "-m", "unittest",
       "scripts.test_eaa_signature_preflight.SignaturePreflightTests", "-v")),
+    # L146 has no executable suggested check: its actual complete closure
+    # requires independent native provenance. Select only by explicit ID.
+    ("host_dependency_closure", frozenset(), "L146",
+     "Signature-only dependency contract incompletely carried forward into proposed stage (source review, no launch)",
+     "Signature-only dependency contract incompletely carried forward into proposed stage (L146, SOURCE_REVIEW)",
+     ()),
+    ("host_parent_envelope", frozenset({"argv", "opt-in", "handoff", "powershell", "ps5.1", "ps5", "parent-invocation", "qemu", "mount"}), "L147",
+     "Native R2 parent launch supplied incomplete exact invocation envelope",
+     "Native R2 parent launch supplied incomplete exact invocation envelope (L147)",
+     ("python", "-B", "-m", "unittest", "scripts.test_eaa_parent_invocation.ParentInvocationTests", "-v")),
+    ("host_ps51_pin_shape", frozenset({"ps5.1", "ps5", "powershell", "pin-inventory", "shutdown", "quiet", "process-pins"}), "L148",
+     "PS5.1 quiet shutdown process inventory array cardinality mismatch",
+     "PS5.1 quiet shutdown process inventory array cardinality mismatch (L148)",
+     ("python", "-B", "-m", "unittest", "scripts.test_eaa_parent_invocation.PinInventoryTests", "-v")),
+    ("host_retained_shutdown", frozenset({"shutdown", "quiet", "process-identity", "retained-process", "closure", "powershell", "ps5.1"}), "L149",
+     "Quiet shutdown V2 partially closed approved processes before identity mismatch",
+     "Quiet shutdown V2 partially closed approved processes before identity mismatch (L149)",
+     ("python", "-B", "-m", "unittest", "scripts.test_eaa_parent_invocation.ShutdownPreflightTests", "-v")),
+    ("opencode_provider_request_budget", frozenset({"provider-request-budget", "provider-attempts", "prompt-steps"}),
+     "L150",
+     "Prompt step count does not establish provider request budget (source review)",
+     "Prompt step count does not establish provider request budget (L150, SOURCE_REVIEW)",
+     ("python", "-B", "-m", "unittest",
+      "tools.ai_forge.tests.test_eaa_opencode_mock_wire.OfferOnlyTests.test_preprompt_invalid_and_late_requests_consume_attempt",
+      "tools.ai_forge.tests.test_eaa_opencode_mock_wire.OfferOnlyTests.test_request_budget_does_not_infer_live_provider_calls",
+      "tools.ai_forge.tests.test_eaa_opencode_mock_wire.OfferOnlyTests.test_live_request_budget_projection_is_always_non_authorizing",
+      "tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_extra_connection_diagnostic_does_not_claim_provider_attempt_count",
+      "tools.ai_forge.tests.test_eaa_opencode_offer_guest.OfferControllerTests.test_late_extra_request_retains_budget_diagnostic")),
+    ("review_patch_byte_preflight", frozenset({"crlf", "mixed-hunks", "patch-transport", "byte-preflight"}), "L151",
+     "Combined review candidate failed Git byte policy and mixed-hunk patch replay",
+     "Review patch byte transport and checkout CRLF drift (L151)",
+     ("python", "-B", "scripts/validate.py", "--byte-preflight")),
+    ("quiet_host_readiness", frozenset({"quiet", "quiet-readiness", "quiet-host", "pre-approval-census"}), "L152",
+     "Quiet R2 native preflight consumed owner interaction before detecting extra candidate process",
+     "R2 quiet preflight repeated process census HOLD after owner approval (L152)",
+     ("python", "-B", "-m", "unittest", "scripts.test_eaa_parent_invocation.QuietHostReadinessTests", "-v")),
     ("optimization_catalog", frozenset({"optimization", "opt", "catalog"}), "L141",
      "Catalog design mistaken for implementation evidence",
      "Optimization catalog could imply client implementation where no wiring was found",
@@ -167,8 +203,20 @@ _L145_TEST_SOURCE = "scripts/test_eaa_signature_preflight.py"
 _L145_IMPLEMENTATION_SOURCE = "scripts/eaa_signature_preflight.py"
 _L145_RULE_SOURCE = "tools/ai_forge/cto/core.py"
 
+# Fixed check-source metadata, not a second registry of executable commands.
+_PARENT_TEST_SOURCE = "scripts/test_eaa_parent_invocation.py"
+_PARENT_IMPLEMENTATION_SOURCE = "scripts/eaa_parent_invocation.py"
+_PARENT_TEST_TARGETS = {
+    "host_parent_envelope": "ParentInvocationTests",
+    "host_ps51_pin_shape": "PinInventoryTests",
+    "host_retained_shutdown": "ShutdownPreflightTests",
+    "quiet_host_readiness": "QuietHostReadinessTests",
+}
+_PARENT_KEYWORDS = frozenset().union(*(keywords for check_id, keywords, *_ in _PREVENTION_RULES
+                                      if check_id in _PARENT_TEST_TARGETS))
 
-def _l145_test_target_present(source: str) -> bool:
+
+def _fixed_test_target_present(source: str, class_name: str) -> bool:
     """Static fixed-class check, never import or execute the test source."""
     import ast
     if type(source) is not str or not 1 <= len(source) <= 1024 * 1024:
@@ -176,7 +224,7 @@ def _l145_test_target_present(source: str) -> bool:
     try:
         tree = ast.parse(source)
         classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
-                   and node.name == "SignaturePreflightTests"]
+                   and node.name == class_name]
         if len(classes) != 1:
             return False
         methods = [node.name for node in classes[0].body if isinstance(node, ast.FunctionDef)
@@ -186,9 +234,44 @@ def _l145_test_target_present(source: str) -> bool:
         return False
 
 
+_REQUEST_BUDGET_CHECK_ID = "opencode_provider_request_budget"
+_REQUEST_BUDGET_TEST_TARGETS = {
+    "tools/ai_forge/tests/test_eaa_opencode_mock_wire.py": (
+        "OfferOnlyTests", ("test_preprompt_invalid_and_late_requests_consume_attempt",
+                           "test_request_budget_does_not_infer_live_provider_calls",
+                           "test_live_request_budget_projection_is_always_non_authorizing")),
+    "tools/ai_forge/tests/test_eaa_opencode_offer_guest.py": (
+        "OfferControllerTests", ("test_extra_connection_diagnostic_does_not_claim_provider_attempt_count",
+                                  "test_late_extra_request_retains_budget_diagnostic")),
+}
+_REQUEST_BUDGET_SOURCES = (*_REQUEST_BUDGET_TEST_TARGETS,
+                           "tools/ai_forge/provider_quota.py", _L145_RULE_SOURCE)
+
+
+def _fixed_named_test_targets_present(source: str, class_name: str,
+                                      method_names: tuple[str, ...]) -> bool:
+    """Check exact statically named tests; do not import tests or execute them."""
+    import ast
+    if type(source) is not str or not 1 <= len(source) <= 1024 * 1024:
+        return False
+    try:
+        tree = ast.parse(source)
+        classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
+                   and node.name == class_name]
+        if len(classes) != 1:
+            return False
+        methods = [node.name for node in classes[0].body if isinstance(node, ast.FunctionDef)]
+        return all(methods.count(name) == 1 for name in method_names)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+
+
 def _prevention_checks(tokens: set[str], ledger: str, lessons: str, *,
                        l145_test_source: str = "", l145_implementation_source: str = "",
-                       l145_rule_source: str = "") -> list[dict[str, Any]]:
+                       l145_rule_source: str = "", parent_test_source: str = "",
+                       parent_implementation_source: str = "", parent_rule_source: str = "",
+                       required_check_ids: frozenset[str] | None = None,
+                       request_budget_sources: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Pure fixed check suggestions; no input text is executed or echoed."""
     def unique_fields(pairs):
         row = {}
@@ -245,7 +328,8 @@ def _prevention_checks(tokens: set[str], ledger: str, lessons: str, *,
                      for path, text in (("knowledge/lessons.jsonl", lessons), ("docs/ERROR_LEDGER.md", ledger))}
     result = []
     for check_id, keywords, lesson_id, signature, issue, argv in _PREVENTION_RULES:
-        if not tokens.intersection(keywords):
+        if (check_id not in required_check_ids if required_check_ids is not None
+                else not tokens.intersection(keywords)):
             continue
         source = rows.get(lesson_id, [])
         ledger_lines = issues.get(issue, [])
@@ -263,17 +347,23 @@ def _prevention_checks(tokens: set[str], ledger: str, lessons: str, *,
                           f"docs/ERROR_LEDGER.md:{ledger_lines[0][0]}"] if linked else [],
             "dispatch_allowed": False,
         }
-        if check_id == "host_signature_preflight":
-            # All five fixed source identities are advisory. Changing
-            # any one invalidates a prior correlation digest; this does not
-            # prove that loaded code or a native environment matches it.
+        if check_id == "host_signature_preflight" or check_id in _PARENT_TEST_TARGETS:
+            # All five fixed source identities remain advisory. Any change
+            # invalidates correlation; it does not prove a native environment.
             def digest_text(text):
                 return (hashlib.sha256(text.encode("utf-8")).hexdigest()
                         if type(text) is str and 1 <= len(text) <= 1024 * 1024 else None)
-            target_present = _l145_test_target_present(l145_test_source)
-            for path, text in ((_L145_TEST_SOURCE, l145_test_source),
-                               (_L145_IMPLEMENTATION_SOURCE, l145_implementation_source),
-                               (_L145_RULE_SOURCE, l145_rule_source)):
+            if check_id == "host_signature_preflight":
+                target_present = _fixed_test_target_present(l145_test_source, "SignaturePreflightTests")
+                bound_sources = ((_L145_TEST_SOURCE, l145_test_source),
+                                 (_L145_IMPLEMENTATION_SOURCE, l145_implementation_source),
+                                 (_L145_RULE_SOURCE, l145_rule_source))
+            else:
+                target_present = _fixed_test_target_present(parent_test_source, _PARENT_TEST_TARGETS[check_id])
+                bound_sources = ((_PARENT_TEST_SOURCE, parent_test_source),
+                                 (_PARENT_IMPLEMENTATION_SOURCE, parent_implementation_source),
+                                 (_L145_RULE_SOURCE, parent_rule_source))
+            for path, text in bound_sources:
                 check["source_sha256"][path] = digest_text(text)
             check["test_source_status"] = (
                 "PRESENT_UNVERIFIED" if target_present else "UNKNOWN")
@@ -282,8 +372,137 @@ def _prevention_checks(tokens: set[str], ledger: str, lessons: str, *,
                     "sources": check["source_sha256"]}, sort_keys=True,
                     separators=(",", ":")).encode("utf-8")).hexdigest()
                 if linked and target_present and all(check["source_sha256"].values()) else None)
+        if check_id == _REQUEST_BUDGET_CHECK_ID:
+            supplied = request_budget_sources or {}
+            for path in _REQUEST_BUDGET_SOURCES:
+                text = supplied.get(path)
+                check["source_sha256"][path] = (
+                    hashlib.sha256(text.encode("utf-8")).hexdigest()
+                    if type(text) is str and 1 <= len(text) <= 1024 * 1024 else None)
+            target_present = all(
+                _fixed_named_test_targets_present(supplied.get(path, ""), cls, methods)
+                for path, (cls, methods) in _REQUEST_BUDGET_TEST_TARGETS.items())
+            check["test_source_status"] = "PRESENT_UNVERIFIED" if target_present else "UNKNOWN"
+            check["check_identity_sha256"] = (
+                hashlib.sha256(json.dumps({"check": check_id, "argv": argv,
+                    "sources": check["source_sha256"]}, sort_keys=True,
+                    separators=(",", ":")).encode("utf-8")).hexdigest()
+                if linked and target_present and all(check["source_sha256"].values()) else None)
         result.append(check)
     return result
+
+
+# Controller-selected operation identity, never objective keywords. L146 is
+# separately correlated as complete dependency closure, not a source-test PASS.
+_RETRY_SCOPES = {
+    "native_r2_parent": ("host_signature_preflight", "host_parent_envelope"),
+    "quiet_native_r2_parent": ("host_signature_preflight", "host_parent_envelope",
+                               "host_ps51_pin_shape", "host_retained_shutdown"),
+    "f11_dependency_only": ("host_signature_preflight", "host_parent_envelope"),
+}
+_RETRY_LESSONS = {"host_signature_preflight": "L145", "host_parent_envelope": "L147",
+                  "host_ps51_pin_shape": "L148", "host_retained_shutdown": "L149"}
+
+
+def _retry_require(ok: bool, why: str) -> None:
+    if not ok:
+        raise ValueError(why)
+
+
+def _retry_pin(value: Any) -> bool:
+    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None and value != "0"*64
+
+
+def _retry_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest()
+
+
+def _retry_closure(rows: Any) -> dict[str, Any]:
+    _retry_require(type(rows) is list and 0 < len(rows) <= 256, "closure row bounds")
+    result = {}
+    for row in rows:
+        _retry_require(type(row) is dict and set(row) == {"path", "identity_sha256", "content_sha256"}
+                       and type(row["path"]) is str and 0 < len(row["path"]) <= 1024
+                       and "\x00" not in row["path"] and _retry_pin(row["identity_sha256"])
+                       and _retry_pin(row["content_sha256"]), "closure row schema")
+        key = row["path"].casefold()
+        _retry_require(key not in result, "duplicate closure path")
+        result[key] = row
+    return result
+
+
+def _retry_plan(plan: Any) -> tuple[str, ...]:
+    _retry_require(type(plan) is dict and set(plan) == {"scope", "run_id", "plan_sha256", "source_head"}
+                   and type(plan["scope"]) is str and plan["scope"] in _RETRY_SCOPES
+                   and type(plan["run_id"]) is str and re.fullmatch("[0-9a-f]{32}", plan["run_id"])
+                   and plan["run_id"] != "0"*32 and _retry_pin(plan["plan_sha256"])
+                   and type(plan["source_head"]) is str
+                   and re.fullmatch("[0-9a-f]{40}", plan["source_head"])
+                   and plan["source_head"] != "0"*40, "exact retry plan")
+    return _RETRY_SCOPES[plan["scope"]]
+
+
+def _bind_retry_source(plan: dict[str, Any], checks: list[dict[str, Any]],
+                       expected_closure: list[dict[str, Any]], observed_closure: list[dict[str, Any]],
+                       receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Advisory correlation only. Equality of supplied rows is not evidence
+    of native closure completeness or independently observed execution."""
+    ids = _retry_plan(plan)
+    _retry_require(type(checks) is list and len(checks) == len(ids)+1, "required check cardinality")
+    required = {}
+    dependency_check = None
+    for row in checks:
+        _retry_require(type(row) is dict and type(row.get("check_id")) is str,
+                       "prevention identity schema")
+        cid = row["check_id"]
+        if cid == "host_dependency_closure":
+            _retry_require(dependency_check is None and row.get("lesson_id") == "L146"
+                           and row.get("status") == "NOT_RUN"
+                           and row.get("source_status") == "HISTORICAL_MATCH"
+                           and row.get("suggested_argv") == []
+                           and row.get("dispatch_allowed") is False
+                           and type(row.get("source_sha256")) is dict
+                           and set(row["source_sha256"]) == {"docs/ERROR_LEDGER.md", "knowledge/lessons.jsonl"}
+                           and all(_retry_pin(pin) for pin in row["source_sha256"].values()),
+                           "L146 historical source link missing or duplicate")
+            dependency_check = _retry_digest({"check": cid, "sources": row["source_sha256"]})
+            continue
+        _retry_require(cid in ids and cid not in required, "duplicate or unknown prevention identity")
+        _retry_require(row.get("lesson_id") == _RETRY_LESSONS[cid]
+                       and row.get("source_status") == "HISTORICAL_MATCH"
+                       and row.get("test_source_status") == "PRESENT_UNVERIFIED"
+                       and row.get("status") == "NOT_RUN" and row.get("dispatch_allowed") is False
+                       and _retry_pin(row.get("check_identity_sha256")),
+                       "required historical check not current: " + cid)
+        required[cid] = row["check_identity_sha256"]
+    _retry_require(set(required) == set(ids) and dependency_check is not None, "required checks missing")
+    em, om = _retry_closure(expected_closure), _retry_closure(observed_closure)
+    _retry_require(em == om, "L146 complete dependency identity mismatch")
+    closure = _retry_digest([em[k] for k in sorted(em)])
+    task = _retry_digest({"plan": plan, "checks": required, "closure_sha256": closure,
+                          "dependency_check_identity": dependency_check})
+    _retry_require(type(receipts) is list and len(receipts) <= len(ids), "receipt cardinality")
+    seen = set()
+    for receipt in receipts:
+        _retry_require(type(receipt) is dict and set(receipt) == {
+            "check_id", "check_identity_sha256", "task_sha256", "test_result", "evidence_maturity"}
+            and type(receipt["check_id"]) is str and receipt["check_id"] in required
+            and receipt["check_id"] not in seen
+            and receipt["check_identity_sha256"] == required[receipt["check_id"]]
+            and receipt["task_sha256"] == task and receipt["test_result"] == "PASS"
+            and receipt["evidence_maturity"] == "SOURCE_ONLY_ASSERTED",
+            "stale/mismatched/non-source receipt")
+        seen.add(receipt["check_id"])
+    missing = sorted(set(ids) - seen)
+    return {"scope": "source_only_retry_correlation", "task_sha256": task,
+            "closure_sha256": closure, "required_check_ids": list(ids),
+            "required_lesson_ids": sorted({"L146", *(_RETRY_LESSONS[cid] for cid in ids)}),
+            "check_identities": required, "dependency_check_identity_sha256": dependency_check,
+            "missing_source_receipts": missing,
+            "all_source_receipts_asserted": not missing,
+            "native_authenticated": False, "authorizes_close": False,
+            "authorizes_launch": False, "dispatch_allowed": False, "decision": "HOLD"}
 
 
 class CTOError(Exception):
@@ -598,6 +817,62 @@ class CTO:
         except (OSError, UnicodeError, ValueError):
             return ""
 
+    def prevention_for_check_id(self, check_id: str, *,
+                                expected_identity_sha256: str | None = None) -> dict[str, Any]:
+        """Resolve an exact existing prevention rule; no arbitrary commands,
+        files or execution. Unknown rule IDs are errors, never keyword fallback."""
+        if type(check_id) is not str or sum(row[0] == check_id for row in _PREVENTION_RULES) != 1:
+            raise ValueError("unknown or duplicate prevention check ID")
+        signature = check_id == "host_signature_preflight"
+        parent = check_id in _PARENT_TEST_TARGETS
+        rule = self._prevention_source(_L145_RULE_SOURCE) if signature or parent else ""
+        checks = _prevention_checks(
+            set(), self._prevention_source("docs/ERROR_LEDGER.md"),
+            self._prevention_source("knowledge/lessons.jsonl"),
+            l145_test_source=self._prevention_source(_L145_TEST_SOURCE) if signature else "",
+            l145_implementation_source=self._prevention_source(_L145_IMPLEMENTATION_SOURCE) if signature else "",
+            l145_rule_source=rule if signature else "",
+            parent_test_source=self._prevention_source(_PARENT_TEST_SOURCE) if parent else "",
+            parent_implementation_source=self._prevention_source(_PARENT_IMPLEMENTATION_SOURCE) if parent else "",
+            parent_rule_source=rule if parent else "",
+            required_check_ids=frozenset({check_id}),
+            request_budget_sources={path: self._prevention_source(path) for path in _REQUEST_BUDGET_SOURCES}
+                if check_id == _REQUEST_BUDGET_CHECK_ID else None)
+        if len(checks) != 1 or checks[0]["check_id"] != check_id:
+            raise ValueError("exact prevention identity unavailable")
+        if expected_identity_sha256 is not None and (
+                not _retry_pin(expected_identity_sha256)
+                or checks[0].get("check_identity_sha256") != expected_identity_sha256):
+            raise ValueError("source prevention identity changed or unavailable")
+        return checks[0]
+
+    def retry_prevention_binding(self, plan: dict[str, Any], *,
+                                 expected_closure: list[dict[str, Any]],
+                                 observed_closure: list[dict[str, Any]],
+                                 receipts: list[dict[str, Any]]) -> dict[str, Any]:
+        """Read exact fixed evidence sources for a controller-selected retry.
+        This seam never executes tests or admits workloads. The controller must
+        authenticate the complete closure, plan and native receipts separately.
+        """
+        ids = frozenset((*_retry_plan(plan), "host_dependency_closure"))
+        top = os.fsdecode(self._git("rev-parse", "--show-toplevel").strip())
+        _retry_require(pathlib.Path(top).resolve() == self.repo_root, "retry root mismatch")
+        before = self._git("rev-parse", "HEAD").decode("ascii").strip()
+        _retry_require(before == plan["source_head"], "retry source HEAD changed")
+        rule = self._prevention_source(_L145_RULE_SOURCE)
+        checks = _prevention_checks(
+            set(), self._prevention_source("docs/ERROR_LEDGER.md"),
+            self._prevention_source("knowledge/lessons.jsonl"),
+            l145_test_source=self._prevention_source(_L145_TEST_SOURCE),
+            l145_implementation_source=self._prevention_source(_L145_IMPLEMENTATION_SOURCE),
+            l145_rule_source=rule,
+            parent_test_source=self._prevention_source(_PARENT_TEST_SOURCE),
+            parent_implementation_source=self._prevention_source(_PARENT_IMPLEMENTATION_SOURCE),
+            parent_rule_source=rule, required_check_ids=ids)
+        _retry_require(self._git("rev-parse", "HEAD").decode("ascii").strip() == before,
+                       "retry source HEAD changed")
+        return _bind_retry_source(plan, checks, expected_closure, observed_closure, receipts)
+
     def _build_scoped_onboarding(self, objective: str) -> dict[str, Any]:
         tokens = _tokenize_objective(objective)
         matched_topics: list[str] = []
@@ -634,7 +909,16 @@ class CTO:
                 l145_implementation_source=self._prevention_source(_L145_IMPLEMENTATION_SOURCE)
                 if tokens.intersection(_L145_KEYWORDS) else "",
                 l145_rule_source=self._prevention_source(_L145_RULE_SOURCE)
-                if tokens.intersection(_L145_KEYWORDS) else ""),
+                if tokens.intersection(_L145_KEYWORDS) else "",
+                parent_test_source=self._prevention_source(_PARENT_TEST_SOURCE)
+                if tokens.intersection(_PARENT_KEYWORDS) else "",
+                parent_implementation_source=self._prevention_source(_PARENT_IMPLEMENTATION_SOURCE)
+                if tokens.intersection(_PARENT_KEYWORDS) else "",
+                parent_rule_source=self._prevention_source(_L145_RULE_SOURCE)
+                if tokens.intersection(_PARENT_KEYWORDS) else "",
+                request_budget_sources={path: self._prevention_source(path) for path in _REQUEST_BUDGET_SOURCES}
+                if tokens.intersection(next(row[1] for row in _PREVENTION_RULES
+                                            if row[0] == _REQUEST_BUDGET_CHECK_ID)) else None),
         }
 
     def task_briefing(

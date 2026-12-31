@@ -26,7 +26,7 @@ from tools.ai_forge.tests import test_eaa_native_write_scope as write_scope
 from tools.ai_forge.tests.test_eaa_opencode_native import _frame, _result, _wire, staged_requests
 from tools.ai_forge.tests.test_eaa_opencode_mock_wire import (
     DONE, FIXTURE_KEY, MAX_BODY, MAX_HEADER_BYTES, MAX_OUTPUT, MODEL_ID, PROMPT,
-    OfferOnlyMockWire,
+    OfferOnlyMockWire, project_request_budget,
 )
 
 OPT_IN = native.OFFER_OPT_IN
@@ -304,6 +304,44 @@ def _peak_diagnostic(cg):
     except (OSError,ValueError,TypeError):
         return None
 
+def _listener_budget_diagnostic(server):
+    """Bounded local observations only, never infer provider calls from connections."""
+    with server._lock:
+        connections, failed = server._connections, server._failed
+        # Both lock acquisitions follow the same order as arm().
+        try:
+            wire_budget=server.wire.budget_diagnostic()
+        except (AttributeError, RuntimeError, ValueError, TypeError):
+            wire_budget=None
+    if type(connections) is not int or not 0 <= connections <= 2**53-1:
+        connections=None
+    if type(wire_budget) is not dict:
+        wire_budget=None
+    return {'synthetic_connections':connections,
+            'synthetic_listener_failed':failed if type(failed) is bool else None,
+            'synthetic_connection_budget_status':(
+              "EXTRA_CONNECTION" if connections is not None and connections > 1
+              else "INCOMPLETE_OR_SINGLE_CONNECTION"),
+            'synthetic_wire_budget':wire_budget,
+            'provider_request_budget':project_request_budget(request_limit=1)}
+
+
+def _checked_listener_receipt(server):
+    # A late auxiliary request/retry can invalidate an otherwise valid ACP
+    # completion. Keep the bounded count even when the final receipt fails.
+    try:
+        return server.receipt()
+    except (RuntimeError, ValueError, OSError):
+        try:
+            diagnostic=_listener_budget_diagnostic(server)
+            diagnostic.update(scope='native_offline_synthetic_request_budget_diagnostic',
+                              decision='HOLD',dispatch_allowed=False,release_evidence=False)
+            print('EAA_NATIVE_REQUEST_BUDGET_DIAGNOSTIC='+json.dumps(diagnostic),flush=True)
+        except Exception:
+            pass  # never mask the original failure
+        raise
+
+
 def _initialize_diagnostic(child,cg,identity,server,output,error):
     """Retain diagnostic facts, not an assertion of causation or readiness."""
     def observe(fn):
@@ -314,8 +352,7 @@ def _initialize_diagnostic(child,cg,identity,server,output,error):
     rc=observe(child.poll)
     members=observe(lambda:len(native._members(cg)))
     same_identity=observe(lambda:native._identity(child.pid)==identity) if rc is None else None
-    with server._lock:
-        connections,failed=server._connections,server._failed
+    budget=_listener_budget_diagnostic(server)
     error_name=type(error).__name__
     if error_name not in {'ValueError','RuntimeError','TimeoutError','OSError','PermissionError',
                           'TypeError','KeyError','UnicodeError','RecursionError'}:
@@ -328,7 +365,7 @@ def _initialize_diagnostic(child,cg,identity,server,output,error):
             'peak_cgroup_bytes':peak,
             'memory_events':_counter_diagnostic(cg,'memory.events',('max','oom','oom_kill')),
             'pids_events':_counter_diagnostic(cg,'pids.events',('max',)),
-            'synthetic_connections':connections,'synthetic_listener_failed':failed,
+            **budget,
             'stdout':_stream_diagnostic(output.get('stdout')),
             'stderr':_stream_diagnostic(output.get('stderr'))}
 
@@ -506,10 +543,11 @@ def run_native_offer():
                     os.close(fd)
         write_scope.verify_canaries(str(runtime),str(root),str(outside))
         server.close()
-        receipt=server.receipt()
+        receipt=_checked_listener_receipt(server)
         return {'scope':'native_offline_synthetic_offer_only','decision':'HOLD',
                 'dispatch_allowed':False,'release_evidence':False,'tool_permissions_verified':False,
                 'provider_requests_verified':False,'actual_model_calls':0,'tool_calls':0,
+                'provider_request_budget':project_request_budget(request_limit=1),
                 'owned_cleanup':True,'pidfd_exit_verified':True,'peak_cgroup_bytes':peak,
                 'runtime_sha256':native.RUNTIME_SHA256,'process_tree':tree,
                 'write_scope':proof,'wire':receipt,'session_id':sid}
@@ -614,6 +652,8 @@ class OfferControllerTests(unittest.TestCase):
             self.assertEqual(receipt['stderr']['sha256'],hashlib.sha256(private).hexdigest())
             self.assertEqual(receipt['stderr']['error_tags'],['permission_denied'])
             self.assertFalse(receipt['dispatch_allowed'])
+            self.assertIsNone(receipt['provider_request_budget']['observed_provider_attempts'])
+            self.assertIsNone(receipt['synthetic_wire_budget'])
         with patch.object(native,'_capture',side_effect=TimeoutError('secret-key-value')), \
                 patch.object(native,'_members',return_value={42}), \
                 patch(__name__+'._peak_diagnostic',return_value=2048), \
@@ -625,6 +665,36 @@ class OfferControllerTests(unittest.TestCase):
             self.assertEqual(receipt['stdout'],{'available':False})
             self.assertEqual(receipt['error_kind'],'TimeoutError')
             self.assertNotIn('secret-key-value',printed.call_args.args[0])
+
+    def test_extra_connection_diagnostic_does_not_claim_provider_attempt_count(self):
+        child=Mock(pid=42)
+        child.poll.return_value=1
+        server=Mock(_lock=threading.Lock(),_connections=2,_failed=True,
+                    wire=OfferOnlyMockWire(49152))
+        with patch.object(native,'_members',return_value=set()), \
+                patch(__name__+'._peak_diagnostic',return_value=None), \
+                patch(__name__+'._counter_diagnostic',return_value=None):
+            data=_initialize_diagnostic(child,Path('unused'),None,server,{},RuntimeError())
+        self.assertEqual(data['synthetic_connection_budget_status'],'EXTRA_CONNECTION')
+        self.assertEqual(data['synthetic_wire_budget']['synthetic_wire_attempts'],0)
+        self.assertIsNone(data['provider_request_budget']['observed_provider_attempts'])
+        self.assertFalse(data['dispatch_allowed'])
+
+    def test_late_extra_request_retains_budget_diagnostic(self):
+        server=Mock(_lock=threading.Lock(),_connections=2,_failed=True,
+                    wire=OfferOnlyMockWire(49152))
+        primary=RuntimeError('private-do-not-retain')
+        server.receipt.side_effect=primary
+        with patch('builtins.print') as printed:
+            with self.assertRaises(RuntimeError) as failure:
+                _checked_listener_receipt(server)
+        self.assertIs(failure.exception,primary)
+        message=printed.call_args.args[0]
+        self.assertNotIn('private-do-not-retain',message)
+        data=json.loads(message.split('=',1)[1])
+        self.assertEqual(data['synthetic_connection_budget_status'],'EXTRA_CONNECTION')
+        self.assertFalse(data['dispatch_allowed'])
+        self.assertIsNone(data['provider_request_budget']['observed_provider_attempts'])
 
     def test_actual_capture_rejection_retains_only_bounded_diagnostic(self):
         # Exercise the actual _capture loop, not a mocked successful return.

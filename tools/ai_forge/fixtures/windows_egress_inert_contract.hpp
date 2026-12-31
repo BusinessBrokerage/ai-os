@@ -60,6 +60,12 @@ class Consume {
 public:
     static constexpr bool authorizes_dispatch=false,native_evidence=false,network_allowed=false;
     Consume(Scope s,Text nonce,U started):scope_(std::move(s)),nonce_(std::move(nonce)),started_(started),last_(started){(void)frame(scope_,"EGRESS-INERT-CHALLENGE",nonce_);}
+    // In-memory one-use state must not be forked; durable replay prevention is
+    // still an independent caller requirement, not established by this type.
+    Consume(const Consume&)=delete;
+    Consume& operator=(const Consume&)=delete;
+    Consume(Consume&&)=delete;
+    Consume& operator=(Consume&&)=delete;
     Text challenge() const {require(!spent_&&!failed_);return frame(scope_,"EGRESS-INERT-CHALLENGE",nonce_);}
     void reject(){failed_=true;}
     Text consume(const Text& raw,U now){
@@ -71,6 +77,45 @@ public:
         } catch(...) {failed_=true;throw;}
     }
     unsigned sink_count() const{return sink_count_;}
+    bool failed()const{return failed_;}
+};
+// Pure observer sequencing. Not an authenticated clock/handle observation.
+// The eventual independent observer must record each step on its own QPC.
+// This eight-step lifecycle is a strict projection of the twelve-event
+// Python supplied comparison, indices 0,3,4,7,8,9,10,11. Original launch
+// and peer handle acquisition plus authenticated identity events (1,2,5,6)
+// are deliberately absent here: live-role checks cannot prove those origins.
+enum class ObservationStep : unsigned {
+    medium_launch_begin, medium_retained, high_launch_begin, high_retained,
+    before_exchange, high_exit, medium_exit, closed
+};
+class ObservationOrder {
+    const U born_;
+    U last_;
+    unsigned next_=0;
+    bool failed_=false;
+public:
+    static constexpr bool authorizes_dispatch=false,native_evidence=false,network_allowed=false;
+    explicit ObservationOrder(U born):born_(born),last_(born){}
+    // A partial observation chain cannot be cloned and completed twice.
+    ObservationOrder(const ObservationOrder&)=delete;
+    ObservationOrder& operator=(const ObservationOrder&)=delete;
+    ObservationOrder(ObservationOrder&&)=delete;
+    ObservationOrder& operator=(ObservationOrder&&)=delete;
+    void poison(){failed_=true;}
+    void check(U now){
+        try {
+            require(!failed_&&next_<8&&now>=last_&&now>=born_&&now-born_<240000);
+            last_=now;
+        }catch(...){poison();throw;}
+    }
+    void expect(ObservationStep phase,U now){
+        try{check(now);require(static_cast<unsigned>(phase)==next_);}
+        catch(...){poison();throw;}
+    }
+    void step(ObservationStep phase,U now){expect(phase,now);++next_;}
+    U remaining(U now){check(now);return 240000-(now-born_);}
+    bool complete()const{return next_==8&&!failed_;}
     bool failed()const{return failed_;}
 };
 }

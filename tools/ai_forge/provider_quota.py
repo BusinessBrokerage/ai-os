@@ -39,6 +39,41 @@ def _int(value: object) -> int:
     return value
 
 
+def project_request_budget(*, request_limit: object, observed_attempts: object = None,
+                           observation_complete: object = False) -> dict:
+    """Compare supplied total attempt counts without granting dispatch.
+
+    Count all requests, not prompt steps, including rejected/retried/auxiliary
+    requests. Missing or incomplete coverage cannot establish a budget pass.
+    Counts supplied here are NOT authenticated native transport evidence.
+    """
+    result = {"status": "HOLD", "dispatch_allowed": False,
+              "provider_requests_verified": False, "request_limit": None,
+              "observed_provider_attempts": None, "observation_complete": False,
+              "reason": "missing_or_invalid_observation"}
+    try:
+        cap = _int(request_limit)
+        if cap < 1:
+            return result
+        result["request_limit"] = cap
+        if type(observation_complete) is not bool or observed_attempts is None:
+            return result
+        count = _int(observed_attempts)
+        result.update(observed_provider_attempts=count,
+                      observation_complete=observation_complete)
+        if count > cap:
+            result["reason"] = "observed_over_budget"
+        elif not observation_complete:
+            result["reason"] = "incomplete_attempt_coverage"
+        elif count == 0:
+            result["reason"] = "no_provider_attempt_observed"
+        else:
+            result["reason"] = "observed_within_budget_only"
+    except (ValueError, TypeError):
+        pass
+    return result
+
+
 def _money(value: object, *, signed: bool = False) -> str | None:
     if value is None:
         return None

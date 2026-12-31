@@ -100,5 +100,88 @@ class InertReceiptTest(unittest.TestCase):
                 self.reject(source_line=raw)
 
 
+class RetainedObserverReceiptTest(unittest.TestCase):
+    def setUp(self):
+        InertReceiptTest.setUp(self)
+        def binding(role,label):
+            r=self.args[role]
+            return e.ObserverBinding(label*64,r.pid,r.birth,r.session,r.sid,r.image,
+                                     r.image_sha256,r.image_file_pin)
+        self.medium,self.high=binding("parent","e"),binding("high","f")
+        self.clock="b"*64
+        m,h=self.medium,self.high
+        phases=(("medium_launch_begin",90,()),("medium_original_launch_handle",100,(m,)),
+                ("medium_authenticated",100,(m,)),("medium_retained",101,(m,)),
+                ("high_launch_begin",190,()),("high_original_peer_handle",200,(h,)),
+                ("high_authenticated",205,(h,)),("high_retained",210,(h,)),
+                ("before_exchange",220,(m,h)),("high_exit",900,(h,)),
+                ("medium_exit",1000,(m,)),("closed",1005,(m,h)))
+        self.steps=tuple(e.ObserverEvent(name,t,self.scope.run,self.scope.manifest_sha256,
+                                      self.scope.observer_sha256,self.clock,b)
+                         for name,t,b in phases)
+
+    def observer(self,steps=None,**kw):
+        args=dict(born_ms=0,deadline_ms=e.MAX_RUN_MS,clock_sha256=self.clock,
+                  steps=self.steps if steps is None else steps,**self.args)
+        args.update(kw)
+        out=e.compare_retained_observer_supplied(**args)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["observer_chain_trust"],"CALLER_SUPPLIED_UNVERIFIED")
+        for key in ("authorizes_dispatch","native_evidence","network_allowed","inventory_verified"):
+            self.assertIs(out[key],False)
+        return out
+
+    def test_exact_supplied_observer_shape_only(self):
+        self.assertTrue(self.observer()["matches_supplied_observer_chain"])
+
+    def test_missing_auth_replay_deadline_and_clock_block(self):
+        for steps in (self.steps[:6]+self.steps[7:],
+                      self.steps[:6]+(self.steps[5],)+self.steps[7:],
+                      self.steps[:6]+(replace(self.steps[6],tick_ms=900),)+self.steps[7:],
+                      self.steps[:8]+(replace(self.steps[8],clock_sha256="1"*64),)+self.steps[9:],
+                      self.steps[:8]+(replace(self.steps[8],run="1"*32),)+self.steps[9:]):
+            self.assertFalse(self.observer(steps)["matches_supplied_observer_chain"])
+        self.assertFalse(self.observer(deadline_ms=e.MAX_RUN_MS+1)["matches_supplied_observer_chain"])
+        self.assertFalse(self.observer(born_ms=1,deadline_ms=e.MAX_RUN_MS+1)["matches_supplied_observer_chain"])
+
+    def test_original_handle_identity_and_scope_never_rebound(self):
+        for field,value in (("handle_sha256","1"*64),("pid",23),("birth",201),
+                            ("session",2),("sid","S-1-5-21-1-2-3-5"),
+                            ("image_file_pin",(1,0,9)),("image_sha256","1"*64)):
+            altered=replace(self.high,**{field:value})
+            steps=self.steps[:9]+(replace(self.steps[9],bindings=(altered,)),)+self.steps[10:]
+            self.assertFalse(self.observer(steps)["matches_supplied_observer_chain"])
+        alias=replace(self.high,handle_sha256=self.medium.handle_sha256)
+        steps=tuple(replace(step,bindings=tuple(alias if b==self.high else b for b in step.bindings))
+                    for step in self.steps)
+        self.assertFalse(self.observer(steps)["matches_supplied_observer_chain"])
+
+
+    def test_swapped_ids_scope_and_false_native_authority_rejected(self):
+        for idx, change in ((1, {"bindings": (self.high,)}),
+                            (5, {"bindings": (self.medium,)}),
+                            (8, {"bindings": (self.high, self.medium)}),
+                            (9, {"bindings": (self.medium,)}),
+                            (10, {"bindings": (self.high,)}),
+                            (8, {"manifest_sha256": "1"*64}),
+                            (8, {"observer_sha256": "1"*64}),
+                            (8, {"tick_ms": e.MAX_RUN_MS})):
+            with self.subTest(idx=idx, change=change):
+                steps = self.steps[:idx] + (replace(self.steps[idx], **change),) + self.steps[idx+1:]
+                self.assertFalse(self.observer(steps)["matches_supplied_observer_chain"])
+        for flag in ("native_evidence", "authorizes_dispatch", "network_allowed", "inventory_verified"):
+            self.assertFalse(self.observer(**{flag: True})["matches_supplied_observer_chain"])
+        self.assertFalse(self.observer(prior_runs=(self.scope.run,))["matches_supplied_observer_chain"])
+
+    def test_acquisition_time_is_not_process_birth_and_expiry_rejects(self):
+        # The real high peer acquisition may occur after its recorded start.
+        late_peer = self.steps[:5] + (replace(self.steps[5], tick_ms=204),) + self.steps[6:]
+        self.assertTrue(self.observer(late_peer)["matches_supplied_observer_chain"])
+        for idx, tick in ((0, 49), (5, 199), (6, 211), (9, 901), (11, 1011)):
+            with self.subTest(idx=idx, tick=tick):
+                steps = self.steps[:idx] + (replace(self.steps[idx], tick_ms=tick),) + self.steps[idx+1:]
+                self.assertFalse(self.observer(steps)["matches_supplied_observer_chain"])
+        self.assertFalse(self.observer(offline=replace(self.args["offline"], end_ms=e.MAX_RUN_MS))["matches_supplied_observer_chain"])
+
 if __name__ == "__main__":
     unittest.main()

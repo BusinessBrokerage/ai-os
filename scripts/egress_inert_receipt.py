@@ -251,3 +251,101 @@ def compare_supplied(*, scope, pre_artifact, post_artifact, parent, high, pre_ab
         # Fixed reasons from our checks only; do not retain raw data or secrets.
         reason = error.args[0] if type(error) is ValueError and error.args and isinstance(error.args[0], str) and error.args[0] in _REASONS else "malformed_supplied_observation"
         return {**base, "reason": reason}
+
+
+@dataclass(frozen=True)
+class ObserverBinding:
+    """Opaque observer correlation, not an actual or usable Windows handle."""
+    handle_sha256: str
+    pid: int
+    birth: int
+    session: int
+    sid: str
+    image: str
+    image_sha256: str
+    image_file_pin: tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class ObserverEvent:
+    phase: str
+    tick_ms: int
+    run: str
+    manifest_sha256: str
+    observer_sha256: str
+    clock_sha256: str
+    bindings: tuple[ObserverBinding, ...]
+
+
+def compare_retained_observer_supplied(*, born_ms, deadline_ms, clock_sha256,
+                                       steps, **receipt):
+    """Compare a closed supplied pre-exit identity chain, not authentic evidence.
+
+    Each origin is a distinct event: medium from its original launch handle,
+    high from the actual authenticated peer while alive. The same opaque handle
+    correlation and original identity must survive auth, retain, exchange, exit
+    and close records. Caller assertions never prove these events occurred.
+    """
+    # Reject unsolicited authority fields without invoking the base comparator.
+    expected = frozenset(("scope", "pre_artifact", "post_artifact", "parent", "high",
+                          "pre_absence", "post_absence", "offline", "source_line"))
+    if not expected <= receipt.keys() or not receipt.keys() <= expected | {"prior_runs"}:
+        base = compare_supplied(scope=None, pre_artifact=None, post_artifact=None,
+                                parent=None, high=None, pre_absence=None,
+                                post_absence=None, offline=None, source_line=None)
+    else:
+        base = compare_supplied(**receipt)
+    result = {**base, "observer_chain_trust": "CALLER_SUPPLIED_UNVERIFIED",
+              "matches_supplied_observer_chain": False,
+              "observer_chain_reason": "base_observation_rejected"}
+    if not base["matches_supplied_inert_observations"]:
+        return result
+    scope, parent, high = (receipt[k] for k in ("scope", "parent", "high"))
+    reason = "observer_scope_invalid"
+    try:
+        _require(_uint(born_ms) and _uint(deadline_ms)
+                 and deadline_ms - born_ms == MAX_RUN_MS
+                 and receipt["offline"].start_ms <= born_ms <= receipt["pre_artifact"].start_ms
+                 and receipt["offline"].end_ms < deadline_ms
+                 and _hex(clock_sha256, 64), reason)
+        phases = ("medium_launch_begin", "medium_original_launch_handle", "medium_authenticated",
+                  "medium_retained", "high_launch_begin", "high_original_peer_handle",
+                  "high_authenticated", "high_retained", "before_exchange", "high_exit",
+                  "medium_exit", "closed")
+        _require(type(steps) is tuple and len(steps) == len(phases), reason)
+        last = born_ms
+        for phase, event in zip(phases, steps):
+            _require(type(event) is ObserverEvent and event.phase == phase
+                     and event.run == scope.run and event.manifest_sha256 == scope.manifest_sha256
+                     and event.observer_sha256 == scope.observer_sha256
+                     and event.clock_sha256 == clock_sha256 and _uint(event.tick_ms)
+                     and last <= event.tick_ms < deadline_ms
+                     and type(event.bindings) is tuple and len(event.bindings) <= 2,
+                     reason)
+            last = event.tick_ms
+
+        def match(b, r):
+            return (type(b) is ObserverBinding and _hex(b.handle_sha256, 64)
+                    and all(type(getattr(b,k)) is type(getattr(r,k)) and getattr(b,k)==getattr(r,k)
+                            for k in ("pid","birth","session","sid","image","image_sha256","image_file_pin"))
+                    and all(type(v) is int for v in b.image_file_pin))
+        reason = "observer_binding_invalid"
+        _require(len(steps[1].bindings)==len(steps[5].bindings)==1, reason)
+        m,h=steps[1].bindings[0],steps[5].bindings[0]
+        _require(match(m,parent) and match(h,high) and m.handle_sha256!=h.handle_sha256, reason)
+        expected=((),(m,),(m,),(m,),(),(h,),(h,),(h,),(m,h),(h,),(m,),(m,h))
+        for event,bindings in zip(steps,expected):
+            _require(event.bindings==bindings and all(match(b,parent if b==m else high)
+                                                       for b in event.bindings), reason)
+        t=[event.tick_ms for event in steps]
+        reason="observer_auth_or_time_invalid"
+        _require(receipt["pre_absence"].end_ms <= t[0] <= parent.started_ms <= t[1] <= t[2] <= t[3] == parent.retained_ms
+                 <= t[4] <= high.started_ms <= t[5] <= t[6] <= t[7] == high.retained_ms
+                 <= t[8] < t[9] == high.exit_observed_ms < t[10] == parent.exit_observed_ms
+                 <= t[11] <= receipt["post_absence"].start_ms
+                 and t[2] < parent.exit_observed_ms and t[6] < high.exit_observed_ms
+                 and receipt["post_artifact"].end_ms < deadline_ms,reason)
+        return {**result, "matches_supplied_observer_chain": True,
+                "observer_chain_reason": "supplied_chain_shape_matches_only"}
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return {**result, "observer_chain_reason": reason}

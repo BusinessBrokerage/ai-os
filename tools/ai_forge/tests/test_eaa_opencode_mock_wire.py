@@ -13,6 +13,7 @@ import unittest
 from dataclasses import dataclass
 
 from tools.ai_forge.governor_ipc import _object_no_duplicates
+from tools.ai_forge.provider_quota import project_request_budget
 
 MODEL_ID = 'fixture-model'
 FIXTURE_KEY = 'FIXTURE_ONLY'
@@ -234,6 +235,11 @@ class OfferOnlyMockWire:
             self._capture = capture
             return response
 
+    def budget_diagnostic(self):
+        with self._lock:
+            return synthetic_budget_diagnostic(self._attempts, self._armed,
+                                               self._capture is not None)
+
     def receipt(self):
         # Must be checked after owned process and listener shutdown, because an
         # extra subsequent attempt invalidates the previously valid observation.
@@ -244,11 +250,28 @@ class OfferOnlyMockWire:
             return {'scope': 'synthetic_offer_only_wire', 'decision': 'HOLD',
                     'dispatch_allowed': False, 'native_verified': False,
                     'tool_permissions_verified': False, 'provider_requests_verified': False,
-                    'synthetic_request_count': 1, 'body_bytes': capture.body_bytes,
+                    'synthetic_request_count': 1,
+                    'provider_request_budget': project_request_budget(request_limit=1),
+                    'body_bytes': capture.body_bytes,
                     'body_sha256': capture.body_sha256, 'tool_names': list(capture.tool_names),
                     'tools_json': capture.tools_json.decode('ascii'),
                     'output_limit': capture.output_limit,
                     'usage_is_synthetic': True}
+
+
+def synthetic_budget_diagnostic(attempts, armed, captured):
+    # Synthetic local endpoint observation only. A second attempt could be
+    # retry/title/summary/compaction/fallback: do not infer its cause.
+    if (type(attempts) is not int or not 0 <= attempts <= 2**53-1
+            or type(armed) is not bool or type(captured) is not bool):
+        return None
+    status = ('EXTRA_ATTEMPT' if attempts > 1 else
+              'PREPROMPT_ATTEMPT' if attempts and not armed else
+              'SINGLE_CAPTURE' if attempts == 1 and armed and captured else
+              'INCOMPLETE')
+    return {'synthetic_wire_attempts': attempts, 'synthetic_budget_limit': 1,
+            'synthetic_budget_status': status,
+            'provider_request_budget': project_request_budget(request_limit=1)}
 
 
 def _fixture():
@@ -308,6 +331,52 @@ class OfferOnlyTests(unittest.TestCase):
                 ledger.accept(*args)
             with self.assertRaises(ValueError):
                 ledger.receipt()
+
+    def test_request_budget_does_not_infer_live_provider_calls(self):
+        body = _canonical(_fixture())
+        args = ('POST', PATH, _fixture_headers(body), body)
+        ledger = OfferOnlyMockWire(49152)
+        self.assertEqual(ledger.budget_diagnostic()['synthetic_budget_status'], 'INCOMPLETE')
+        with self.assertRaises(ValueError):
+            ledger.accept(*args)
+        self.assertEqual(ledger.budget_diagnostic()['synthetic_budget_status'], 'PREPROMPT_ATTEMPT')
+        ledger = OfferOnlyMockWire(49152)
+        ledger.arm()
+        ledger.accept(*args)
+        first = ledger.receipt()['provider_request_budget']
+        self.assertIsNone(first['observed_provider_attempts'])
+        self.assertFalse(first['provider_requests_verified'])
+        self.assertEqual(first['status'], 'HOLD')
+        self.assertEqual(ledger.budget_diagnostic()['synthetic_budget_status'], 'SINGLE_CAPTURE')
+        with self.assertRaises(ValueError):
+            ledger.accept(*args)  # second attempt, cause deliberately unknown
+        diagnostic = ledger.budget_diagnostic()
+        self.assertEqual(diagnostic['synthetic_budget_status'], 'EXTRA_ATTEMPT')
+        self.assertEqual(diagnostic['synthetic_wire_attempts'], 2)
+        self.assertIsNone(diagnostic['provider_request_budget']['observed_provider_attempts'])
+        with self.assertRaises(ValueError):
+            ledger.receipt()
+        self.assertIsNone(synthetic_budget_diagnostic(True, True, True))
+
+    def test_live_request_budget_projection_is_always_non_authorizing(self):
+        for count, complete, expected in (
+                (None, False, 'missing_or_invalid_observation'),
+                (True, True, 'missing_or_invalid_observation'),
+                (-1, True, 'missing_or_invalid_observation'),
+                (1, 1, 'missing_or_invalid_observation'),
+                (0, True, 'no_provider_attempt_observed'),
+                (1, False, 'incomplete_attempt_coverage'),
+                (1, True, 'observed_within_budget_only'),
+                (2, False, 'observed_over_budget'),
+                (3, True, 'observed_over_budget')):
+            with self.subTest(count=count, complete=complete):
+                result = project_request_budget(request_limit=1, observed_attempts=count,
+                                                observation_complete=complete)
+                self.assertEqual(result['reason'], expected)
+                self.assertEqual(result['status'], 'HOLD')
+                self.assertFalse(result['dispatch_allowed'])
+                self.assertFalse(result['provider_requests_verified'])
+        self.assertIsNone(project_request_budget(request_limit=True)['request_limit'])
 
     def test_request_framing_identity_and_bounds_fail_closed(self):
         body = _canonical(_fixture())

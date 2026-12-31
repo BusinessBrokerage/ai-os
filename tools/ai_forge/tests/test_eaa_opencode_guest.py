@@ -16,6 +16,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
+from tools.ai_forge.provider_quota import project_request_budget
 from tools.ai_forge.governor_jobs import process_identity
 from tools.ai_forge.tests.test_governor_lifecycle import wait_for
 from tools.ai_forge.tests.test_eaa_opencode_native import (
@@ -674,7 +675,9 @@ def _run_native(create_session):
                 'prompt_sent':False,
                 'session_stdout_b64':base64.b64encode(session_output['stdout']).decode('ascii') if session_output else None,
                 'dispatch_allowed':False,'release_evidence':False,
-                'provider_requests_verified':False,'request_count':2 if create_session else 1,'elapsed_s':elapsed,
+                'provider_requests_verified':False,'request_count':2 if create_session else 1,
+                'acp_control_request_count':2 if create_session else 1,
+                'provider_request_budget':project_request_budget(request_limit=1),'elapsed_s':elapsed,
                 'peak_cgroup_bytes':final_peak,'runtime_sha256':RUNTIME_SHA256,'owned_cleanup':True,
                 'process_tree':tree,'pidfd_exit_verified':True,
                 'stdout_b64':base64.b64encode(output['stdout']).decode('ascii'),
@@ -996,6 +999,8 @@ class NativeSessionFixture(unittest.TestCase):
         self.assertFalse(receipt['prompt_sent'])
         self.assertFalse(receipt['tool_permissions_verified'])
         self.assertEqual(receipt['request_count'],2)
+        self.assertEqual(receipt['acp_control_request_count'],2)
+        self.assertIsNone(receipt['provider_request_budget']['observed_provider_attempts'])
 
 
 if __name__ == '__main__':

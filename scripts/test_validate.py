@@ -1,6 +1,7 @@
 """Regression tests for the checks shared by Git hooks and Actions."""
 
 import contextlib
+import hashlib
 import io
 import os
 import subprocess
@@ -129,6 +130,230 @@ class ContainerfileChecks(unittest.TestCase):
             ["fixture.json: UTF-8 BOM", "cr.py: CR/CRLF"],
         )
         self.assertGreater(validate.check_byte_policy(), 100)
+
+    def test_review_patch_gate_rejects_transport_before_git(self):
+        fixture = self.root / "review.patch"
+        for data in (b"diff --git a/x b/x\n@@ -1 +1 @@\n-old\r\n+new\n",
+                     b"diff --git a/x b/x\r\n", b"\xef\xbb\xbfdiff\n",
+                     b"diff\x00\n", b"diff", b""):
+            with self.subTest(data=data), patch.object(validate.subprocess, "run") as run:
+                fixture.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    validate.check_review_patch(fixture)
+                run.assert_not_called()
+                self.assertEqual(fixture.read_bytes(), data)
+
+    def test_review_patch_gate_checks_exact_bytes_without_apply(self):
+        git = validate.executable("git")
+        subprocess.run([git, "init", "-q", str(self.root)], check=True)
+        target = self.root / "example.service"
+        target.write_bytes(b"old\n")
+        subprocess.run([git, "-C", str(self.root), "-c", "core.autocrlf=false", "add", "example.service"], check=True)
+        patch_file = self.root / "review.patch"
+        data = (b"diff --git a/example.service b/example.service\n"
+                b"--- a/example.service\n+++ b/example.service\n@@ -1 +1 @@\n-old\n+new\n")
+        patch_file.write_bytes(data)
+        with patch.object(validate, "ROOT", self.root):
+            self.assertEqual(validate.check_review_patch(patch_file), hashlib.sha256(data).hexdigest())
+            self.assertEqual(target.read_bytes(), b"old\n")
+            self.assertEqual(patch_file.read_bytes(), data)
+            target.write_bytes(b"wrong\n")
+            with self.assertRaises(subprocess.CalledProcessError):
+                validate.check_review_patch(patch_file)
+            self.assertEqual(target.read_bytes(), b"wrong\n")
+        self.assertIn("cpp", validate._TEXT_POLICY_EXTENSIONS)
+        self.assertIn("hpp", validate._TEXT_POLICY_EXTENSIONS)
+        self.assertIn("cs", validate._TEXT_POLICY_EXTENSIONS)
+        for ext in ("cpp", "hpp", "cs", "frag", "txt"):
+            name = "bad." + ext
+            (self.root / name).write_bytes(b"\xef\xbb\xbfx\r")
+            self.assertIn(name + ": CR/CRLF", validate.text_policy_offenders([name], self.root))
+
+    def test_byte_gate_rejects_bad_governed_checkout_before_ci(self):
+        git = validate.executable("git")
+        subprocess.run([git, "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitattributes").write_bytes(b"* text=auto eol=lf\n")
+        cpp = self.root / "module.cpp"
+        cpp.write_bytes(b"one\ntwo\n")
+        subprocess.run([git, "-C", str(self.root), "-c", "core.autocrlf=false", "add", ".gitattributes", "module.cpp"], check=True)
+        with patch.object(validate, "ROOT", self.root):
+            self.assertEqual(validate.check_text_preflight(), 3)
+            for data, reason in ((b"one\r\ntwo\n", "CRLF or mixed"),
+                                 (b"\xef\xbb\xbfone\ntwo\n", "UTF-8 BOM"),
+                                 (b"one\rtwo\n", "CR/CRLF")):
+                with self.subTest(data=data):
+                    cpp.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        validate.check_text_preflight()
+                    self.assertEqual(cpp.read_bytes(), data)
+            cpp.write_bytes(b"one\ntwo\n")
+            self.assertEqual(validate.check_text_preflight(), 3)
+
+    def test_byte_gate_checks_staged_blob_not_only_clean_worktree(self):
+        git = validate.executable("git")
+        subprocess.run([git, "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitattributes").write_bytes(b"* text=auto eol=lf\n")
+        target = self.root / "probe.py"
+        with patch.object(validate, "ROOT", self.root):
+            for bad, reason in ((b"\xef\xbb\xbfnew\n", "UTF-8 BOM"),
+                                (b"new\rold\n", "CR/CRLF")):
+                with self.subTest(bad=bad):
+                    target.write_bytes(bad)
+                    subprocess.run([git, "-C", str(self.root), "-c", "core.autocrlf=false",
+                                    "add", ".gitattributes", "probe.py"], check=True)
+                    target.write_bytes(b"clean\n")
+                    self.assertEqual(subprocess.check_output([git, "-C", str(self.root),
+                                                              "show", ":probe.py"]), bad)
+                    with self.assertRaisesRegex(ValueError, r"probe.py \(index\): " + reason):
+                        validate.check_text_preflight()
+                    self.assertEqual(target.read_bytes(), b"clean\n")
+            target.write_bytes(b"clean\n")
+            subprocess.run([git, "-C", str(self.root), "-c", "core.autocrlf=false",
+                            "add", "probe.py"], check=True)
+            self.assertGreaterEqual(validate.check_text_preflight(), 2)
+
+    def test_byte_gate_covers_untracked_and_named_text_not_ignored_artifacts(self):
+        git = validate.executable("git")
+        subprocess.run([git, "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitattributes").write_bytes(b"* text=auto eol=lf\n")
+        (self.root / ".gitignore").write_bytes(b"state/\n*.patch.txt\n")
+        subprocess.run([git, "-C", str(self.root), "add", ".gitattributes", ".gitignore"], check=True)
+        state = self.root / "state"
+        state.mkdir()
+        (state / "retained.txt").write_bytes(b"\xef\xbb\xbfignored\r\n")
+        (self.root / "review.patch.txt").write_bytes(b"ignored\r\n")
+        with patch.object(validate, "ROOT", self.root):
+            validate.check_text_preflight()
+            for name in ("new.py", "README.MD", "Cargo.lock"):
+                with self.subTest(name=name):
+                    path = self.root / name
+                    path.write_bytes(b"\xef\xbb\xbfnew\r\n")
+                    with self.assertRaisesRegex(ValueError, name + ": UTF-8 BOM"):
+                        validate.check_text_preflight()
+                    path.write_bytes(b"clean\n")
+                    validate.check_text_preflight()
+            for name in ("README.MD", "Cargo.lock"):
+                with self.subTest(tracked=name):
+                    path = self.root / name
+                    path.write_bytes(b"\xef\xbb\xbfnew\n")
+                    subprocess.run([git, "-C", str(self.root), "add", name], check=True)
+                    with self.assertRaisesRegex(ValueError, name + ": UTF-8 BOM"):
+                        validate.check_text_preflight()
+                    path.write_bytes(b"clean\n")
+                    subprocess.run([git, "-C", str(self.root), "add", name], check=True)
+            validate.check_text_preflight()
+
+    def test_byte_gate_runs_before_fast_or_full(self):
+        for flags in ([], ["--fast"], ["--preflight"]):
+            with (self.subTest(flags=flags), patch.object(validate.sys, "argv", ["validate.py", *flags]),
+                  patch.object(validate, "run_unittest") as tests,
+                  patch.object(validate, "check_text_preflight", side_effect=ValueError("CRLF fixture")) as gate,
+                  patch.object(validate, "run_fast") as fast, patch.object(validate, "preflight") as full,
+                  patch.object(validate, "run") as run):
+                with self.assertRaisesRegex(ValueError, "CRLF fixture"):
+                    validate.main()
+                tests.assert_called_once()
+                gate.assert_called_once_with()
+                fast.assert_not_called()
+                full.assert_not_called()
+                run.assert_not_called()
+
+    def test_byte_preflight_entry_is_read_only(self):
+        with (patch.object(validate.sys, "argv", ["validate.py", "--byte-preflight", "--patch", "review.patch"]),
+              patch.object(validate, "check_text_preflight") as gate,
+              patch.object(validate, "check_review_patch") as patch_gate,
+              patch.object(validate, "run_unittest") as tests,
+              patch.object(validate, "run") as run):
+            validate.main()
+            gate.assert_called_once_with()
+            patch_gate.assert_called_once_with(Path("review.patch"))
+            tests.assert_not_called()
+            run.assert_not_called()
+        from tools.ai_forge.cto.core import _prevention_checks
+        ledger = (validate.ROOT / "docs/ERROR_LEDGER.md").read_text(encoding="utf-8")
+        lessons = (validate.ROOT / "knowledge/lessons.jsonl").read_text(encoding="utf-8")
+        check, = _prevention_checks({"patch-transport"}, ledger, lessons)
+        self.assertEqual(check["check_id"], "review_patch_byte_preflight")
+        self.assertEqual(check["source_status"], "HISTORICAL_MATCH")
+        self.assertEqual(check["lesson_id"], "L151")
+        self.assertEqual(check["status"], "NOT_RUN")
+        self.assertFalse(check["dispatch_allowed"])
+        self.assertEqual(check["suggested_argv"], ["python", "-B", "scripts/validate.py", "--byte-preflight"])
+
+    def test_review_helper_location_external_only_without_mutation(self):
+        repo = self.root / "checkout"
+        repo.mkdir()
+        external = self.root / "external"
+        external.mkdir()
+        intended = external / "monitor.py"
+        with patch.object(validate, "ROOT", repo):
+            out = validate.check_review_helper_location(intended)
+            self.assertEqual(out["scope"], "REVIEW_HELPER_LOCATION_ONLY")
+            self.assertEqual(out["path"], str(intended.resolve()))
+            self.assertTrue(out["destination_absent_at_observation"])
+            self.assertTrue(out["requires_exclusive_create_and_recheck"])
+            for key in ("byte_policy_checked", "inventory_checked", "authorizes_write", "authorizes_dispatch"):
+                self.assertIs(out[key], False)
+            self.assertFalse(intended.exists())
+            for candidate in (repo/"tools/ai_forge/state/monitor.py", Path("new.py"), repo/".."/"external"/"new.py"):
+                with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                    validate.check_review_helper_location(candidate)
+            self.assertFalse((repo/"tools").exists())
+            created = external/"already.py"
+            created.write_bytes(b"preserve")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                validate.check_review_helper_location(created)
+            self.assertEqual(created.read_bytes(), b"preserve")
+            other = self.root/"other-worktree"
+            other.mkdir(); (other/".git").write_bytes(b"gitdir: review fixture\n")
+            with self.assertRaisesRegex(ValueError, "another Git checkout"):
+                validate.check_review_helper_location(other/"helper.py")
+            self.assertFalse((other/"helper.py").exists())
+            file_parent = external/"file-parent"
+            file_parent.write_bytes(b"not a directory")
+            with self.assertRaises((ValueError, OSError)):
+                validate.check_review_helper_location(file_parent/"new.py")
+
+    def test_review_helper_location_reparse_and_alias_rejected(self):
+        from types import SimpleNamespace
+        repo = self.root / "checkout"; repo.mkdir()
+        external = self.root / "external"; external.mkdir()
+        candidate = external / "monitor.py"
+        real_lstat = Path.lstat
+        def fake_lstat(path, *args, **kwargs):
+            if path == external:
+                return SimpleNamespace(st_mode=0o040000, st_file_attributes=0x400)
+            return real_lstat(path, *args, **kwargs)
+        with patch.object(validate, "ROOT", repo), patch.object(Path, "lstat", fake_lstat):
+            with self.assertRaisesRegex(ValueError, "linked/reparse"):
+                validate.check_review_helper_location(candidate)
+        real_resolve = Path.resolve
+        def fake_resolve(path, *args, **kwargs):
+            return repo/"actual.py" if path == candidate else real_resolve(path, *args, **kwargs)
+        with patch.object(validate, "ROOT", repo), patch.object(Path, "resolve", fake_resolve):
+            with self.assertRaisesRegex(ValueError, "alias or inside"):
+                validate.check_review_helper_location(candidate)
+        self.assertFalse(candidate.exists())
+
+    def test_helper_location_cli_is_placement_only(self):
+        candidate = self.root / "external.py"
+        with (patch.object(validate.sys, "argv", ["validate.py", "--byte-preflight", "--helper-path", str(candidate)]),
+              patch.object(validate, "check_review_helper_location", return_value={"scope": "REVIEW_HELPER_LOCATION_ONLY"}) as location,
+              patch.object(validate, "check_text_preflight") as text_gate,
+              patch.object(validate, "check_review_patch") as patch_gate,
+              patch.object(validate, "run_unittest") as tests, patch.object(validate, "run") as run,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            validate.main()
+            location.assert_called_once_with(candidate)
+            text_gate.assert_not_called(); patch_gate.assert_not_called(); tests.assert_not_called(); run.assert_not_called()
+            self.assertIn("REVIEW_HELPER_LOCATION_ONLY", out.getvalue())
+        for args in (["--helper-path", str(candidate)], ["--byte-preflight", "--helper-path", str(candidate), "--patch", "review.patch"]):
+            with (patch.object(validate.sys, "argv", ["validate.py", *args]),
+                  patch.object(validate, "check_review_helper_location") as location,
+                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                validate.main()
+            location.assert_not_called()
+        self.assertFalse(candidate.exists())
 
     def test_unittest_timing_preserves_suite_selection_and_exit_errors(self):
         for version, extra in (((3, 11), ()), ((3, 12), ("--durations", "12")),

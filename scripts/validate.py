@@ -2,11 +2,13 @@
 
 import argparse
 import difflib
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -151,9 +153,9 @@ def lint(tool: str, *args: str) -> None:
 
 
 _TEXT_POLICY_EXTENSIONS = frozenset({
-    "c", "conf", "css", "h", "html", "js", "json", "jsonl", "md", "mjs", "nft",
+    "c", "conf", "cpp", "cs", "css", "frag", "h", "hpp", "html", "js", "json", "jsonl", "md", "mjs", "nft",
     "ps1", "py", "qml", "rs", "rules", "service", "sh", "slice", "timer", "toml",
-    "yaml", "yml",
+    "txt", "yaml", "yml",
 })
 
 
@@ -172,24 +174,116 @@ def text_policy_offenders(paths: list[str], root: Path) -> list[str]:
     return offenders
 
 
+# Extensionless/compound-name files used as source and repository policy.
+_TEXT_POLICY_NAMES = frozenset({
+    ".gitattributes", ".gitignore", ".containerignore", ".dockerignore", ".editorconfig",
+    "cargo.lock", "justfile", "containerfile", "containerfile.overlay", "dockerfile.builder",
+})
+
+
+def _governed_text(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1].lower()
+    return (rel.startswith(".githooks/") or name in _TEXT_POLICY_NAMES
+            or name.rsplit(".", 1)[-1] in _TEXT_POLICY_EXTENSIONS)
+
+
+def _git_blob_oid(data: bytes, object_format: str) -> bytes:
+    digest = hashlib.new(object_format)
+    digest.update(b"blob " + str(len(data)).encode("ascii") + b"\0")
+    digest.update(data)
+    return digest.hexdigest().encode("ascii")
+
+
+def _batch_blob_contents(git: str, oids: set[bytes], object_format: str) -> dict[bytes, bytes]:
+    """Fetch exact staged object identities, not mutable paths, in one Git call."""
+    if not oids:
+        return {}
+    order = sorted(oids)
+    raw = subprocess.check_output([git, "cat-file", "--batch"], cwd=ROOT,
+                                  input=b"\n".join(order) + b"\n")
+    result: dict[bytes, bytes] = {}
+    cursor = 0
+    for oid in order:
+        end = raw.find(b"\n", cursor)
+        if end < 0:
+            raise ValueError("incomplete staged byte-policy blob response")
+        fields = raw[cursor:end].split()
+        if len(fields) != 3 or fields[:2] != [oid, b"blob"] or not fields[2].isdigit():
+            raise ValueError("invalid staged byte-policy blob response")
+        size = int(fields[2])
+        lower, upper = end + 1, end + 1 + size
+        if upper >= len(raw) or raw[upper:upper + 1] != b"\n":
+            raise ValueError("truncated staged byte-policy blob response")
+        data = raw[lower:upper]
+        if _git_blob_oid(data, object_format) != oid:
+            raise ValueError("staged byte-policy blob identity mismatch")
+        result[oid] = data
+        cursor = upper + 1
+    if cursor != len(raw):
+        raise ValueError("extra staged byte-policy blob response")
+    return result
+
+
 def check_byte_policy() -> int:
-    listed = subprocess.check_output([executable("git"), "ls-files", "-z"], cwd=ROOT)
-    paths = [
-        os.fsdecode(raw)
-        for raw in listed.split(b"\0")
-        if raw and (
-            os.fsdecode(raw).startswith(".githooks/")
-            or os.fsdecode(raw).rsplit(".", 1)[-1] in _TEXT_POLICY_EXTENSIONS
-        )
-    ]
-    offenders = text_policy_offenders(paths, ROOT)
+    git = executable("git")
+    object_format = subprocess.check_output([git, "rev-parse", "--show-object-format"],
+                                            cwd=ROOT).strip().decode("ascii")
+    if object_format not in {"sha1", "sha256"}:
+        raise ValueError("unsupported Git object format for byte policy")
+    oid_length = 40 if object_format == "sha1" else 64
+    listed = subprocess.check_output([git, "ls-files", "--stage", "-z"], cwd=ROOT)
+    tracked: dict[str, bytes] = {}
+    for entry in listed.split(b"\0"):
+        if not entry:
+            continue
+        metadata, separator, raw_path = entry.partition(b"\t")
+        rel = os.fsdecode(raw_path)
+        if not separator or not rel:
+            raise ValueError("invalid Git index byte-policy entry")
+        if not _governed_text(rel):
+            continue
+        mode, oid, stage = metadata.split()
+        if (mode not in {b"100644", b"100755"} or stage != b"0" or rel in tracked
+                or len(oid) != oid_length or not re.fullmatch(b"[0-9a-f]+", oid)):
+            raise ValueError(f"{rel}: ambiguous or nonregular governed Git index entry")
+        tracked[rel] = oid
+    untracked = subprocess.check_output([git, "ls-files", "--others", "--exclude-standard", "-z"],
+                                        cwd=ROOT)
+    paths = sorted(set(tracked) | {os.fsdecode(raw) for raw in untracked.split(b"\0")
+                                   if raw and _governed_text(os.fsdecode(raw))})
+    offenders: list[str] = []
+    pending: dict[str, bytes] = {}
+    root = ROOT.resolve()
+
+    def inspect(data: bytes, label: str) -> None:
+        if data.startswith(b"\xef\xbb\xbf"):
+            offenders.append(f"{label}: UTF-8 BOM")
+        if b"\r" in data:
+            offenders.append(f"{label}: CR/CRLF")
+
+    for rel in paths:
+        path = ROOT / rel
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            raise ValueError(f"{rel}: governed path is not a direct repository file")
+        data = path.read_bytes() if path.is_file() else None
+        if data is not None:
+            inspect(data, rel)
+        oid = tracked.get(rel)
+        # Exact raw blob equality makes hashing cheaper than fetching every
+        # unchanged index object. Dirty or absent worktree bytes never stand in
+        # for the staged bytes that can be committed.
+        if oid is not None and (data is None or _git_blob_oid(data, object_format) != oid):
+            pending[rel] = oid
+    staged = _batch_blob_contents(git, set(pending.values()), object_format)
+    for rel, oid in pending.items():
+        inspect(staged[oid], rel + " (index)")
     if offenders:
         raise ValueError("text byte policy violation: " + "; ".join(offenders))
     return len(paths)
 
 
-def preflight(path: Path) -> None:
-    check_containerfile(path)
+def check_text_preflight() -> int:
+    """Reject index/checkout byte drift before any scoped or full CI."""
     entries = subprocess.check_output([executable("git"), "ls-files", "-z", "--eol"], cwd=ROOT)
     for entry in entries.split(b"\0"):
         flags, _, name = entry.partition(b"\t")
@@ -197,7 +291,76 @@ def preflight(path: Path) -> None:
             raise ValueError(f"{os.fsdecode(name)}: CRLF or mixed line endings in Git index or checkout")
     checked = check_byte_policy()
     print(f"Checked byte policy (no BOM/CR) for {checked} text files.")
+    return checked
 
+
+_MAX_REVIEW_PATCH = 16 * 1024 * 1024
+
+
+def check_review_helper_location(path: Path) -> dict:
+    """Check a proposed NEW transient review helper path, not tracked source.
+
+    Read-only observation only. No path is created; require an exclusive-create
+    and fresh identical location check at the later authorized write boundary.
+    No content, inventory, ACL, runtime or authorization claim is made here.
+    """
+    if not path.is_absolute() or not path.name or ".." in path.parts:
+        raise ValueError("review helper destination must be an explicit absolute file path")
+    if os.name == "nt" and (re.fullmatch(r"[A-Za-z]:", path.drive) is None
+            or path.is_reserved() or any(part.endswith((".", " ")) or ":" in part for part in path.parts[1:])):
+        raise ValueError("review helper destination must use a direct Windows drive path")
+    root = ROOT.resolve(strict=True)
+    # Check lexical location before resolving any aliases. Existing source in
+    # the checkout may be intentionally reviewed via the tracked workflow, but
+    # it is never a transient review-helper destination.
+    if path == root or path.is_relative_to(root):
+        raise ValueError("transient review helper must be outside the repository")
+    for current in (path, *path.parents):
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            raise ValueError("review helper destination has a linked/reparse ancestor or target")
+        if current == path:
+            raise ValueError("review helper destination already exists; no overwrite")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("review helper destination ancestor is not a directory")
+        # Avoid dropping unreviewed executables into another checkout/worktree.
+        try:
+            (current / ".git").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("transient review helper must not enter another Git checkout")
+    resolved = path.resolve(strict=False)
+    if resolved != path or resolved == root or resolved.is_relative_to(root):
+        raise ValueError("review helper destination resolves through an alias or inside the repository")
+    return {"scope": "REVIEW_HELPER_LOCATION_ONLY", "path": str(resolved),
+            "destination_absent_at_observation": True, "byte_policy_checked": False,
+            "inventory_checked": False, "requires_exclusive_create_and_recheck": True,
+            "authorizes_write": False, "authorizes_dispatch": False}
+
+
+def check_review_patch(path: Path) -> str:
+    """Check exact read bytes, never repair, apply or infer authorization."""
+    with path.open("rb") as stream:
+        data = stream.read(_MAX_REVIEW_PATCH + 1)
+    if not data or len(data) > _MAX_REVIEW_PATCH:
+        raise ValueError("review patch empty or exceeds 16 MiB")
+    if b"\r" in data or b"\x00" in data or data.startswith(b"\xef\xbb\xbf"):
+        raise ValueError("review patch transport contains CR/CRLF, NUL or BOM; regenerate exact LF Git diff")
+    if not data.endswith(b"\n"):
+        raise ValueError("review patch transport lacks final LF")
+    subprocess.run([executable("git"), "-c", "core.autocrlf=false", "apply", "--check", "-"],
+                   cwd=ROOT, input=data, check=True)
+    digest = hashlib.sha256(data).hexdigest()
+    print(f"Review patch transport and applicability checked: SHA256 {digest}")
+    return digest
+
+
+def preflight(path: Path) -> None:
+    check_containerfile(path)
     bash = find_bash()
     scripts = sorted(
         p.relative_to(ROOT).as_posix()
@@ -434,7 +597,24 @@ def main() -> None:
     parser.add_argument("--fast", action="store_true", help="run affected-scope checks only for fast edit loops; default remains full CI")
     parser.add_argument("--online", action="store_true", help="also check base images (advisory)")
     parser.add_argument("--impact-plan", action="store_true", help="print advisory changed-file verification scope; never run tests")
+    parser.add_argument("--byte-preflight", action="store_true", help="read-only index/checkout byte gate; optionally check a review patch")
+    parser.add_argument("--patch", type=Path, help="exact review patch to check (requires --byte-preflight); never applies")
+    parser.add_argument("--helper-path", type=Path, help="proposed new transient review helper (requires --byte-preflight); placement-only, never creates")
     args = parser.parse_args()
+    if (args.patch is not None or args.helper_path is not None) and not args.byte_preflight:
+        parser.error("--patch and --helper-path require --byte-preflight")
+    if args.patch is not None and args.helper_path is not None:
+        parser.error("--patch and --helper-path are mutually exclusive")
+    if args.byte_preflight:
+        if args.render or args.preflight or args.fast or args.online or args.impact_plan or args.containerfile != DEFAULT:
+            parser.error("--byte-preflight must be standalone except --patch or --helper-path")
+        if args.helper_path is not None:
+            print(json.dumps(check_review_helper_location(args.helper_path), sort_keys=True))
+            return  # Explicit placement-only submode, not a byte-policy PASS.
+        check_text_preflight()
+        if args.patch is not None:
+            check_review_patch(args.patch)
+        return
     if args.impact_plan:
         if args.render or args.preflight or args.fast or args.online or args.containerfile != DEFAULT:
             parser.error("--impact-plan must be standalone")
@@ -450,6 +630,7 @@ def main() -> None:
     # before any expensive or scoped verification. Keep the existing full
     # discovery test as an independent later check; never filter by Git.
     run_unittest("tools.ai_forge.tests.test_ai_forge.TestAiForge.test_repo_structural_constraints", "-v")
+    check_text_preflight()
     if args.fast and run_fast(path):
         return
     preflight(path)

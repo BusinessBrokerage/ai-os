@@ -1001,5 +1001,135 @@ class EndpointMetadataTests(unittest.TestCase):
             self.assertFalse(self.project(raw=raw)["receipt_valid"])
 
 
+class OpenCodeOAuthPreflightTests(unittest.TestCase):
+    def setUp(self):
+        from tools.ai_forge import provider_wire as wire
+        self.wire = wire
+        self.scope = "a" * 64
+        row = dict(CatalogContractTests().row(), providerID="openai", id=wire.OAUTH_PILOT_MODEL,
+                   package="@opencode/ai/providers/openai/responses", variants=[{"id": "low"}])
+        self.catalog = json.dumps({"data": [row]}).encode()
+        self.data = {"provider": "openai", "app": "opencode", "auth_mode": "chatgpt_oauth",
+                     "scope": self.scope, "model": wire.OAUTH_PILOT_MODEL, "effort": "low",
+                     "service_tier": "standard", "purpose": "synthetic_smoke_only",
+                     "credential_expires_at": (NOW + timedelta(hours=1)).isoformat(),
+                     "app_credits_enabled": False, "automatic_credit_purchase": False,
+                     "synthetic_only": True, "windows": [
+                         {"scope": key, "window": "weekly", "unit": "tokens", "remaining": 256,
+                          "limit": 1024, "reset_at": (NOW + timedelta(days=1)).isoformat()}
+                         for key in ("plan", "app")]}
+
+    def project(self, **kw):
+        args = dict(catalog=self.catalog, catalog_at=NOW, catalog_scope=self.scope,
+                    usage=json.dumps(self.data).encode(), usage_at=NOW, now=NOW)
+        args.update(kw)
+        result = self.wire.project_opencode_oauth_preflight(**args)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertFalse(result["dispatch_allowed"])
+        self.assertTrue(result["missing_prerequisites"])
+        self.assertNotIn(self.scope, json.dumps(result))
+        self.assertNotIn("body", result)
+        return result
+
+    def test_exact_fresh_observations_never_authorize(self):
+        result = self.project()
+        self.assertEqual(result["reason"], "observations_match_only")
+        self.assertTrue(result["catalog_contract_match"])
+        self.assertTrue(result["window_bounds_match"])
+        self.assertTrue(result["credential_expiration_reported_valid"])
+        self.assertIs(result["coverage_complete"], False)
+        for key in ("credential_expiration_verified", "account_scope_verified", "model_entitlement_verified",
+                    "quota_allowance_verified", "credit_policy_verified", "provider_privacy_verified",
+                    "native_transport_verified", "trusted_admission_verified", "purpose_bound_egress_verified",
+                    "exact_request_authorized"):
+            self.assertIs(result[key], False)
+        self.assertEqual(result["trust"], "CALLER_SUPPLIED_UNVERIFIED")
+        self.assertEqual(self.project(catalog_at=NOW-timedelta(minutes=6))["reason"],
+                         "catalog_contract_unproven")
+        self.assertEqual(self.project(usage_at=NOW-timedelta(minutes=6))["reason"],
+                         "stale_or_invalid_usage")
+
+    def test_exact_account_binding_and_data_scope(self):
+        self.assertEqual(self.project(catalog_scope="b"*64)["reason"], "account_scope_mismatch")
+        for key in ("app_credits_enabled", "automatic_credit_purchase"):
+            data = dict(self.data, **{key: True})
+            self.assertEqual(self.project(usage=json.dumps(data).encode())["reason"],
+                             "credit_controls_unproven")
+        self.assertEqual(self.project(usage=json.dumps(dict(self.data, synthetic_only=False)).encode())
+                         ["reason"], "synthetic_scope_unproven")
+        for key, value in (("app", "other"), ("auth_mode", "api_key"), ("effort", "high"),
+                           ("model", self.wire.OAUTH_PILOT_MODEL+"-fast")):
+            self.assertEqual(self.project(usage=json.dumps(dict(self.data, **{key: value})).encode())
+                             ["reason"], "route_scope_mismatch")
+
+    def test_window_specific_horizons_and_undefined_durations(self):
+        import copy
+        for window, days in (("daily", 1), ("weekly", 7), ("monthly", 32)):
+            data = copy.deepcopy(self.data)
+            data["windows"][0].update(window=window,
+                reset_at=(NOW + timedelta(days=days, seconds=1)).isoformat())
+            self.assertEqual(self.project(usage=json.dumps(data).encode())["reason"],
+                             "window_reset_unproven")
+            data["windows"][0]["reset_at"] = (NOW + timedelta(days=days)).isoformat()
+            self.assertTrue(self.project(usage=json.dumps(data).encode())["window_bounds_match"])
+        for window in ("session", "rolling"):
+            data = copy.deepcopy(self.data)
+            data["windows"][0]["window"] = window
+            result = self.project(usage=json.dumps(data).encode())
+            self.assertTrue(result["observation_shape_valid"])
+            self.assertFalse(result["window_bounds_match"])
+            self.assertEqual(result["reason"], "window_bounds_unproven")
+
+    def test_no_summed_or_invented_quota_windows(self):
+        import copy
+        data = copy.deepcopy(self.data)
+        data["windows"][0]["remaining"] = 255
+        data["windows"][1]["remaining"] = 1000
+        self.assertEqual(self.project(usage=json.dumps(data).encode())["reason"], "window_bounds_unproven")
+        data = copy.deepcopy(self.data)
+        data["windows"][0]["reset_at"] = NOW.isoformat()
+        self.assertEqual(self.project(usage=json.dumps(data).encode())["reason"], "window_reset_unproven")
+        for change in ({"unit": "percent"}, {"remaining": True}, {"remaining": None}, {"scope": "unknown"}):
+            data = copy.deepcopy(self.data)
+            data["windows"][0].update(change)
+            self.assertFalse(self.project(usage=json.dumps(data).encode())["observation_shape_valid"])
+        data = copy.deepcopy(self.data)
+        data["windows"][1] = data["windows"][0]
+        self.assertFalse(self.project(usage=json.dumps(data).encode())["window_bounds_match"])
+        for raw in (b"{}", b" "*8193, b'{"a":1,"a":2}', b'{"a":NaN}'):
+            self.assertFalse(self.project(usage=raw)["observation_shape_valid"])
+
+
+    def test_expiration_independent_of_quota_and_scope(self):
+        for value in (None, NOW.isoformat(), (NOW - timedelta(seconds=1)).isoformat()):
+            result = self.project(usage=json.dumps(dict(self.data, credential_expires_at=value)).encode())
+            self.assertEqual(result["reason"], "credential_expiration_unproven")
+            self.assertTrue(result["window_bounds_match"])
+            self.assertFalse(result["credential_expiration_reported_valid"])
+        for value in (True, "invalid", "2026-12-29T17:00:00", 1):
+            result = self.project(usage=json.dumps(dict(self.data, credential_expires_at=value)).encode())
+            self.assertFalse(result["credential_expiration_reported_valid"])
+            self.assertFalse(result["observation_shape_valid"])
+
+    def test_exact_tier_purpose_and_nonzero_scope(self):
+        for key, value in (("service_tier", "fast"), ("service_tier", "auto"),
+                           ("purpose", "repository_code"), ("purpose", None)):
+            self.assertEqual(self.project(usage=json.dumps(dict(self.data, **{key: value})).encode())
+                             ["reason"], "route_scope_mismatch")
+        data = dict(self.data, scope="0"*64)
+        self.assertEqual(self.project(usage=json.dumps(data).encode(), catalog_scope="0"*64)
+                         ["reason"], "account_scope_mismatch")
+
+    def test_synthetic_declaration_is_not_privacy_or_transport_proof(self):
+        result = self.project()
+        self.assertIs(result["synthetic_scope_reported"], True)
+        self.assertIs(result["provider_privacy_verified"], False)
+        self.assertIs(result["native_transport_verified"], False)
+        self.assertIs(result["exact_request_authorized"], False)
+        for key in ("provider_privacy_verified", "trusted_admission_verified",
+                    "exact_request_authorized", "credential_expiration_verified"):
+            data = dict(self.data, **{key: True})
+            self.assertFalse(self.project(usage=json.dumps(data).encode())["observation_shape_valid"])
+
 if __name__ == "__main__":
     unittest.main()

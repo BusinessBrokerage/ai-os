@@ -32,6 +32,8 @@ def build_parser(default_root: pathlib.Path | None = None) -> argparse.ArgumentP
     ):
         command = commands.add_parser(name)
         command.add_argument("--root", default=str(default_root or pathlib.Path.cwd()))
+        if name == "cloud-preflight":
+            command.add_argument("--route", choices=("openrouter", "opencode-oauth"), default="openrouter")
         if name == "brief":
             command.add_argument("objective")
             command.add_argument("--cache", action="store_true")
@@ -74,12 +76,12 @@ def _read_note(path: pathlib.Path | None) -> str | None:
         raise CTOError("Checkpoint note must be UTF-8") from exc
 
 
-def _read_cloud_preflight(root: pathlib.Path) -> dict[str, Any]:
-    """Read only the three known normalized observation files, no collector."""
+def _read_cloud_preflight(root: pathlib.Path, *, route: str = "openrouter") -> dict[str, Any]:
+    """Read only fixed route-specific observation files, never a collector."""
     import os
     import stat
     from datetime import datetime, timezone
-    from ..provider_wire import present_cloud_registry
+    from ..provider_wire import present_cloud_registry, present_opencode_oauth_registry
 
     base = root.absolute() / "tools" / "ai_forge" / "state" / "model-comparison"
 
@@ -124,6 +126,14 @@ def _read_cloud_preflight(root: pathlib.Path) -> dict[str, Any]:
         except (OSError, ValueError, RuntimeError):
             return b""
 
+    if route == "opencode-oauth":
+        return present_opencode_oauth_registry(
+            catalog_view=read("opencode-oauth-catalog-observation.json", 16384),
+            usage_view=read("opencode-oauth-usage-observation.json", 16384),
+            percentage_view=read("opencode-oauth-plan-usage-observation.json", 8192),
+            now=datetime.now(timezone.utc))
+    if route != "openrouter":
+        raise ValueError("unsupported cloud preflight route")
     return present_cloud_registry(catalog_view=read("provider-catalog-current.json", 2 * 1024 * 1024),
                                   endpoint_view=read("provider-endpoint-observation.json", 65536),
                                   account_views=read("provider-account-observations.json", 65536),
@@ -132,7 +142,7 @@ def _read_cloud_preflight(root: pathlib.Path) -> dict[str, Any]:
 
 def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.command == "cloud-preflight":
-        return _read_cloud_preflight(pathlib.Path(args.root)), 0
+        return _read_cloud_preflight(pathlib.Path(args.root), route=args.route), 0
     cto = CTO(args.root)
     manager = CheckpointManager(cto)
     if args.command == "brief" and args.cache:

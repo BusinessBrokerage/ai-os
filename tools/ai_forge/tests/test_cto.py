@@ -83,6 +83,380 @@ class TestCTO(unittest.TestCase):
         self.assertTrue(all(v["status"] == "UNAVAILABLE_OR_INVALID" for v in result["registry_receipts"].values()))
         self.assertEqual(set(self.root.rglob("*")), before)
 
+    def _oauth_receipts(self):
+        from datetime import datetime, timezone, timedelta
+        base = self.root / "tools" / "ai_forge" / "state" / "model-comparison"
+        base.mkdir(parents=True)
+        now = datetime.now(timezone.utc)
+        scope = "a" * 64
+        catalog = {"schema_version": 1, "observed_at": now.isoformat(), "scope": scope,
+                   "catalog": {"providerID": "openai", "id": "gpt-6.3-astra",
+                       "package": "@opencode/ai/providers/openai/responses", "type": "chat",
+                       "status": "active", "enabled": True, "capabilities":
+                       {"tools": True, "temperature": False, "input": ["text"], "output": ["text"]},
+                       "limit": {"context": 4096, "input": 3000, "output": 1024},
+                       "variants": [{"id": "low"}]}}
+        usage = {"schema_version": 1, "observed_at": now.isoformat(), "usage":
+                 {"provider": "openai", "app": "opencode", "auth_mode": "chatgpt_oauth",
+                  "scope": scope, "model": "gpt-6.3-astra", "effort": "low",
+                  "service_tier": "standard", "purpose": "synthetic_smoke_only",
+                  "credential_expires_at": (now + timedelta(hours=1)).isoformat(),
+                  "app_credits_enabled": False, "automatic_credit_purchase": False,
+                  "synthetic_only": True, "windows": [
+                      {"scope": key, "window": "weekly", "unit": "tokens", "remaining": 256,
+                       "limit": 1024, "reset_at": (now + timedelta(days=1)).isoformat()}
+                      for key in ("plan", "app")]}}
+        cp = base / "opencode-oauth-catalog-observation.json"
+        up = base / "opencode-oauth-usage-observation.json"
+        cp.write_text(json.dumps(catalog), encoding="utf-8")
+        up.write_text(json.dumps(usage), encoding="utf-8")
+        return cp, up, catalog, usage, now
+
+    def test_oauth_preflight_missing_receipts_no_engine_or_fallback(self) -> None:
+        before = set(self.root.rglob("*"))
+        with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")), \
+                patch("tools.ai_forge.provider_wire.present_cloud_registry",
+                      side_effect=AssertionError("unexpected OpenRouter fallback")), \
+                patch("socket.socket", side_effect=AssertionError("unexpected socket")):
+            code, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        self.assertEqual(code, 0)
+        self.assertEqual((result["status"], result["dispatch_allowed"]), ("HOLD", False))
+        self.assertTrue(all(v["status"] == "UNAVAILABLE_OR_INVALID"
+                            for v in result["registry_receipts"].values()))
+        self.assertEqual(set(self.root.rglob("*")), before)
+        self.assertFalse(self.state.exists())
+
+    def test_oauth_preflight_actual_cli_entrypoint_and_default_isolation(self) -> None:
+        cp, up, catalog, usage, _ = self._oauth_receipts()
+        before = {p: p.read_bytes() for p in (cp, up)}
+        entry = pathlib.Path(__file__).resolve().parents[2] / "ai-forge.py"
+        run = subprocess.run([sys.executable, "-B", str(entry), "cto", "cloud-preflight",
+                              "--route", "opencode-oauth", "--root", str(self.root)],
+                             cwd=self.root, capture_output=True, text=True, check=True)
+        result = json.loads(run.stdout)
+        self.assertEqual((result["status"], result["reason"]), ("HOLD", "observations_match_only"))
+        self.assertTrue(result["window_bounds_match"])
+        self.assertTrue(result["credential_expiration_reported_valid"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertFalse(result["dispatch_allowed"])
+        for key in ("account_scope_verified", "model_entitlement_verified", "quota_allowance_verified",
+                    "credit_policy_verified", "credential_expiration_verified", "provider_privacy_verified",
+                    "native_transport_verified", "trusted_admission_verified",
+                    "purpose_bound_egress_verified", "exact_request_authorized"):
+            self.assertIs(result[key], False)
+        self.assertNotIn(catalog["scope"], run.stdout)
+        self.assertNotIn("body", result)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        with patch("tools.ai_forge.provider_wire.present_opencode_oauth_registry",
+                   side_effect=AssertionError("unexpected OAuth fallback")):
+            _, default = self.run_cli("cloud-preflight")
+            _, explicit = self.run_cli("cloud-preflight", "--route", "openrouter")
+        self.assertEqual(default["registry_scope"], explicit["registry_scope"])
+        self.assertEqual(default["registry_receipts"], explicit["registry_receipts"])
+        self.assertTrue(all(v["status"] == "UNAVAILABLE_OR_INVALID"
+                            for v in explicit["registry_receipts"].values()))
+
+    def test_oauth_preflight_stale_malformed_unsanitized_and_linked_hold(self) -> None:
+        from datetime import timedelta
+        cp, up, catalog, usage, now = self._oauth_receipts()
+        variants = [
+            (cp, json.dumps(dict(catalog, observed_at=(now - timedelta(days=1)).isoformat())),
+             "catalog", "STALE_OR_FUTURE"),
+            (up, json.dumps(dict(usage, observed_at=(now + timedelta(days=1)).isoformat())),
+             "usage", "STALE_OR_FUTURE"),
+            (cp, json.dumps(dict(catalog, catalog=dict(catalog["catalog"],
+                    headers={"Authorization": "TEST_SECRET_NOT_FOR_OUTPUT"}))),
+             "catalog", "UNAVAILABLE_OR_INVALID"),
+            (up, '{"schema_version":1,"schema_version":1}', "usage", "UNAVAILABLE_OR_INVALID"),
+            (up, "x" * 16385, "usage", "UNAVAILABLE_OR_INVALID"),
+        ]
+        for path, raw, receipt, state in variants:
+            with self.subTest(receipt=receipt, state=state):
+                path.write_text(raw, encoding="utf-8")
+                _, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+                self.assertEqual(result["status"], "HOLD")
+                self.assertFalse(result["dispatch_allowed"])
+                self.assertNotEqual(result["reason"], "observations_match_only")
+                self.assertEqual(result["registry_receipts"][receipt]["status"], state)
+                self.assertNotIn("TEST_SECRET_NOT_FOR_OUTPUT", json.dumps(result))
+                cp.write_text(json.dumps(catalog), encoding="utf-8")
+                up.write_text(json.dumps(usage), encoding="utf-8")
+        os.link(cp, cp.with_suffix(".hardlink"))
+        _, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        self.assertEqual(result["registry_receipts"]["catalog"]["status"], "UNAVAILABLE_OR_INVALID")
+        self.assertFalse(result["dispatch_allowed"])
+
+    def _plan_percentage_report(self, now, scope):
+        from datetime import timedelta
+        return {"schema_version": 1, "observed_at": now.isoformat(), "percentages": {
+            "provider": "openai", "app": "opencode", "auth_mode": "chatgpt_oauth",
+            "scope": scope, "plan": "plus",
+            "five_hour": {"remaining_percent": 83, "reset_at": (now + timedelta(hours=4)).isoformat()},
+            "weekly": {"remaining_percent": 67, "reset_at": (now + timedelta(days=6)).isoformat()},
+            "app_limit_percent_of_weekly": 50, "app_used_percent_of_app_limit": 12,
+            "app_credits_enabled": False, "automatic_credit_purchase": False}}
+
+    def test_oauth_percentage_only_is_report_only_through_real_entrypoint(self) -> None:
+        cp, up, catalog, _, now = self._oauth_receipts()
+        up.unlink()  # Settings percentages cannot stand in for the numeric receipt.
+        pp = cp.with_name("opencode-oauth-plan-usage-observation.json")
+        pp.write_text(json.dumps(self._plan_percentage_report(now, catalog["scope"])), encoding="utf-8")
+        before = {p: p.read_bytes() for p in (cp, pp)}
+        entry = pathlib.Path(__file__).resolve().parents[2] / "ai-forge.py"
+        run = subprocess.run([sys.executable, "-B", str(entry), "cto", "cloud-preflight",
+                              "--route", "opencode-oauth", "--root", str(self.root)],
+                             cwd=self.root, capture_output=True, text=True, check=True)
+        result = json.loads(run.stdout)
+        report = result["plan_percentage_report"]
+        self.assertEqual(report["status"], "REPORTED_FRESH")
+        self.assertEqual((report["five_hour_remaining_percent"], report["weekly_remaining_percent"],
+                          report["app_limit_percent_of_weekly"], report["app_used_percent_of_app_limit"]),
+                         (83, 67, 50, 12))
+        self.assertEqual(report["report_indicator"], "REPORTED_NONZERO_NOT_QUOTA_PROOF")
+        self.assertIs(report["credit_controls_reported_off"], True)
+        self.assertEqual(result["registry_receipts"]["usage"]["status"], "UNAVAILABLE_OR_INVALID")
+        for key in ("dispatch_allowed", "quota_allowance_verified"):
+            self.assertIs(report[key], False)
+            self.assertIs(result[key], False)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertFalse(result["window_bounds_match"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertNotIn(catalog["scope"], run.stdout)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.assertFalse(self.state.exists())
+
+    def test_oauth_included_plan_alternative_report_only_and_no_quota_fabrication(self) -> None:
+        from copy import deepcopy
+        from datetime import timedelta
+        cp, up, catalog, usage, now = self._oauth_receipts()
+        pp = cp.with_name("opencode-oauth-plan-usage-observation.json")
+        up.unlink()
+        base = self._plan_percentage_report(now, catalog["scope"])
+        variants = [
+            ({}, "REPORTED_INCLUDED_PLAN_CANDIDATE_ONLY"),
+            ({"app_limit_percent_of_weekly": 50, "app_credits_enabled": True}, "REPORTED_INCLUDED_PLAN_CANDIDATE_ONLY"),
+            ({"app_limit_percent_of_weekly": 100, "app_credits_enabled": False}, "REPORTED_INCLUDED_PLAN_CANDIDATE_ONLY"),
+            ({"app_limit_percent_of_weekly": 100, "app_credits_enabled": True}, "HOLD"),
+            ({"automatic_credit_purchase": True}, "HOLD"),
+            ({"app_used_percent_of_app_limit": None}, "HOLD"),
+            ({"app_used_percent_of_app_limit": 100}, "HOLD"),
+            ({"app_limit_percent_of_weekly": 0}, "HOLD"),
+            ({"five_hour": {"remaining_percent": 0, "reset_at": base["percentages"]["five_hour"]["reset_at"]}}, "HOLD"),
+            ({"weekly": {"remaining_percent": 0, "reset_at": base["percentages"]["weekly"]["reset_at"]}}, "HOLD"),
+            ({"scope": "b" * 64}, "HOLD"),
+            ({"app": "another-app"}, "HOLD"),
+            ({"app_credits_enabled": None}, "HOLD"),
+        ]
+        def project(report, expected):
+            pp.write_text(json.dumps(report), encoding="utf-8")
+            with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")), \
+                    patch("socket.socket", side_effect=AssertionError("unexpected socket")):
+                _, output = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+            candidate = output["plan_percentage_report"]["included_plan_alternative"]
+            self.assertEqual(candidate["status"], expected)
+            self.assertEqual(output["status"], "HOLD")
+            for k in ("dispatch_allowed", "account_app_identity_verified", "exact_scope_authorized", "quota_allowance_verified"):
+                self.assertIs(candidate[k], False)
+            for k in ("quota_remaining_tokens", "quota_remaining_requests", "quota_debit"):
+                self.assertIsNone(candidate[k])
+            self.assertEqual(candidate["attempt_envelope"]["max_provider_attempts"], 1)
+            self.assertEqual(candidate["attempt_envelope"]["retries"], 0)
+            self.assertFalse(candidate["attempt_envelope"]["paid_fallback_allowed"])
+            self.assertEqual(candidate["attempt_envelope"]["max_input_tokens"] + candidate["attempt_envelope"]["max_output_tokens"], 256)
+            self.assertFalse(output["window_bounds_match"] if not up.exists() else output["dispatch_allowed"])
+        for fields, expected in variants:
+            with self.subTest(fields=fields):
+                report = deepcopy(base); report["percentages"].update(fields)
+                project(report, expected)
+        stale = deepcopy(base); stale["observed_at"] = (now - timedelta(days=1)).isoformat()
+        project(stale, "HOLD")
+        future = deepcopy(base); future["observed_at"] = (now + timedelta(days=1)).isoformat()
+        project(future, "HOLD")
+        for fields in ({"scope": "b" * 64}, {"app_credits_enabled": True}, {"synthetic_only": False}):
+            report = deepcopy(usage); report["usage"].update(fields)
+            up.write_text(json.dumps(report), encoding="utf-8")
+            project(base, "HOLD")
+        report = deepcopy(usage); report["usage"]["windows"][0]["remaining"] = 0
+        up.write_text(json.dumps(report), encoding="utf-8"); project(base, "HOLD")
+        up.write_text(json.dumps(usage), encoding="utf-8"); project(base, "REPORTED_INCLUDED_PLAN_CANDIDATE_ONLY")
+        # Both derived credit-control booleans are false but raw flags disagree.
+        changed = deepcopy(usage); changed["usage"]["automatic_credit_purchase"] = True
+        up.write_text(json.dumps(changed), encoding="utf-8")
+        settings = deepcopy(base); settings["percentages"]["app_credits_enabled"] = True
+        project(settings, "HOLD")
+        up.unlink()
+        settings = deepcopy(base); del settings["percentages"]["app_credits_enabled"]
+        project(settings, "HOLD")
+        disabled = deepcopy(catalog); disabled["catalog"]["enabled"] = False
+        cp.write_text(json.dumps(disabled), encoding="utf-8"); project(base, "HOLD")
+
+    def test_oauth_percentage_independent_of_numeric_and_openrouter(self) -> None:
+        cp, _, catalog, _, now = self._oauth_receipts()
+        pp = cp.with_name("opencode-oauth-plan-usage-observation.json")
+        _, before = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        report = self._plan_percentage_report(now, catalog["scope"])
+        report["percentages"]["app_used_percent_of_app_limit"] = None
+        pp.write_text(json.dumps(report), encoding="utf-8")
+        with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")), \
+                patch("socket.socket", side_effect=AssertionError("unexpected socket")):
+            _, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        projection = result.pop("plan_percentage_report")
+        old_projection = before.pop("plan_percentage_report")
+        result.pop("pilot_readiness_checklist")  # separate advisory checklist follows both views
+        before.pop("pilot_readiness_checklist")
+        result["registry_receipts"].pop("plan_percentage")
+        before["registry_receipts"].pop("plan_percentage")
+        self.assertEqual(result, before)
+        self.assertEqual(old_projection["status"], "UNAVAILABLE_OR_INVALID")
+        self.assertIsNone(projection["app_used_percent_of_app_limit"])
+        self.assertEqual(projection["report_indicator"], "REPORTED_PARTIAL")
+        report["percentages"]["five_hour"]["remaining_percent"] = 0
+        report["percentages"]["app_credits_enabled"] = True
+        pp.write_text(json.dumps(report), encoding="utf-8")
+        _, zero = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        self.assertEqual(zero["plan_percentage_report"]["report_indicator"], "REPORTED_ZERO_OR_CAP_REACHED")
+        self.assertFalse(zero["plan_percentage_report"]["credit_controls_reported_off"])
+        self.assertEqual(zero["status"], "HOLD")
+        _, default = self.run_cli("cloud-preflight")
+        self.assertNotIn("plan_percentage_report", default)
+
+    def test_oauth_percentage_rejects_stale_untrusted_or_malformed_payload(self) -> None:
+        from datetime import timedelta
+        from copy import deepcopy
+        cp, _, catalog, _, now = self._oauth_receipts()
+        pp = cp.with_name("opencode-oauth-plan-usage-observation.json")
+        base = self._plan_percentage_report(now, catalog["scope"])
+        cases = []
+        for key, value in (("observed_at", (now - timedelta(days=1)).isoformat()),
+                           ("observed_at", (now + timedelta(days=1)).isoformat())):
+            bad = deepcopy(base); bad[key] = value
+            cases.append((json.dumps(bad), "STALE_OR_FUTURE"))
+        for key, value in (("scope", "b" * 64), ("scope", "0" * 64),
+                           ("app_limit_percent_of_weekly", True), ("app_limit_percent_of_weekly", 101),
+                           ("app_used_percent_of_app_limit", -1), ("app_used_percent_of_app_limit", 12.5),
+                           ("plan", "pro"), ("app_credits_enabled", "false"),
+                           ("five_hour", {"remaining_percent": 10, "reset_at": (now + timedelta(hours=6)).isoformat()}),
+                           ("weekly", {"remaining_percent": 10, "reset_at": (now - timedelta(seconds=1)).isoformat()}),
+                           ("headers", {"Authorization": "TEST_SECRET_NOT_FOR_OUTPUT"}),
+                           ("tokens_remaining", 1000)):
+            bad = deepcopy(base); bad["percentages"][key] = value
+            cases.append((json.dumps(bad), "CORRELATION_UNPROVEN" if key == "scope" and value == "b" * 64
+                          else "UNAVAILABLE_OR_INVALID"))
+        bad = deepcopy(base); del bad["percentages"]["weekly"]
+        cases.extend(((json.dumps(bad), "UNAVAILABLE_OR_INVALID"),
+                      ('{"schema_version":1,"schema_version":1}', "UNAVAILABLE_OR_INVALID"),
+                      ("x" * 8193, "UNAVAILABLE_OR_INVALID")))
+        for raw, state in cases:
+            with self.subTest(state=state, raw=raw[:90]):
+                pp.write_text(raw, encoding="utf-8")
+                _, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+                row = result["plan_percentage_report"]
+                self.assertEqual(row["status"], state)
+                self.assertIsNone(row["five_hour_remaining_percent"])
+                self.assertIsNone(row["app_limit_percent_of_weekly"])
+                self.assertEqual(result["status"], "HOLD")
+                self.assertFalse(result["dispatch_allowed"])
+                self.assertNotIn("TEST_SECRET_NOT_FOR_OUTPUT", json.dumps(result))
+        pp.write_text(json.dumps(base), encoding="utf-8")
+        os.link(pp, pp.with_suffix(".hardlink"))
+        _, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        self.assertEqual(result["plan_percentage_report"]["status"], "UNAVAILABLE_OR_INVALID")
+
+    def test_oauth_readiness_checklist_preserves_independent_explicit_warnings(self) -> None:
+        cp, up, catalog, usage, now = self._oauth_receipts()
+        pp = cp.with_name("opencode-oauth-plan-usage-observation.json")
+        settings = self._plan_percentage_report(now, catalog["scope"])
+        settings["percentages"]["five_hour"]["remaining_percent"] = 0
+        settings["percentages"]["app_credits_enabled"] = True
+        pp.write_text(json.dumps(settings), encoding="utf-8")
+        before = {p: p.read_bytes() for p in (cp, up, pp)}
+        entry = pathlib.Path(__file__).resolve().parents[2] / "ai-forge.py"
+        run = subprocess.run([sys.executable, "-B", str(entry), "cto", "cloud-preflight",
+                              "--route", "opencode-oauth", "--root", str(self.root)],
+                             cwd=self.root, capture_output=True, text=True, check=True)
+        result = json.loads(run.stdout); check = result["pilot_readiness_checklist"]
+        self.assertEqual(result["reason"], "observations_match_only")  # existing numeric meaning unchanged
+        self.assertEqual(check["checks"]["numeric_windows"], "REPORTED_MATCH_UNVERIFIED")
+        self.assertEqual(check["checks"]["plan_settings_percentage"], "REPORTED_ZERO_OR_CAP_REACHED")
+        self.assertEqual(check["checks"]["settings_credit_controls_off"], "REPORTED_BLOCK")
+        self.assertEqual(check["checks"]["cross_report_credit_controls"], "REPORTED_CONFLICT")
+        self.assertEqual(check["reported_warnings"], ["plan_settings_percentage",
+            "settings_credit_controls_off", "cross_report_credit_controls"])
+        self.assertEqual(check["status"], "HOLD")
+        self.assertFalse(check["dispatch_allowed"])
+        self.assertFalse(result["dispatch_allowed"])
+        self.assertEqual(check["missing_authority_prerequisites"], result["missing_prerequisites"])
+        self.assertNotIn(catalog["scope"], run.stdout)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+
+    def test_oauth_readiness_checklist_reports_missing_invalid_stale_and_negative(self) -> None:
+        from copy import deepcopy
+        from datetime import timedelta
+        cp, up, catalog, base, now = self._oauth_receipts()
+        pp = cp.with_name("opencode-oauth-plan-usage-observation.json")
+        pp.write_text(json.dumps(self._plan_percentage_report(now, catalog["scope"])), encoding="utf-8")
+        up.unlink()
+        _, missing = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        check = missing["pilot_readiness_checklist"]
+        self.assertEqual(check["checks"]["numeric_usage_shape"], "MISSING_OR_UNREADABLE")
+        self.assertEqual(check["checks"]["numeric_windows"], "UNKNOWN")
+        self.assertEqual(check["reported_warnings"], [])
+        variants = []
+        stale = deepcopy(base); stale["observed_at"] = (now - timedelta(days=1)).isoformat()
+        variants.append((stale, "numeric_usage_shape", "STALE_OR_FUTURE", False))
+        malformed = deepcopy(base); malformed["usage"]["windows"][0]["remaining"] = True
+        variants.append((malformed, "numeric_usage_shape", "INVALID", False))
+        for scope, state, warning in (("b" * 64, "REPORTED_MISMATCH", True), ("bad", "INVALID", False)):
+            data = deepcopy(base); data["usage"]["scope"] = scope
+            variants.append((data, "numeric_usage_shape", state, warning))
+        for expiry, state, warning in ((None, "MISSING", False),
+                ((now - timedelta(hours=1)).isoformat(), "REPORTED_EXPIRED", True)):
+            data = deepcopy(base); data["usage"]["credential_expires_at"] = expiry
+            variants.append((data, "credential_expiration", state, warning))
+        unsupported = deepcopy(base); unsupported["usage"]["windows"][0]["window"] = "rolling"
+        variants.append((unsupported, "numeric_windows", "UNSUPPORTED_WINDOW", False))
+        insufficient = deepcopy(base); insufficient["usage"]["windows"][0]["remaining"] = 255
+        variants.append((insufficient, "numeric_windows", "REPORTED_INSUFFICIENT", True))
+        for key in ("app_credits_enabled", "automatic_credit_purchase", "synthetic_only"):
+            data = deepcopy(base); data["usage"][key] = not data["usage"][key]
+            variants.append((data, "synthetic_only_scope" if key == "synthetic_only" else
+                             "numeric_credit_controls_off", "REPORTED_BLOCK", True))
+        for data, key, expected, warning in variants:
+            with self.subTest(key=key, expected=expected):
+                up.write_text(json.dumps(data), encoding="utf-8")
+                with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")), \
+                        patch("socket.socket", side_effect=AssertionError("unexpected socket")):
+                    _, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+                check = result["pilot_readiness_checklist"]
+                self.assertEqual(check["checks"][key], expected)
+                self.assertEqual(key in check["reported_warnings"], warning)
+                self.assertEqual(key in check["unresolved_observations"], not warning)
+                self.assertEqual(check["status"], "HOLD")
+                self.assertFalse(check["dispatch_allowed"])
+                self.assertFalse(result["quota_allowance_verified"])
+        # Even two positive, internally consistent supplied views are not authority.
+        up.write_text(json.dumps(base), encoding="utf-8")
+        _, matching = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        check = matching["pilot_readiness_checklist"]
+        self.assertEqual(check["reported_warnings"], [])
+        self.assertEqual(check["unresolved_observations"], [])
+        self.assertEqual(check["checks"]["native_authority"], "UNVERIFIED")
+        self.assertFalse(check["dispatch_allowed"])
+        self.assertTrue(check["missing_authority_prerequisites"])
+
+    def test_oauth_preflight_rejects_unknown_route_and_legacy_storage(self) -> None:
+        cp, up, _, _, _ = self._oauth_receipts()
+        # Correct bytes under a legacy filename are not a route-specific observation.
+        cp.rename(cp.with_name("provider-catalog-current.json"))
+        up.rename(up.with_name("provider-account-observations.json"))
+        _, result = self.run_cli("cloud-preflight", "--route", "opencode-oauth")
+        self.assertTrue(all(v["status"] == "UNAVAILABLE_OR_INVALID"
+                            for v in result["registry_receipts"].values()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exc:
+                self.run_cli("cloud-preflight", "--route", "auto")
+        self.assertEqual(exc.exception.code, 2)
+
     def test_cli_dispatch_does_not_initialize_forge_or_mutate_argv(self) -> None:
         before = sys.argv[:]
         with patch.object(cli, "ForgeEngine", side_effect=AssertionError("unexpected engine")):
@@ -503,6 +877,62 @@ class TestCTO(unittest.TestCase):
             self.assertNotEqual(changed_row["check_identity_sha256"], first["check_identity_sha256"])
             self.assertEqual(changed_row["status"], "NOT_RUN")
             path.write_bytes(original)
+
+    def test_quiet_prevention_links_exact_history_and_fixed_review_sources(self) -> None:
+        from tools.ai_forge.cto.core import _prevention_checks, _tokenize_objective
+        repo = CTO(pathlib.Path(__file__).resolve().parents[3])
+        ledger = repo._prevention_source("docs/ERROR_LEDGER.md")
+        lessons = repo._prevention_source("knowledge/lessons.jsonl")
+        test = repo._prevention_source("scripts/test_eaa_parent_invocation.py")
+        impl = repo._prevention_source("scripts/eaa_parent_invocation.py")
+        rules = repo._prevention_source("tools/ai_forge/cto/core.py")
+        keys = {"L147": "ParentInvocationTests", "L148": "PinInventoryTests", "L149": "ShutdownPreflightTests"}
+        def checks(ledger_text=ledger, lesson_text=lessons, test_text=test, impl_text=impl, rules_text=rules):
+            rows = _prevention_checks(_tokenize_objective("PS5.1 quiet shutdown argv"), ledger_text, lesson_text,
+                                      parent_test_source=test_text, parent_implementation_source=impl_text,
+                                      parent_rule_source=rules_text)
+            chosen = {row['lesson_id']:row for row in rows if row['lesson_id'] in keys}
+            self.assertEqual(set(chosen),set(keys))
+            for id,row in chosen.items():
+                self.assertEqual(row['status'],'NOT_RUN')
+                self.assertFalse(row['dispatch_allowed'])
+                self.assertEqual(row['source_trust'],'LOCAL_WORKTREE_UNVERIFIED')
+                self.assertEqual(row['suggested_argv'],['python','-B','-m','unittest','scripts.test_eaa_parent_invocation.'+keys[id],'-v'])
+            return chosen
+        first = checks()
+        for row in first.values():
+            self.assertEqual(row['source_status'],'HISTORICAL_MATCH')
+            self.assertEqual(row['test_source_status'],'PRESENT_UNVERIFIED')
+            self.assertRegex(row['check_identity_sha256'],r'^[0-9a-f]{64}$')
+            self.assertEqual(len(row['source_sha256']),5)
+        for mutated in (checks(test_text=test+'\n# changed'), checks(impl_text=impl+'\n# changed'), checks(rules_text=rules+'\n# changed')):
+            self.assertTrue(all(mutated[k]['check_identity_sha256'] != first[k]['check_identity_sha256'] for k in keys))
+        for bad in (checks(ledger_text=''),checks(lesson_text=lessons+'\nnot-json'),checks(lesson_text=lessons+'\n'+lessons),checks(ledger_text=ledger+'\n'+ledger)):
+            self.assertTrue(all(row['source_status']=='UNKNOWN' and row['check_identity_sha256'] is None for row in bad.values()))
+        absent=checks(test_text='class ParentInvocationTests: pass')
+        self.assertTrue(all(row['test_source_status']=='UNKNOWN' and row['check_identity_sha256'] is None for row in absent.values()))
+        changed_target=checks(test_text=test.replace('class PinInventoryTests(', 'class ReplacedInventoryTests('))
+        self.assertEqual(changed_target['L148']['test_source_status'],'UNKNOWN')
+        self.assertIsNone(changed_target['L148']['check_identity_sha256'])
+        self.assertNotEqual(changed_target['L147']['check_identity_sha256'],first['L147']['check_identity_sha256'])
+
+    def test_quiet_prevention_brief_reads_only_fixed_source_paths(self) -> None:
+        repo = CTO(pathlib.Path(__file__).resolve().parents[3])
+        files = ['docs/ERROR_LEDGER.md','knowledge/lessons.jsonl','scripts/test_eaa_parent_invocation.py',
+                 'scripts/eaa_parent_invocation.py','tools/ai_forge/cto/core.py']
+        for rel in files:
+            path=self.root / rel
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(repo._prevention_source(rel),encoding='utf-8',newline='\n')
+        _, brief = self.run_cli('brief','PS5.1 quiet shutdown argv')
+        chosen = {row['lesson_id']:row for row in brief['onboarding']['preventive_checks'] if row['lesson_id'] in ('L147','L148','L149')}
+        self.assertEqual(set(chosen),{'L147','L148','L149'})
+        self.assertTrue(all(row['check_identity_sha256'] and row['status']=='NOT_RUN' and not row['dispatch_allowed'] for row in chosen.values()))
+        path=self.root / 'scripts/eaa_parent_invocation.py'
+        path.write_text(path.read_text(encoding='utf-8')+'\n# changed',encoding='utf-8',newline='\n')
+        _, changed = self.run_cli('brief','PS5.1 quiet shutdown argv')
+        after = {row['lesson_id']:row for row in changed['onboarding']['preventive_checks'] if row['lesson_id'] in chosen}
+        self.assertTrue(all(after[k]['check_identity_sha256'] != chosen[k]['check_identity_sha256'] and after[k]['status']=='NOT_RUN' for k in chosen))
 
     def test_prevention_rules_link_current_repository_history(self) -> None:
         from tools.ai_forge.cto.core import _prevention_checks
@@ -925,6 +1355,195 @@ class TestCTO(unittest.TestCase):
 
         self.assertEqual(executed_order, [("G-1", "modelA"), ("G-3", "modelA"), ("G-2", "modelB")])
         self.assertEqual([item["model_id"] for item in outcomes], ["modelA", "modelA", "modelB"])
+
+
+    def _retry_fixture(self):
+        actual = CTO(pathlib.Path(__file__).resolve().parents[3])
+        for rel in ("docs/ERROR_LEDGER.md", "knowledge/lessons.jsonl",
+                    "scripts/test_eaa_signature_preflight.py", "scripts/eaa_signature_preflight.py",
+                    "scripts/test_eaa_parent_invocation.py", "scripts/eaa_parent_invocation.py",
+                    "tools/ai_forge/cto/core.py"):
+            target = self.root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = actual._prevention_source(rel)
+            self.assertTrue(data, rel)
+            target.write_text(data, encoding="utf-8", newline="\n")
+        plan = {"scope": "quiet_native_r2_parent", "run_id": "a"*32,
+                "plan_sha256": "b"*64,
+                "source_head": self.cto._git("rev-parse", "HEAD").decode("ascii").strip()}
+        closure = [{"path": r"C:\Fixture\gpgv.exe", "identity_sha256": "1"*64, "content_sha256": "2"*64},
+                   {"path": r"C:\Fixture\msys-2.0.dll", "identity_sha256": "3"*64, "content_sha256": "4"*64}]
+        return plan, closure
+
+    def _retry_receipts(self, result):
+        return [{"check_id": cid, "check_identity_sha256": result["check_identities"][cid],
+                 "task_sha256": result["task_sha256"], "test_result": "PASS",
+                 "evidence_maturity": "SOURCE_ONLY_ASSERTED"} for cid in result["required_check_ids"]]
+
+    def _retry_bind(self, plan, closure, *, observed=None, receipts=None):
+        return self.cto.retry_prevention_binding(plan, expected_closure=closure,
+                observed_closure=closure if observed is None else observed,
+                receipts=[] if receipts is None else receipts)
+
+    def test_retry_binding_scope_not_keywords_and_l146_required(self):
+        plan, closure = self._retry_fixture()
+        self.assertEqual(self.cto._build_scoped_onboarding("retry native R2")["preventive_checks"], [])
+        self.assertEqual(self.cto._build_scoped_onboarding("F11 dependency diagnostic")["preventive_checks"], [])
+        for scope, lessons in (("native_r2_parent", ["L145","L146","L147"]),
+                               ("f11_dependency_only", ["L145","L146","L147"]),
+                               ("quiet_native_r2_parent", ["L145","L146","L147","L148","L149"])):
+            result = self._retry_bind(dict(plan, scope=scope), closure)
+            self.assertEqual(result["required_lesson_ids"], lessons)
+            self.assertEqual(len(result["missing_source_receipts"]), len(lessons)-1)
+
+    def test_retry_binding_complete_asserted_sources_still_hold(self):
+        plan, closure = self._retry_fixture()
+        before = self._retry_bind(plan, closure)
+        self.assertFalse(before["all_source_receipts_asserted"])
+        after = self._retry_bind(plan, closure, receipts=self._retry_receipts(before))
+        self.assertTrue(after["all_source_receipts_asserted"])
+        self.assertEqual(after["missing_source_receipts"], [])
+        for key in ("native_authenticated","authorizes_close","authorizes_launch","dispatch_allowed"):
+            self.assertFalse(after[key])
+        self.assertEqual(after["decision"], "HOLD")
+
+    def test_retry_binding_stale_run_plan_scope_or_head_rejected(self):
+        plan, closure = self._retry_fixture()
+        receipts = self._retry_receipts(self._retry_bind(plan, closure))
+        for change in ({"run_id":"d"*32},{"plan_sha256":"d"*64},{"source_head":"d"*40},
+                       {"scope":"native_r2_parent"},{"scope":"unknown"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self._retry_bind(dict(plan, **change), closure, receipts=receipts)
+        self.git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-qm","new HEAD")
+        with self.assertRaisesRegex(ValueError, "source HEAD changed"):
+            self._retry_bind(plan, closure)
+
+    def test_retry_binding_source_change_or_missing_class_rejected(self):
+        plan, closure = self._retry_fixture()
+        receipts = self._retry_receipts(self._retry_bind(plan, closure))
+        test = self.root / "scripts/test_eaa_parent_invocation.py"
+        text = test.read_text(encoding="utf-8")
+        test.write_text(text+"\n# changed source\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self._retry_bind(plan, closure, receipts=receipts)
+        test.write_text("class Unrelated: pass\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self._retry_bind(plan, closure)
+
+    def test_retry_binding_exact_closure_no_missing_extra_duplicate_or_changed(self):
+        plan, closure = self._retry_fixture()
+        for changed in (closure[:1], closure+[dict(closure[0],path=r"C:\Fixture\extra.dll")],
+                        closure+[dict(closure[0],path=closure[0]["path"].lower())],
+                        [closure[0],dict(closure[1],identity_sha256="5"*64)],
+                        [closure[0],dict(closure[1],content_sha256="5"*64)]):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self._retry_bind(plan, closure, observed=changed)
+        self.assertEqual(self._retry_bind(plan,closure,observed=list(reversed(closure)))["task_sha256"],
+                         self._retry_bind(plan,closure)["task_sha256"])
+
+    def test_retry_binding_new_manifest_invalidates_prior_receipts(self):
+        plan, closure = self._retry_fixture()
+        receipts = self._retry_receipts(self._retry_bind(plan, closure))
+        new = [closure[0],dict(closure[1],content_sha256="5"*64)]
+        with self.assertRaises(ValueError):
+            self._retry_bind(plan,new,receipts=receipts)
+
+    def test_retry_binding_duplicate_failed_native_assertion_rejected(self):
+        plan, closure = self._retry_fixture()
+        receipts = self._retry_receipts(self._retry_bind(plan, closure))
+        for altered in ([receipts[0],receipts[0]], [dict(receipts[0],test_result="FAIL")],
+                        [dict(receipts[0],evidence_maturity="NATIVE_PASS")],
+                        [dict(receipts[0],check_identity_sha256="5"*64)],
+                        [dict(receipts[0],check_id="unknown")]):
+            with self.assertRaises(ValueError):
+                self._retry_bind(plan,closure,receipts=altered)
+
+    def test_retry_binding_nonquiet_cannot_inherit_quiet_receipts(self):
+        plan, closure = self._retry_fixture()
+        receipts = self._retry_receipts(self._retry_bind(plan, closure))
+        new = dict(plan, scope="native_r2_parent")
+        self.assertEqual(len(self._retry_bind(new, closure)["required_check_ids"]),2)
+        with self.assertRaises(ValueError):
+            self._retry_bind(new,closure,receipts=receipts[:2])
+
+    def test_retry_binding_l146_historical_record_must_be_unique(self):
+        plan, closure = self._retry_fixture()
+        before = self._retry_bind(plan,closure)
+        self.assertRegex(before["dependency_check_identity_sha256"], r"^[0-9a-f]{64}$")
+        lessons = self.root / "knowledge/lessons.jsonl"
+        original = lessons.read_text(encoding="utf-8")
+        l146 = next(line for line in original.splitlines() if json.loads(line)["id"] == "L146")
+        for changed in (original + l146 + "\n", original.replace(l146+"\n","")):
+            lessons.write_text(changed,encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "L146 historical"):
+                self._retry_bind(plan,closure)
+        lessons.write_text(original,encoding="utf-8")
+        ledger = self.root / "docs/ERROR_LEDGER.md"
+        text = ledger.read_text(encoding="utf-8")
+        row = next(line for line in text.splitlines() if "(L146, SOURCE_REVIEW)" in line)
+        ledger.write_text(text+"\n"+row+"\n",encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "L146 historical"):
+            self._retry_bind(plan,closure)
+
+
+    def _l150_fixture(self):
+        actual = CTO(pathlib.Path(__file__).resolve().parents[3])
+        from tools.ai_forge.cto.core import _REQUEST_BUDGET_SOURCES
+        for rel in ("docs/ERROR_LEDGER.md","knowledge/lessons.jsonl",*_REQUEST_BUDGET_SOURCES):
+            path = self.root / rel
+            path.parent.mkdir(parents=True,exist_ok=True)
+            data = actual._prevention_source(rel)
+            self.assertTrue(data,rel)
+            path.write_text(data,encoding="utf-8",newline="\n")
+        return "opencode_provider_request_budget"
+
+    def test_exact_l150_prevention_fixed_test_sources_no_dispatch(self):
+        cid = self._l150_fixture()
+        self.assertEqual(self.cto._build_scoped_onboarding("task-715")["preventive_checks"], [])
+        row = self.cto.prevention_for_check_id(cid)
+        self.assertEqual((row["lesson_id"],row["status"],row["source_status"],row["test_source_status"]),
+                         ("L150","NOT_RUN","HISTORICAL_MATCH","PRESENT_UNVERIFIED"))
+        self.assertFalse(row["dispatch_allowed"])
+        self.assertRegex(row["check_identity_sha256"],r"^[0-9a-f]{64}$")
+        self.assertEqual(len(row["suggested_argv"]),9)
+        self.assertEqual(len(row["source_sha256"]),6)
+        self.assertEqual(self.cto.prevention_for_check_id(cid,expected_identity_sha256=row["check_identity_sha256"]),row)
+        with self.assertRaises(ValueError):
+            self.cto.prevention_for_check_id("task-715")
+        with self.assertRaises(ValueError):
+            self.cto.prevention_for_check_id(cid,expected_identity_sha256="0"*64)
+
+    def test_exact_l150_changed_missing_or_duplicate_test_is_stale(self):
+        cid = self._l150_fixture()
+        before = self.cto.prevention_for_check_id(cid)["check_identity_sha256"]
+        mock = self.root / "tools/ai_forge/tests/test_eaa_opencode_mock_wire.py"
+        original = mock.read_text(encoding="utf-8")
+        mock.write_text(original+"\n# source changed\n",encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"identity changed"):
+            self.cto.prevention_for_check_id(cid,expected_identity_sha256=before)
+        name = "test_request_budget_does_not_infer_live_provider_calls"
+        mock.write_text(original.replace("def "+name+"(", "def renamed_test("),encoding="utf-8")
+        self.assertIsNone(self.cto.prevention_for_check_id(cid)["check_identity_sha256"])
+        mock.write_text(original.replace("    def "+name+"(", "    def "+name+"(self): pass\n\n    def "+name+"("),encoding="utf-8")
+        self.assertEqual(self.cto.prevention_for_check_id(cid)["test_source_status"],"UNKNOWN")
+
+    def test_exact_l150_duplicate_or_missing_history_never_links(self):
+        cid = self._l150_fixture()
+        before = self.cto.prevention_for_check_id(cid)["check_identity_sha256"]
+        lessons = self.root / "knowledge/lessons.jsonl"
+        original = lessons.read_text(encoding="utf-8")
+        line = next(line for line in original.splitlines() if json.loads(line)["id"]=="L150")
+        for changed in (original+line+"\n",original.replace(line+"\n","")):
+            lessons.write_text(changed,encoding="utf-8")
+            self.assertEqual(self.cto.prevention_for_check_id(cid)["source_status"],"UNKNOWN")
+            with self.assertRaises(ValueError):
+                self.cto.prevention_for_check_id(cid,expected_identity_sha256=before)
+        lessons.write_text(original,encoding="utf-8")
+        ledger = self.root / "docs/ERROR_LEDGER.md"
+        text = ledger.read_text(encoding="utf-8")
+        issue = next(line for line in text.splitlines() if "(L150, SOURCE_REVIEW)" in line)
+        ledger.write_text(text+"\n"+issue+"\n",encoding="utf-8")
+        self.assertIsNone(self.cto.prevention_for_check_id(cid)["check_identity_sha256"])
 
 
 if __name__ == "__main__":

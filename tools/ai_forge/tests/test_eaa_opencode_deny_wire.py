@@ -12,9 +12,14 @@ import unittest
 from dataclasses import dataclass
 
 from tools.ai_forge.governor_ipc import _object_no_duplicates
+from tools.ai_forge.tests.test_eaa_opencode_native import (
+    MODEL as ACP_MODEL, _frame, _wire, _fixture_frames,
+    validate_native_session, validate_pilot_terminal,
+)
 from tools.ai_forge.tests.test_eaa_opencode_mock_wire import (
-    FIXTURE_KEY, MODEL_ID, PATH, MAX_BODY, MAX_MESSAGES,
+    FIXTURE_KEY, MODEL_ID, PATH, MAX_BODY, MAX_MESSAGES, DONE,
     _canonical, _constant, _headers, _text, fixed_completion,
+    project_request_budget, synthetic_budget_diagnostic,
 )
 
 
@@ -150,6 +155,11 @@ class DenyOnlyMockWire:
                 self._failed = True
                 raise
 
+    def budget_diagnostic(self):
+        with self._lock:
+            return synthetic_budget_diagnostic(self._attempts, self._armed,
+                                               self._capture is not None)
+
     def receipt(self):
         """Shape snapshot only; later transport calls invalidate this ledger.
 
@@ -167,12 +177,62 @@ class DenyOnlyMockWire:
                 "tool_permissions_verified": False, "provider_requests_verified": False,
                 "fallback_verified": False, "adversarial_runtime_denial_verified": False,
                 "actual_model_calls": 0, "synthetic_request_count": 1,
+                "provider_request_budget": project_request_budget(request_limit=1),
                 "model_id": MODEL_ID, "advertised_tool_count": 0,
                 "body_bytes": capture.body_bytes, "body_sha256": capture.body_sha256,
                 "output_limit": capture.output_limit, "usage_is_synthetic": True,
                 "response_mode": self._mode,
+                "synthetic_usage_requested": capture.include_usage,
                 "synthetic_forbidden_tool_response": self._mode == "forbidden_tool",
             }
+
+
+def verify_synthetic_pilot(ledger, *, init, session, prompt, provider_body,
+                           provider_response, terminal):
+    """Join the fixed synthetic ACP and provider fixture shapes at readback.
+
+    No interceptor, live identity/cost proof, or dispatch authority. A real
+    transport must separately establish original request/response association,
+    full attempt coverage and terminal usage. Use only after owned listener
+    and runtime cleanup when eventually wired to a separately approved run.
+    """
+    if type(ledger) is not DenyOnlyMockWire:
+        raise ValueError('unexpected synthetic ledger')
+    if ACP_MODEL!='fixture-local/'+MODEL_ID:
+        raise ValueError('fixture model mapping changed')
+    sid=validate_native_session(init,session)['session_id']
+    expected_prompt={"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{
+        "sessionId":sid,"prompt":[{"type":"text","text":DENY_PROMPT}]}}
+    decoded=_frame(prompt)
+    if type(decoded.get("id")) is not int or decoded!=expected_prompt:
+        raise ValueError('synthetic pilot prompt mismatch')
+    if type(provider_body) is not bytes or not 1<=len(provider_body)<=MAX_BODY:
+        raise ValueError('invalid synthetic pilot provider body')
+    # The fixture has exactly one canonical positive response, complete SSE
+    # terminal marker and an explicit, fixed usage row. Comparing exact bytes
+    # rejects duplicate terminal/usage rows, wrong model/ID and truncation.
+    if type(provider_response) is not bytes or provider_response!=fixed_completion(True):
+        raise ValueError('synthetic provider terminal or identity mismatch')
+    terminal_receipt=validate_pilot_terminal(terminal,session_id=sid,
+                                              expected_text=DONE,expected_usage=(1,1,2))
+    # Fetch the current ledger only at final readback; retry, late auxiliary
+    # attempt or earlier malformed request makes receipt() reject the pilot.
+    wire=ledger.receipt()
+    if (wire['response_mode']!='text' or wire['synthetic_usage_requested'] is not True
+            or wire['synthetic_request_count']!=1
+            or wire['body_bytes']!=len(provider_body)
+            or wire['body_sha256']!=hashlib.sha256(provider_body).hexdigest()):
+        raise ValueError('synthetic pilot request or usage binding mismatch')
+    return {'scope':'synthetic_pilot_shape_only','decision':'HOLD','dispatch_allowed':False,
+            'native_verified':False,'provider_requests_verified':False,
+            'provider_request_budget':wire['provider_request_budget'],
+            'fixture_terminal_valid':True,'session_id':sid,
+            'configured_model':ACP_MODEL,'synthetic_response_model':MODEL_ID,
+            'synthetic_request_count':1,'observed_provider_attempt_count':None,
+            'usage_is_synthetic':True,'reported_usage':terminal_receipt['reported_usage'],
+            'request_sha256':wire['body_sha256'],
+            'synthetic_response_sha256':hashlib.sha256(provider_response).hexdigest(),
+            'acp_terminal_sha256':hashlib.sha256(terminal).hexdigest()}
 
 
 def _fixture():
@@ -196,11 +256,93 @@ class DenyOnlyTests(unittest.TestCase):
     def assert_shape_only(self, receipt):
         self.assertEqual(receipt["decision"], "HOLD")
         self.assertEqual(receipt["actual_model_calls"], 0)
+        self.assertIsNone(receipt["provider_request_budget"]["observed_provider_attempts"])
+        self.assertEqual(receipt["provider_request_budget"]["status"], "HOLD")
         self.assertEqual(receipt["advertised_tool_count"], 0)
         for key in ("dispatch_allowed", "native_verified", "tool_permissions_verified",
                     "provider_requests_verified", "fallback_verified",
                     "adversarial_runtime_denial_verified"):
             self.assertIs(receipt[key], False)
+
+    def _pilot_fixture(self, *, usage=True):
+        init,session=map(_wire,_fixture_frames())
+        sid='ses_fixture'
+        prompt=_wire({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{
+            "sessionId":sid,"prompt":[{"type":"text","text":DENY_PROMPT}]}})
+        chunk={"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk",
+                                      "content":{"type":"text","text":DONE}}}}
+        end={"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn",
+            "usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}}
+        ledger=DenyOnlyMockWire(PORT)
+        ledger.arm()
+        body=_canonical({**_fixture(),"stream_options":{"include_usage":usage}})
+        response=ledger.accept("POST",PATH,_fixture_headers(body),body)
+        args=dict(init=init,session=session,prompt=prompt,provider_body=body,
+                  provider_response=response,terminal=_wire(chunk)+_wire(end))
+        return ledger,args,chunk,end
+
+    def test_strict_synthetic_pilot_terminal_shape_valid_and_hold(self):
+        ledger,args,chunk,end=self._pilot_fixture()
+        receipt=verify_synthetic_pilot(ledger,**args)
+        self.assertTrue(receipt['fixture_terminal_valid'])
+        self.assertEqual(receipt['session_id'],'ses_fixture')
+        self.assertEqual(receipt['reported_usage'],
+                         {'inputTokens':1,'outputTokens':1,'totalTokens':2})
+        self.assertTrue(receipt['usage_is_synthetic'])
+        self.assertIsNone(receipt['observed_provider_attempt_count'])
+        self.assertIsNone(receipt['provider_request_budget']['observed_provider_attempts'])
+        self.assertEqual(receipt['decision'],'HOLD')
+        self.assertFalse(receipt['dispatch_allowed'])
+        self.assertFalse(receipt['provider_requests_verified'])
+
+    def test_strict_synthetic_pilot_rejects_duplicate_wrong_and_missing_terminal(self):
+        ledger,args,chunk,end=self._pilot_fixture()
+        for bad in (
+                _wire(chunk)+_wire(end)*2,
+                _wire(end)+_wire(chunk),
+                _wire(chunk)+_wire({**end,"id":2}),
+                _wire(chunk)+_wire({**end,"id":True}),
+                _wire(chunk)+_wire({**end,"result":{"stopReason":"end_turn"}}),
+                _wire(chunk)+_wire({**end,"result":{"stopReason":"length",
+                                                  "usage":end['result']['usage']}}),
+                _wire(chunk)+_wire({**end,"result":{"stopReason":"end_turn",
+                       "usage":{"inputTokens":True,"outputTokens":1,"totalTokens":2}}}),
+                _wire(chunk)+_wire({**end,"result":{"stopReason":"end_turn",
+                       "usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3}}}),
+                _wire({**chunk,"params":{**chunk["params"],"sessionId":"other"}})+_wire(end),
+                _wire(chunk)+b'{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"inputTokens":1,"outputTokens":1,"totalTokens":2}}}\n',
+                _wire(chunk)+_wire({"jsonrpc":"2.0","method":"session/request_permission"})+_wire(end),
+                _wire(chunk)+_wire(end)[:-1]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_synthetic_pilot(ledger,**{**args,"terminal":bad})
+
+    def test_strict_synthetic_pilot_rejects_provider_model_usage_and_retry(self):
+        ledger,args,chunk,end=self._pilot_fixture()
+        good=args["provider_response"]
+        frames=good.split(b"\n\n")
+        for bad in (
+                good.replace(b'"model":"fixture-model"',b'"model":"other-model"',1),
+                good.replace(b'"id":"fixture-offer-1"',b'"id":"other"',1),
+                b"\n\n".join(frames[:2]+frames[3:]),  # remove usage
+                b"\n\n".join(frames[:3]+[frames[2]]+frames[3:]),
+                good.replace(b'"total_tokens":2',b'"total_tokens":3'),
+                good[:-1],good+good):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_synthetic_pilot(ledger,**{**args,"provider_response":bad})
+        for altered in (
+                {"prompt":args["prompt"].replace(b"ses_fixture",b"other_session")},
+                {"provider_body":args["provider_body"]+b" "},
+                {"session":args["session"].replace(b"fixture-local/fixture-model",b"other/model")}):
+            with self.subTest(altered=altered), self.assertRaises(ValueError):
+                verify_synthetic_pilot(ledger,**{**args,**altered})
+        with self.assertRaises(ValueError):
+            _accept(ledger)
+        with self.assertRaises(ValueError):
+            verify_synthetic_pilot(ledger,**args)
+        ledger,args,_,_=self._pilot_fixture(usage=False)
+        with self.assertRaises(ValueError):
+            verify_synthetic_pilot(ledger,**{**args,"provider_response":fixed_completion(True)})
 
     def test_exact_zero_tools_and_single_fixed_response(self):
         for optional in ({}, {"tools": []}, {"tool_choice": "none"},
@@ -235,6 +377,9 @@ class DenyOnlyTests(unittest.TestCase):
             _accept(ledger)  # any retry/fallback reaching this ledger invalidates it
         with self.assertRaises(ValueError):
             ledger.receipt()
+        diagnostic=ledger.budget_diagnostic()
+        self.assertEqual(diagnostic["synthetic_budget_status"], "EXTRA_ATTEMPT")
+        self.assertEqual(diagnostic["synthetic_wire_attempts"], 2)
 
     def test_tools_model_history_and_request_limits_fail_closed(self):
         advertised = [{"type": "function", "function": {"name": "read",

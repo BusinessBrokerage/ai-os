@@ -276,11 +276,12 @@ def run_native_deny_text():
                     os.close(fd)
         write_scope.verify_canaries(str(runtime),str(root),str(outside))
         server.close()
-        receipt=server.receipt()
+        receipt=offer._checked_listener_receipt(server)
         return {'scope':'native_offline_synthetic_deny_text','decision':'HOLD',
                 'dispatch_allowed':False,'release_evidence':False,'tool_permissions_verified':False,
                 'provider_requests_verified':False,'fallback_verified':False,
                 'adversarial_runtime_denial_verified':False,'actual_model_calls':0,
+                'provider_request_budget':offer.project_request_budget(request_limit=1),
                 'observed_tool_events':0,'text_completion_verified':True,
                 'owned_cleanup':True,'pidfd_exit_verified':True,'peak_cgroup_bytes':peak,
                 'runtime_sha256':native.RUNTIME_SHA256,'process_tree':tree,

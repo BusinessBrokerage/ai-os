@@ -5,7 +5,7 @@ $timingEnabled = $args -ccontains '--ci-stage-timing'
 if ($timingEnabled) {
     $args = @($args | Where-Object { $_ -cne '--ci-stage-timing' })
 }
-if ($args -contains '--impact-plan') {
+if (($args -contains '--impact-plan') -or ($args -contains '--byte-preflight')) {
     & python "$PSScriptRoot\validate.py" @args
     exit $LASTEXITCODE
 }

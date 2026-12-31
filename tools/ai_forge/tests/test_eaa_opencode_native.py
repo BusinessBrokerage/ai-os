@@ -171,6 +171,59 @@ def validate_native_session(init_raw, session_raw):
             raise ValueError('unexpected native slash command')
     return receipt
 
+def validate_pilot_terminal(raw, *, session_id, expected_text, expected_usage):
+    """Strict synthetic-only pilot shape, separate from optional native ACP usage.
+
+    ACP omits provider identity from its terminal result. The caller must
+    independently bind provider-side evidence and total attempt coverage.
+    """
+    if (type(session_id) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session_id)
+            or type(expected_text) is not str or not 1<=len(expected_text)<=128
+            or type(expected_usage) is not tuple or len(expected_usage)!=3
+            or any(type(v) is not int or not 0<v<=2**53-1 for v in expected_usage)
+            or expected_usage[0]+expected_usage[1]!=expected_usage[2]
+            or type(raw) is not bytes or not 1<=len(raw)<=MAX_FRAME
+            or not raw.endswith(b'\n')):
+        raise ValueError('invalid synthetic pilot boundary')
+    frames=raw[:-1].split(b'\n')
+    if not 2<=len(frames)<=16:
+        raise ValueError('invalid synthetic pilot frame count')
+    chunks=[]
+    for line in frames[:-1]:
+        obj=_frame(line+b'\n')
+        if set(obj)!={'jsonrpc','method','params'} or obj['method']!='session/update':
+            raise ValueError('unexpected synthetic pilot update')
+        params=obj['params']
+        if (type(params) is not dict or set(params)!={'sessionId','update'}
+                or params['sessionId']!=session_id):
+            raise ValueError('synthetic pilot session mismatch')
+        item=params['update']
+        if (type(item) is not dict or set(item)!={'sessionUpdate','content'}
+                or item['sessionUpdate']!='agent_message_chunk'):
+            raise ValueError('unexpected synthetic pilot event')
+        content=item['content']
+        if (type(content) is not dict or set(content)!={'type','text'}
+                or content['type']!='text' or type(content['text']) is not str
+                or not content['text']):
+            raise ValueError('invalid synthetic pilot text')
+        chunks.append(content['text'])
+    terminal=_result(_frame(frames[-1]+b'\n'),3)
+    if (set(terminal)-{'stopReason','usage','_meta'}
+            or terminal.get('stopReason')!='end_turn' or terminal.get('_meta',{})!={}):
+        raise ValueError('invalid synthetic pilot terminal')
+    usage=terminal.get('usage')
+    fields=('inputTokens','outputTokens','totalTokens')
+    if (type(usage) is not dict or set(usage)!=set(fields)
+            or any(type(usage[key]) is not int for key in fields)
+            or tuple(usage[key] for key in fields)!=expected_usage):
+        raise ValueError('missing or mismatched synthetic terminal usage')
+    if ''.join(chunks)!=expected_text:
+        raise ValueError('synthetic pilot text mismatch')
+    return {'decision':'HOLD','dispatch_allowed':False,'provider_requests_verified':False,
+            'scope':'synthetic_acp_pilot_terminal','fixture_terminal_valid':True,
+            'reported_usage':dict(zip(fields,expected_usage))}
+
+
 def _wire(obj):
     return json.dumps(obj).encode('utf-8') + b'\n'
 

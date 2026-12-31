@@ -229,6 +229,88 @@ class EaaContextTest(unittest.TestCase):
             eaa.studio_system_map(self.cto, rev, path="scripts/eaa_context.py", symbol="main")
         build.assert_called_once_with(self.cto, rev, (("01", "scripts/eaa_context.py"),), detail=True, symbol="main")
 
+    def test_function_registry_logical_identity_and_revision_instance(self):
+        rev1 = self._commit_source("def work():\n    return call()\nclass C:\n    async def meth(self):\n        return work()\n")
+        path = (("01", "scripts/sample.py"),)
+        first = eaa._system_map(self.cto, rev1, path, detail=True, functions_only=True)
+        self.assertEqual(first["scope"], "PINNED_PYTHON_FUNCTION_REGISTRY_ONLY")
+        self.assertEqual(first["function_registry"]["function_records_emitted"], 2)
+        self.assertEqual(first["function_registry"]["declarations"], "ALL_SELECTED_NAMED_FUNCTIONS")
+        self.assertEqual(first["function_registry"]["repository_pipeline_completeness"], "UNKNOWN_FIXED_CATALOG_ONLY")
+        row = first["files"][0]
+        self.assertNotIn("unresolved_edges", row)
+        self.assertEqual([d["symbol"] for d in row["definitions"]], ["work", "C.meth"])
+        before = row["definitions"][0]
+        rev2 = self._commit_source("# shifted\ndef work():\n    return other_call()\nclass C:\n    async def meth(self):\n        return work()\n")
+        self.target.write_text("worktree drift ignored", encoding="utf-8")
+        next_result = eaa._system_map(self.cto, rev2, path, detail=True, functions_only=True)
+        after = next_result["files"][0]["definitions"][0]
+        self.assertEqual(before["symbol_id"], after["symbol_id"])
+        self.assertNotEqual(before["definition_instance_id"], after["definition_instance_id"])
+        self.assertNotEqual(before["statement_line_sha256"], after["statement_line_sha256"])
+        self.assertEqual(next_result["files"][0]["commit"], rev2)
+        self.assertFalse(next_result["wiring_verified"])
+        self.assertFalse(next_result["runtime_verified"])
+        self.assertFalse(next_result["authorizes_dispatch"])
+
+    def test_function_registry_duplicate_ancestors_and_typed_unresolved_hint(self):
+        rev = self._commit_source("class C:\n    def work(self):\n        return a()\nclass C:\n    def different(self):\n        return b()\ndef dup():\n    pass\ndef dup():\n    pass\n")
+        path = (("01", "scripts/sample.py"),)
+        result = eaa._system_map(self.cto, rev, path, detail=True)
+        row = result["files"][0]
+        self.assertTrue(all(d["symbol_id"] is None for d in row["definitions"]))
+        self.assertEqual(len({d["definition_instance_id"] for d in row["definitions"]}), 6)
+        self.assertTrue(all(d["relationship"] == "DECLARED_IN_PINNED_FILE" for d in row["definitions"]))
+        self.assertTrue(all(e["edge_kind"] == "LEXICAL_CALL_HINT" and e["target"] is None for e in row["unresolved_edges"]))
+        with self.assertRaises(ValueError):
+            eaa._system_map(self.cto, rev, path, detail=True, symbol="C.work")
+
+    def test_map_coverage_pins_tree_classifies_missing_and_unknown(self):
+        # Only the reviewed catalog name gets a stage. Another Python file,
+        # an ignored/untracked file and a historical source cannot impersonate it.
+        mapped = self.root / "scripts/eaa_context.py"
+        mapped.write_text("def sample(): pass\n", encoding="utf-8")
+        extra = self.root / "tools/ai_forge/new.py"
+        extra.parent.mkdir(parents=True)
+        extra.write_text("def new(): pass\n", encoding="utf-8")
+        outside = self.root / "unscanned.py"
+        outside.write_text("def outside(): pass\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "tracked map coverage fixture")
+        rev = self.git("rev-parse", "HEAD").strip()
+        (self.root / "scripts/untracked.py").write_text("no source", encoding="utf-8")
+        result = eaa.studio_map_coverage(self.cto, rev)
+        self.assertEqual(result["counts"]["tracked_python_paths"], 3)
+        self.assertEqual(result["counts"]["reviewed_catalog_present"], 1)
+        self.assertEqual(result["counts"]["unclassified_paths"], 2)
+        self.assertEqual(result["function_completeness"], "UNKNOWN")
+        self.assertFalse(result["authorizes_dispatch"])
+        self.assertEqual(len(result["missing_catalog_paths"]), 16)
+        rows = {r["path"]:r for r in result["paths"]}
+        self.assertEqual(rows["scripts/eaa_context.py"]["stage"], "01")
+        self.assertIsNone(rows["tools/ai_forge/new.py"]["stage"])
+        self.assertNotIn("unscanned.py", rows)
+        self.assertNotIn("scripts/untracked.py", rows)
+        with patch.object(eaa, "MAX_MAP_CENSUS_PATHS", 1), self.assertRaises(ValueError):
+            eaa.studio_map_coverage(self.cto, rev)
+        with patch.object(eaa, "MAX_MAP_CENSUS_BYTES", 1), self.assertRaises(ValueError):
+            eaa.studio_map_coverage(self.cto, rev)
+        with self.assertRaises(ValueError):
+            eaa.studio_map_coverage(self.cto, "HEAD")
+
+    def test_function_registry_selection_and_limits(self):
+        for options in ({"functions_only": True, "family": "rust"},
+                        {"functions_only": True, "detail": True},
+                        {"functions_only": True, "path": "scripts/eaa_context.py", "symbol": "main"},
+                        {"functions_only": True, "path": "scripts/*.py"}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                eaa.studio_system_map(self.cto, self.rev, **options)
+        with patch.object(eaa, "_system_map", return_value={}) as build:
+            eaa.studio_system_map(self.cto, self.rev, path="scripts/eaa_context.py", functions_only=True)
+        build.assert_called_once_with(self.cto, self.rev, (("01", "scripts/eaa_context.py"),), detail=True, functions_only=True)
+        with patch.object(eaa, "MAX_MAP_DETAIL_BYTES", 1), self.assertRaises(ValueError):
+            eaa._system_map(self.cto, self.rev, (("01", "scripts/sample.py"),), detail=True, functions_only=True)
+
     def test_system_map_bounds_and_scope_are_fail_closed(self):
         paths = (("01", "scripts/sample.py"),)
         for limit in ("MAX_MAP_AST_NODES", "MAX_MAP_DEFINITIONS", "MAX_MAP_SCOPE_DEPTH", "MAX_MAP_DETAIL_BYTES"):
